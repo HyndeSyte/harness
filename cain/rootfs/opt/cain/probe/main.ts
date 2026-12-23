@@ -70,6 +70,8 @@ import {
 import { signedOut, transcriptSays } from "./core";
 import type { SigninState } from "../c1/signin-facts";
 import { type SigninKept, signinWarn } from "./signin-ends";
+import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
+import { type UsageKept, usageWarn } from "./week-used";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -308,6 +310,7 @@ export interface PassDeps {
   session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
   signin?: () => SigninState;                        // his sign-in file (signinNow)
   quick?: boolean;                                   // a look between passes (restOf): the stop signal and its ask only
+  usage?: () => WeekUsed | null;                     // the week's plan usage (readWeekUsed)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
@@ -505,6 +508,10 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   else if (own && out === undefined && exists(p.signinTold)) { if (d.notice("clear", "login") <= 1) io.rm(p.signinTold); }
   const f = join(p.dir, "signin.json"), kept = file ? signinWarn(json<SigninKept>(f) ?? {}, file, now, d.tz, d.notice) : null;
   if (kept) io.write(f, JSON.stringify(kept));
+  if (d.usage && !appStopped) {
+    const u = join(p.dir, "usage.json"), used = usageWarn(json<UsageKept>(u), d.usage(), now, d.tz, d.notice);
+    if (used) io.write(u, JSON.stringify(used));
+  }
   return result;
 }
 
@@ -1186,7 +1193,7 @@ if (import.meta.main) {
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), up: uptime(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
-    signin: signinNow, session: () => watchedTail(p.transcripts, p.sid),
+    signin: signinNow, usage: () => readWeekUsed(), session: () => watchedTail(p.transcripts, p.sid),
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";

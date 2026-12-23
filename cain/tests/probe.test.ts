@@ -18,6 +18,8 @@ import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/fol
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
+import { readWeekUsed } from "../rootfs/opt/cain/plan-usage";
+import { usageJudge, type UsageKept } from "../rootfs/opt/cain/probe/week-used";
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);          // a Friday, 10:00 in New York
@@ -161,6 +163,105 @@ function world(dir: string, now = T, answer = true) {
   writeFileSync(join(dir, "gw"), `connected ${now - 20}\n`);
   if (answer && existsSync(join(dir, "run", "ask"))) writeFileSync(join(dir, "run", "answered"), `${now}\n`);
 }
+
+describe("the week's plan usage is told once at 80 percent and once when it is all used", () => {
+  const WEEK = 7 * 86400, END = T + 2 * 86400, WHEN = "on Sunday, November 22 at 10:00 AM";
+  // A pass every hour: one reading each (null: unknown), over the probe's own folder.
+  async function hours(used: (number | null)[], o: { dir?: string; from?: number; resets?: number; mode?: string; code?: (n: number) => number } = {}) {
+    const dir = o.dir ?? tmp(), notices: string[][] = [];
+    for (const [i, u] of used.entries()) {
+      const now = (o.from ?? T) + i * 3600;
+      world(dir, now);
+      const { d } = passDeps(dir, { now, mode: o.mode ?? "own", usage: () => u === null ? null : { used: u, resets: o.resets ?? END } });
+      await runPass({ ...d, notice: (...a) => { if (!a[1].startsWith("usage")) return 0; notices.push(a); return o.code?.(notices.length) ?? 0; } });
+    }
+    return { dir, notices };
+  }
+  const most = ["tell", "usage-most", WHEN], all = ["tell", "usage-all", WHEN], over = ["clear", "usage"];
+  test("79 says nothing, 80 and 100 once each, whatever unknown readings and App restarts come between", async () => {
+    const r = await hours([79, 79.9, null, 80, 85, null, 80, 99.9, 100, null, 100]);
+    expect(r.notices).toEqual([most, all]);
+    expect((await hours([90, 100, null], { dir: r.dir, from: T + 12 * 3600 })).notices).toEqual([]);   // each pass reads what was told from disk
+  });
+  test("first seen at 100: that alone; unknown from the start: nothing", async () => {
+    expect((await hours([100, 100])).notices).toEqual([all]);
+    expect((await hours([null, null, null])).notices).toEqual([]);
+  });
+  test("the reset takes it down once, with or without a reading, and the next week is told anew", async () => {
+    const { dir } = await hours([85]);
+    expect((await hours([null, null], { dir, from: END + 60 })).notices).toEqual([over]);
+    expect((await hours([5, 80, 81], { dir, from: END + 3 * 3600, resets: END + WEEK })).notices).toEqual([["tell", "usage-most", "on Sunday, November 29 at 10:00 AM"]]);
+    // The window begun again early (another reset, over a day off): the same, once it has stood half an hour.
+    expect((await hours([3, 4, 5], { dir, from: END + 9 * 3600, resets: END + WEEK + 2 * 86400 })).notices).toEqual([over]);
+  });
+  test("a reset the readings now put a minute later holds the warning until then", async () => {
+    const { dir } = await hours([85]);
+    expect((await hours([85], { dir, from: END + 10, resets: END + 60 })).notices).toEqual([]);
+    expect((await hours([null], { dir, from: END + 61 })).notices).toEqual([over]);
+  });
+  test("the App off across the reset, and the new week already at 80 or 100: the old one taken down, then the new one told", async () => {
+    for (const [u, kind] of [[80, "usage-most"], [100, "usage-all"]] as const) {
+      const { dir } = await hours([100]);
+      expect((await hours([u, u, u], { dir, from: END + 86400, resets: END + WEEK })).notices).toEqual([over, ["tell", kind, "on Sunday, November 29 at 10:00 AM"]]);
+    }
+  });
+  test("a clock set forward past the reset and back again tells nothing twice", async () => {
+    const { dir } = await hours([85]);
+    expect((await hours([null], { dir, from: END + 60 })).notices).toEqual([over]);
+    expect((await hours([85, 86], { dir, from: T + 3600 })).notices).toEqual([]);
+  });
+  test("a free reset that brings the usage down, its reset time the same or a new one, starts both lines afresh, each once", async () => {
+    for (const resets of [END, END + 3600, END + 3 * 86400]) {
+      const { dir } = await hours([85, 100]);
+      const later = resets === END + 3 * 86400 ? "on Wednesday, November 25 at 10:00 AM" : resets === END ? WHEN : "on Sunday, November 22 at 11:00 AM";
+      expect((await hours([2, null, 3, 30, 79, 80, 82, 100, 100], { dir, from: T + 2 * 3600, resets })).notices)
+        .toEqual([over, ["tell", "usage-most", later], ["tell", "usage-all", later]]);
+      expect((await hours([null], { dir, from: resets + 60 })).notices).toEqual([over]);
+    }
+  });
+  test("a lower or another window's reading that doesn't stand, or a wobble under the stage told, repeats nothing", () => {
+    const say: string[] = [];
+    let k: UsageKept | null = null;
+    const look = (at: number, used: number | null, resets = END) => {
+      const j = usageJudge(k, used === null ? null : { used, resets }, T + at * 60, TZ);
+      k = j.k;
+      if (j.tell) say.push(`${at} ${j.tell[0]}`);
+      if (j.clear) say.push(`${at} clear`);
+    };
+    for (const [at, used, resets] of [[0, 81], [5, 40], [10, 40], [30, 81], [35, 76], [90, 77], [95, 80], [100, 10, END + 2 * 86400], [125, 82], [130, 100], [135, 99], [300, 96], [305, 100]] as const) look(at, used, resets);
+    expect(say).toEqual(["0 usage-most", "130 usage-all"]);
+    look(310, 95); look(315, null); look(335, 95);                     // 25 minutes, by half a pass of slack not yet
+    expect(say.length).toBe(2);
+    look(340, 95); look(345, 95); look(350, 95);                       // stood: the count starts again, and it is over 80 already
+    expect(say.slice(2)).toEqual(["340 clear", "345 usage-most"]);
+    // Another window took over; one more reading of the old one, told already, says nothing.
+    k = null; say.length = 0;
+    look(400, 100); look(405, 3, END + 3 * 86400); look(435, 3, END + 3 * 86400); look(440, 100); look(445, 80, END + 3 * 86400); look(450, 100); look(455, 81, END + 3 * 86400);
+    expect(say).toEqual(["400 usage-all", "435 clear", "445 usage-most"]);
+    // The clock set back while it stood: counted from there, never at once.
+    k = { resets: END, stage: 80, low: T + 9999 }; say.length = 0;
+    look(0, 5); look(25, 5); look(30, 5);
+    expect(say).toEqual(["30 clear"]);
+  });
+  test("one notice.sh didn't take is told at the next pass, and one it took to retry itself (1) isn't repeated; the App's own stop says nothing", async () => {
+    expect((await hours([80, 80, 80], { code: (n) => n === 1 ? 5 : 0 })).notices).toEqual([most, most]);
+    expect((await hours([80, 80], { code: () => 1 })).notices).toEqual([most]);
+    expect((await hours([100, 100], { mode: "none" })).notices).toEqual([]);
+  });
+  test("the reading: Claude Code's own figure, unknown when missing, too old or past its reset", () => {
+    const file = join(tmp(), "plan-usage.json"), now = new Date(), resets_at = Math.floor(now.getTime() / 1000) + 86400;
+    const read = (later = 0) => readWeekUsed({ file, uid: process.getuid?.() ?? 0, now: new Date(now.getTime() + later) });
+    expect(read()).toBeNull();
+    writeFileSync(file, JSON.stringify({ used_percentage: 80, resets_at, at: now.toISOString() }));
+    expect(read()).toEqual({ used: 80, resets: resets_at });
+    expect(read(121 * 60_000)).toBeNull();
+    writeFileSync(file, JSON.stringify({ used_percentage: 80, resets_at: Math.floor(now.getTime() / 1000) + 60, at: now.toISOString() }));
+    expect(read(61_000)).toBeNull();
+    // The App's own loop reads it.
+    const main = readFileSync(MAIN, "utf8");
+    for (const w of ['import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";', "usage: () => readWeekUsed(),"]) expect(main).toContain(w);
+  });
+});
 
 describe("the probe's alarms and its outside heartbeat", () => {
   test("pinged after a pass that passed, never after one that failed; two failed passes in a row alarm", async () => {

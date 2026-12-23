@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "signin-ends", "signin-unread", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "signin-unread", "usage-most", "usage-all", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -229,6 +229,39 @@ describe("round 1: one sign-in alarm, told once", () => {
   });
 });
 
+describe("the week's plan usage in notice.sh", () => {
+  test("each stage once to his bot and Home Assistant, with no daily repeat, and down at the reset", () => {
+    const w = world(), at = "on Sunday, November 22 at 10:00 AM";
+    for (const k of ["usage-most", "usage-most", "usage-all"]) expect(w.run("tell", k, at).exitCode).toBe(0);
+    const f = join(w.d, "c1", "notice.d", "usage");
+    writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
+    w.run("tick");                                                   // two days on: no daily repeat
+    expect(w.lines("ha")).toEqual(["on usage-most", "on usage-all"]);
+    expect(w.lines("bot").map((l) => l.split("** ")[0])).toEqual(["push|**Cain has used most of the week's Claude allowance", "push|**The week's Claude allowance is all used"]);
+    expect(w.lines("bot").every((l) => l.includes(at))).toBe(true);
+    expect(w.run("clear", "usage").exitCode).toBe(0);
+    expect(w.lines("ha").at(-1)).toBe("clear usage-all");
+  }, 60_000);
+  test("one Discord missed is retried by the tick, and one the reset overtakes is never sent late", () => {
+    const w = world({ ha: false }), alert = join(w.d, "opt", "alert.sh"), ok = readFileSync(alert, "utf8");
+    const down = () => writeFileSync(alert, "#!/bin/bash\nexit 1\n"), up = () => writeFileSync(alert, ok);
+    down();
+    w.run("tell", "usage-most", "on Sunday");
+    w.run("tick");
+    expect(w.lines("bot")).toEqual([]);
+    up();
+    w.run("tick"); w.run("tick");
+    expect(w.lines("bot").length).toBe(1);
+    expect(w.lines("bot")[0]).toStartWith("push|**Cain has used most");
+    down();
+    w.run("tell", "usage-all", "on Sunday");
+    w.run("clear", "usage");
+    up();
+    w.run("tick");
+    expect(w.lines("bot").filter((l) => l.includes("all used"))).toEqual([]);
+  }, 60_000);
+});
+
 describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
   test("a keeper line pushes; the heals count passes quiet", () => {
     const w = world();
@@ -290,7 +323,7 @@ describe("review round 1, fix 1: the restart counts that can mean Cain keeps cra
     expect(quiet.filter((k) => RESTARTS.includes(k)).sort()).toEqual(["asked-loop", "update-asked"]);
     for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock"])
       expect([k, quiet.includes(k)]).toEqual([k, true]);
-    expect(quiet).not.toContain("surface-stopped");
+    for (const k of ["surface-stopped", "surface-behind"]) expect([k, quiet.includes(k)]).toEqual([k, false]);
   });
   test("a moment of asked-loop, update-asked, start-loop and update-starts goes as one message without the silent flag", () => {
     const w = realBot({ ha: false });
