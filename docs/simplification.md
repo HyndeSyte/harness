@@ -116,6 +116,8 @@ In every table, "Commits" is `files / joined` as defined above.
 
 ### Keeper (keeper/)
 
+> Update after the snapshot: Keeper 0.2.0 and 0.3.0 (Dec 22 to 23) gave Keeper a new job. It now reads Harness's own report and, once `harness_alert` is set, tells Dane's phone when a new Harness version does not come up working. That is something he can see, so the Keeper rows below and cut item 1 must be measured again before anything is retired. At most the old watch, rollback, drill and registration path is a candidate; the new Harness alert is not.
+
 | Part | What it does for Dane | Code / tests (files) | Commits | Runtime | What it earns | Overlap | Decision |
 |---|---|---|---|---|---|---|---|
 | Watch, rollback, registration, arming (`core`, `main`, `server`, `supervisor`, `services.d`) | Was meant to check each install of a watched App for 15 min and roll it back if bad. | 4,123 (6) / 4,437 (2) | 25 / 33 | 1 process. Supervisor poll every 30 s. Heartbeat and dead-man every 60 s. Healthchecks pings every 5 min. | None found. It watches no App: `WATCHED` holds only Cain, and `KEEPER_WATCHES` is `WATCHED` minus Cain (`cain/.../link/ship-pass.ts:72-76`). It has never armed (`drill_followups_open: true`, `config.yaml:86`), and 15 device checks are still owed (DOCS:1104). | Home Assistant's update with `backup: true`, which already installs Cain (RELEASING 4b). Cain's probe and security heartbeats. | **Change** (a safety net, even though dormant). Simpler form: every App installs by Home Assistant's update with `backup: true`, plus Ship step 5's version and log check, as Cain does now. Then retire the Keeper App and its glue in Cain: `ship-pass` registration, `drill.ts`, `rotation.ts`, `health-gate.ts`, the Keeper polling, and the Keeper sections of RELEASING. Dane uninstalls the App, once. |
@@ -182,7 +184,7 @@ Line counts belong to the owning part above. This table lists each thing that re
 
 Each item is its own small pull request. Sizes are rough and count lines removed.
 
-1. **Retire the Keeper (change).** It watches nothing today. About 22 files and roughly 13,000
+1. **Retire the Keeper's old install path (change; re-measure first, see the note under Keeper).** At the snapshot it watched nothing. About 22 files and roughly 13,000
    lines: `keeper/` (6,480 code, 6,006 tests), plus `drill.ts`, `rotation.ts`, `health-gate.ts`,
    Keeper registration in `ship-pass.ts`, the claim checks in `remote-trigger.ts`, the Keeper polling
    in `link/main.ts`, the Keeper image jobs in `tests.yml`, and the Keeper sections of RELEASING.
