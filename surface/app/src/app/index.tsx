@@ -20,8 +20,9 @@ export default function Home() {
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const { width } = useWindowDimensions();
-  // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right,
-  // so neither column is left empty under one card.
+  // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
+  // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
+  // without what Cain is doing, which then goes under the tiles (they keep their place).
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
@@ -35,6 +36,7 @@ export default function Home() {
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
+        const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
             <Section title="Needs you" need={total > 0} testID="sec-needs" />
@@ -97,9 +99,12 @@ export default function Home() {
           <View style={styles.split} testID="split">
             <View style={{ width: main }} testID="split-main">
               {needs}
-              {cain}
+              {cainAside ? null : cain}
             </View>
-            <View style={{ width: sideW }} testID="split-side">{life}</View>
+            <View style={{ width: sideW }} testID="split-side">
+              {life}
+              {cainAside ? cain : null}
+            </View>
           </View>
         ) : (
           <>

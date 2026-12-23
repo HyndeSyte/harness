@@ -36,7 +36,8 @@ export async function fetchBoard(): Promise<Board> {
 }
 
 // Only a network failure or an unreadable answer is worth trying again on its own; a sign-in, a refusal,
-// an unknown format or a bad signature will not change by retrying.
+// an unknown format or a bad signature will not change by retrying, and one that took too long has had its
+// whole wait already (snapshot.ts, LOAD_LIMIT): it says so with Retry, and the next refresh tries again.
 const retryable = (e: unknown) => e instanceof LoadError && (e.reason === "offline" || e.reason === "unreadable");
 
 export function makeQueryClient() {
