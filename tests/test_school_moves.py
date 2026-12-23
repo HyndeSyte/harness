@@ -75,6 +75,7 @@ def test_leave_it_changes_nothing_and_the_same_news_doesnt_ask_again(h):
     ("The winter concert has moved to the gym.", concert(cancelled=True), {}),
     (MOVED[0], concert("2026-12-15", moved=True, was="2026-12-09"), {}),
     ("The winter concert is cancelled\non December 10 for Room 4 only.", concert(cancelled=True), {}),
+    ("The winter concert at 6:30 on December 10 is cancelled and will be at 7:30.", concert(cancelled=True), {}),
     (*MOVED, {"frm": "x@other.example"}), (*OFF, {"proven": False})])
 def test_what_may_be_another_event_day_or_sender_is_only_said(h, text, it, kw):
     assert KEPT in news(h, text, it, **kw)[0]
@@ -143,6 +144,7 @@ def test_a_listed_schools_mail_is_read_whatever_its_subject(h):
     (1, "Due to snow, our # is cancelled."), (0, "The # is not cancelled."),
     (0, "#: dress rehearsal moved to Dec 9"), (0, "The rehearsal for the # is cancelled."),
     (0, "Picture day is cancelled, and the # is Dec 10."), (0, "The # is cancelled for Room 4."),
-    (1, "The # is cancelled. Thank you."), (0, "The # is cancelled. Kidding!"), (0, "The # is cancelled. Update: the # is on.")])
+    (1, "The # is cancelled. Thank you."), (0, "The # is cancelled. Kidding!"), (0, "The # is cancelled. They will be on Dec 12 for Room 2."),
+    (0, "The # is cancelled. Update: the # is on.")])
 def test_the_words_that_tell_a_change_of_this_very_thing(ok, text):
     assert bool(says(text.replace("#", "winter concert"), "Winter concert")) == ok

@@ -237,7 +237,7 @@ _KNOWN = (rf"(?:{_CHANGE}|{_NEARBY}|(?:qn|qq|the|an?|our|this|that|to|for|of|on|
           r"illness|low|staffing|safety|power|outage|school|year|unfortunately|sadly|sorry|say|announced?|please|note|important|"
           r"news|about|reminder|update|date|day|time|place|same|new|until|till)\b)")
 _THANKS = r"(?:thanks?|you|your|understanding|patience|any|inconvenience|a|will|be|follow|shared?|sent|soon|more|details|refunds?)\b"
-_GOES_ON = re.compile(r"(?i)(?:it|this|that|only|instead|(?:the |its |our )?new (?:date|day|time))\b")
+_GOES_ON = re.compile(r"(?i)(?:it|they|this|that|these|those|only|instead|(?:the |its |our )?new (?:date|day|time))\b")
 _TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|error|wrong\w*|correct\w*|apolog\w+|oops|not true|"
                          r"(?:back|still|go(?:es)?|is|are) on|after all|ahead|as planned)\b(?! (?:\w+day|\w+\.? \d))")
 _PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
@@ -504,8 +504,10 @@ class SchoolDates:
         could = [(day, at, item) for day, at, item in family if (names := self._names(item.occ.summary)) & mine
                  and (names <= mine or mine <= names or names <= words) and (moved and day == new or all(
                      _on(m, day) or moved and _on(m, new) for m in _DATE.finditer(text)))]
-        times = _times(re.sub(r"(?i) ?[-\u2013] ?\d{1,2}(?::\d\d)? ?([ap]m)", r" \1", text)) - {"?", moved and row["at"]}
-        if len(could) != 1 or e["old"] and could[0][0] not in days:
+        clocks = re.sub(r"(?i) ?[-\u2013] ?\d{1,2}(?::\d\d)? ?([ap]m)", r" \1", text)
+        times = _times(clocks) - {"?", moved and row["at"]}
+        if len(could) != 1 or e["old"] and could[0][0] not in days or (          # or off at one time and on at another
+                not moved and len({c[0].casefold() for c in _CLOCK.finditer(clocks)}) > 1):
             return None
         [(day, at, item)] = could
         title, uids = item.occ.summary, caldav._uids(item.data)
