@@ -3586,19 +3586,17 @@ class Controller:
         return ""
 
     def _pend(self, job_id: str, note: str, flags: list[str]) -> str:
-        """Review round 2: a note for a request being done is kept, and taken once it ends (_pending_notes); one
-        that can't be kept is said not taken, never left for nothing."""
+        """Review round 2: a note for a request being done is kept until it ends (_pending_notes), or said not taken."""
         try:
             with self.ledger.tx() as db:
                 was = json.loads(self.ledger.get_meta(f"note_pending:{job_id}") or "[]")
                 self.ledger.set_meta(f"note_pending:{job_id}", json.dumps(was + [[note, flags]]), db)
             return ""
         except (sqlite3.Error, ValueError, LedgerBusy, LedgerFenced, TransactionAborted):
-            return "Nothing was done with that note: it couldn't be kept while that request is being done. Send it again."
+            return "Nothing was done with that note: it couldn't be kept while its request runs. Send it again."
 
     def _pending_notes(self) -> None:
-        """Review round 2: each kept note is taken once nothing of its request is being done; one that then changes
-        nothing is said to Cain."""
+        """Review round 2: each kept note is taken once nothing of its request runs; one unused is said to Cain."""
         for r in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'note_pending:%'").fetchall():
             job_id = r["key"].split(":", 1)[1]
             family = [job_id] + json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
@@ -3606,7 +3604,7 @@ class Controller:
                 continue
             with self.ledger.tx() as db:
                 db.execute("DELETE FROM meta WHERE key=?", (r["key"],))
-            for note, flags in json.loads(r["value"]):
+            for note, flags in json.loads(r["value"] or "[]"):
                 unused = self._note_for_question(job_id, note, flags)
                 for h in self._handover_jobs.pop(job_id, []) if unused else []:
                     h.finish("already", unused)

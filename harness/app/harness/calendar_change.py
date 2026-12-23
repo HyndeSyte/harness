@@ -2249,8 +2249,7 @@ class CalendarChange:
 
     def _full(self, root: str, key: str) -> str | None:
         """Review round 2: an older key (operation and events) stands only for the one change of the stored request
-        with that operation, by its calendar, dates and where it goes; with none or several it is dropped, so the
-        question is asked again and nothing rests on it."""
+        with that operation, by its calendar, dates and where it goes; else it is dropped, and asked again."""
         try:
             old = json.loads(key)
             if len(old) != 2 or old[0] == "two":
@@ -7117,9 +7116,8 @@ class CalendarChange:
         return {"texts": texts, **({"answers": got} if got else {})}
 
     def _answers(self, root: str, new: list) -> dict:
-        """Review round 2: each reply or note, kept once by its identity (never its words) in the order it came,
-        answers one question: a reply to a question's card that one only, another reply to a card none, and any
-        other text the newest question asked when it came. None before a question."""
+        """Review round 2: each reply or note, kept once by its identity in the order it came, answers one question:
+        a reply to a question's card that one, another reply none, any other text the newest asked when it came."""
         asked = self._clarify_marks(root)[0]
         try:
             kept = json.loads(self.ledger.get_meta(f"clarify_answers:{root}") or "{}") if asked else {}
