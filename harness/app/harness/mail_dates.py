@@ -370,7 +370,8 @@ class Found:
     school: str = ""                      # who sent it, when it's school
     direct: bool = False                  # no tap
     cancelled: bool = False
-    change: bool = False                  # to a school date: he's told, or asked
+    change: bool = False                  # to a school date
+    tied: bool = False                    # a cancellation, or a move whose old day the email ties to its new one
     was: str = ""                         # the old day the email gives
 
 
@@ -554,12 +555,14 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
         moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
         change = bool(m and school) and (off or moved)
-        direct = bool(m and school) and not change and it.get("sure") is True and school_dates.shown(m, what, day, at, today)
+        direct, tied = school_dates.shown(m, what, day, at, today, moved, was) if m and school and it.get(
+            "sure") is True else (False, False)
         if not what or (not change if off else non_event(what)) or not today <= day <= today + AHEAD:
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.written(m.text, was) if change and was != str(day) else ""))
+                         school, direct, off, change, tied or off,
+                         school_dates.written(m.text, was) if change and was != str(day) else ""))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 
