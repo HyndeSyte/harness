@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRequest, plan, hygiene, frontMatter, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { cycle, nightly, blobSha, CLONE_TIMEOUT_MS, GIT_TIMEOUT_MS, type Config } from "../rootfs/opt/cain/record/main.ts";
+import { cycle, nightly, blobSha, proc, CLONE_TIMEOUT_MS, GIT_TIMEOUT_MS, type Config } from "../rootfs/opt/cain/record/main.ts";
 
 const note = (id: string, extra = "") => `---\nid: ${id}\ntitle: Soil profile\nsources: [notion:Knowledge]\n${extra}---\n\nBody\n`;
 const fakeTree = (files: Record<string, string>): Tree => ({
@@ -208,6 +208,78 @@ describe("record keeper, end to end", () => {
     g(cfg.dir, "config", "--unset", "remote.origin.uploadpack");
     expect(cycle(cfg)).toEqual({ applied: 1, ok: true });
     expect(upstream("areas/farm/open.md")).toContain("- fence two");
+  }, 60_000);
+
+  // A process that is there and hasn't ended (a zombie has).
+  const running = (pid: string) => existsSync(`/proc/${pid}/stat`) && !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  const heard = <T>(f: () => T) => {
+    const said: string[] = [], was = console.log;
+    console.log = (m: string) => { said.push(String(m)); };
+    try { return { r: f(), said: said.join("\n") }; } finally { console.log = was; }
+  };
+  // Once the leftover process is gone, the copy's rounds go through again, its locks cleared.
+  const settles = (pid: string) => {
+    process.kill(Number(pid), "SIGKILL");
+    g(cfg.dir, "config", "--unset", "remote.origin.uploadpack");
+    queue("2.json", { id: "req-002", from: "cain", kind: "change", summary: "Add fence", ops: [{ op: "append", path: "areas/farm/open.md", text: "- fence two" }] });
+    let r = { applied: 0, ok: false };
+    for (let i = 0; i < 40 && !r.ok; i++) { Bun.sleepSync(250); r = heard(() => cycle(cfg)).r; }
+    expect(r).toEqual({ applied: 1, ok: true });
+    expect(upstream("areas/farm/open.md")).toContain("- fence two");
+  };
+
+  test.skipIf(!existsSync("/proc/self/stat"))("while an ended call's process still runs, no git call runs in that copy, so a second timeout can't clear the first one's live locks", () => {
+    queue("1.json", { id: "req-001", from: "cain", kind: "change", summary: "Add gate repair", ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] });
+    expect(cycle(cfg).ok).toBe(true);
+    const dot = join(cfg.dir, ".git"), lock = join(dot, "refs/remotes/origin/main.lock");
+    const pidFile = join(root, "survivor.pid"), first = join(root, "first"), second = join(root, "second");
+    // The first fetch's transport leaves a child that ignores TERM, holding a ref lock; a later one would hang
+    // and end with its own group.
+    g(cfg.dir, "config", "remote.origin.uploadpack", `exec 2>/dev/null; if [ -e ${JSON.stringify(first)} ]; then touch ${JSON.stringify(second)}; sleep 60; `
+      + `else touch ${JSON.stringify(first)}; trap '' TERM; echo $$ > ${JSON.stringify(pidFile)}; exec sleep 60; fi; :`);
+    writeFileSync(lock, "");
+    const one = heard(() => cycle({ ...cfg, gitTimeoutMs: 2_000 }));
+    expect(one.r.ok).toBe(false);
+    expect(one.said).toMatch(/git fetch: no answer in 2 seconds, so it was ended/);
+    const child = readFileSync(pidFile, "utf8").trim();
+    expect(running(child)).toBe(true);
+    expect(existsSync(lock)).toBe(true);
+    // The next round is skipped whole, and says so: no fetch starts, so no second call is ended in its place.
+    const two = heard(() => cycle({ ...cfg, gitTimeoutMs: 2_000 }));
+    expect(running(child)).toBe(true);
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(second)).toBe(false);
+    expect(two.r).toEqual({ applied: 0, ok: false });
+    expect(two.said).toMatch(/round skipped with no git call run: an ended git call in this copy may still run/);
+    settles(child);
+    expect(existsSync(lock)).toBe(false);
+  }, 60_000);
+
+  test.skipIf(!existsSync("/proc/self/stat"))("a process of the ended call's group whose stat can't be read is not taken as ended: its locks stay", () => {
+    queue("1.json", { id: "req-001", from: "cain", kind: "change", summary: "Add gate repair", ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] });
+    expect(cycle(cfg).ok).toBe(true);
+    const lock = join(cfg.dir, ".git/refs/remotes/origin/main.lock");
+    const pidFile = join(root, "survivor.pid");
+    // The transport itself outlives the fetch's end, the only process of its group left.
+    g(cfg.dir, "config", "remote.origin.uploadpack", `exec 2>/dev/null; trap '' TERM; echo $$ > ${JSON.stringify(pidFile)}; exec sleep 60; :`);
+    writeFileSync(lock, "");
+    const was = proc.stat;
+    // Reading its stat fails with an error that is no proof it's gone.
+    proc.stat = (pid: string) => {
+      if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() === pid) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return was(pid);
+    };
+    let child = "";
+    try {
+      expect(heard(() => cycle({ ...cfg, gitTimeoutMs: 2_000 })).r.ok).toBe(false);
+      child = readFileSync(pidFile, "utf8").trim();
+      expect(running(child)).toBe(true);
+      expect(existsSync(lock)).toBe(true);
+      expect(heard(() => cycle(cfg)).r.ok).toBe(false);
+      expect(existsSync(lock)).toBe(true);
+    } finally { proc.stat = was; }
+    settles(child);
+    expect(existsSync(lock)).toBe(false);
   }, 60_000);
 
   test("no note in inbox/ reaches Cain; nothing in inbox/ speaks for Cain; no id twice", () => {

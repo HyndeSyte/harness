@@ -47,9 +47,9 @@ describe("the start's check of his user runs in the App's own folder, with nothi
   const sh = read("c1/check.sh");
   test("an empty environment but for five named variables, the App's folder, full paths", () => {
     expect(sh).toContain('"$OPT/as-cain" /usr/bin/env -i -C "$OPT" HOME=/nonexistent PATH=/usr/local/bin:/usr/bin:/bin \\\n'
-      + '    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ="${TZ:-America/New_York}" /usr/local/bin/bun "$OPT/c1/check.ts"');
+      + '    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=America/New_York /usr/local/bin/bun "$OPT/c1/check.ts"');
   });
-  test.skipIf(!posix || !Bun.which("jq") || !existsSync("/usr/bin/env"))("a substituted PATH, a Bun setting and a Bun config of his reach none of it", () => {
+  test.skipIf(!posix || !Bun.which("jq") || !existsSync("/usr/bin/env"))("a substituted PATH, a Bun setting, a Bun config of his and another time zone reach none of it", () => {
     const { dir: his, mark } = hisFolder();
     const opt = tmp(), bin = `${his}/bin`, bun = process.execPath;
     mkdirSync(`${opt}/c1`); mkdirSync(bin);
@@ -61,10 +61,10 @@ describe("the start's check of his user runs in the App's own folder, with nothi
       + `a=(); for x in "$@"; do [ "$x" = /usr/local/bin/bun ] && x=${JSON.stringify(bun)}; a+=("$x"); done\nexec "\${a[@]}"\n`);
     chmodSync(`${opt}/as-cain`, 0o755);
     writeFileSync(`${opt}/c1/check.ts`, `const e = process.env;\n`
-      + `console.log(JSON.stringify({ ok: true, failed: [], unchecked: ["in " + process.cwd() + " home " + e.HOME + " path " + e.PATH + " names " + Object.keys(e).sort().join(",")], checks: 0 }));\n`);
+      + `console.log(JSON.stringify({ ok: true, failed: [], unchecked: ["in " + process.cwd() + " home " + e.HOME + " path " + e.PATH + " tz " + e.TZ + " names " + Object.keys(e).sort().join(",")], checks: 0 }));\n`);
     const p = Bun.spawnSync(["bash", `${OPT}/c1/check.sh`], { stdout: "pipe", stderr: "pipe",
-      env: { ...process.env, BUN_OPTIONS: `--preload ${his}/first.ts`, C1_OPT: opt, C1_UNTRIED: "retry", C1_CHECK_OUT: `${opt}/out.json`, C1_RUN_MARKS: opt } });
-    expect(p.stdout.toString()).toContain(`not tried yet: in ${opt} home /nonexistent path /usr/local/bin:/usr/bin:/bin names HOME,LANG,LC_ALL,PATH,TZ\n`);
+      env: { ...process.env, TZ: "Pacific/Auckland", BUN_OPTIONS: `--preload ${his}/first.ts`, C1_OPT: opt, C1_UNTRIED: "retry", C1_CHECK_OUT: `${opt}/out.json`, C1_RUN_MARKS: opt } });
+    expect(p.stdout.toString()).toContain(`not tried yet: in ${opt} home /nonexistent path /usr/local/bin:/usr/bin:/bin tz America/New_York names HOME,LANG,LC_ALL,PATH,TZ\n`);
     expect(p.exitCode).toBe(5);
     expect(existsSync(mark)).toBe(false);
   });

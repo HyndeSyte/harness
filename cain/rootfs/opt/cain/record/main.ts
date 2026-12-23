@@ -45,6 +45,8 @@ export function blobSha(content: string): string {
 class GitError extends Error {}
 
 function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS): string {
+  // No git call runs in a copy while an earlier ended call's cleanup there waits: it could take or meet that call's locks.
+  if (cwd === cfg.dir && !clearEnded(cfg.dir)) throw new GitError(`git ${args[0]}: not run, ${PENDING_CLEANUP}`);
   const env: Record<string, string> = { ...process.env as any, GIT_TERMINAL_PROMPT: "0" };
   if (cfg.token) {
     // Rewritten every time, so nothing planted there is ever used, and kept in root's own
@@ -68,7 +70,10 @@ function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutM
   if (p.exitedDueToTimeout || p.exitCode === 124 || p.exitCode === 137) {
     // A call ended mid-update can leave git's locks (the index's, a ref's) in the keeper's private copy, and
     // every later round would then fail on them. Cleared only once nothing of that call runs any more.
-    if (cwd === cfg.dir) { ended = { dir: cfg.dir, group: p.pid }; clearEnded(5_000); }
+    if (cwd === cfg.dir) {
+      ended.set(cfg.dir, p.pid);
+      if (!clearEnded(cfg.dir, 5_000)) log("an ended git call may still have a process running, so its locks are left for a later round");
+    }
     throw new GitError(`git ${args[0]}: no answer in ${Math.round(limit / 1000)} seconds, so it was ended`);
   }
   let out = (p.stdout.toString() + p.stderr.toString()).trim();
@@ -77,15 +82,26 @@ function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutM
   return out;
 }
 
-// The last call that was ended at its limit, while its locks wait to be cleared.
-let ended: { dir: string; group: number } | null = null;
-// Whether any process of a group still runs (a zombie has ended). Without /proc nothing can be confirmed.
+// By copy: the group of the call that was ended at its limit there, while its locks wait to be cleared. It stays
+// until that group has stopped and its cleanup succeeded, and no git call runs in that copy meanwhile.
+const ended = new Map<string, number>();
+const PENDING_CLEANUP = "an ended git call in this copy may still run, so its locks wait to be cleared";
+// How a process's stat is read; replaced only by tests.
+export const proc = { stat: (pid: string): string => readFileSync(`/proc/${pid}/stat`, "utf8") };
+const code = (e: unknown) => (e as { code?: string })?.code;
+// Whether any process of a group may still run (a zombie has ended). Only a confirmed disappearance counts as
+// ended: a stat file gone, or a signal-0 check that says no such process. Any other failure can't be told apart
+// from a member of the group, so the group counts as running. Without /proc nothing can be confirmed.
 function groupRuns(group: number): boolean {
   let pids: string[];
   try { pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n)); } catch { return true; }
   for (const pid of pids) {
     let stat: string;
-    try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); } catch { continue; }   // ended meanwhile
+    try { stat = proc.stat(pid); } catch (e) {
+      if (code(e) === "ENOENT") continue;   // ended meanwhile
+      try { process.kill(Number(pid), 0); } catch (k) { if (code(k) === "ESRCH") continue; }
+      return true;
+    }
     const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");   // state, ppid, pgrp, ...
     if (Number(f[2]) === group && f[0] !== "Z") return true;
   }
@@ -93,14 +109,16 @@ function groupRuns(group: number): boolean {
 }
 // Once the ended call's group has no process left: its index lock and ref locks (HEAD's, ORIG_HEAD's,
 // FETCH_HEAD's, packed-refs', and any under refs/) go. Waits up to `waitMs`; otherwise the next round tries again.
-function clearEnded(waitMs = 0): void {
-  if (!ended) return;
+// Says whether nothing waits any more in that copy.
+function clearEnded(dir: string, waitMs = 0): boolean {
+  const group = ended.get(dir);
+  if (group === undefined) return true;
   const until = Date.now() + waitMs;
-  while (groupRuns(ended.group)) {
-    if (Date.now() >= until) { log("an ended git call still has a process running, so its locks are left for the next round"); return; }
+  while (groupRuns(group)) {
+    if (Date.now() >= until) return false;
     Bun.sleepSync(100);
   }
-  const g = join(ended.dir, ".git");
+  const g = join(dir, ".git");
   const locks = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", "FETCH_HEAD.lock", "packed-refs.lock"].map((n) => join(g, n));
   const walk = (d: string) => {
     let names: string[];
@@ -113,12 +131,16 @@ function clearEnded(waitMs = 0): void {
     }
   };
   walk(join(g, "refs"));
-  for (const f of locks) if (existsSync(f)) { rmSync(f, { force: true }); log(`cleared ${f.slice(g.length + 1)}, left by the git call that was ended`); }
-  ended = null;
+  try {
+    for (const f of locks) if (existsSync(f)) { rmSync(f, { force: true }); log(`cleared ${f.slice(g.length + 1)}, left by the git call that was ended`); }
+  } catch (e) { log(`couldn't clear the ended git call's locks: ${(e as Error).message}`); return false; }
+  ended.delete(dir);
+  return true;
 }
 
 function sync(cfg: Config) {
-  clearEnded();
+  // Before anything touches the copy (the index lock below included): while that cleanup waits, the round is skipped.
+  if (!clearEnded(cfg.dir)) throw new GitError(`round skipped with no git call run: ${PENDING_CLEANUP}`);
 
   if (!existsSync(join(cfg.dir, ".git"))) {
     mkdirSync(dirname(cfg.dir), { recursive: true });
