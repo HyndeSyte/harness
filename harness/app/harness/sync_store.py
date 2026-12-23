@@ -316,17 +316,18 @@ class SyncStore:
         """An Issue, or anything with key, kind, detail and due (a datetime). One still open keeps its
         first time, whether he was told, and its earliest deadline: raising it again never moves the
         deadline later (else a problem raised each cycle would never come due). One raised again after
-        it cleared starts over."""
+        it cleared starts over, unless he was told and his "working again" still waits: then it's open again, as
+        told."""
         now = self._now()
         due = iso(issue.due) if isinstance(issue.due, datetime) else str(issue.due)
         with self._w(db) as conn:
-            r = conn.execute("SELECT cleared_at, due FROM sync_health WHERE key=?", (issue.key,)).fetchone()
-            if r is None or r["cleared_at"]:
+            r = conn.execute("SELECT cleared_at, due, told_at FROM sync_health WHERE key=?", (issue.key,)).fetchone()
+            if r is None or r["cleared_at"] and not (r["told_at"] and issue.kind in ("read", "write", "switch")):
                 conn.execute("INSERT OR REPLACE INTO sync_health(key, kind, detail, first_at, due, told_at, cleared_at)"
                              " VALUES(?, ?, ?, ?, ?, NULL, NULL)", (issue.key, issue.kind, issue.detail, now, due))
             else:
-                conn.execute("UPDATE sync_health SET kind=?, detail=?, due=? WHERE key=?",
-                             (issue.kind, issue.detail, _earlier(r["due"], due), issue.key))
+                conn.execute("UPDATE sync_health SET kind=?, detail=?, due=?, cleared_at=NULL WHERE key=?", (
+                    issue.kind, issue.detail, due if r["cleared_at"] else _earlier(r["due"], due), issue.key))
 
     def clear_health(self, key: str, db=None) -> None:
         """Cleared. One he was never told about is just dropped; one he was told about waits for its

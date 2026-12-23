@@ -570,7 +570,7 @@ def test_failed_writes_in_the_first_day_roll_back_then_a_new_build_starts_over(w
     tick(w, 180)
     assert store(w).mode() == ss.ROLLED_BACK
     assert w.told[1:] == ["The new calendar sync handed back to the old one: several changes failed in its first "
-                          "day. Nothing for you to do; I'm fixing it."]
+                          "day. The old one takes over from here."]
     assert a_id in w.g.live() and w.g.events[a_id]["summary"] == "Lunch"     # his edit stays
     assert b_id not in w.g.live() and copies(w.ic) == {}
     # Only the old copiers' live rows go; a row in any other state (his doing) stays.
