@@ -924,10 +924,6 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const current = await readStored(env);
   if (!current) return json(404, { error: "no snapshot yet" });
-  // Version 8 on goes only to a page that says it reads it. One left open on an older build can't, and its Retry
-  // can't help; every build answers a 401 with "Sign in again", which reloads it.
-  if (Number(versionOf(current)) > Math.max(7, Number(request.headers.get(READS_HEADER)) || 0))
-    return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
@@ -1106,7 +1102,8 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.join(",") });
+  // Never 8 before the app that reads it (the change that adds it lifts this): the site would fill with what no page shows.
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v < 8).join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }

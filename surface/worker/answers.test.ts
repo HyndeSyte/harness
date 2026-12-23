@@ -443,11 +443,11 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
     expect((await entriesOf(e)).length).toBe(1);
   });
 
-  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it", async () => {
+  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it; it doesn't name 8, which no app of his reads yet", async () => {
     at(0);
     const e = env();
     const r = await list(e, 0);
-    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7,8"]);
+    expect([r.status, r.headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
   });
 });
 
@@ -735,19 +735,6 @@ describe("snapshot version 7 in the store's order", () => {
     expect((await bodyOf(await put(e, v6(9)))).error).toBe(DOWNGRADE_V7);
     expect((await put(e, v7(3))).status).toBe(200);
     expect(held(e)).toMatchObject({ version: 7, live: 3 });
-  });
-
-  test("a page that doesn't name version 8 gets a 401, which every build answers with a reload; version 7 goes to any page", async () => {
-    at(0);
-    const e = env();
-    const read = async (reads?: string) => {
-      const headers = { "cf-access-jwt-assertion": await ownerJwt(), ...(reads === undefined ? {} : { "x-surface-reads": reads }) };
-      return (await worker.fetch(new Request(`${APP}/snapshot`, { headers }), e)).status;
-    };
-    await put(e, v7(1));
-    expect(await read()).toBe(200);
-    await put(e, v8(2));
-    expect([await read(), await read("7"), await read("x"), await read("8"), await read("9")]).toEqual([401, 401, 401, 200, 200]);
   });
 
   test("a version 8 whose overdue or put-off list isn't its shape is refused", async () => {

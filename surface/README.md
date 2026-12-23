@@ -558,15 +558,10 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when the
   keeper marked it stale or it is over an hour old.
 - **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
-- **Deploying.** As version 7: the site first, then the Worker, then the App. The feed hands `overdue` on only once
-  its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an App installed early changes nothing.
-  **The exporter doesn't make version 8 yet**: it reads past `overdue`, and the snapshot stays version 7. At one
-  record revision versions 7 and 8 stand side by side in the Worker's order, so an App put back to version 7 still
-  uploads.
-- **A page left open on an older build** can't read version 8. A page that can says so on every read, in the same
-  `x-surface-reads` header, with the newest version it reads, and the Worker answers a page that can't read the stored
-  one (8 or later) with a 401. Every build answers that with "Sign in again", which reloads the page onto today's
-  build: one tap, no sign-in.
+- **Deploying.** In any order: the feed hands `overdue` on only while the Worker's `x-surface-reads` names 8 at the
+  link's last poll (`overdue-live`), and **this Worker never does**, since no app reads version 8 yet. The exporter
+  doesn't make it yet either: it reads past `overdue`, and the snapshot stays version 7. At one record revision versions
+  7 and 8 stand side by side in the Worker's order, so either can be put back to version 7 and still upload.
 
 ### Privacy: it fails closed
 
