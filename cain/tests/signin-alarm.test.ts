@@ -30,8 +30,7 @@ const NONE = { refused: 0, worked: 0 };
 
 // His session, seen as the probe sees it. claude: what a turn does now (null: nothing takes one, as at a login menu).
 function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
-  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw"),
-    PROBE_C1: join(dir, "c1"), PROBE_C1_RUN: join(dir, "c1run") });
+  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
   const w = {
     dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
     lines: [] as string[] | null, other: null as string[] | null, sid: "s1", capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
@@ -56,6 +55,7 @@ function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
     hourly: () => JSON.parse(readFileSync(p.hourly, "utf8")) as Hourly,
   };
   w.session(T - 3600);
+  p.c1Marks = [join(dir, "c1"), join(dir, "c1run")];
   return w;
 }
 const TOLD = "tell needs-signin", OVER = "clear login";
@@ -792,7 +792,7 @@ describe("review round 2 of the sign-in follow-ups (0.35.8)", () => {
         const near = ls.slice(i, i + 3).join("\n");
         // Done only on 0 (or 0 and 1); or the code unused, for groups that never give 5, 6 or 7; or unstick.sh's
         // wrapper, which takes only 0 and 1.
-        const ok = /<= ?1|=== 0|!== 0|-le 1|\|\| true/.test(near) || /capfiles\.ts$/.test(f) || /notice\("clear", a\.clear\);/.test(l)
+        const ok = /<= ?1|> ?1\b|=== 0|!== 0|-le 1|\|\| true/.test(near) || /capfiles\.ts$/.test(f) || /notice\("clear", a\.clear\);/.test(l)
           || (f.endsWith("unstick.sh") && /\[ "\$rc" -le 1 \]/.test(readFileSync(join(root, f), "utf8")));
         expect([at, ok]).toEqual([at, true]);
       });
