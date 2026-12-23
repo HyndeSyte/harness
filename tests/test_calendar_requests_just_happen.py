@@ -296,7 +296,7 @@ def test_mail_applies_each_email_once_and_says_it_in_a_line(ledger):
     class Md(MailDates):
         def __init__(self, ledger, google):
             self.ledger, self.google, self.tz, self.chat_id = ledger, google, TZ, 7
-            self.address = lambda: GMAIL
+            self.address, self.writes_on = (lambda: GMAIL), (lambda: True)
 
     g = Google(practice())
     g.configured = lambda: True
