@@ -5,7 +5,7 @@ import { useEffect, useRef, type ComponentRef, type ReactNode } from "react";
 import { Platform, StyleSheet, View, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Board } from "../snapshot";
-import { placeOf, useCanListen, useListen } from "../speech";
+import { placeOf, useCanListen, useListen, useWaiting } from "../speech";
 import { RADII, SPACE, useTheme } from "../theme";
 import { Press } from "./Press";
 import { BAR } from "./Screen";
@@ -71,19 +71,21 @@ export function Listen({ board, now, shown }: { board: Board; now: Date; shown: 
 const sticky = { position: "sticky", zIndex: 2, paddingVertical: SPACE.sm } as object as ViewStyle;
 
 // Round a card: while it is the one read, it is brought into view, moving the page no more than that takes, and
-// outlined. The room kept is for the bar with Listen's own buttons above it, and Talk to Cain's below.
-const ROOM = { above: BAR + 110, below: 110 };
+// outlined; and again as it waits there, since Listen's line then takes room above it. The room kept is for the bar
+// with Listen's own buttons and line above it, at the largest text, and Talk to Cain's below.
+const ROOM = { above: BAR + 140, below: 110 };
 export function Read({ on, children, testID }: { on: boolean; children: ReactNode; testID?: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const ref = useRef<ComponentRef<typeof View>>(null);
+  const waits = useWaiting();
   useEffect(() => {
     const el: unknown = ref.current;
     if (!on || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
     el.style.scrollMarginTop = `${insets.top + ROOM.above}px`;
     el.style.scrollMarginBottom = `${insets.bottom + ROOM.below}px`;
     el.scrollIntoView?.({ block: "nearest" });
-  }, [on, insets.top, insets.bottom]);
+  }, [on, waits, insets.top, insets.bottom]);
   return (
     <View ref={ref} aria-current={on || undefined} testID={testID} style={on ? { borderRadius: RADII.card, outlineWidth: 3, outlineStyle: "solid", outlineColor: theme.accent, outlineOffset: 3 } : null}>
       {children}

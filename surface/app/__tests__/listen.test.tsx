@@ -125,8 +125,9 @@ test("on Home, the card being read is brought into view and outlined; one not on
     expect(screen.getByTestId("listen-line").textContent).toContain(n < shown.length ? "on the outlined card" : "under Show all, outlined below");
     tap("listen-next");
   }
-  // Moved once for each, no further than it takes, and clear of the bar and Listen's own buttons, which are held under it.
-  expect(into).toEqual([...shown, "show-all"].map((c) => [c, { block: "nearest" }]));
+  // Moved for each, and again as it waits there, when Listen's line has pushed it down; no further than it takes, and clear of the bar and Listen's own buttons, which are held under it.
+  const each = [...shown, ...all.slice(shown.length).map(() => "show-all")];
+  expect(into).toEqual(each.flatMap((c, n) => (n < all.length - 1 ? [c, c] : [c])).map((c) => [c, { block: "nearest" }]));
   const box = getComputedStyle(screen.getByTestId("listen"));
   expect([box.position, box.top]).toEqual(["sticky", `${BAR}px`]);
   ends();

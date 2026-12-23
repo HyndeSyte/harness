@@ -77,13 +77,17 @@ const longest = (text: string) => 10_000 + 250 * text.length;
 
 // The card being read, or just read and waiting for him, so Home can bring it into view and mark it.
 let reading: string | null = null;
+let waiting = false;
 const readers = new Set<() => void>();
-const setReading = (card: string | null) => {
-  if (card === reading) return;
+const setReading = (card: string | null, waits = false) => {
+  if (card === reading && waits === waiting) return;
   reading = card;
+  waiting = waits;
   for (const r of readers) r();
 };
-export const useReading = () => useSyncExternalStore((r) => (readers.add(r), () => void readers.delete(r)), () => reading, () => null);
+const hear = (r: () => void) => (readers.add(r), () => void readers.delete(r));
+export const useReading = () => useSyncExternalStore(hear, () => reading, () => null);
+export const useWaiting = () => useSyncExternalStore(hear, () => waiting, () => false);
 
 export function useListen() {
   const [state, setState] = useState<Listening>({ phase: "idle" });
@@ -156,7 +160,7 @@ export function useListen() {
     [stop],
   );
   const card = "at" in state ? (cards.current[state.at - 1] ?? null) : null;
-  useEffect(() => setReading(card), [card]);
+  useEffect(() => setReading(card, state.phase === "paused"), [card, state.phase]);
   useEffect(() => () => setReading(null), []);
   const next = () => "at" in state && state.at < state.of && say(state.at + 1);
   return { state, card, start, next, stop };
