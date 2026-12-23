@@ -1761,7 +1761,7 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
     };
     const area = c("area").toLowerCase(), title = c("title");
     const cells = Object.values(r.cells);
-    if (cells.some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
+    if (cells.some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
       later.excluded++;
       held.push(r.line);
     } else if (empty(title)) later.unwritten++;
@@ -2719,7 +2719,12 @@ function buildWith(
     }
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
-    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+    // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone.
+    let out: OutcomeV4 = { kind: "skipped", reason: "it can't be sent as written" };
+    try {
+      const o = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+      if (o.kind !== "item" || !itemProblem(o.item)) out = o;
+    } catch {}
     const where = `${path}:${row.line}`;
     if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
     else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }

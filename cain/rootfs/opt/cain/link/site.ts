@@ -142,10 +142,11 @@ export class SiteStore {
   get talkLivePath() { return join(this.dir, "talk-live"); }
   talkLive(): boolean { return existsSync(this.talkLivePath); }
   markTalkLive(at: number): void { writeSecret(this.talkLivePath, new Date(at).toISOString()); }
-  // The same for snapshot version 8 (the overdue promises and what is put off): the feed adds them only from then on.
+  // The same for snapshot version 8 (the overdue promises and what is put off), but only for as long as each queue answer
+  // names it: once one doesn't (an older site put back), the file goes and the feed sends version 7 again.
   get overdueLivePath() { return join(this.dir, "overdue-live"); }
   overdueLive(): boolean { return existsSync(this.overdueLivePath); }
-  markOverdueLive(at: number): void { writeSecret(this.overdueLivePath, new Date(at).toISOString()); }
+  markOverdueLive(on: boolean, at: number): void { if (on) writeSecret(this.overdueLivePath, new Date(at).toISOString()); else rmSync(this.overdueLivePath, { force: true }); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
@@ -1061,9 +1062,10 @@ export class SiteAnswers {
         this.log("the site's Worker reads the conversation; talking from his site is on");
         void this.talkRefresh();
       }
-      if (!this.d.store.overdueLive() && readsVersion(r.headers.get(READS_HEADER), 8)) {
-        this.d.store.markOverdueLive(this.d.now());
-        this.log("the site's Worker reads the overdue promises and what is put off; they go up from now");
+      const eight = readsVersion(r.headers.get(READS_HEADER), 8);
+      if (eight !== this.d.store.overdueLive()) {
+        this.d.store.markOverdueLive(eight, this.d.now());
+        this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
       }
       const j: any = await r.json();
       const list = Array.isArray(j) ? j : j?.entries;

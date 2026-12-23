@@ -34,10 +34,10 @@ async function device(): Promise<Dev> {
 }
 
 function worker(reads: string | null = "3,4,5,6,7") {
-  const w = { entries: [] as any[], acks: [] as number[], seq: 0, clock: 1_700_000_000_000 };
+  const w = { entries: [] as any[], acks: [] as number[], reads, seq: 0, clock: 1_700_000_000_000 };
   const fetch = async (url: any, init: any) => {
     const u = new URL(String(url));
-    if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), reads === null ? {} : { headers: { "x-surface-reads": reads } });
+    if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), w.reads === null ? {} : { headers: { "x-surface-reads": w.reads } });
     if (u.pathname === "/answers/ack") {
       const b = JSON.parse(init.body);
       w.acks.push(b.through);
@@ -326,6 +326,13 @@ describe("0.29.0: site.json's talk", () => {
       expect([reads, store.live(), store.talkLive(), store.site().talk !== null, existsSync(join(dir, "talk-key"))]).toEqual([reads, true, on, on, on]);
       // The overdue promises and what is put off wait for 8 the same way (the feed reads this file).
       expect([reads, existsSync(join(dir, "overdue-live"))]).toEqual([reads, reads === "3,4,5,6,7,8"]);
+      // But they stop as soon as a site that reads 8 is put back to one that doesn't, and start again after; the talk stays.
+      if (!on) continue;
+      for (const now of ["3,4,5,6,7,8", "3,4,5,6,7", "3,4,5,6,7,8", null]) {
+        q.w.reads = now;
+        await site.tick();
+        expect([now, store.overdueLive(), store.talkLive()]).toEqual([now, now === "3,4,5,6,7,8", true]);
+      }
     }
   });
 
