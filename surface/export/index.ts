@@ -720,7 +720,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       console.error(`Dry run: the sealed conversation from the site, ${built.site.talk.entries} entries (${built.site.talk.dropped} oldest left off for size), copied as sealed.`);
     if (s.version === 8)
       console.error(
-        `Dry run: ${s.overdue ? `${s.overdue.count} promises overdue` : "no current count of overdue promises"}; put off: ${s.later ? `${s.later.list.length} listed, ${s.later.unwritten} with no title yet, ${s.later.excluded} held back${built.laterHeld?.length ? ` (${LATER_FILE} lines ${built.laterHeld.join(", ")})` : ""}` : `${LATER_FILE} can't be read`}.`,
+        `Dry run: ${s.overdue ? `${s.overdue.count} promises overdue` : "no current count of overdue promises"}; put off: ${s.later ? `${s.later.list.length} listed, ${s.later.unwritten} with no title yet, ${s.later.excluded} held back or past the limit${built.laterHeld?.length ? ` (${LATER_FILE} lines ${built.laterHeld.join(", ")})` : ""}` : `${LATER_FILE} can't be read`}.`,
       );
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
