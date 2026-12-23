@@ -1451,7 +1451,8 @@ process.exit(0);
     expect("faults" in M).toBe(false);
     const w = world();
     w.faults.write = (f: string) => { if (f === w.p.alive) throw new Error("disk"); };
-    await expect(w.pass(T)).rejects.toThrow("disk");                 // inside the pass, it applies
+    await w.pass(T);                                                  // the pass goes on, and
+    expect(existsSync(w.p.alive)).toBe(false);                        // inside it, the fault applies
     M.writeWhole(w.p.alive, "1\n");                                   // outside it, nothing is made to fail
     expect(readFileSync(w.p.alive, "utf8")).toBe("1\n");
   });
@@ -1736,13 +1737,13 @@ closeSync(fd);
 
     const pa = a.pass(T + 300);                                          // A waits at its ping, no hook
     await Bun.sleep(10);
-    const pb = b.pass(T + 300).then(() => "done", (e) => String(e));     // B starts meanwhile, with its hook
+    const pb = b.pass(T + 300);                                          // B starts meanwhile, with its hook
     await Bun.sleep(10);
     goA(true);
     await pa;                                                            // A finishes while B is still at its await
     expect(existsSync(a.p.alarmed)).toBe(false);                         // A's removal ran without B's hook
     goB(true);
-    expect(await pb).toContain("b's hook");                              // B's own hook still applies after A ended
-    expect(existsSync(b.p.alarmed)).toBe(true);
+    await pb;
+    expect(existsSync(b.p.alarmed)).toBe(true);                          // B's own hook still applies after A ended
   });
 });
