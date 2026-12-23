@@ -12,15 +12,13 @@ const ratio = (a: string, b: string) => {
 
 describe.each([["light", light], ["dark", dark]] as [string, Theme][])("%s theme", (_n, t) => {
   const pairs: [keyof Theme, keyof Theme][] = [
-    ...(["ink", "muted", "faint"] as const).flatMap((f) => (["app", "card", "raised", "sheet", "soft"] as const).map((b) => [f, b] as [keyof Theme, keyof Theme])),
+    ...(["ink", "muted", "faint"] as const).flatMap((f) => (["app", "card", "raised", "sheet", "soft", "accentSoft"] as const).map((b) => [f, b] as [keyof Theme, keyof Theme])),
     ["accent", "app"], ["accent", "card"], ["accent", "accentSoft"], ["onAccent", "accent"],
     ["ok", "okSoft"], ["queue", "soft"], ["faint", "soft"], ["app", "ink"],
     // A row's state word sits on the row itself, raised (card) or flat (app).
     ["ok", "card"], ["ok", "app"], ["queue", "card"], ["queue", "app"],
     // Raised (a live row, the talk bar) carries each state word too; a sheet carries the moving pill's.
     ["accent", "raised"], ["ok", "raised"], ["queue", "raised"], ["accent", "sheet"], ["ok", "sheet"],
-    // The Needs you card is the accent's soft fill: its question, its lines and its outlined button.
-    ["ink", "accentSoft"], ["muted", "accentSoft"],
   ];
   test.each(pairs)("%s on %s is at least 4.5:1", (fg, bg) => {
     expect(ratio(t[fg] as string, t[bg] as string)).toBeGreaterThanOrEqual(4.5);
@@ -31,6 +29,8 @@ describe.each([["light", light], ["dark", dark]] as [string, Theme][])("%s theme
 // on the Needs you card is edged in the accent, on the accent's soft fill.
 test.each([["light", light], ["dark", dark]] as [string, Theme][])("an outlined control's edge is at least 3:1 on its surface, %s", (_n, t) => {
   expect(ratio(t.accent, t.accentSoft)).toBeGreaterThanOrEqual(3);
+  // The message box, the talk bar and a notice's button: against their own fill and what they sit on.
+  for (const on of ["app", "card", "raised", "sheet", "soft"] as const) expect([on, ratio(t.edge, t[on]) >= 3]).toEqual([on, true]);
 });
 
 // soft2 fails for faint and accent text, so it is never a surface text sits on: outside the theme it is

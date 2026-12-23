@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.35.7
+## 0.35.8
 
 - Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
 - Until your next Turn it on, a reworded row that was held back still asks for a dry run, as before: this version can only tell words apart from the ones it saw at your approval, and an earlier install saw none.
 - New work no longer pauses your site either. A row that has never been on your site and has no line for it yet no longer counts toward the check that stops an upload when many rows are suddenly left out. Rows newly held back for a private term still count, and so does a row that was on your site and lost its line, so a broken list stops the upload.
 - When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. An older card loses its button and says it was replaced. Nothing to type at the Pi.
 - If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again.
+
+## 0.35.7
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
 
 ## 0.35.6
 

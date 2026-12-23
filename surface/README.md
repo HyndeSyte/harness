@@ -983,12 +983,17 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
 - **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
-  life. On a desktop the first two run down the left column and his life down the right.
+  life. On a desktop the first two run down the left column and his life down the right; with more cards than
+  Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
 - When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
   Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength while it updates.
+  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
+  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
+- **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
+  alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
+- **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
 
 ### Opening with no signal
 
