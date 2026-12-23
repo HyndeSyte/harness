@@ -16,7 +16,7 @@ const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", TOK = "cain-test-token-01"
 const opts = { watch: [CAIN], report: [`${H}:8098`], tokens: [`${CAIN}=${TOK}`], ship_public_key: SHIP_PUB };
 const rep = (version: string) => ({ format: 1, app: "harness", version, build: "ab".repeat(8), status: "ok", invariants: {} });
 
-async function both(o: { own?: boolean; key?: boolean; old?: boolean } = {}) {
+async function both(o: { own?: boolean; old?: boolean } = {}) {
   const f = { own: o.own ?? true, down: false, lost: 0, stops: false, signed: [] as any[], before: null as null | (() => unknown), version: "0.29.0", answer: rep("0.29.0") as unknown };
   const logs: string[] = [], call = async (path: string, body: any) => {
     const word = body?.do === "word";
@@ -31,7 +31,7 @@ async function both(o: { own?: boolean; key?: boolean; old?: boolean } = {}) {
   const r = rig({ facts: true, extra: { installs: { call, sign, own: () => f.own } } }), now = () => r.t.now;
   const k: Keeper = new Keeper({ now, version: "0.4.0", self: "k", log: (l: string) => logs.push(l), options: () => opts, save: () => true } as any, null);
   k.useOptions(opts); k.hold.file = holdMark(mkdtempSync(`${tmpdir()}/pause-link-`)); k.start(); k.hold.mono = now;
-  if (o.key !== false) { k.keyCode(); k.keyConfirm(keyFp(SHIP_PUB), /key-confirm: ([0-9a-f]+) /.exec(logs.findLast((l) => l.startsWith("one-time code for key-confirm"))!)![1]); }
+  k.keyCode(); k.keyConfirm(keyFp(SHIP_PUB), /key-confirm: ([0-9a-f]+) /.exec(logs.findLast((l) => l.startsWith("one-time code for key-confirm"))!)![1]);
   const w = new InstallWatch({ now, mono: now, alert: () => ({ url: "https://hc.example/x", why: "" }), info: async () => ({ version: f.version, state: "started" }), read: async () => f.answer, ping: async () => true,
     hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log: () => {}, name: () => "Harness" });
   const poll = async (n = 1) => { while (n--) { r.t.now += POLL_MS; k.heartbeat(); await w.poll({ [H]: 8098 }); } };
@@ -44,9 +44,10 @@ async function both(o: { own?: boolean; key?: boolean; old?: boolean } = {}) {
       return r.msg((await r.link.ship({ text: "Harness 0.1.1 is a small fix.", item: "none", pr: PR, head: SHA1 }) as any).message);
     },
     press: (id: string, cid = CID, over = {}) => r.tap(r.msg(id), cid, over),
+    on: () => { (k.st.hold!.taps ??= {}).alone = 1; },   // as his signed switch leaves it
     yes: async (c: any, i = 0) => { await r.tap(c, c.components[0].components[i].custom_id); await r.link.headTold; } };
 }
-async function bad(o = {}) { const b = await both(o); await b.breaks("0.29.1"); await b.look(); return b; }
+async function bad(o = {}) { const b = await both(o); b.on(); await b.breaks("0.29.1"); await b.look(); return b; }
 
 test("from empty: nothing shown or signed; only a Ship tap names its head", async () => {
   const b = await both(); await b.look(); const c = await b.ship(); await b.yes(await b.ship(), 1);
@@ -54,11 +55,16 @@ test("from empty: nothing shown or signed; only a Ship tap names its head", asyn
   await b.yes(await b.ship()); expect(b.f.signed.length).toBe(1); expect(b.k.st.hold!.named).toEqual([{ app: H, version: "0.29.9", head: SHA1 }]);
   expect(b.view()).toMatchObject({ auto: false, alone: false }); expect(Object.keys(HOLD_APPS)).toEqual([...REPORT_APPS.keys()]);
 });
+test("a pause while no-tap installs are off: a line, no card; switched on, the card comes; off, it goes", async () => {
+  const b = await both(); await b.breaks("0.29.1"); await b.look(); expect([b.cards(), b.r.posts()]).toEqual([[], 0]);
+  expect((await b.ship()).content).toContain("Such installs are off anyway, so there is nothing to do.");
+  b.on(); await b.look(); expect(b.cards().length).toBe(1); b.k.hold.tell({ do: "ask" }); await b.look(); expect(b.cards()).toEqual([]);
+});
 test("a bad install: one card, a line on the Ship card, and his tap ends it once", async () => {
   const b = await bad(), [id] = b.cards(); b.r.restart(); b.r.later(6 * MIN); await b.look(); expect(b.cards()).toEqual([id]);
   expect(b.r.msg(id).content).toMatch(/^Installs of Harness without your tap are paused \(first seen Nov 11, 8:\d\d AM\): 0\.29\.1 didn't work after its install: it doesn't answer\. Your tap below ends that\./);
   expect((await b.ship()).content).toContain("it doesn't answer. Your Ship tap installs as always and doesn't end this;");
-  expect(await b.press(id)).toBe("keeper told"); expect(b.view()).toMatchObject({ paused: false, auto: false, alone: false });
+  expect(await b.press(id)).toBe("keeper told"); expect(b.view()).toMatchObject({ paused: false, auto: false });
   expect(b.r.msg(id).content).toEndWith("Done: Keeper has it."); expect(b.r.buttons(id)).toEqual([]);
   expect(await b.press(id)).toStartWith("dead"); await b.look(); expect([b.cards(), b.f.signed.length]).toEqual([[], 1]);
 });
@@ -83,7 +89,7 @@ test("a state that changed, even under his tap, isn't loosened", async () => {
   await b.look(); const n = b.f.signed.length; b.f.stops = true; await b.press(b.cards()[0]); expect(b.f.signed.length).toBe(n);
 });
 test("Stop and Turn back on reach Keeper; one it missed is told, or asked for, later", async () => {
-  const b = await both(), c = await b.ship(), stop = () => b.view().stop, on = () => b.r.tap(b.r.last(), RESUME); await b.look(); b.r.harnessDown.down = true;
+  const b = await both(); b.on(); const c = await b.ship(), stop = () => b.view().stop, on = () => b.r.tap(b.r.last(), RESUME); await b.look(); b.r.harnessDown.down = true;
   await b.r.tap(c, STOP); expect(b.f.signed.at(-1).say).toBe("stop"); expect(stop()).toBe("stopped"); await on(); expect(stop()).toBe("running");
   b.f.down = true; await b.r.tap(c, STOP); const n = b.f.signed.length; b.f.down = false; await b.look(); expect(stop()).toBe("stopped"); expect(b.f.signed.length).toBe(n);
   b.f.down = true; await on(); expect(b.said()).toContain("Keeper still keeps your Stop"); b.f.down = false; await b.look();
@@ -93,6 +99,6 @@ test("Keeper down, slow, older or not confirmed: one line in time, and a retry i
   const b = await bad(), [id] = b.cards(); expect(2 * 4 * CALL_MS).toBeLessThan(MIN);
   b.f.down = true; await b.press(id); expect(b.said()).toBe("Not done: Keeper didn't answer. The card is still up, so you can tap it again.");
   b.f.down = false; b.f.lost = 1; expect(await b.press(id)).toBe("keeper told"); expect(b.view().paused).toBe(false);
-  const u = await bad({ key: false }); await u.press(u.cards()[0]); expect(u.said()).toContain("no enrolled Ship key");
+  const u = await bad(); u.k.st.pinnedKey = null as any; await u.press(u.cards()[0]); expect(u.said()).toContain("no enrolled Ship key");
   const o = await both({ old: true }); await o.look(); expect((await o.ship()).content).not.toContain("without your tap");
 });

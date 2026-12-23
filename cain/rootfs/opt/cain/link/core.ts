@@ -2153,7 +2153,8 @@ export class Link {
   private loosen(slot: string, shown: string | null): Promise<Loosened> {
     return this.holdFlow(() => loosen(this.d.installs!, slot, shown, () => this.stopped().stopped ? "everything is stopped here" : "")).catch(failed);
   }
-  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card, closed once it changes.
+  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card, closed once it changes, and
+  // only while installs without a tap are on: off, it changes nothing for him.
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
@@ -2170,8 +2171,8 @@ export class Link {
     if (gen !== this.holdGen) return;
     if (JSON.stringify(now) !== JSON.stringify(was)) { const s1 = this.d.load(); s1.keeperHolds = now; this.d.save(s1); }
     const open = Object.entries(this.d.load().messages).filter(([, m]) => m.hold && !m.outcome);
-    for (const [id, m] of open) if (now[m.hold!.slot]?.shown !== m.hold!.shown) await this.holdClose(id, CHANGED);
-    if (st.stopped || this.quiet() || cannot(d)) return;
+    for (const [id, m] of open) if (!h.alone || now[m.hold!.slot]?.shown !== m.hold!.shown) await this.holdClose(id, CHANGED);
+    if (!h.alone || st.stopped || this.quiet() || cannot(d)) return;
     for (const [slot, x] of Object.entries(now)) {
       if (gen !== this.holdGen) return;
       if (open.some(([, m]) => m.hold!.slot === slot && m.hold!.shown === x.shown)) continue;
@@ -2183,7 +2184,7 @@ export class Link {
   }
   private holdShipLines(): string[] {
     if (!this.holds) return [];
-    const why = cannot(this.d.installs!), lines = Object.entries(this.d.load().keeperHolds ?? {}).map(([slot, x]) => pauseLine(slot, x, this.d.tz) + holdOnShip(why));
+    const why = cannot(this.d.installs!), lines = Object.entries(this.d.load().keeperHolds ?? {}).map(([slot, x]) => pauseLine(slot, x, this.d.tz) + holdOnShip(why, this.holds!.alone));
     return (lines.length || !why ? lines : [`Installs without your tap stay off: ${why}.`]).map((l) => this.ownWords("ship facts", "link", l));
   }
   private async holdClose(id: string, line: string, done = false): Promise<void> {
@@ -2218,7 +2219,7 @@ export class Link {
     const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
     if (r.ok) return;
     this.log(`Keeper didn't take his ${stop ? "Stop" : "Turn back on"}: ${r.why}`);
-    if (!stop && this.holds) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}.`);
+    if (!stop && this.holds?.alone) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}.`);
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --

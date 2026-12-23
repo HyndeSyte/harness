@@ -17,7 +17,8 @@ export interface KeeperTalk {
   own: () => boolean;   // Cain runs as his own user, read anew each time
 }
 // paused, by App: why ("" when Keeper only has no tap on record, which is no news to him), or null.
-export interface Held { stopped: boolean; paused: Record<string, string | null> }
+// alone: installs without a tap are switched on.
+export interface Held { alone: boolean; stopped: boolean; paused: Record<string, string | null> }
 export type Loosened = { ok: boolean; why: string; changed?: boolean };
 const no = (why: string, changed = false): Loosened => ({ ok: false, why, changed });
 export const failed = (e: unknown) => no(`the link hit an error (${String(e).slice(0, 80)})`);
@@ -27,12 +28,12 @@ const said = (r: Reply) => !r ? NO_ANSWER : plain(r.body?.why) || `Keeper answer
 
 // null: no usable answer. "none": a Keeper before 0.4.0.
 export async function readHolds(d: KeeperTalk): Promise<Held | "none" | null> {
-  const out: Held = { stopped: false, paused: {} };
+  const out: Held = { alone: false, stopped: false, paused: {} };
   for (const app of Object.keys(HOLD_APPS)) {
     const r = await d.call(`/installs?app=${app}`, undefined, CALL_MS), b = r?.body;
     if (r?.status === 404) return "none";
     if (r?.status !== 200 || typeof b?.paused !== "boolean" || typeof b.stop !== "string") return null;
-    out.stopped ||= b.stop === "stopped";
+    out.stopped ||= b.stop === "stopped"; out.alone ||= b.alone === true;
     out.paused[app] = !b.paused ? null : b.paused_why === "no tap on record" ? "" : plain(b.paused_why);
   }
   return out;
@@ -94,5 +95,5 @@ export function pauseLine(slot: string, x: { shown: string; at: number }, tz = "
     : `Installs of ${HOLD_APPS[slot]} without your tap are paused (${seen}): ${x.shown}.`;
 }
 export const HOLD_ASK = " Your tap below ends that. It installs nothing and turns nothing on.";
-export const holdOnShip = (why: string) => why ? ` Your Ship tap installs as always. Your tap can't end this now: ${why}.`
-  : " Your Ship tap installs as always and doesn't end this; the button on its own card does.";
+export const holdOnShip = (why: string, alone: boolean) => " Your Ship tap installs as always"
+  + (why ? `. Your tap can't end this now: ${why}.` : alone ? " and doesn't end this; the button on its own card does." : ". Such installs are off anyway, so there is nothing to do.");

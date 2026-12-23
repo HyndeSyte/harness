@@ -1008,6 +1008,10 @@ again a card it sent after its backup was taken; the newest card is the one to a
 
 ## What 0.19.0 does: working with the Keeper
 
+Since 0.35.7, with Keeper 0.4.0, the link reads its `GET /installs` each minute (`link/installs.ts`). A pause, or a Stop Keeper still
+has, shows on your Ship cards; while installs without a tap are on, one card has the button that ends it. The link signs that only
+for your own Discord tap, and only while Cain runs as his own user. Installs without a tap stay off.
+
 The Keeper App (in this repository, `keeper/`) checks every install of Cain for 15 minutes and rolls a
 bad one back from the backup taken just before it. Cain's part:
 
@@ -1105,12 +1109,6 @@ bad one back from the backup taken just before it. Cain's part:
     kept until one more poll after the deadline shows no version change.
 - The two options: `keeper_url` (filled in) and `keeper_token`, the same token as the Keeper's
   `tokens` entry for Cain. Empty: no verdicts, and the rollback never reads as armed.
-
-### Since 0.35.7: what Keeper holds against installs without a tap
-
-With Keeper 0.4.0, the link reads its `GET /installs` each minute (`link/installs.ts`). A pause, or a Stop Keeper still has, shows
-on your Ship cards and on one card with the button that ends it. The link signs that only for your own Discord tap, and only while
-Cain runs as his own user. Installs without a tap stay off.
 
 ### Since 0.19.4: Cain's own installs don't go through the keeper
 
