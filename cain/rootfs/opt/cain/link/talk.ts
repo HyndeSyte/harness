@@ -2,7 +2,7 @@
 // The shapes and the sealing are surface/shared/talk.ts; site.ts settles the envelopes and keeps the thread. Files:
 //   /data/link/talk-key   the Pi's inbox key: ECDH P-256, made once, its private half as a JWK (root, 0600). Its public
 //                         half goes in site.json's talk.inbox, so a device seals its messages to it.
-//   /data/link/talk.json  the thread (root, 0600): the last THREAD_MAX entries, none older than THREAD_KEEP_MS, each kept
+//   /data/link/talk.json  the thread (root, 0600): the last entries (pruneTalk; his site shows fewer, sealTalk), each kept
 //                         with what only the Pi needs (when it was posted, whether Cain answered it, which of his
 //                         messages a Cain entry answers) and its sealed form for the devices it was sealed
 //                         for, so site.json changes only when an entry or the devices change (sealing draws fresh IVs).
@@ -143,10 +143,25 @@ export const talkKey = (device: string, purpose: TalkPurpose, nonce: string) => 
 export const talkTag = (device: string, purpose: TalkPurpose, nonce: string) =>
   createHash("sha256").update(`talk\0${purpose}\0${device}\0${nonce}`).digest("hex").slice(0, 32);
 
-// The thread kept to its bounds: the newest THREAD_MAX, none older than THREAD_KEEP_MS; his site's ids SAID_KEEP_MS.
+export const KEPT_MAX = 200;
+// Takes the oldest entries off until at most `max` are left. One of his Cain hasn't taken or answered (open) goes after
+// the others, or never with `keepOpen`; the newest half is never passed over for one, so a new answer always shows.
+const stillOpen = (e: Kept) => e.from === "you" && !!e.drop && !(e.got && e.answered);
+function trim(list: Kept[], max: number, keepOpen = false): void {
+  while (list.length > max) {
+    const i = list.findIndex((e, at) => at < list.length - Math.ceil(max / 2) && !stillOpen(e));
+    if (i < 0 && keepOpen) return;
+    list.splice(Math.max(i, 0), 1);
+  }
+}
+// The file kept to its bounds: none older than THREAD_KEEP_MS (from when Cain's session took it, so one it hasn't taken
+// stays), and KEPT_MAX, which no open one counts out: its receipt, answer and alarms always find it. His site's ids stay
+// SAID_KEEP_MS, and as long as their entry. What his site shows is trimmed apart (sealTalk).
 export function pruneTalk(f: TalkFile, now: number): void {
-  f.entries = f.entries.filter((e) => now - Date.parse(e.at) <= THREAD_KEEP_MS).slice(-THREAD_MAX);
-  for (const [id, at] of Object.entries(f.said)) if (now - at > SAID_KEEP_MS) delete f.said[id];
+  f.entries = f.entries.filter((e) => (stillOpen(e) && !e.got) || now - (e.gotAt ?? Date.parse(e.at)) <= THREAD_KEEP_MS);
+  trim(f.entries, KEPT_MAX, true);
+  const kept = new Set(f.entries.map((e) => e.id));
+  for (const [id, at] of Object.entries(f.said)) if (now - at > SAID_KEEP_MS && !kept.has(id)) delete f.said[id];
 }
 
 // The thread's newest time, so a new entry never sits before one already in it (the site reads it oldest first).
@@ -165,16 +180,18 @@ const entrySig = (e: Kept, boxes: string) =>
 export async function sealTalk(priv: CryptoKey, inbox: string, f: TalkFile, boxes: Record<string, string>): Promise<{ talk: Talk; changed: boolean }> {
   const b = canonical(Object.fromEntries(Object.keys(boxes).sort().map((k) => [k, boxes[k]])));
   let changed = false;
-  for (const e of f.entries) {
+  const shown = [...f.entries];
+  trim(shown, THREAD_MAX);
+  for (const e of shown) {
     const sig = entrySig(e, b);
     if (e.sealed?.sig === sig) continue;
     e.sealed = { sig, s: await sealEntry(priv, e, boxes) };
     changed = true;
   }
-  const thread = f.entries.map((e) => e.sealed!.s);
-  const size = (t: SealedEntry[]) => Buffer.byteLength(canonical({ inbox, thread: t }), "utf8");
-  while (thread.length && size(thread) >= TALK_BYTES_MAX) thread.shift();
-  return { talk: { inbox, thread }, changed };
+  const talk = (): Talk => ({ inbox, thread: shown.map((e) => e.sealed!.s) });
+  const size = () => Buffer.byteLength(canonical(talk()), "utf8");
+  while (shown.length && size() >= TALK_BYTES_MAX) trim(shown, shown.length - 1);
+  return { talk: talk(), changed };
 }
 
 // What the broker hands Cain's session for one message of his (discord/site-in.ts reads it).

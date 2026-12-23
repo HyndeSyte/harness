@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.35.5
+## 0.35.6
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.5
+
+- A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
+- The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
+- A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
+- Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
 
 ## 0.35.4
 
