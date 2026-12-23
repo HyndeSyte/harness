@@ -322,25 +322,28 @@ export const themeCount = (t: { count: number; paused: number }) => (t.paused > 
 export const themeCountSpoken = (t: { count: number; paused: number }) =>
   `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
 
+// His own items' last move, by calendar day; one that can't be read says so, never an age made from nothing.
+const lastMove = (item: Item, now: Date) => (Number.isFinite(Date.parse(item.last_moved)) ? `moved ${daysAgo(item.last_moved, now)}` : "last move can't be checked");
+
 // The sheet's line under the title: "Outdoors · You asked 18 days ago · moved 2 days ago". `withMoved`
 // false leaves out the moved part: the sheet of an item that isn't his move shows its proof line instead
 // (movedLine, against made_at), so the two can't disagree.
 export function whenLine(item: Item, now: Date, withMoved = true): string {
-  const days = (iso: string) => daysAgo(iso, now);
-  const start = item.asked
-    ? `You asked ${daysAgo(item.asked, now, true)}`
-    : days(item.since) === "today"
-      ? "Added today"
-      : days(item.since) === "yesterday"
-        ? "Added yesterday"
-        : `On the list ${days(item.since).replace(/ ago$/, "")}`;
-  const moved = withMoved && item.last_moved !== item.since ? ` · moved ${days(item.last_moved)}` : "";
-  return `${areaName(item.area)} · ${start}${moved}`;
+  const moved = withMoved && (!item.since || item.last_moved !== item.since) ? lastMove(item, now) : null;
+  return [areaName(item.area), ageLine(item, now), moved].filter(Boolean).join(" · ");
+}
+
+// How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
+export function ageLine(item: Item, now: Date): string | null {
+  if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
+  if (!item.since) return null;
+  const since = daysAgo(item.since, now);
+  return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
 export function askLine(item: Item, now: Date): string {
-  return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · moved ${daysAgo(item.last_moved, now)}`;
+  return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · ${lastMove(item, now)}`;
 }
 
 // A live ask's small line (Cain 0.27.0): "In Discord · asked today".

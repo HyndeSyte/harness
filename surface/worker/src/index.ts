@@ -5,4 +5,4 @@
 import { createWorker, SnapshotStore } from "./worker";
 
 export { SnapshotStore };
-export default createWorker({ fetch: (u) => fetch(u), now: () => Date.now() });
+export default createWorker({ fetch: (u, init) => fetch(u, init), now: () => Date.now() });

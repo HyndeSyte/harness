@@ -865,7 +865,7 @@ def failure(e: BaseException) -> str:
     return "refused" if _TURNED_DOWN.search(said) else "web" if _ON_THE_WEB.search(said) else "error"
 
 
-INVITE_RETRY = "imip_retry"                # invitation updates Google didn't answer on, tried again each read
+INVITE_RETRY = "imip_retry"                # invitation updates not settled yet, tried again each read
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
 
 
@@ -879,13 +879,36 @@ def _when(text):
         return None
 
 
+def _late(now: datetime, since) -> bool:
+    """Past its day of tries. A since that is missing or can't be compared counts as late, for that record only."""
+    try:
+        return not isinstance(since, datetime) or now - since >= RETRY_FOR
+    except TypeError:
+        return True
+
+
+def _newest_first(p: dict) -> int:
+    try:
+        return -int(p.get("sequence") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _how_old(now: datetime, since) -> str:
+    try:
+        days = (now - since).days
+    except TypeError:
+        days = 0
+    return f", from mail {days} day{'s' * (days != 1)} ago" if days > 0 else ", from older mail"
+
+
 def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, since: datetime) -> dict:
     """An invitation update kept for another try: its email's seen key, its From address, the invite itself."""
     return {"key": key, "from": frm, "authenticated": authenticated, "since": iso(since), "method": inv.method,
             "uid": inv.uid, "sequence": inv.sequence, "organizer": inv.organizer,
             "start": inv.start.isoformat() if inv.start is not None else "",
             "end": inv.end.isoformat() if inv.end is not None else "", "summary": inv.summary,
-            "location": inv.location}
+            "location": inv.location, "sent": None}    # never sent to Google yet (imip.apply)
 
 
 def _invite_from(p: dict) -> imip.Invite:
@@ -1126,49 +1149,87 @@ class MailDates:
         key = imip.seen_key(mid or m.message_id, raw)
         r.invites += [(key, frm, inv, authenticated) for inv in got]
 
-    def _apply_invites(self, items: list) -> None:
+    def _invites_usable(self) -> bool:
+        return bool(self.address()) and self.google.configured() and hasattr(self.google, "by_ical_uid")
+
+    def _keep_invites(self, items: list, db) -> None:
+        """Each new invitation update onto the list (INVITE_RETRY), in the step that saves the read's position, so a
+        stop after it loses nothing. Once each, and only from an email that wasn't taken already."""
+        if not items or not self._invites_usable():
+            return
+        waiting = self._invite_retries()
+        have = {(p["key"], p["uid"]) for p in waiting}
+        for key, frm, inv, authenticated in items:
+            if (key, inv.uid) not in have and self.ledger.get_meta(key) is None:
+                have.add((key, inv.uid))
+                waiting.append(_invite_record(key, frm, inv, authenticated, self.ledger.now()))
+        self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
+
+    def _apply_invites(self, items: list = ()) -> None:
         """0.28.0: each invitation update that qualifies (imip.check), applied to his Gmail calendar with no card, once
         per email, and told to him as a plain line. One that doesn't qualify changes nothing and is never asked about.
 
-        One Google didn't answer on ("unknown") is kept in the ledger (INVITE_RETRY), since the read has already moved
-        past its email, and tried again on each read until it is done or skipped. One still unknown after RETRY_FOR is
-        given up on, with one line to him saying so."""
-        address = self.address()
-        if not address or not self.google.configured() or not hasattr(self.google, "by_ical_uid"):
-            return
-        pending = self._invite_retries()
-        if not items and not pending:
+        Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
+        So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
+        it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
+        couldn't be done."""
+        if items:
+            with self.ledger.tx() as db:
+                self._keep_invites(items, db)
+        waiting = self._invite_retries()
+        if not waiting or not self._invites_usable():
             return
         now = self.ledger.now()
-        waiting = {(p["key"], p["uid"]) for p in pending}
-        todo = [(p["key"], p["from"], _invite_from(p), bool(p.get("authenticated")), p) for p in pending]
-        todo += [(key, frm, inv, authenticated, None) for key, frm, inv, authenticated in items
-                 if (key, inv.uid) not in waiting]
-        keep, said = [], []
-        for key, frm, inv, authenticated, kept in todo:
-            if kept is None and self.ledger.get_meta(key) is not None:
-                continue                           # this email's update was taken already
-            outcome, words = imip.apply(self.google, address, inv, frm, self.tz, authenticated)
+        left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
+        for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
+            inv, late, first, outcome, words = None, True, False, "unknown", ""
+            try:
+                inv = _invite_from(p)
+                since = _when(p.get("since"))
+                late = _late(now, since)
+                sent = p.get("sent", {})           # {}: kept by a release before this was saved
+                first = sent is None
+                if sent and late:
+                    sent = {"name": sent.get("name")}   # tried for its whole time: only looked at now
+
+                def mark(was: dict, p=p) -> None:
+                    p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
+                if applied.get(inv.uid, -1) > inv.sequence:
+                    outcome = "skipped"            # a newer one went: this one is no news
+                elif open_.get(inv.uid, -1) > inv.sequence:
+                    continue                       # a newer one may still land: this one waits for it
+                else:
+                    outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
+                                                bool(p.get("authenticated")), sent=sent, mark=mark)
+            except Exception as e:                 # this one's trouble only: the rest go on
+                log.warning("an invitation update failed: %s", type(e).__name__)
+                outcome, words = "unknown", ""
             if outcome == "unknown":
-                since = _when(kept["since"]) if kept is not None else now
-                if since is not None and now - since < RETRY_FOR:
-                    keep.append(kept if kept is not None else _invite_record(key, frm, inv, authenticated, now))
+                if not late:
+                    if inv is not None:
+                        open_[inv.uid] = max(open_.get(inv.uid, -1), inv.sequence)
                     continue
                 outcome = "gave_up"
-                words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({frm}) couldn't be applied "
-                         "to your Gmail calendar: Google didn't answer for a day.")
-            with self.ledger.tx() as db:
-                self.ledger.set_meta(key, iso(now), db)
-                self.ledger.event("imip_" + outcome, {"method": inv.method}, db=db)
-            if words:
-                said.append(words)
-        if keep or pending:
-            with self.ledger.tx() as db:
-                self.ledger.set_meta(INVITE_RETRY, json.dumps(keep), db)
-        if said and self.chat_id is not None:
-            with self.ledger.tx() as db:
-                self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
-                    "<b>From an invitation update in your mail:</b>\n" + "\n".join(render.escape(x) for x in said)))
+                if inv is not None:
+                    was = p.get("sent", {})        # the record's own, after apply's mark
+                    words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) couldn't "
+                             "be " + ("confirmed on" if was else "applied to" if was is None else "checked on")
+                             + " your Gmail calendar in a day of tries.")
+            elif outcome in ("done", "gone"):
+                applied[inv.uid] = max(applied.get(inv.uid, -1), inv.sequence)
+                if outcome == "done" and first and late:
+                    words = words[:-1] + _how_old(now, since) + "."
+            left = [x for x in left if x is not p]
+            with self.ledger.tx() as db:           # off the list, its outcome and his line in one step
+                self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
+                if isinstance(p.get("key"), str):
+                    self.ledger.set_meta(p["key"], iso(now), db)
+                self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else ""}, db=db)
+                if words and self.chat_id is not None:
+                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                        "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
 
     def _invite_retries(self) -> list[dict]:
         """The invitation updates kept for another try (INVITE_RETRY); [] when there are none or they don't read."""
@@ -1179,8 +1240,7 @@ class MailDates:
         out = []
         for p in got if isinstance(got, list) else []:
             try:
-                if isinstance(p, dict) and isinstance(p.get("key"), str) and isinstance(p.get("from"), str) \
-                        and isinstance(_when(p.get("since")), datetime):
+                if isinstance(p, dict) and isinstance(p.get("key"), str) and isinstance(p.get("from"), str):
                     _invite_from(p)
                     out.append(p)
             except (KeyError, TypeError, ValueError):
@@ -1235,6 +1295,7 @@ class MailDates:
             for when in r.script_failed:
                 self.ledger.set_meta("work_script_failed_at", iso(when), db)
             self.ledger.set_meta("mail_last_uid", str(r.last_uid), db)
+            self._keep_invites(r.invites or [], db)
             if r.validity:
                 self.ledger.set_meta("mail_validity", r.validity, db)
             same = r.stuck_uid and str(r.stuck_uid) == self.ledger.get_meta("mail_stuck_uid")
@@ -1254,7 +1315,7 @@ class MailDates:
                         "recent": (list(kept.get("recent") or []) + r.skipped_list)[-SKIP_RECENT:]}
                 self.ledger.set_meta(SKIPPED_META, json.dumps(kept), db)
         self.skip_problem = r.skip_problem
-        self._apply_invites(r.invites or [])
+        self._apply_invites()
         if r.error:
             self._failed("read", r.error, WORDS.get(r.error, WORDS["unreachable"]), r.why)
             return
