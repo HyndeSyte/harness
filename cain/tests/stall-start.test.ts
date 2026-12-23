@@ -4,7 +4,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { missedLine, ranOn, refusedLine, repoOf, stallStarter, type Post } from "../rootfs/opt/cain/record/stall-start.ts";
+import { ASK_MS, lastRun as readLastRun, missedLine, ranTonight, refusedLine, repoOf, stallStarter, takenLine, type Post } from "../rootfs/opt/cain/record/stall-start.ts";
+import { parseRequest } from "../rootfs/opt/cain/record/core.ts";
 import { keep, type Config } from "../rootfs/opt/cain/record/main.ts";
 
 const TZ = "America/New_York", MIN = 60_000, TOKEN = "made-up-value-for-this-test";
@@ -15,7 +16,7 @@ const lastRun = (t: number) => `# Stall check\n\nLast run: ${iso(t)} (Dec 24, 3:
 const local = (t: number) => new Date(t).toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
 
 type Answer = number | "down" | { status: number; headers?: Record<string, string>; body?: string };
-function night(o: { answer?: Answer | ((n: number) => Answer); lands?: boolean; report?: string | null; remote?: string; token?: string; badSave?: boolean } = {}) {
+function night(o: { answer?: Answer | ((n: number) => Answer); lands?: boolean; report?: string | null; remote?: string; token?: string; badSave?: boolean; badSay?: () => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "stall-start-")); made.push(dir);
   const w = { now: 0, report: o.report ?? null as string | null, landing: 0, said: [] as { at: string; line: string }[], asked: [] as string[], calls: [] as any[], logs: [] as string[] };
   const post: Post = async (url, init) => {
@@ -27,7 +28,7 @@ function night(o: { answer?: Answer | ((n: number) => Answer); lands?: boolean; 
     return { status: r.status, headers: { get: (n) => (r as any).headers?.[n] ?? null }, text: async () => (r as any).body ?? "" };
   };
   const start = () => stallStarter({ remote: o.remote ?? "https://github.com/example/record.git", token: "token" in o ? o.token : TOKEN, tz: TZ,
-    file: join(dir, "s.json"), report: () => w.report, say: (line) => w.said.push({ at: local(w.now), line }), log: (l) => w.logs.push(l),
+    file: join(dir, "s.json"), report: () => w.report, say: (line) => { if (o.badSay?.()) throw new Error("relay full"); w.said.push({ at: local(w.now), line }); }, log: (l) => w.logs.push(l),
     save: (f, t) => { if (o.badSave) throw new Error("disk full"); writeFileSync(f, t); }, post });
   let tick = start();
   const run = async (from: string, to: string) => {
@@ -54,13 +55,33 @@ describe("the stall check starts on time", () => {
     expect(n.w.asked).toEqual(["03:20", "03:20"]);   // and again the next night
   });
 
-  test("a run since local midnight, however started, is enough; one before midnight is not", async () => {
-    const ran = night({ report: lastRun(Date.parse(D("00:05"))) });
+  test("a run from 2 AM local, however started, is enough; one before 2 AM or before midnight is not", async () => {
+    const ran = night({ report: lastRun(Date.parse(D("02:00"))) });
     await ran.run(D("00:00"), D("12:00"));
     expect(ran.w.asked).toEqual([]);
-    const before = night({ report: lastRun(Date.parse(D("23:55", 23))) });   // Dec 24 already by UTC
-    await before.run(D("00:00"), D("12:00"));
-    expect(before.w.asked).toEqual(["03:20"]);
+    for (const t of [D("01:59"), D("00:05"), D("23:55", 23)]) {   // the last is Dec 24 already by UTC
+      const before = night({ report: lastRun(Date.parse(t)) });
+      await before.run(D("00:00"), D("12:00"));
+      expect(before.w.asked).toEqual(["03:20"]);
+    }
+  });
+
+  test("only the Last run line at the top of the file is read", async () => {
+    const t = iso(Date.parse(D("03:00")));
+    expect(readLastRun(`# Stall check\r\n\r\nLast run: ${t}\r\n`)?.toISOString()).toBe(new Date(t).toISOString());
+    for (const r of [`# Stall check\n\nNeeds triage: 0\nLast run: ${t}\n`, `# Stall check\n\n- Last run: ${t}\n`, `Last run: ${t} and more words\n`, `  Last run: ${t}\n`]) {
+      expect(readLastRun(r)).toBeNull();
+      const n = night({ report: r });
+      await n.run(D("03:00"), D("04:00"));
+      expect(n.w.asked).toEqual(["03:20"]);
+    }
+    expect(ranTonight(lastRun(Date.parse(D("02:00"))), TZ, new Date(Date.parse(D("03:00"))))).toBe(true);
+  });
+
+  test("no request may write the report: only the workflow writes it", () => {
+    for (const path of ["state/stall-check.md", "state/Stall-Check.md"])
+      for (const op of [{ op: "put", path, content: "Last run: 2026-12-24T08:00:00Z\n", base: "new" }, { op: "append", path, text: "Last run: 2026-12-24T08:00:00Z" }])
+        expect(parseRequest(JSON.stringify({ id: "abc123", from: "cain", kind: "change", summary: "s", ops: [op] })).error).toContain("not a place requests may write");
   });
 
   test("daylight saving: one start at 3:20 on the wall clock on both days", async () => {
@@ -72,17 +93,51 @@ describe("the stall check starts on time", () => {
     expect([...spring.w.said, ...autumn.w.said]).toEqual([]);
   });
 
-  test("a start whose run is still going is waited for, then asked once more, then told at 5", async () => {
+  test("a start GitHub took is the last that night: no second start, and the 5 AM line says so", async () => {
     const slow = night({ lands: false });
     await slow.run(D("00:00"), D("03:30"));
     expect(slow.w.asked).toEqual(["03:20"]);
     slow.w.report = lastRun(Date.parse(D("03:29")));
     await slow.run(D("03:30"), D("12:00"));
-    expect(slow.w.asked).toEqual(["03:20"]);
+    expect([slow.w.asked, slow.w.said]).toEqual([["03:20"], []]);
     const never = night({ lands: false });
     await never.run(D("00:00"), D("23:59"));
-    expect(never.w.asked).toEqual(["03:20", "03:35"]);
-    expect(never.w.said).toEqual([{ at: "05:00", line: missedLine("GitHub took the start, but no run has reached the record") }]);
+    expect(never.w.asked).toEqual(["03:20"]);
+    expect(never.w.said).toEqual([{ at: "05:00", line: takenLine }]);
+    expect(takenLine).toContain("repository_dispatch stall-check");
+  });
+
+  test("a start taken late is given 30 minutes before the line, and checked again just before it", async () => {
+    const late = night({ lands: false, answer: (k) => k < 4 ? 502 : 204 });
+    await late.run(D("04:00"), D("23:59"));
+    expect(late.w.asked).toEqual(["04:00", "04:15", "04:30", "04:45"]);
+    expect(late.w.said).toEqual([{ at: "05:15", line: takenLine }]);
+    const landed = night({ lands: false, answer: (k) => k < 4 ? 502 : 204 });
+    await landed.run(D("04:00"), D("05:14"));
+    landed.w.report = lastRun(Date.parse(D("05:14")));
+    await landed.run(D("05:14"), D("23:59"));
+    expect(landed.w.said).toEqual([]);
+  });
+
+  test("a line is marked told only once Cain's queue took it: tried again, never repeated", async () => {
+    let fail = 3;
+    const n = night({ lands: false, badSay: () => fail-- > 0 });
+    await n.run(D("00:00"), D("23:59"));
+    expect(n.w.said).toEqual([{ at: "05:03", line: takenLine }]);
+    expect(n.w.logs.filter((l) => l.includes("couldn't tell Cain")).length).toBe(3);
+    n.restart(); await n.run(D("05:00"), D("23:59"));
+    expect(n.w.said.length).toBe(1);
+    let down = true;   // the relay fails until the run lands: the line is dropped, never said late
+    const r = night({ lands: false, badSay: () => down });
+    await r.run(D("00:00"), D("05:10"));
+    r.w.report = lastRun(Date.parse(D("05:09"))); down = false;
+    await r.run(D("05:10"), D("23:59"));
+    expect(r.w.said).toEqual([]);
+    let rf = 2;   // a refusal line too, and it is not lost across a restart
+    const q = night({ answer: 401, badSay: () => rf-- > 0 });
+    await q.run(D("03:00"), D("03:21"));
+    q.restart(); await q.run(D("03:21"), D("23:59"));
+    expect(q.w.said).toEqual([{ at: "03:22", line: refusedLine(401) }]);
   });
 
   test("refused: said once and plainly, asked once a night, and said again only after a start was taken", async () => {
@@ -92,8 +147,27 @@ describe("the stall check starts on time", () => {
     expect(n.w.asked).toEqual(["03:20", "03:20"]);
     expect(n.w.said).toEqual([{ at: "03:20", line: refusedLine(403) }]);
     status = 204; await n.run(D("00:00", 26), D("23:59", 26));
-    status = 404; n.restart(); await n.run(D("00:00", 27), D("23:59", 27));
-    expect(n.w.said.map((s) => s.line)).toEqual([refusedLine(403), refusedLine(404)]);
+    status = 401; n.restart(); await n.run(D("00:00", 27), D("23:59", 27));
+    expect(n.w.said.map((s) => s.line)).toEqual([refusedLine(403), refusedLine(401)]);
+  });
+
+  test("a 404 is a refusal only when seen on two tries 15 minutes apart", async () => {
+    const twice = night({ answer: 404 });
+    await twice.run(D("00:00"), D("23:59"));
+    expect(twice.w.asked).toEqual(["03:20", "03:35"]);
+    expect(twice.w.said).toEqual([{ at: "03:35", line: refusedLine(404) }]);
+    const once = night({ answer: (k) => k === 1 ? 404 : 204 });
+    await once.run(D("00:00"), D("23:59"));
+    expect([once.w.asked, once.w.said]).toEqual([["03:20", "03:35"], []]);
+  });
+
+  test("a 422 or another 4xx is a failure: tried again within the bound, and the 5 AM line", async () => {
+    for (const status of [422, 400, 409]) {
+      const n = night({ answer: status });
+      await n.run(D("00:00"), D("23:59"));
+      expect(n.w.asked).toEqual(["03:20", "03:35", "03:50", "04:05", "04:20", "04:35"]);
+      expect(n.w.said).toEqual([{ at: "05:00", line: missedLine(`GitHub answered HTTP ${status}`) }]);
+    }
   });
 
   test("a rate limit is no refusal", async () => {
@@ -129,7 +203,7 @@ describe("the stall check starts on time", () => {
     expect(ok.w.asked).toEqual(["06:00"]);
     expect(ok.w.said).toEqual([]);
     await stuck.run(D("06:00"), D("12:00"));
-    expect(stuck.w.asked).toEqual(["06:00", "06:15"]);
+    expect(stuck.w.asked).toEqual(["06:00"]);
     expect(stuck.w.said.map((s) => s.at)).toEqual(["06:30"]);
     await late.run(D("08:00"), D("23:59"));
     expect([late.w.asked, late.w.said]).toEqual([[], []]);
@@ -152,8 +226,8 @@ describe("the stall check starts on time", () => {
       expect([n.w.asked, n.w.said]).toEqual([[], []]);
     }
     expect(repoOf("https://github.com/a/b.git")).toBe("a/b");
-    expect(ranOn("Last run: soon", TZ)).toBeNull();
-    expect(ranOn(null, TZ)).toBeNull();
+    expect(readLastRun("Last run: soon")).toBeNull();
+    expect(readLastRun(null)).toBeNull();
   });
 
   test("the keeper's own loop calls it, reads the record's report and tells Cain through his queue", async () => {
@@ -166,7 +240,7 @@ describe("the stall check starts on time", () => {
       await keep(cfg, { pollMs: MIN, clock: () => t, sleep: async () => { t += MIN; }, run: () => ({ ok: true }), post, stop: () => t >= Date.parse(D("06:00")) });
     };
     let asked = 0;
-    writeFileSync(join(cfg.dir, "state", "stall-check.md"), lastRun(Date.parse(D("01:00"))));
+    writeFileSync(join(cfg.dir, "state", "stall-check.md"), lastRun(Date.parse(D("02:30"))));
     const refuse: Post = async () => { asked++; return { status: 403, headers: { get: () => null }, text: async () => "" }; };
     await go(refuse);
     expect([asked, existsSync(cfg.relay)]).toEqual([0, false]);
@@ -174,5 +248,26 @@ describe("the stall check starts on time", () => {
     await go(refuse);
     expect(asked).toBe(1);
     expect(readFileSync(cfg.relay, "utf8").trim().split("\n").map((l) => JSON.parse(l).text)).toEqual([refusedLine(403)]);
+  });
+
+  test("a start in flight never holds the keeper's loop, and no second one is sent while it is", async () => {
+    expect(ASK_MS).toBeLessThanOrEqual(5_000);
+    const n = night({ answer: 204 });
+    let release!: () => void; let asked = 0;
+    const hang: Post = async () => { asked++; await new Promise<void>((r) => { release = r; }); return { status: 204, headers: { get: () => null }, text: async () => "" }; };
+    const tick = stallStarter({ remote: "https://github.com/example/record.git", token: TOKEN, tz: TZ, file: join(n.dir, "h.json"), report: () => null,
+      say: () => {}, log: () => {}, save: (f, t) => writeFileSync(f, t), post: hang });
+    const first = tick(Date.parse(D("03:20")));
+    await tick(Date.parse(D("03:40")));   // a pass while the first is still asking: skipped
+    expect(asked).toBe(1);
+    release(); await first;
+    const dir = mkdtempSync(join(tmpdir(), "stall-keep-")); made.push(dir);
+    mkdirSync(join(dir, "record", "state"), { recursive: true });
+    const cfg: Config = { remote: "https://github.com/example/record.git", dir: join(dir, "record"), queue: join(dir, "q"), outcomes: join(dir, "o"), relay: join(dir, "relay"),
+      branch: "main", token: TOKEN, hygieneAt: "9999", tz: TZ };
+    let t = Date.parse(D("03:00")), passes = 0, stuck = 0;
+    const never: Post = () => { stuck++; return new Promise(() => {}); };
+    await keep(cfg, { pollMs: MIN, clock: () => t, sleep: async () => { t += MIN; passes++; }, run: () => ({ ok: true }), post: never, stop: () => t >= Date.parse(D("06:00")) });
+    expect([stuck, passes]).toEqual([1, 180]);
   });
 });

@@ -70,9 +70,11 @@ export const MAX_NOTE_TEXT = 2_000;           // characters in one note
 // reviews/ holds outside-model reviews (written by the review runner, as Cain).
 // state/holds.json is the keeper's own; requests change it only with take, pass and
 // release. state/notes/ is the keeper's too: written only by the note op (and the keeper's own
-// note on a lent row), so a note never conflicts with anything.
+// note on a lent row), so a note never conflicts with anything. state/stall-check.md is the stall-check
+// workflow's alone (it writes it directly on main): the keeper starts that check when its "Last run" is old
+// (stall-start.ts), so no request may write one.
 const WRITABLE = /^(areas|state|archive|rules|projects|reviews)\/[A-Za-z0-9._ \/&()-]+$/;
-const KEEPERS = /^state\/(holds\.json|notes|commitments\.json)(\/|$)/i;
+const KEEPERS = /^state\/(holds\.json|notes|commitments\.json|stall-check\.md)(\/|$)/i;
 const APPEND_ONLY = /(^|\/)decisions\.md$/i;
 
 // Text that ends up in Cain's terminal: one line, no control characters, short.

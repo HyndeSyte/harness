@@ -775,7 +775,7 @@ export async function keep(cfg: Config, o: {
         lastTry = Date.now();
         if (nightly(cfg)) lastNight = day;
       }
-      await stall(clock());   // the nightly stall check, started on GitHub on time (stall-start.ts)
+      void stall(clock());   // the nightly stall check, started on GitHub on time (stall-start.ts); never waited for, so a slow GitHub never holds the loop
     }
     await sleep(pollMs);
   }

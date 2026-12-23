@@ -1539,13 +1539,17 @@ and `remove`:
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
 - The record keeper starts the nightly stall check on time (`record/stall-start.ts`, 0.35.7), as GitHub
-  starts schedules hours late. From 3:20 AM local time, when `state/stall-check.md` carries no "Last run" of
-  today, it sends the record repository a `repository_dispatch` named `stall-check`, which the workflow must
-  listen for. That needs only Contents write, which `github_token` has; no Actions permission is needed or
-  wanted. At most 6 tries and 2 taken starts a day, 15 minutes apart, none from 8 AM on; what was tried is in
-  `/data/record-stall-start.json`, so a restart keeps the bound. Still no run by 5 AM: one line to Cain with the
-  reason. A refusal is told once, then asked once a night, until a start is taken. Cain's session can't start
-  it: nothing it can write leads here. GitHub's own schedule stays as the backup.
+  starts schedules hours late. From 3:20 AM local time, when the "Last run" line at the top of
+  `state/stall-check.md` is not from 2 AM local today or later, it sends the record repository a
+  `repository_dispatch` named `stall-check`, which the workflow must listen for. That needs only Contents
+  write, which `github_token` has; no Actions permission is needed or wanted. Once GitHub takes a start (204),
+  none follows that night. Only an answer that leaves it open (no answer within 5 seconds, 5xx, a rate limit,
+  another 4xx) is tried again: at most 6 tries a day, 15 minutes apart, none from 8 AM on; what was tried is in
+  `/data/record-stall-start.json`, so a restart keeps the bound. A start in flight never holds the keeper's
+  loop. Still no run by 5 AM (a taken start gets 30 minutes first): one line to Cain with the reason, checked
+  again just before it goes, and kept until his queue takes it. A refusal (401, a 403 that isn't a rate limit,
+  or a 404 on two tries) is told once, then asked once a night, until a start is taken. No request may write
+  `state/stall-check.md`: only the workflow does, directly on `main`. GitHub's own schedule stays as the backup.
 - The nightly stall check (`laptop:stall-check`) is lent a row someone else holds only when its request
   carries a good mark (`stallMark` in `core.ts`). A request's `from` is taken as said, and the inbox is
   shared by every laptop session and the owner's page, so the name alone proves nothing. The mark: the file as
@@ -1608,7 +1612,8 @@ and `remove`:
   hold.
 - A change that changes nothing is rejected: "changes nothing".
 - Paths are plain names: a `.` or `..` segment, an empty one, or one with a space at
-  either end is refused, as is anything under `state/holds.json` or `state/notes`.
+  either end is refused, as is anything under `state/holds.json`, `state/notes` or
+  `state/stall-check.md` (only the stall-check workflow writes it, directly on `main`).
 
 ### Notes: his words always land
 
