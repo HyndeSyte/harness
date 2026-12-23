@@ -195,6 +195,8 @@ export interface Base { id: string; held?: string[]; noId: boolean; texts?: Reco
 export type Texts = Record<string, string>;
 export interface Said { d: string; how: "approval" | "held" }
 export const SAID_MAX = 32;
+// Cain 0.35.10: a pending file that can't be read is logged again, and said in the status, after this many ticks in a row.
+export const PEND_RELOG = 5;
 const digestOf = (x: Said | string) => (typeof x === "string" ? x : x?.d);
 const mayGoUp = (base: Base, now: Texts, x: string, proven: boolean) => {
   if (!now[x]) return false;

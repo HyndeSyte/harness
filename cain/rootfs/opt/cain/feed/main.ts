@@ -12,6 +12,7 @@ import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.t
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
 import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, openTable, parseSite, rowIdPrint, SURFACE_FILE, surfaceLines, toOpenRow, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
 import type { SiteFile } from "../surface/shared/v6.ts";
+import { rootSock } from "../link/sock.ts";
 
 export interface Env {
   feed: string; policy: string; options: string; surface: string; exporter: string; side: string; askpass: string; remote: string;
@@ -231,8 +232,12 @@ export interface State {
   // been due and not sent, and whether Cain was told (C.pauseStep). Review round 1, point 4: cardOff, why the card is
   // to come off (the pending file is gone already), kept until the link takes it.
   card?: string; cardOff?: "replaced" | "back"; pause?: C.Pause; refused?: string;
-  // 0.35.8 review round 2, point 2: the pending file couldn't be read (logged once; the card stays).
-  pendErr?: boolean;
+  // 0.35.8 review round 2, point 2: the pending file couldn't be read (logged once; the card stays). Cain 0.35.10: how many
+  // ticks in a row it couldn't (true, from 0.35.9, counts as one), so one that stays so is logged again (C.PEND_RELOG).
+  pendErr?: boolean | number;
+  // Cain 0.35.10: the id alone written at the Pi that couldn't be bound to the run waiting, with its time (logged once);
+  // and an older exporter's report seen with no digests of its rows with no line (logged once, until one has them).
+  handLog?: string; oldExp?: boolean;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
@@ -328,13 +333,19 @@ export function openPrints(text: string | null): Set<string> | null {
   if (text === null) return null;
   try { return new Set(openTable(text).rows.map(toOpenRow).map(rowIdPrint)); } catch { return null; }
 }
+// Root's pending file, `<the run's token> <dry run id>`, read whole: the two 16-hex tokens, or null (Cain 0.35.10: one
+// match for every reader of it here, as the link's feedEnable reads it).
+export const pendingPair = (raw: Buffer | string): [string, string] | null => {
+  const m = typeof raw === "string" ? null : /^([0-9a-f]{16}) ([0-9a-f]{16})$/.exec(raw.toString().trim());
+  return m ? [m[1], m[2]] : null;
+};
 // The link's card for a dry run, or with no id the retirement of the open one: root's own socket (link/http.ts
 // /feed-dry), which Cain can't open. The link's status, or null when it didn't answer.
 export const linkCard = (body: object) => linkPost("/feed-dry", body);
 // Review round 1, point 5: a line for Cain goes through the link's own relay (/relay on root's socket), the one way
 // the App's services queue lines, never a direct append by root here. True only when the link says it took it.
 export const linkRelay = (text: string) => linkPost("/relay", { text }) === "ok";
-export function linkPost(path: string, body: object, sock = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock"): string | null {
+export function linkPost(path: string, body: object, sock = rootSock()): string | null {
   try {
     const p = Bun.spawnSync(["curl", "-q", "-sS", "-m", "20", "--noproxy", "*", "--unix-socket", sock, "-H", "Content-Type: application/json", "--data-binary", "@-", `http://link${path}`],
       { stdin: Buffer.from(JSON.stringify(body)), stdout: "pipe", stderr: "ignore", env: childEnv() });
@@ -679,9 +690,14 @@ export function makeFeed(e: Env) {
   const gen = () => randomBytes(8).toString("hex");
   // 0.35.8 review round 2, point 4: mixed, numbers read from a notice from before 0.35.8, whose third count is word and
   // other together: the card says so instead of claiming none for words.
+  // Cain 0.35.10: pending is written only when it names another run, none, or is gone (or a link, none of the feed's). One
+  // that already names this run keeps its time, so an id typed at the Pi after it still binds (byHand); one there that
+  // can't be read is never rewritten, since whether it names this run can't be told.
   function askCard(id: string, n: number[] | undefined, g: string, mixed: boolean): boolean {
     if (!n) return false;
-    try { writeAtomic(p("pending"), `${g} ${id}\n`); } catch { return false; }
+    const now = pendingNow();
+    if (now === null) return st.card === g;
+    if (now !== `${g} ${id}`) { try { writeAtomic(p("pending"), `${g} ${id}\n`); } catch { return false; } }
     const r = (beat(), (e.card ?? linkCard)({ id: g, n, ...(mixed ? { mixed } : {}) }));
     if (r === "posted" || r === "open") { st.card = g; st.cardOff = undefined; }
     return st.card === g;
@@ -696,17 +712,37 @@ export function makeFeed(e: Env) {
     st.cardOff = st.cardOff === "replaced" ? "replaced" : why;
     if ((beat(), (e.card ?? linkCard)({ retire: st.cardOff })) !== null) { st.card = undefined; st.cardOff = undefined; }
   }
+  // The pending file as it stands: "" when gone, a link or read whole naming no run; `<token> <id>` when it names one;
+  // null when it is there and can't be read.
+  function pendingNow(): string | null {
+    try { if (lstatSync(p("pending")).isSymbolicLink()) return ""; }
+    catch (x) { return (x as NodeJS.ErrnoException).code === "ENOENT" ? "" : null; }
+    const raw = readNoFollow(p("pending"), 64);
+    if (typeof raw === "string") return null;
+    return pendingPair(raw)?.join(" ") ?? "";
+  }
   // The pending id, when it names the newest dry run since the last upload, under any filter (C.standingDry); otherwise it is retired.
   // 0.35.8 review round 2, point 2: only a pending file confirmed gone, or a stale token read whole, retires the card; a
   // file there that can't be read keeps pending and the card, logged once, and is read again next tick.
+  // Cain 0.35.10: a pending file that is a link is stale, as the link's feedEnable takes it (the feed writes only files): it
+  // goes, and the card comes off. One that stays unreadable or malformed is logged again every C.PEND_RELOG ticks, and
+  // said in the status from then on, so it is never held quietly.
   function pendingCheck(owner: string) {
-    let gone = false;
-    try { lstatSync(p("pending")); } catch (x) { gone = (x as NodeJS.ErrnoException).code === "ENOENT"; }
-    const raw = gone ? "" : readNoFollow(p("pending"), 64), m = typeof raw === "string" ? null : /^([0-9a-f]{16}) ([0-9a-f]{16})$/.exec(raw.toString().trim());
+    let gone = false, link = false;
+    try { link = lstatSync(p("pending")).isSymbolicLink(); } catch (x) { gone = (x as NodeJS.ErrnoException).code === "ENOENT"; }
+    if (link) { st.pendErr = undefined; log("the pending file is a link, which the feed never writes: it is removed, and its card comes off"); retireCard(st.cardOff ?? "replaced"); return; }
+    const raw = gone ? "" : readNoFollow(p("pending"), 64), m = pendingPair(raw);
     if (gone) { st.pendErr = undefined; if (st.card || st.cardOff) retireCard(st.cardOff ?? "replaced"); return; }
-    if (!m) { if (!st.pendErr) log(`the pending file couldn't be read (${typeof raw === "string" ? raw : "not a token and an id"}): the card stays, read again next tick`); st.pendErr = true; return; }
+    if (!m) {
+      const n = (typeof st.pendErr === "number" ? st.pendErr : st.pendErr ? 1 : 0) + 1, why = typeof raw === "string" ? raw : "not a token and an id";
+      if (n === 1) log(`the pending file couldn't be read (${why}): the card stays, read again next tick`);
+      else if (n % C.PEND_RELOG === 0) log(`the pending file still can't be read after ${n} ticks (${why}): the card stays; the file needs a look at the Pi`);
+      if (n >= C.PEND_RELOG) said.push(`the pending file can't be read (${why}) for ${n} ticks`);
+      st.pendErr = n;
+      return;
+    }
     st.pendErr = undefined;
-    const [, g, id] = m;
+    const [g, id] = m;
     if (C.standingDry(st.dry, owner, st.last?.at ?? 0)?.[0] !== id || st.dry[id].g !== g) { log(`the dry run ${id} his card was for is no longer the newest: its card comes off`); retireCard("replaced"); }
   }
   // Point 3: the rows on his site, the last upload's rows up. A last upload from before 0.35.7 kept none: they are read
@@ -728,21 +764,38 @@ export function makeFeed(e: Env) {
   const dryUp = (id: string) => { const u = dryRows(id)?.up; return u ? new Set(u) : null; };
   // 0.35.8 review round 2, point 3: the count of rows left out to keep. An exporter from before 0.35.8 gives no digests of
   // its rows with no line, so none of them can be told never on the site: they are counted in, said in one log line.
+  // Cain 0.35.10: by whether the report lists them, logged once (until a report lists them again).
   function saved(c: { counts: C.Counts | null; err: string; rows: { noLine?: string[] } | null }): C.Counts | null {
-    const all = C.countsOf(c.err), out = C.lineRows(all, c.err, 0) ?? c.counts;
-    if (c.rows?.noLine || !all || out === all) return out;
-    log("the exporter's report gives no digests of its rows with no line (an exporter from before 0.35.8): they are counted as left out");
+    const all = C.countsOf(c.err);
+    if (!all) return c.counts;
+    if (c.rows?.noLine) { st.oldExp = undefined; return C.lineRows(all, c.err, 0); }
+    if (!st.oldExp) log("the exporter's report gives no digests of its rows with no line (an exporter from before 0.35.8): they are counted as left out");
+    st.oldExp = true;
     return all;
   }
   // 0.35.8 review round 2, point 1: the way back by hand writes the dry run's id alone. Written after the pending file and
   // naming the run it waits on, it is that run's tap: root binds it to the run's token, as the link's tap writes it.
+  // Cain 0.35.10: pending read by the same exact match as pendingCheck. An id alone that pending, read whole, shows can't be
+  // bound (another run waits, or the run was asked for after it was written) is logged once, so it is typed again; the
+  // approval in force at the last upload (an id alone from before 0.35.8) is no such id.
   function byHand() {
-    const en = readNoFollow(p("enabled"), 64), pd = readNoFollow(p("pending"), 64);
-    if (typeof en === "string" || typeof pd === "string") return;
-    const id = en.toString().trim(), [g, pid] = pd.toString().trim().split(" ");
+    const en = readNoFollow(p("enabled"), 64);
+    if (typeof en === "string") return;
+    const id = en.toString().trim();
+    if (!/^[0-9a-f]{16}$/.test(id)) { st.handLog = undefined; return; }
+    const pd = readNoFollow(p("pending"), 64), m = pendingPair(pd);
+    if (!m) return;
+    const [g, pid] = m;
     try {
-      if (!/^[0-9a-f]{16}$/.test(id) || id !== pid || lstatSync(p("enabled")).mtimeMs < lstatSync(p("pending")).mtimeMs) return;
+      const at = lstatSync(p("enabled")).mtimeMs, why = id !== pid ? `the run waiting is ${pid}` : at < lstatSync(p("pending")).mtimeMs ? "it was written before the run waiting was asked for" : null;
+      if (why) {
+        const k = `${id} ${at}`;
+        if (id !== st.last?.enabled && st.handLog !== k) log(`the dry run ${id} written at the Pi can't be bound (${why}): type the command again for the run waiting`);
+        st.handLog = k;
+        return;
+      }
       writeAtomic(p("enabled"), `${id} ${g}\n`, 0o644);
+      st.handLog = undefined;
       log(`the dry run ${id} was turned on from the command at the Pi`);
     } catch (x) { log(`the enabled file written at the Pi couldn't be bound to its run: ${(x as Error).message}`); }
   }
