@@ -66,11 +66,13 @@ branch is up to date with `main` and these checks passed on it:
     is red needs `secrets` added to the "Checks and history" ruleset's required checks, which
     takes admin rights (Dane, once). `audit` stays optional for one week, until Nov 25, 2026,
     since it rests on network lookups: it becomes required (in the pr check's list and the
-    ruleset) once a week of its runs shows no network failures. The `secrets` scan honours a
-    baseline, `.gitleaksignore` at the repository's root (one finding's fingerprint a line, each
-    under a `#` line with its reason), empty to start: the first full-history run after this lands
-    on `main` may surface old findings, and they are triaged into it (a real secret is revoked and
-    replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
+    ruleset) once a week of its runs shows no network failures. The `secrets` scan reads
+    `.gitleaks.toml` at the repository's root: gitleaks' own rules, and the made-up test values
+    already on `main`, each allowed as one whole value, for one rule, in one file, with its reason
+    (`tests/test_secret_allow_list.py` holds that shape), so the scan
+    answers the same in a full, shallow or fresh copy. Each scan refuses to run with a
+    `.gitleaks.toml` that doesn't start with gitleaks' own rules. A real secret is revoked and
+    replaced, never listed. `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
@@ -385,8 +387,8 @@ above, which is off.
      (with the gitleaks already there; with none it says the scan did not run); a Build runs
      it by hand. A finding names the file and line, never the value. In a commit not yet
      pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
-     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
-     only for a value already pushed, under the owner's Nov 19 rule.
+     above); never list a new made-up value in `.gitleaks.toml` to get past it. That file is
+     only for a value already pushed, under the owner's Nov 19 rule. `.gitleaksignore` stays empty.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the

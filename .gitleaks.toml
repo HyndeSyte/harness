@@ -1,0 +1,117 @@
+# The secret scan's settings: gitleaks' own rules, and the made-up test values they may not report. All three
+# scans read this file: the `secrets` check, secrets-main and .github/scripts/secrets-scan.sh.
+#
+# An entry allows a whole value, found by one rule, in one file. All three must match (condition = "AND"), so
+# the same value in another file, or another value in the same file, is still reported, and the scan gives the
+# same answer in a full, shallow or fresh copy. Two rules stop reading before their value's line ends, so those
+# entries hold the whole line (regexTarget = "line"): more characters after the value are still reported.
+# tests/test_secret_allow_list.py holds the shape: each value written out in full, no wildcards, with its reason.
+#
+# A real secret is never listed: it is revoked and replaced. A new made-up value isn't either: take it from
+# cain/tests/fake-secrets.ts or tests/fake_secrets.py (RELEASING.md). The owner chose to list the test values
+# below (Nov 19, 2026); each was checked as made up.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "A truncated test PEM for the scrub test: the header and the standard prefix, no key body. The rule spans the two lines that write it."
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^cain/tests/c1\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\n?    writeFileSync\(join\(d, "code\.py"\), `KEY = "-----BEGIN PRIVATE KEY-----\\\\n" \+ body`\);
+    writeFileSync\(join\(d, "key\.pem"\), `-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\\n`\);$''']
+
+[[allowlists]]
+description = "A made-up GitHub token marked TESTONLY, planted for the image's scrub test."
+targetRules = ["github-pat"]
+condition = "AND"
+paths = ['''^cain/tests/image/in\.sh$''']
+regexTarget = "line"
+regexes = ['''^\n?GH="ghp_TESTONLY0123456789abcdefABCDEF0123456"$''']
+
+[[allowlists]]
+description = "A made-up Gemini key marked TESTONLY, planted for the image's scrub test."
+targetRules = ["gcp-api-key"]
+condition = "AND"
+paths = ['''^cain/tests/image/in\.sh$''']
+regexes = ['''^AIzaTESTONLY0123456789abcdefghijklmnopq$''']
+
+[[allowlists]]
+description = "The SHA-256 of the fixture tests/fixtures/discord_chat_0_23_0.py: a file's hash, not a token."
+targetRules = ["discord-api-token"]
+condition = "AND"
+paths = ['''^tests/test_c1_transition\.py$''']
+regexes = ['''^a26e49c884aef5640796907fae8bfa038c243759e6e58778fad5a73168a7b52e$''']
+
+[[allowlists]]
+description = "RFC 6455's sample Sec-WebSocket-Key ('the sample nonce' in base64), a public example."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cain/tests/owner-gate\.test\.ts$''']
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
+
+[[allowlists]]
+description = "An HMAC test vector, computed from a token whose own text says it isn't real."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_watch\.py$''']
+regexes = ['''^d8bd045641e8485f5f91e19bbcabc8dd05ae3b3b5d98dd30609c58119229450a$''']
+
+[[allowlists]]
+description = "A dummy review service key that the test's own fake server checks."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cain/tests/review\.test\.ts$''']
+regexes = ['''^test-key-0123456789abcdef$''']
+
+[[allowlists]]
+description = "A made-up token in a scrub test: a refusal built from an exception isn't kept as his words."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_outbox_round28\.py$''']
+regexes = ['''^abc123def456$''']
+
+[[allowlists]]
+description = "not a test file: gitleaks' ignore file, a comment of which quoted the made-up value above."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^\.gitleaksignore$''']
+regexes = ['''^abc123def456$''']
+
+[[allowlists]]
+description = "Keeper's key-file and backup tests: names of the old temporary key file (a file name, not a key), a made-up sentinel and a made-up key of counting digits."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^keeper/tests/keeper\.test\.ts$''']
+regexes = [
+  '''^hc-key\.1\.abcdefabcdef\.tmp$''',
+  '''^hc-key\.4242\.abcdefabcdef\.tmp$''',
+  '''^keeper-sentinel-0123456789abcdef$''',
+  '''^hc-live-key-0123456789abcdefABCDEF$''',
+]
+
+[[allowlists]]
+description = "Keeper's streaming scan test: the old temporary key file's name and the made-up sentinel, as above."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^keeper/tests/scan-stream\.test\.ts$''']
+regexes = [
+  '''^hc-key\.1\.abcdefabcdef\.tmp$''',
+  '''^keeper-sentinel-0123456789abcdef$''',
+]
+
+[[allowlists]]
+description = "The PC worker's gate test: a made-up sentinel in fake registry answers, checked never to appear in the output."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cain/tests/pcjobs\.test\.ts$''']
+regexes = ['''^tok-SECRET-9f8e7d$''']
+
+[[allowlists]]
+description = "The stall check's made-up test vector: counting digits. Built in code since."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cain/tests/expect\.test\.ts$''']
+regexes = ['''^0123456789abcdef$''']
