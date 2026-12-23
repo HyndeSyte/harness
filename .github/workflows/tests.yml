@@ -27,6 +27,8 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    # Twice its usual 9 to 13 minutes: a test that never ends stops here, and pytest.ini has named it by then.
+    timeout-minutes: 25
     concurrency:
       group: tests-pytest-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
