@@ -575,6 +575,9 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. The refusal also
   stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
   that reads 8 turns it on again, so with an old one left open the overdue row can be missing for a few minutes.
+- **Going back to a Worker from before version 8** (any from before Cain 0.35.7's): put the older app back first, open it
+  once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
+  version 8 it finds stored, so nothing Cain sends would go up.
 
 ### Privacy: it fails closed
 
