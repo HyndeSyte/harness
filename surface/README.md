@@ -578,7 +578,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
   overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
   after the upload (Deploy by hand, step 6).
-- **Going back to a Worker from before version 8** (any from before Cain 0.35.7's): put the older app back first, open it
+- **Going back to a Worker from before version 8**: put the older app back first, open it
   once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
   version 8 it finds stored, so nothing Cain sends would go up.
 
