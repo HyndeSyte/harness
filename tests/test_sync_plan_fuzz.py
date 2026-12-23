@@ -15,6 +15,7 @@ import importlib
 import math
 import random
 import sys
+import types
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -57,9 +58,15 @@ def _mains():
 
 
 def _as(cls, item):
-    """The item as another package's class of it: the fields that class has."""
+    """An input as another package's class of it: the fields that class has. Never for outputs: see _outputs."""
     return item if type(item) is cls else cls(**{f.name: getattr(item, f.name) for f in dataclasses.fields(cls)
                                                  if hasattr(item, f.name)})
+
+
+def _outputs(p):
+    """A plan's wants and issues in a form of no package's: each a plain dict of every field it has, so a field only
+    one side has makes them differ (review round 2: no field is dropped)."""
+    return {part: {k: dataclasses.asdict(v) for k, v in getattr(p, part).items()} for part in ("wants", "issues")}
 
 
 def _spans(p):
@@ -244,6 +251,23 @@ def test_a_broken_helper_beside_the_planner_is_caught(monkeypatch):
         test_the_planner_against_mains(0, monkeypatch)
 
 
+def test_a_field_only_this_branch_has_is_never_dropped(monkeypatch):
+    """Review round 2: a main whose Want lacks a field (here day) differs, though every field main has is the same."""
+    main = _main_planner(mains_code.git(mains_code.ROOT, "rev-parse", "HEAD").stdout.decode().strip())
+    lacking = dataclasses.make_dataclass("Want", [(f.name, f.type, f) for f in dataclasses.fields(main.Want)
+                                                  if f.name != "day"], frozen=True)
+
+    def plan(world, **kw):
+        p = main.plan(world, **kw)
+        return dataclasses.replace(p, wants={k: lacking(**{f.name: getattr(w, f.name) for f in
+                                                           dataclasses.fields(lacking)}) for k, w in p.wants.items()})
+    old = types.SimpleNamespace(Src=main.Src, Cfg=main.Cfg, World=main.World, Want=lacking, Issue=main.Issue,
+                                plan=plan)
+    monkeypatch.setattr(sys.modules[__name__], "_mains", lambda: (old, "HEAD", ""))
+    with pytest.raises(AssertionError, match="differs from main where the rule doesn't apply"):
+        test_the_planner_against_mains(0, monkeypatch)
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_the_planner_against_mains(seed, monkeypatch):
     old, base, same = _mains()
@@ -286,8 +310,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
         applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
-            if ({k: _as(old.Want, w) for k, w in p_new.wants.items()} != p_old.wants
-                    or {k: _as(old.Issue, i) for k, i in p_new.issues.items()} != p_old.issues):
+            if _outputs(p_new) != _outputs(p_old):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
             counted["same"] += 1
             continue

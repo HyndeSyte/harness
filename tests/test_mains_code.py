@@ -76,21 +76,24 @@ def test_githubs_merge_commit_is_compared_with_mains_tip_even_if_main_moves_agai
     _git(repo, "checkout", "-q", "--detach", tip)                        # as GitHub makes it: main first, then the head
     _git(repo, "merge", "-q", "--no-ff", "-m", "x", "work")
     assert baseline(repo) == tip
-    _main_moves(repo, app="three")
-    assert baseline(repo) == tip
-
-
-def test_a_branch_behind_main_is_compared_with_the_main_it_holds_and_says_which(repo):
-    """The merge base is no proof of an install: it is meant to be the main this change lands on, and the landing
-    gate lands only a head up to date with main, so at landing the baseline is main's tip."""
-    built_on = _tip(repo)
-    _commit(repo, version="3")
-    tip = _main_moves(repo, app="three")
-    with pytest.raises(Unchanged, match=f"exactly main's at {built_on} .+the main this checkout holds") as same:
+    _main_moves(repo, app="three")                                       # GitHub would make a new merge commit
+    with pytest.raises(RuntimeError, match="this branch is behind main"):
         baseline(repo)
-    assert tip not in str(same.value)
+
+
+def test_a_branch_behind_main_stops_the_run_until_it_is_caught_up(repo):
+    """Round 2: the baseline is main's tip, never an older main the branch holds."""
+    built_on = _tip(repo)
     _commit(repo, app="mine")
-    assert baseline(repo) == built_on
+    tip = _main_moves(repo, other="landed")
+    with pytest.raises(RuntimeError, match=f"this branch is behind main: it holds {built_on}, not main's tip {tip}. "
+                                           "Catch it up first"):
+        baseline(repo)
+    _commit(repo, version="3")                                           # the same code as main's still stops it
+    with pytest.raises(RuntimeError, match="this branch is behind main"):
+        baseline(repo)
+    _git(repo, "merge", "-q", "-m", "x", "origin/main")
+    assert baseline(repo) == tip
 
 
 def test_a_merge_only_catch_up_is_compared_with_the_main_it_merged(repo):
@@ -116,19 +119,21 @@ def test_a_version_only_bump_is_the_same_code(repo):
         baseline(repo)
 
 
-def test_a_new_file_counts_before_git_knows_it_and_a_cache_never_does(repo):
+def test_only_tracked_files_count_and_a_cache_never_does(repo):
+    """Round 2: an untracked, unignored module no suite loads (plan_backup.py) is no code; once git tracks it, it is."""
     _write(repo, APP + "/__pycache__/plan.pyc", "x")
-    with pytest.raises(Unchanged):
+    _write(repo, APP + "/plan_backup.py", "a copy nothing imports")
+    with pytest.raises(Unchanged, match="nothing to compare"):
         baseline(repo)
-    _write(repo, APP + "/new.py", "mine")
+    _git(repo, "add", APP + "/plan_backup.py")
     assert baseline(repo) == _tip(repo)
-    (repo / APP / "new.py").rename(repo / APP / "plan2.py")
-    (repo / APP / "plan.py").unlink()
+    _git(repo, "rm", "-q", "--cached", APP + "/plan_backup.py")
+    _git(repo, "mv", APP + "/plan.py", APP + "/plan2.py")
     assert baseline(repo) == _tip(repo)
 
 
 def test_a_version_bump_with_a_backup_a_log_and_a_stray_pyc_beside_the_code_is_still_the_same_code(repo):
-    """Only the code the package loads is compared: tracked, or untracked and not ignored, and of its kinds."""
+    """Only the code the package loads is compared: tracked, and of its kinds."""
     _commit(repo, version="3")
     _write(repo, ".git/info/exclude", "*~\n*.log\n")
     _write(repo, APP + "/plan.py~", "an editor's backup")
@@ -200,7 +205,8 @@ def test_odd_states_of_a_repository_stop_the_run(repo, tmp_path):
     with pytest.raises(RuntimeError, match="a merge is half done"):
         baseline(repo)
     _git(repo, "merge", "--abort")
-    assert baseline(repo) == built_on                                    # no marker: no merge
+    with pytest.raises(RuntimeError, match=f"behind main: it holds {built_on}"):     # no marker: no merge
+        baseline(repo)
     _git(repo, "checkout", "-q", "--orphan", "apart")
     _commit(repo, app="apart")
     with pytest.raises(RuntimeError, match="have 0 merge bases"):
