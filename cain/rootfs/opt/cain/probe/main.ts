@@ -523,7 +523,7 @@ export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms
   for (let left = PASS_EVERY_S; left > 0;) {
     let heal = false;
     try { const st = readStuck(p); heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() === "own"; }
-    catch { /* a folder tampered with: the next pass tells it */ }
+    catch { /* an unreadable folder: the next pass tells it */ }
     const step = heal ? HEAL_PASS_S : left;
     await sleep(step * 1000);
     if ((left -= step) > 0) await quick();
