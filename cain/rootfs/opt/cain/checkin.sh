@@ -145,7 +145,7 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
   # The project this check-in offered (projects.ts), kept only now that it is in: one never done goes behind the others.
-  if [ -z "$again" ] && [[ "${5:--}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  if [ -z "$again" ] && [[ "${5:--}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     { { tail -n 199 "$offers"; printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp"; mv -f "$offers.tmp" "$offers"; } 2>/dev/null
   fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
@@ -546,11 +546,11 @@ if [ "$slot" = 0710 ]; then
 fi
 # The project turn (projects.ts, Cain 0.35.7): at 12:30 and 5:30 the check-in ends with the one project due for a step,
 # worked out from the record's project files, never from Cain's memory. A picker that fails says so.
-offered=-
-if [ "$slot" != 0710 ]; then
-  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "${PROJECTS_MAIN:-$OPT/projects.ts}" line "$day" "$slot" 2>/dev/null) \
+offered=-; picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
+if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
+  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
     || turn="Project turn: none, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."
-  offered=$(printf '%s\n' "$turn" | sed -n 2p | tr -cd 'a-z0-9-'); offered="${offered:--}"
+  offered=$(printf '%s\n' "$turn" | sed -n 2p | tr -cd 'A-Za-z0-9._-'); offered="${offered:--}"
   turn=$(printf '%s\n' "$turn" | head -n 1 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r' '  ')
   [ -n "$turn" ] && watch="$watch $turn"
 fi

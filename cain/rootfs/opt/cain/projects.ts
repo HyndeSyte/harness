@@ -2,8 +2,8 @@
 // record, projects/<name>/project.md. This works out which one is due for its next step, so no model has to
 // remember. checkin.sh runs it as root for the 12:30 and 5:30 check-ins and ends the check-in with its line; Cain
 // then takes one step by /opt/cain/project-turn.md, which is read only for that job. It reads files and writes none.
-//   projects.ts line <YYYY-MM-DD> <1230|1730>   the check-in's words (may be empty), then the project offered, or -
-//   projects.ts check <file> <name>             whether a project file can be used (record.sh project-check)
+//   projects.ts line <YYYY-MM-DD>   the check-in's words (may be empty), then the project offered, or -
+//   projects.ts check <file> <name> whether a project file can be used (record.sh project-check)
 // Only names, item ids and dates go into the line, cleaned: never the file's own words.
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ export const PER_DAY = 2;              // project turns a day, at most
 export const QUIET_DAYS = 7;           // with nothing waited on, a project comes up this long after its last turn at the latest
 export const CARDS_FRESH_MS = 3 * 60_000;
 const MAX_BYTES = 200_000, DAY = 86_400_000;
-const NAME = /^[a-z0-9][a-z0-9-]{0,59}$/, ITEM = /^[A-Z][A-Z0-9._-]{0,19}$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/, ITEM = /^[A-Z][A-Z0-9._-]{0,19}$/;
 
 export type Project = { name: string; row: string; due: string; last: string; waits: boolean; done: boolean; faults: string[] };
 export type Row = { id: string; area: string; move: string; status: string };
@@ -46,7 +46,7 @@ export function parse(name: string, text: string | null, day: string): Project {
   p.row = (f.row ?? "").toUpperCase();
   if (!ITEM.test(p.row)) p.faults.push("no row (its item in the open list)");
   for (const k of ["goal", "next_step", "waits_on", "sources"]) if (!f[k]) p.faults.push(`no ${k}`);
-  p.waits = !!f.waits_on && !/^(nothing|no one|none)\b/i.test(f.waits_on);
+  p.waits = !!f.waits_on && !/^(nothing|none|no one)\.?(\s*\(.*)?$/i.test(f.waits_on);
   p.last = dateOf(f.last_turn ?? "");
   if (!p.last) p.faults.push("last_turn is no date");
   else if (p.last > day) { p.faults.push("last_turn is in the future"); p.last = ""; }
@@ -173,5 +173,5 @@ if (import.meta.main) {
     const p = parse(b, plain(a), today);
     console.log(p.faults.length ? `can't be used: ${p.faults.join(", ")}` : p.done ? "good: done, it won't come up again" : `good: comes up ${p.due}`);
     process.exit(p.faults.length ? 1 : 0);
-  } else { console.error("usage: projects.ts line <YYYY-MM-DD> <1230|1730> | check <file> <name>"); process.exit(2); }
+  } else { console.error("usage: projects.ts line <YYYY-MM-DD> | check <file> <name>"); process.exit(2); }
 }

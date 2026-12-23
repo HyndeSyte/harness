@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.7
+
+- Your projects move without a push from you. Each live project has one small file in your private record: your goal in your own words, the next step, its date and what it waits on. At 12:30 and 5:30 Cain is told which one is due and takes one real step on it, two projects a day at most.
+- What moved shows on that project's line on your site, with no message. A project past its date says "Overdue since" there until it moves.
+- At most one question a day comes from this, with buttons, and none on a day you already have one. Nothing is sent, bought, booked or signed up for without the ask you already know.
+- It pauses while your weekly Claude allowance is low. No new timed job: it uses the check-ins Cain already has.
+
 ## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
