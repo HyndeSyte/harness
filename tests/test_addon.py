@@ -590,6 +590,7 @@ def test_the_held_start_tries_the_check_until_it_finishes(tmp_path):
               "bashio::log.info() { :; }; bashio::log.warning() { :; }; bashio::log.error() { :; }\n"
               'relay() { echo "relay $1" >> "$CALLS"; }; has_session() { [ -f "$CALLS.session" ]; }\n'
               'end_his_session() { echo ended >> "$CALLS"; rm -f "$CALLS.session"; }\n'
+              'serve_roll() { :; }\n'                       # the helpers' roll call: cain/tests/serve.test.ts
               f'OPT="{opt.as_posix()}"; SOCK_TMUX=/x; version=0.12.0; held=1; mode=own; check_stopped=""; stop_kind=""; stop_cause=""; stopped_why=""\n'
               + fns.replace("/data/", f"{data.as_posix()}/").replace("/run/cain/", f"{runc.as_posix()}/")
               + 'hold\necho "mode=$mode held=$held kind=$stop_kind why=$stopped_why"\n')
@@ -775,11 +776,16 @@ def test_no_stop_is_silent(tmp_path):
     assert _run_start(tmp_path, **env, STUB_LOCK_FAIL="run") == "mode=none kind=setup"
 
 
+MINUTE = "sleep 60 of the run script"
+
+
 def _whole_start(tmp_path, **stubs):
     """The whole start (services.d/cain/run) as bashio runs it, on a fake /data, /run/cain, /opt/cain
     and /proc, with every command it runs stubbed: each stub and notice.sh call is noted in calls,
     and sleep is short. A stop file makes every sleep end its caller, so it all winds down. The
-    stubbed setpriv (ending every process of his user) empties the fake /proc of his processes."""
+    stubbed setpriv (ending every process of his user) empties the fake /proc of his processes; one that
+    starts a helper's supervisor (serve, Cain 0.35.6: --pdeathsig) touches nothing of his. The stop's long
+    waits go a minute at a time (roll_sleep), noted as MINUTE when the run script itself takes one."""
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text().replace("\r\n", "\n")
     data, runc, opt, bindir = tmp_path / "data", tmp_path / "run" / "cain", tmp_path / "opt", tmp_path / "bin"
     procs = tmp_path / "proc"
@@ -798,9 +804,10 @@ def _whole_start(tmp_path, **stubs):
         (opt / name).write_text(f"#!/bin/bash\n{note}\n{body}\n")
         (opt / name).chmod(0o755)
     for name, body in {"bun": 'case "$2" in container-id) echo boot:1;; esac; exit 0', "tmux": "exit 1", "claude": "exit 0",
-                       "setpriv": f'{note}\nrm -f {(tmp_path / "session").as_posix()}; rm -rf {procs.as_posix()}/4242',
+                       "setpriv": f'{note}\n[ "$1" != --pdeathsig ] || exit 0\nrm -f {(tmp_path / "session").as_posix()}; rm -rf {procs.as_posix()}/4242',
                        "sleep": (f'[ -f {stop.as_posix()} ] && kill -TERM "$PPID" 2>/dev/null\n'
-                                 'case "$1" in 3600|600) echo "sleep $1" >> ' + calls.as_posix() + ';; esac\n'
+                                 'case "$1" in 3600|600) echo "sleep $1" >> ' + calls.as_posix() + ';; '
+                                 f'60) [ "$PPID" != "$RUN_PID" ] || echo "{MINUTE}" >> {calls.as_posix()};; esac\n'
                                  'exec /bin/sleep 0.05')}.items():
         (bindir / name).write_text(f"#!/bin/bash\n{body}\n")
         (bindir / name).chmod(0o755)
@@ -811,7 +818,7 @@ def _whole_start(tmp_path, **stubs):
                "bashio::log.info() { :; }; bashio::log.warning() { :; }; bashio::log.error() { :; }\n"
                "bashio::addon.version() { echo 0.12.0; }; bashio::addon.restart() { echo restart >> " + calls.as_posix() + "; }\n"
                "bashio::config() { echo ''; }\n"
-               f"export C1_PROC_ROOT={procs.as_posix()}\n")
+               f"export C1_PROC_ROOT={procs.as_posix()} RUN_PID=$$\n")
     (tmp_path / "whole.sh").write_text(prelude + body)
     return calls, stop, bindir, runc
 
@@ -850,10 +857,10 @@ def test_the_whole_start_tells_dane_and_stays_up_through_an_early_failure(tmp_pa
         pytest.skip("needs bash, jq and a POSIX process model")
     calls, stop, bindir, runc = _whole_start(tmp_path, **{"c1/lock.sh": "exit 1"})
     assert not runc.exists()                                              # /run/cain isn't there at all
-    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: "sleep 3600" in l)
+    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: MINUTE in l)
     assert alive, err
-    assert "notice.sh tell setup" in lines and "sleep 3600" in lines, lines[:20]
-    assert lines.index("notice.sh tell setup") < lines.index("sleep 3600")
+    assert "notice.sh tell setup" in lines and MINUTE in lines, lines[:20]
+    assert lines.index("notice.sh tell setup") < lines.index(MINUTE)
     assert "notice.sh tell exited" not in lines
 
 
@@ -888,13 +895,13 @@ def test_the_whole_start_acts_on_a_breach_at_once_even_when_tmux_wont_end_him(tm
     if not shutil.which("bash") or not shutil.which("jq") or os.name == "nt":
         pytest.skip("needs bash, jq and a POSIX process model")
     calls, stop, bindir, _ = _whole_start(tmp_path, **{"as-cain": _session_up(tmp_path), "c1/check.sh": "exit 3"})
-    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: "sleep 3600" in l, C1_CHECK_FIRST_S="0")
+    alive, lines, err = _run_whole(tmp_path, calls, stop, bindir, until=lambda l: MINUTE in l, C1_CHECK_FIRST_S="0")
     assert alive, err
     checks = [i for i, l in enumerate(lines) if l.startswith("check.sh")]
     assert len(checks) == 1, lines[:30]
     ended = next(i for i, l in enumerate(lines) if l.startswith("setpriv --reuid=1000"))
     assert checks[0] < lines.index("notice.sh tell breach") < ended, lines[:40]    # told first, then ended
-    assert "sleep 3600" in lines and not (tmp_path / "session").exists() and not (tmp_path / "proc/4242").exists()
+    assert MINUTE in lines and not (tmp_path / "session").exists() and not (tmp_path / "proc/4242").exists()
 
 
 def test_the_whole_start_holds_him_after_five_tries_that_cant_finish(tmp_path):
@@ -2977,7 +2984,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     # before the main loop.
     assert "trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$' TERM" in run
     assert 'bg_stop() { [ -z "${bg_pid:-}" ] || kill -TERM "$bg_pid" 2>/dev/null || true; }' in run
-    assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nif [ -n \"$held\" ]; then hold; fi")
+    assert run.index('mkdir -p "${TMPDIR:-/run/cain/root-tmp}"') < run.index("\nwhile true; do\nserve_roll\nif [ -n \"$held\" ]; then hold; fi")
     assert 'out_file "$fresh_out"' in run and 'out_file "$unstick_out"' in run
     for step in ('bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-take', 'bg_wait timeout 30 bun "$OPT/probe/main.ts" fresh-done',
                  'bg_wait timeout -k 5 90 "$OPT/unstick.sh"', 'bg_wait timeout -k 5 60 "$OPT/watch.sh" || true'):
