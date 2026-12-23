@@ -367,6 +367,33 @@ test("another key in place of the first: the addresses made for that one count f
   expect([await ring(), (await post(PC)).devices]).toEqual([[`${PHONE}2`], 1]);
 });
 
+test("a key that is broken for a while drops no device, whatever is asked meanwhile", async () => {
+  await post(PHONE, true);
+  await post(PC, true);
+  for (const broken of ["not a key", "{}"]) {
+    env.PUSH_KEY = broken;
+    restart();
+    for (const on of [false, true, undefined]) expect((await post(PC, on)).on).toBe(false);
+  }
+  env.PUSH_KEY = PUSH_KEY;
+  restart();
+  expect([(await post(PHONE)).on, (await post(PC)).on]).toEqual([true, true]);
+});
+
+test("a signature is kept only for the push services a device is still on with", async () => {
+  await post(PHONE, true);
+  await post(PC, true);
+  await upload([1]);
+  await upload([2, 1]);
+  await ring();
+  const kept = () => Object.keys((mem.get(STATE) as { tokens: object }).tokens).sort();
+  expect(kept()).toEqual([PC, PHONE].map((u) => new URL(u).origin).sort());
+  await post(PC, false);
+  await upload([3, 2, 1]);
+  await ring();
+  expect(kept()).toEqual([new URL(PHONE).origin]);
+});
+
 test("one he turned off while it was being sent didn't stop by itself", async () => {
   await post(PHONE, true, "Safari on iPhone");
   await upload([]);

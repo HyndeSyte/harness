@@ -138,6 +138,8 @@ export async function setDevice(state: DOState, pub: string | undefined, url: st
   return state.blockConcurrencyWhile(async () => {
     const all = await devicesOf(state.storage, pub);
     if (on === undefined) return !!all[url];
+    // The setting isn't a key just now: nothing can go on or off, and the list is kept for when it is one again.
+    if (!pub) return false;
     if (on && !all[url] && Object.keys(all).length >= DEVICES_MAX) return "full";
     if (on) all[url] = name;
     else delete all[url];
@@ -217,6 +219,8 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
       await storage.put(STATE, { ...s, left: null, tries: 0 });
       return void (await wake(storage, s));
     }
+    const used = all.map((d) => new URL(d).origin);
+    s.tokens = Object.fromEntries(Object.entries(s.tokens).filter(([origin]) => used.includes(origin)));
     for (const origin of new Set(to.map((d) => new URL(d).origin))) {
       const held = s.tokens[origin];
       if (held?.pub !== key.pub || held.until <= now) s.tokens[origin] = await tokenFor(origin, key, site, now);
