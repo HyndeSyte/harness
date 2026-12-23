@@ -182,19 +182,16 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool:
                 and stated(f"{m.subject}\n{m.lines}", day, at, today, what, others))
 
 
-# A change told of one name: only plain words may stand between the two, so "concert rehearsal" isn't the concert.
+# A change is told of one thing only in words listed here: any other may narrow it ("for Room 4", "rehearsal", "if").
 _OFF = r"(?:cancell?(?:ed|ing|ation)?|postponed?|called off|on hold|put off)\b"
-_CHANGE = rf"(?:(?:moved?|moving|changed|rescheduled?|switched|pushed|shifted|bumped|now|instead)\b|{_OFF})"
-_LINK = r"(?:the|a|our|this|to|for|of|on|by|from|at|in)\b"
-_PLAIN = (r"(?:qq|is|are|was|were|will|be|been|has|have|had|must|we|it|its|originally|previously|scheduled|planned|set|due|"
-          r"snow|weather|illness|unfortunately|sorry|please|note|reminder|update|correction|date|day|time|new|until|till|back|"
-          rf"up|now|held|say|that|sadly|{_WEEKDAY[:-2]})\b")
-_GAP = r"[\s,:|()*\u2013-]+"
-_MAYBE = re.compile(r"(?i)\b(?:not|cannot|\w+n't|still|if|unless|may|might|could|would|should|in case|maybe|possibl[ey]|"
-                    r"tentative\w*|considering|likely|back on|by mistake|in error|rain date|only|except\w*|some|"
-                    r"for (?!lack|now|the (?:day|year)|safety))\b")
-_GOES_ON = re.compile(r"(?i)(?:it|this|that|we|(?:the |its |our )?new (?:date|day|time)|instead)\b")
-_NEARBY = re.compile(rf"(?i)\b(?:today|tonight|tomorrow|week|month|{_WEEKDAY})")
+_CHANGE = rf"(?:(?:moved?(?: up)?|moving|changed|rescheduled?|switched|pushed(?: back)?|shifted|bumped|now|instead)\b|{_OFF})"
+_NEARBY = rf"(?:today|tonight|tomorrow|{_WEEKDAY[:-2]})\b"
+_KNOWN = (rf"(?:{_CHANGE}|{_NEARBY}|(?:qn|qq|the|an?|our|this|that|to|for|of|on|by|from|at|in|and|is|are|was|were|will|be|been|"
+          r"has|have|had|must|we|its?|originally|previously|scheduled|planned|set|held|due|because|snow|storm|ice|weather|"
+          r"illness|low|staffing|safety|power|outage|school|year|unfortunately|sadly|sorry|say|announced?|please|note|important|"
+          r"news|about|reminder|update|date|day|time|place|same|new|until|till)\b)")
+_GOES_ON = re.compile(r"(?i)(?:it|this|that|only|instead|(?:the |its |our )?new (?:date|day|time))\b")
+_TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|error|correction|back on|still on|ahead|as planned)\b")
 _PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
 
 
@@ -205,30 +202,21 @@ def _on(m, day: str) -> bool:
 
 
 def says(text: str, what: str, off: bool = False) -> str:
-    """The sentences and list lines that say this very thing is moved or called off. "" when one may be about something
-    else ("the concert rehearsal"), says only maybe or for some, or gives days that aren't dates."""
-    text, what = (re.sub(r"['\u2019]s\b", "", x).replace("\u2019", "'") for x in (text, what))
+    """The sentences and list lines that say this very thing is moved or called off; "" when any may say something else."""
+    text, what = (re.sub(r"['\u2019]s\b", "", x) for x in (text, what))
     name = r"\W+".join(re.escape(mail_dates._stem(w)) + r"(?:e?s|e|y|ies|ing|ed)?" for w in re.findall(r"\w+", what.casefold()))
-    out, how, word = [], _OFF if off else _CHANGE, f"(?:{_PLAIN}|{_LINK})"
-    told = (rf"(?i)(?:^|[,;|]|\b(?:{_PLAIN}|{how}))\W*(?:{_LINK}\W*)*\bqn\b(?:{_GAP}{word})*{_GAP}{how}|"
-            rf"\b{how}(?:\s+{word})*\s+qn\b(?=\W*$|{_GAP}(?:{word}|{how}))")
-    last = False                               # the line before told it
+    out, last = [], False                      # last: the line before told it
     for part in _sentences(text):
-        t = re.sub(r"\b\d{1,2} ?[-\u2013] ?qq", "qq", _CLOCK.sub(" qq ", _DATE.sub(" qq ", part)))
-        t = re.sub(rf"(?i)\b{name}\b", "qn", t)
-        named, tells = re.search(r"\bqn\b", t), re.search(rf"(?i)\b{how}", t)
-        last = last and bool(_GOES_ON.match(part) and (tells or "qq" in t))
-        if not named and not last:
+        t = re.sub(rf"(?i)\b{name}\b", "qn", _CLOCK.sub(" qq ", _DATE.sub(" qq ", part)))
+        named = re.search(r"\bqn\b", t)
+        if not named and not (last and _GOES_ON.match(part)):
+            last = False
             continue
-        if _MAYBE.search(t) or _GRADES.search(t):
+        if re.search(r"[\w?]", re.sub(rf"(?i)\b{_KNOWN}", "", t)):
             return ""
-        if named and not tells:
-            continue
-        if _SPAN.search(re.sub(r"\b(?:until|till)\b", "to", t)) or _NUMBER.search(t) or re.search(
-                r"\bqn\b", re.sub(told, "", t)):
-            return ""
-        out, last = [*out, part], True
-    return " ".join(out)
+        last = not named or bool(re.search(rf"(?i)\b{_OFF if off else _CHANGE}", t))
+        out += [part] * last
+    return "" if _TAKEN_BACK.search(text) else " ".join(out)
 
 
 def change(m, what: str, day: date, was: str, it: dict) -> str:
@@ -440,14 +428,14 @@ class SchoolDates:
     def _meant(self, row: dict, family: list) -> dict | None:
         """The one event this change can only mean, put on by this code from the same school's mail, or None."""
         e, new, text = row["shown"], row["day"], row["shown"].get("says") or ""
-        near = _NEARBY.search(_DATE.sub(" ", text))       # "tomorrow", "Friday": which day, only the reader says
+        near = re.search(rf"(?i)\b{_NEARBY}", _DATE.sub(" ", text))      # which day, only the reader says
         if not text or near and not e["old"]:
             return None
         moved, mine, words = e["moved"], self._names(row["what"]), self._names(text)
         days = (e["old"], new) if moved else (e["old"],)
         could = [(day, at, item) for day, at, item in family if (names := self._names(item.occ.summary)) & mine
-                 and (names <= mine or mine <= names or names <= words) and (moved and day == new or (
-                     not near or day in days) and all(_on(m, day) or moved and _on(m, new) for m in _DATE.finditer(text)))]
+                 and (names <= mine or mine <= names or names <= words) and (moved and day == new or all(
+                     _on(m, day) or moved and _on(m, new) for m in _DATE.finditer(text)))]
         times = _times(re.sub(r"(?i) ?[-\u2013] ?\d{1,2}(?::\d\d)? ?([ap]m)", r" \1", text)) - {"?", moved and row["at"]}
         if len(could) != 1 or e["old"] and could[0][0] not in days:
             return None
