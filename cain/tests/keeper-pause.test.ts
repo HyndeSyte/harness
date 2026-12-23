@@ -115,6 +115,7 @@ test("Keeper down, slow, older or not confirmed: one line in time, and a retry i
   const b = await bad(), [id] = b.cards(); expect(2 * 4 * CALL_MS).toBeLessThan(MIN);
   b.f.down = true; await b.press(id); expect(b.said()).toBe("Not done: Keeper didn't answer. The card is still up, so you can tap it again.");
   b.f.down = false; b.f.lost = 1; expect(await b.press(id)).toBe("keeper told"); expect(b.view().paused).toBe(false);
+  const m = await bad(), [on] = m.cards(); await (m.r.link as any).loosen(H, m.r.state().messages[on].hold!.shown); m.r.restart(); await m.look(); expect(m.r.msg(on).content).toEndWith("so its button no longer does anything.");
   const u = await bad(); u.k.st.pinnedKey = null as any; await u.press(u.cards()[0]); expect(u.said()).toContain("no enrolled Ship key");
   const o = await both({ old: true }); await o.look(); expect((await o.ship()).content).not.toContain("without your tap");
 });

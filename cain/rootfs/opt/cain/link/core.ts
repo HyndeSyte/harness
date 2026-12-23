@@ -991,7 +991,7 @@ export interface Deps {
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
   pull?: (pr: string) => Promise<Pull | null>;                     // a pull request now; null: can't tell
   tz?: string;                                                     // the check-ins' zone
-  installs?: KeeperTalk;                                           // Keeper's holds (installs.ts)
+  installs?: KeeperTalk;   // Keeper's holds
   stop?: { read: () => StopState; write: (stopped: boolean, at: number) => void };   // Stop everything
   signShip?: (claim: Claim) => string | null;                      // his Ship tap as a token; null: no key
   // Keeper 0.1.9: his tap on the rotation card, signed by the link's Ship key and sent to the keeper (rotation.ts)
@@ -2144,8 +2144,8 @@ export class Link {
 
   // -- what Keeper holds against an install with no tap (0.35.7, installs.ts) --
   private holds: Held | null = null;
-  private holdTaps = 0;                 // his taps being told to Keeper now
-  private holdGen = 0;                  // moves with each: a look that overlapped one is dropped
+  private holdTaps = 0;   // his taps being told to Keeper now
+  private holdGen = 0;    // moves with each: a look that overlapped one is dropped
   headTold: Promise<unknown> = Promise.resolve();
   private async holdFlow<T>(fn: () => Promise<T>): Promise<T> {
     this.holdTaps++; this.holdGen++;
@@ -2154,8 +2154,7 @@ export class Link {
   private loosen(slot: string, shown: string | null): Promise<Loosened> {
     return this.holdFlow(() => loosen(this.d.installs!, slot, shown, () => this.stopped().stopped ? "everything is stopped here" : "")).catch(failed);
   }
-  // Each minute (main.ts); signs nothing. What Keeper missed is sent again. A hold gets one card, closed once it changes, only
-  // while installs without a tap are on.
+  // Each minute (main.ts); signs nothing. What Keeper missed is sent again. A hold gets a card only while no-tap installs are on.
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
@@ -2184,15 +2183,14 @@ export class Link {
       this.d.save(s2);
     }
   }
-  // One kept word again; true: Keeper still doesn't answer. A Stop since his tap drops it, as it voids the tap.
+  // true: still no answer. A Stop since his tap drops the word, as it voids the tap.
   private async wordAgain(d: KeeperTalk, key: string): Promise<boolean> {
     const x = this.d.load().keeperWords?.[key];
     if (!x) return false;
-    const dead = this.voided(x.at), late = this.d.now() - x.at >= LANDING_TRY_MS;
-    const r = dead || late ? null : await d.call("/installs", { do: "word", word: x.word }, CALL_MS);
-    if (!dead && !late && noAnswer(r)) return true;
+    const dead = this.voided(x.at), r = dead || this.d.now() - x.at >= LANDING_TRY_MS ? { status: 0, body: 0 } : await d.call("/installs", { do: "word", word: x.word }, CALL_MS);
+    if (noAnswer(r)) return true;
     this.keepWord(key, x.at);
-    if (!dead && r?.status !== 200) await this.notice(HEAD_LOST);
+    if (!dead && r!.status !== 200) await this.notice(HEAD_LOST);
     return false;
   }
   private keepWord(key: string, at: number, word?: string): void {
@@ -4306,8 +4304,8 @@ export class Link {
     // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
     // answered at once, as before.
     if (landing) this.landAfter.set(it, msgId);
-    const d = this.d.installs, { head } = m.ship ?? { head: "" }, at = this.d.now();
-    if (landing && d) this.headTold = this.underKey("keeper words", () => nameHead(d, words, head, this.holds?.enroll ?? "", (key, word) => this.keepWord(key, at, word))).catch(failed)
+    const d = this.d.installs, at = this.d.now();
+    if (landing && d) this.headTold = this.underKey("keeper words", () => nameHead(d, words, m.ship!.head, this.holds?.enroll ?? "", (key, word) => this.keepWord(key, at, word))).catch(failed)
       .then(async (r: { why: string; lost?: boolean }) => {
         if (r.why) this.log(`Keeper wasn't told the head his Ship tap was for: ${r.why}`);
         if (r.lost) await this.notice(HEAD_LOST).catch(() => {});

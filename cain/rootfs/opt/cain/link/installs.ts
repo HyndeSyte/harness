@@ -4,7 +4,7 @@
 import { b64url } from "../ship-token";
 
 export const HOLD_APPS: Record<string, string> = { "0fcc2575_harness": "Harness" };   // Keeper's REPORT_APPS
-export const HOLD_PREFIX = "k:hold:", CHANGED = "This changed since the card went up, so nothing was done.";
+export const HOLD_PREFIX = "k:hold:", CHANGED = "This changed since the card went up, so its button no longer does anything.";
 export const holdLabel = (slot: string) => slot === "running" ? "Tell Keeper to go on" : "End the pause";
 export const NOT_OWN = "Cain isn't running in his locked-down way, so the key that signs your tap could be read, and the tap isn't signed";
 const NO_ANSWER = "Keeper didn't answer", STOPPED = "your Stop";
@@ -75,18 +75,19 @@ export async function tellStop(d: KeeperTalk, tap: boolean, still: () => boolean
   if (typeof c !== "string" && still() && (await d.call("/installs", word(d, { say: "stop", ...c }), CALL_MS))?.status === 200) return true;
   return !still() || (await d.call("/installs", { do: "stop" }, CALL_MS))?.status === 200;
 }
-// The head of his Ship card, for each watched App its question (its first line, the link's own) names. why "": told; lost: Keeper refused it.
-// enroll: as last read, to sign at the tap with Keeper down. keep: the one word sent again for that version, or none.
+// The head of his Ship card, for each watched App its first line (the link's own) names. why "": told; lost: refused.
+// enroll: as last read, to sign with Keeper down. keep: the word to send again for that version, or none.
 export async function nameHead(d: KeeperTalk, card: string, head: string, enroll: string, keep: (key: string, word?: string) => void): Promise<{ why: string; lost?: boolean }> {
   const asks = /^Ship .*\?/.exec(card)?.[0] ?? "";
   for (const [app, name] of Object.entries(HOLD_APPS)) {
     const version = new RegExp(`\\b${name} (\\d+\\.\\d+\\.\\d+)\\b`).exec(asks)?.[1];
     if (!version) continue;
-    keep(`${app} ${version}`);   // an older tap's head never goes after this one's
+    const key = `${app} ${version}`;
+    keep(key);   // an older tap's head never follows this one's
     const c = cannot(d) || (enroll ? { enroll } : await challenge(d, "running"));
     if (typeof c === "string") return { why: c };
     const w = word(d, { say: "head", enroll: c.enroll, app, version, head }), r = await d.call("/installs", w, CALL_MS);
-    if (noAnswer(r)) keep(`${app} ${version}`, w.word);
+    if (noAnswer(r)) keep(key, w.word);
     if (r?.status !== 200) return { why: said(r), lost: !noAnswer(r) };
   }
   return { why: "" };
