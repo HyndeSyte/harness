@@ -162,3 +162,43 @@ def test_the_limit_is_known_a_little_wider_but_never_from_the_request(said, reas
     with pytest.raises(EngineError) as e:
         engine.complete(system="s", user="u", schema={})
     assert e.value.reason == reason
+
+
+class Own(Provider):
+    """The emails in `bad` get a 400 of their own."""
+    bad = "3"
+
+    def request(self, method, url, *, json_body, **kw):
+        user = json_body["messages"][0]["content"]
+        if any(f"Subject: Your appointment {n}" in user for n in self.bad):
+            return HttpResponse(400, {}, b'{"error": {"message": "prompt is too long"}}')
+        return super().request(method, url, json_body=json_body, **kw)
+
+
+def aside(g):
+    return [json.loads(r["detail"])["subject"][-1] for r in g.ledger.db.execute(
+        "SELECT detail FROM events WHERE kind='mail_passed' ORDER BY id")]
+
+
+@pytest.mark.parametrize("bad", ["3", "34"])
+def test_emails_refused_for_themselves_are_set_aside_and_the_rest_read(g, bad):
+    w = start(g, error=None)
+    g.engine._t = g.provider = Own(0, None)
+    g.provider.bad = bad
+    assert [tick(g, w) for _ in range(2)] == [0, 0] and aside(g) == []
+    for _ in range(6):
+        tick(g, w)
+    assert aside(g) == list(bad) and g.ledger.get_meta("mail_last_uid") == "5"
+    assert set(g.provider.read) == set("12345") - set(bad) and sent(g.ledger) == []
+
+
+def test_nothing_is_set_aside_while_every_request_is_refused_or_the_limit_is_on(g):
+    w = start(g)
+    g.engine._t = g.provider = Own(0, None)
+    g.provider.bad = "12345"
+    for _ in range(5):
+        tick(g, w)
+    g.provider.bad, g.provider.error = "1", LIMIT
+    for _ in range(5):
+        tick(g, w)
+    assert aside(g) == [] and g.ledger.get_meta("mail_last_uid") == "0"

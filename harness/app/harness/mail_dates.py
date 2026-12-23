@@ -1080,6 +1080,7 @@ class MailDates:
         kinds, r.skip_problem = skip_file_check(self.data_dir)
         r.skipped_list = []
 
+        held: list = []        # (email, where the mark was): refused MAX_TRIES times by a 400 of its own, maybe
         fetched: set = set()
 
         def text_of(m):
@@ -1116,8 +1117,21 @@ class MailDates:
                     r.sent_to_engine += 1
                     if out is not None and out.result is not None:
                         r.spend.append(out.result)
+                        if held:                       # others get answers: the first held is set aside
+                            r.passed.append(held[0][0].subject[:60])
+                            r.stuck_uid = 0
+                            if len(held) > 1:          # the next one gets its own tries, from the next read
+                                r.last_uid, held = max(held[0][0].uid, held[1][1]), []
+                                break
+                            held = []
                     if out is not None and out.result is None and out.error is not None \
                             and out.error.kind == "fatal":
+                        if out.error.reason in ("http_400", "http_413"):
+                            if not held:
+                                r.stuck_uid = m.uid
+                            if held or (stuck_tries if m.uid == stuck_uid else 0) + 1 >= MAX_TRIES:
+                                held.append((m, r.last_uid))
+                                continue               # is it this email, or every request? the next one says
                         r.error = "engine"             # a key or billing problem: no message's fault
                         if out.error.reason == LIMIT:
                             r.error = LIMIT
@@ -1125,6 +1139,8 @@ class MailDates:
                                             and picked(x.sender, x.subject) for x in messages)
                         break
                     if out is None or out.result is None or out.result.status != "ok":
+                        if held:
+                            break
                         tries = (stuck_tries if m.uid == stuck_uid else 0) + 1
                         if tries < MAX_TRIES:
                             r.stuck_uid = m.uid
@@ -1135,6 +1151,8 @@ class MailDates:
                 r.last_uid = m.uid
             else:
                 r.more = len(messages) >= MAX_HEADERS
+            if held:                                   # no answer after it: nothing is set aside, nothing passed
+                r.last_uid, r.error = held[0][1], r.error or "engine"
             return r
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             r.error = failure(e)
