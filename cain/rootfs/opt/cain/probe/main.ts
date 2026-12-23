@@ -1103,7 +1103,7 @@ export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice 
       return Object.entries(parseHolds(git("show", `${commit}^:state/holds.json`)) ?? {}).filter(([id]) => said.includes(id));
     }),
     spoke: (h) => Date.parse(git("log", "-1", `--since=${new Date(now - 2 * ENDED_H * 3_600_000).toISOString()}`, `--until=${new Date(now).toISOString()}`, "--fixed-strings", `--grep=, from ${h})`, "--format=%cI").trim()) || 0,
-    runs: () => { const dir = env.JOBS_DIR ?? "/data/jobs"; try { return readdirSync(dir).filter((n) => n.startsWith("cse_")).map((n): [string, number, string] => [n, ...jobFile(join(dir, n))]).filter(([, at]) => at); } catch { return null; } },
+    runs: () => { const dir = env.JOBS_DIR ?? "/data/jobs"; try { return readdirSync(dir).filter((n) => n.startsWith("cse_")).map((n): [string, number, string] => [n, ...jobFile(join(dir, n))]).filter(([, at]) => at); } catch (e: any) { return e?.code === "ENOENT" ? [] : null; } },
     jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
 }
 

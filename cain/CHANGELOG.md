@@ -4,7 +4,7 @@
 
 - When a Build, an install, work on your laptop, the nightly check or a PC job doesn't finish on time, Cain's bot tells you once, by name. Several late ones come as one message.
 - A job isn't called late once its item is done, or once Cain has dealt with the end of its Build or install, even if he forgot to put the item down. Your laptop counts as at work as long as it sent a word about anything in the last 23 hours, and is one line however many things it was on.
-- If Cain can't read your list or the list of jobs for your PC for an hour, he says so once instead of staying quiet about late jobs.
+- If Cain can't read your list, his own running jobs or the list of jobs for your PC for an hour, he says so once instead of staying quiet about late jobs.
 - A Build held back to save your plan's usage isn't reported as late for a day.
 - A Build can't start unless it is recorded as a job, so none can disappear unseen.
 

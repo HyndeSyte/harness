@@ -1352,7 +1352,7 @@ back anything, it has no Supervisor access, and no switch.
   written (an install's only if the probe saw it). One the usage guard refused isn't late for a day. A send that ran out
   of time may have gone, so it is sent once more, 5 minutes later, and then counts as told. Work on the laptop is
   late 23 hours after a session's last word on anything, one line a session; the nightly check of the open list 30 hours after
-  its last run; a PC job once it failed, is in doubt, or its lease ran out. When the open list, the holds or the PC job
+  its last run; a PC job once it failed, is in doubt, or its lease ran out. When the open list, the holds, his job files or the PC job
   queue can't be read for an hour, that is said once.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,

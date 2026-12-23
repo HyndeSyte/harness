@@ -25,7 +25,7 @@ const run = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { actio
 function world() {
   const w = { holds: {} as Record<string, any>, downtime: [] as any[], alive: null as number | null, raw: null as string | null, bot: true, disk: true,
     kept: null as string | null, night: undefined as number | null | undefined, pc: [] as any, guard: "", starts: [] as any[], ended: [] as any[], sent: [] as string[],
-    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: null as (number | [number, string, string?])[] | null, rc: 0 };
+    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: [] as (number | [number, string, string?])[] | null, rc: 0 };
   const hold = (id: string, holder: string, at: number, job?: string) => { w.holds[id] = { holder, for: "x", branches: ["claude/x"], ...(job ? { job } : {}), taken: iso(at), renewed: iso(at) }; };
   const pass = (at: number) => {
     latePass({ now: ms(at), tz: "America/New_York", jobs: () => w.pc === "missing" ? "missing" : w.pc.map((j: any) => typeof j === "object" && j ? JSON.stringify(j) : j),
@@ -165,6 +165,7 @@ test("one the usage guard refused isn't late: the real hook, link and log line. 
   expect(pass(5)).toEqual([expect.stringMatching(/^\*\*A job didn't finish on time\*\*\nA build: Porch light timer/)]);
   w.starts = [{ at: iso(6), by: "build", what: "Build on claude/x: lamp cards" }];
   w.guard += w.guard.replace(iso(1), iso(7));   // a retry refused later hides nothing
+  w.runs = [6.01];
   expect(pass(9.99)).toHaveLength(1);
   expect(pass(10)[1]).toContain("A build: Clearer lamp cards. No word since 4:00 PM; due by 8:00 PM.");
 });
@@ -292,10 +293,18 @@ for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving"
     Object.assign(w, back);
     expect(pass(250).filter((s) => s.includes("lamp cards"))).toHaveLength(1);
   });
+test("his files of running jobs can't be read: said once, no Build or install judged meanwhile, the laptop still is", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "a"); hold("P8", "cain", 0, "ship b"); hold("P9", "laptop:a", -20); w.runs = null;
+  for (let i = 0; i < 40; i++) pass(5 + i * MIN5);
+  expect(w.sent).toEqual([expect.stringContaining("Work on your laptop"), "**Cain can't tell if a job is late**\nCain hasn't been able to read his list of jobs still running since 3:00 PM. A job that doesn't finish won't be named here until it can."]);
+  w.runs = [0.1, [0.1, "ship | b"]];
+  expect(pass(9)[2]).toStartWith("**2 jobs");
+});
 test("a message his bot didn't take: worked out again, without what finished, with what the keeper ended; no place for the mark: nothing goes out", () => {
   const { w, hold, pass } = world();
   hold("P7", "cain", 0, "a"); hold("P8", "cain", 0, "a");
-  w.pc = [job("j-1", { state: "claimed", lease_until: iso(0) })];
+  w.runs = [0.1, 0.2]; w.pc = [job("j-1", { state: "claimed", lease_until: iso(0) })];
   w.bot = false; pass(5);
   w.pc = [job("j-1", { state: "done" })]; w.ended = [["P8", w.holds.P8]]; w.holds = {};
   w.bot = true; w.disk = false;
