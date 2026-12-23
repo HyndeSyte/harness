@@ -472,17 +472,22 @@ export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string)
 // The overdue promises for his site, from the record keeper's own status (/data/record-holds.json, its `overdue`,
 // worked out by record/core.ts and never again here): the item each is on and its days late. Its words, party and
 // area stay on the Pi. Null when it isn't a current count: an unreadable status, an error in place of a count, one
-// the keeper marked stale, one older than LATE_MAX_AGE (the keeper works it out every round), or an item that isn't
-// a code as the keeper takes one. Never a zero. Null too when the keeper has never seen a promise recorded (its
-// `commitments`: missing, or none held): nothing written down is not nothing late, and the site says it can't tell.
-export const LATE_MAX_AGE = HOUR;
+// the keeper marked stale, one older than LATE_MAX_AGE (the keeper works it out every round), one dated more than
+// LATE_SKEW ahead of this clock, or an item that isn't a code as the keeper takes one. Never a zero. Null too when
+// the keeper has never seen a promise recorded: its `commitments.next` (record/core.ts, the next K id, 1 in an empty
+// store and stepped by every commitment made, never lowered) is missing or 1. A lifetime marker, not the count held,
+// so a store whose promises were all cleared still counts zero late. Nothing written down is not nothing late, and
+// the site says it can't tell.
+export const LATE_MAX_AGE = HOUR, LATE_SKEW = 5 * MIN;
 // record/core.ts's ITEM, held the same by a test; not imported, since the signer (side.ts) loads this file.
 export const LATE_ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export function lateOf(status: string | null, now: number): { item: string; days: number }[] | null {
   let o: any, held: unknown;
-  try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.count; } catch { return null; }
-  if (!isCount(held) || held < 1) return null;
-  if (!o || typeof o !== "object" || o.error || o.stale || !isIsoTime(o.at) || Math.abs(now - Date.parse(o.at)) > LATE_MAX_AGE) return null;
+  try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.next; } catch { return null; }
+  if (!isCount(held) || held <= 1) return null;
+  if (!o || typeof o !== "object" || o.error || o.stale || !isIsoTime(o.at)) return null;
+  const age = now - Date.parse(o.at);
+  if (age > LATE_MAX_AGE || age < -LATE_SKEW) return null;
   if (!Array.isArray(o.list) || o.list.length !== o.count) return null;
   const list = o.list.map((c: any) => ({ item: c?.item, days: c?.days }));
   return list.every((c: any) => typeof c.item === "string" && LATE_ITEM.test(c.item) && isCount(c.days) && c.days > 0) ? list : null;

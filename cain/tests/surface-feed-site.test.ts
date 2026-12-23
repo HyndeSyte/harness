@@ -4,13 +4,14 @@
 // pending enrollment join the key that makes an upload due. The pure parts here (no root, no rig); the loop itself is in
 // surface-feed.test.ts ("0.28.0: answering from the site"). Invented values only.
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { livePolicy, readSite, siteInput } from "../rootfs/opt/cain/feed/main.ts";
-import { ITEM } from "../rootfs/opt/cain/record/core.ts";
-import { waitingText, WHY_HELD } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { COMMITMENTS_PATH, emptyCommitments, ITEM, parseRequest, PENDING_PATH, plan } from "../rootfs/opt/cain/record/core.ts";
+import { PENDING } from "./rig.ts";
+import { buildSnapshot, waitingText, WHY_HELD } from "../rootfs/opt/cain/surface/export/lib.ts";
 import type { SiteFile } from "../rootfs/opt/cain/surface/shared/v6.ts";
 import { makeBoxPair, newContentKey, rawOf, sealEntry, type Talk, talkProblem } from "../rootfs/opt/cain/surface/shared/talk.ts";
 
@@ -42,14 +43,55 @@ describe("the overdue promises for his site, from the record keeper's status", (
   });
   test("with no promise ever recorded a zero is null, so the site can't tell; one kept and none late is a real zero", () => {
     const zero = { ...good, count: 0, list: [] };
-    for (const none of [null, {}, "x", { next: 1, count: 0 }, { next: 2, count: "1" }]) expect([none, C.lateOf(status(zero, none), now)]).toEqual([none, null]);
+    for (const none of [null, {}, "x", { next: 1, count: 0 }, { next: 1, count: 3 }, { next: "2", count: 1 }, { count: 1 }]) expect([none, C.lateOf(status(zero, none), now)]).toEqual([none, null]);
     expect(C.lateOf(JSON.stringify({ holds: {}, overdue: zero }), now)).toBeNull();
     expect(C.lateOf(status(zero, { next: 2, count: 1 }), now)).toEqual([]);
+    // Review of 0.35.8: ever recorded is the lifetime marker, so every promise cleared is still a real zero, not "can't tell".
+    expect(C.lateOf(status(zero, { next: 2, count: 0 }), now)).toEqual([]);
+  });
+  test("next means what record/core.ts makes it: 1 in an empty store, past 1 once any promise was made", () => {
+    expect(emptyCommitments().next).toBe(1);
+    const tree = { read: (p: string) => (p === PENDING_PATH ? PENDING : null), sha: () => null };
+    const req = parseRequest(JSON.stringify({ id: "req-late-1", from: "cain", kind: "change", summary: "s",
+      ops: [{ op: "commit", item: "P33", step: { type: "outcome-recorded", text: "ship the fix" }, due: "2026-12-22", waits: "assistant" }] })).req!;
+    const p: any = plan(req, tree, { at: new Date("2026-12-19T15:00:00Z"), tz: "America/New_York", link: null });
+    const next = JSON.parse(p.writes.get(COMMITMENTS_PATH)).next;
+    expect(next).toBe(2);
+    const zero = { ...good, count: 0, list: [] };
+    expect([C.lateOf(status(zero, { next: emptyCommitments().next, count: 0 }), now), C.lateOf(status(zero, { next, count: 0 }), now)]).toEqual([null, []]);
+  });
+  test("a time from the future is no count past a small skew; both edges of freshness hold", () => {
+    const zero = { ...good, count: 0, list: [] }, at = (ms: number) => new Date(now + ms).toISOString();
+    expect(C.LATE_SKEW).toBe(5 * 60_000);
+    expect(C.lateOf(status({ ...zero, at: at(C.LATE_SKEW + 1) }), now)).toBeNull();
+    expect(C.lateOf(status({ ...zero, at: at(C.LATE_MAX_AGE) }), now)).toBeNull();
+    expect(C.lateOf(status({ ...zero, at: at(C.LATE_SKEW) }), now)).toEqual([]);
+    expect(C.lateOf(status({ ...good, at: at(C.LATE_SKEW + 1) }), now)).toBeNull();
+    expect(C.lateOf(status({ ...zero, at: at(-C.LATE_MAX_AGE) }), now)).toEqual([]);
+    expect(C.lateOf(status({ ...zero, at: at(-C.LATE_MAX_AGE - 1) }), now)).toBeNull();
   });
   test("anything but a current count is null, never none: unreadable, an error, marked stale, over an hour old, or not adding up", () => {
     for (const bad of [null, "", "{broken", "[]", status(undefined), status({ error: "the store went missing", at: good.at }), status({ ...good, stale: { since: good.at, why: "x" } }),
       status({ ...good, at: "2026-12-19T10:59:00.000Z" }), status({ ...good, at: "noon" }), status({ ...good, count: 0 }), status({ ...good, list: [row("P12", 0), row("P7", 4)] }), status({ ...good, list: "none" })])
       expect([bad, C.lateOf(bad, now)]).toEqual([bad, null]);
+  });
+});
+
+// Review of 0.35.8, the exporter as Cain's image carries it: one row's unsendable text is left out alone, any other
+// fault fails the build, so no snapshot goes up showing less open than there is.
+describe("the vendored exporter: a processing fault fails the build", () => {
+  test("a broken word list or bad holds throws; nothing is built with rows missing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-fault-"));
+    mkdirSync(join(dir, "state"));
+    const open = (id: string) => `| ${id} | Tidy the shed. | Cain | Sort it. |  | Done. | 2026-11-20 |`;
+    const line = (id: string) => `| ${id} | home |  | Tidy the shed | Drafted. |  | Up. | cain |  | 2026-12-01T10:00:00Z |`;
+    writeFileSync(join(dir, "state", "PENDING.md"), "# Pending\n\n| ID | Item | Who | Next step | Waits for | Done when | Since |\n|----|------|-----|-----------|-----------|-----------|-------|\n" + ["P301", "P302"].map(open).join("\n") + "\n");
+    writeFileSync(join(dir, "state", "surface.md"), "# S\n\n| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|----|------|-------|-------|--------|-------|------|------|-------|---------|\n" + ["P301", "P302"].map(line).join("\n") + "\n");
+    const at = new Date("2026-12-03T12:00:00Z");
+    expect(buildSnapshot(dir, policy, at).snapshot.items.length).toBe(2);
+    expect(() => buildSnapshot(dir, { ...policy, names: null } as any, at)).toThrow();
+    writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: { taken: 5 } }));
+    expect(() => buildSnapshot(dir, policy, at)).toThrow();
   });
 });
 
