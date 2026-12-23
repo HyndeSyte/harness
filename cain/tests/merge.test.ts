@@ -216,6 +216,35 @@ describe("landing his Ship tap", () => {
     expect(await land(old.d, L)).toEqual({ ok: true, already: false });
   });
 
+  // tests.yml: a newer push ends the older push's pytest and bun, never its Windows job. A branch that goes back
+  // to the older commit must still be able to land it, once its checks have run again and passed.
+  test("a head whose earlier checks were ended by a newer push: refused until they pass again, then it lands; a Windows run ended there never does", async () => {
+    const YML = "jobs:\n  pytest: {}\n  bun: {}\n  pcjobs-windows:\n    runs-on: windows-latest\n";
+    const job = (id: number, name: string, conclusion: string | null) => ({ id, name, status: conclusion ? "completed" : "in_progress", conclusion, head_sha: H1, app: { id: ACTIONS_APP } });
+    const first = (windows = "success") => [job(1, "pytest", "cancelled"), job(2, "bun", "cancelled"), job(3, "pcjobs-windows", windows), job(4, "pr", "success")];
+    const again = (c: string | null) => [job(11, "pytest", c), job(12, "bun", c), job(13, "pcjobs-windows", c), job(14, "pr", "success")];
+    const cases: [any[][], string | null, boolean][] = [
+      [[first()], "CI's pytest check didn't pass on it (cancelled)", false],
+      [[first(), again(null)], "CI is still running pytest on it", true],
+      [[first(), again("success")], null, false],
+      [[first("cancelled"), again("success")], "CI's pcjobs-windows check didn't pass on it (cancelled)", false],
+    ];
+    for (const [tests, why, more] of cases) {
+      const { d, state } = gh({ runs: tests.flat(), yml: YML });
+      // The workflow runs with their jobs too: the first run as a whole reads cancelled, which must not count against its Windows job.
+      const api = d.api;
+      d.api = async (path) => {
+        if (path.startsWith(`/repos/${REPO}/actions/runs?`)) return { status: 200, body: { total_count: tests.length, workflow_runs: tests.map((_, i) => ({ id: 500 + i, head_sha: H1, run_attempt: 1, conclusion: i ? null : "cancelled" })) } };
+        const m = /\/actions\/runs\/(\d+)\/attempts\/1\/jobs/.exec(path);
+        return m ? { status: 200, body: { total_count: tests[Number(m[1]) - 500].length, jobs: tests[Number(m[1]) - 500] } } : api(path);
+      };
+      const g = await gateReport(d, REPO, H1);
+      expect([g.decision, g.attempts.length]).toEqual([why === null ? "accept" : more ? "hold" : "refuse", tests.length]);
+      expect(await land(d, L)).toEqual(why === null ? { ok: true, already: false } : { ok: false, why, again: more });
+      expect(state.pushes).toHaveLength(why === null ? 1 : 0);
+    }
+  });
+
   test("when GitHub or the fetch doesn't answer, nothing is pushed, and a new card can follow", async () => {
     const a = gh(); a.state.apiDown = true;
     expect(await land(a.d, L)).toEqual({ ok: false, why: "GitHub didn't answer about the pull request", again: true });
