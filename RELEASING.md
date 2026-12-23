@@ -74,6 +74,15 @@ branch is up to date with `main` and these checks passed on it:
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
+A newer push to a pull request ends the older push's `tests` jobs, all but two: `pcjobs-windows`
+(a cancelled one refuses its commit for good, below) and `secrets` (a commit a force push replaced
+is scanned only by its own run) always finish. The groups are on the jobs, one per job and pull
+request, never on the workflow; `check_pr.py` refuses one that could end those two. An ended check
+never counts as passed. When a branch goes back to an earlier commit, that commit's checks run
+again and the newest run of `pytest` and `bun` counts. If the newest one on the head was itself
+ended (two runs started at once), re-run that job. Never cancel a `tests` run by hand: that ends
+its Windows job too.
+
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it
 instead: when the head's `tests.yml` names it, or a run of it exists on the head, a Ship
