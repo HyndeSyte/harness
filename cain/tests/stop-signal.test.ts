@@ -717,6 +717,14 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     await run(v, T + 4 * 3600 + 1200, T + 6 * 3600);
     expect(v.tells().length).toBe(1);
   });
+  test("a tampered folder doesn't end the loop: it rests the 5 minutes whole, and the next pass tells it", async () => {
+    const w = world(), slept: number[] = [];
+    rmSync(w.p.dir, { recursive: true, force: true });
+    writeFileSync(w.p.dir, "not a folder");
+    expect(() => readStuck(w.p)).toThrow();
+    await restOf(w.p, async () => { slept.push(-1); }, async (ms) => { slept.push(ms / 1000); });
+    expect(slept).toEqual([PASS_EVERY_S]);
+  });
   test("an ask left in the very second his new session started is asked again, not lost", () => {
     expect([askStale({ asked: T }, T), askStale({ asked: T + 1 }, T), askStale({ asked: T, answered: T }, T)]).toEqual([true, false, false]);
   });

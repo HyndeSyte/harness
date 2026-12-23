@@ -521,7 +521,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
 // asked as soon as it is there and the stop signal's bound holds. Not while another alarm owns the outage: it may last days.
 export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
   for (let left = PASS_EVERY_S; left > 0;) {
-    const st = readStuck(p), heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() === "own";
+    let heal = false;
+    try { const st = readStuck(p); heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() === "own"; }
+    catch { /* a folder tampered with: the next pass tells it */ }
     const step = heal ? HEAL_PASS_S : left;
     await sleep(step * 1000);
     if ((left -= step) > 0) await quick();
