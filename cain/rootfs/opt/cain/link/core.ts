@@ -94,7 +94,7 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
-import { CALL_MS, cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdOnShip, type Held, type KeeperTalk, loosen, type Loosened, nameHead, pauseLine, readHolds, shows, tellStop } from "./installs";
+import { CALL_MS, cannot, CHANGED, failed, HEAD_LOST, HOLD_ASK, HOLD_PREFIX, holdLabel, holdOnShip, type Held, type KeeperTalk, loosen, type Loosened, nameHead, noAnswer, pauseLine, readHolds, shows, tellStop } from "./installs";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -552,7 +552,7 @@ export interface State {
   cards: Record<string, Card>; messages: Record<string, Shown>;
   held?: Ask[];
   keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds, since when seen
-  keeperWords?: { word: string; until: number }[];
+  keeperWords?: Record<string, { word: string; at: number }>;   // his newest Ship tap's head, by App and version
   migrated?: boolean;                // the one-time look over cards posted before 0.7.0 is done
   toggle?: string;                   // a Stop or Turn back on the calendar specialist didn't take yet (0.8.0)
   // The daily check that GitHub still knows the deploy key (0.8.1): when, whether it was
@@ -2159,12 +2159,7 @@ export class Link {
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
-    for (const x of this.d.load().keeperWords ?? []) {
-      const r = this.d.now() < x.until ? await d.call("/installs", { do: "word", word: x.word }, CALL_MS) : { status: 0 };
-      if (!r || r.status >= 500) break;
-      const s = this.d.load(); s.keeperWords = s.keeperWords?.filter((y) => y.word !== x.word); this.d.save(s);
-      if (r.status !== 200) await this.notice("Keeper never got which change one of your Ship taps was for. If that version fails, it remembers only its number.");
-    }
+    for (const key of Object.keys(this.d.load().keeperWords ?? {})) if (await this.underKey("keeper words", () => this.wordAgain(d, key))) break;
     const h = await readHolds(d);
     if (gen !== this.holdGen || !h) return;
     this.holds = h === "none" ? null : h;
@@ -2188,6 +2183,24 @@ export class Link {
       this.remember(s2, msg, { kind: "notice", item: "none", question: `hold:${slot}`, posted: this.d.now(), expires: null, buttons: true, labels: [holdLabel(slot)], hold: { slot, shown: x.shown } });
       this.d.save(s2);
     }
+  }
+  // One kept word again; true: Keeper still doesn't answer. A Stop since his tap drops it, as it voids the tap.
+  private async wordAgain(d: KeeperTalk, key: string): Promise<boolean> {
+    const x = this.d.load().keeperWords?.[key];
+    if (!x) return false;
+    const dead = this.voided(x.at), late = this.d.now() - x.at >= LANDING_TRY_MS;
+    const r = dead || late ? null : await d.call("/installs", { do: "word", word: x.word }, CALL_MS);
+    if (!dead && !late && noAnswer(r)) return true;
+    this.keepWord(key, x.at);
+    if (!dead && r?.status !== 200) await this.notice(HEAD_LOST);
+    return false;
+  }
+  private keepWord(key: string, at: number, word?: string): void {
+    const s = this.d.load(), all = (s.keeperWords ??= {});
+    if (!word && !all[key]) return;
+    delete all[key];
+    if (word) all[key] = { word, at };
+    this.d.save(s);
   }
   private holdShipLines(): string[] {
     if (!this.holds) return [];
@@ -4293,10 +4306,12 @@ export class Link {
     // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
     // answered at once, as before.
     if (landing) this.landAfter.set(it, msgId);
-    if (landing && this.d.installs) this.headTold = nameHead(this.d.installs, words, m.ship!.head, this.holds?.enroll ?? "", (word) => {
-      const s = this.d.load(); (s.keeperWords ??= []).push({ word, until: this.d.now() + LANDING_TRY_MS }); this.d.save(s);
-    }).catch((e) => failed(e).why)
-      .then((why) => { if (why) this.log(`Keeper wasn't told the head his Ship tap was for: ${why}`); });
+    const d = this.d.installs, { head } = m.ship ?? { head: "" }, at = this.d.now();
+    if (landing && d) this.headTold = this.underKey("keeper words", () => nameHead(d, words, head, this.holds?.enroll ?? "", (key, word) => this.keepWord(key, at, word))).catch(failed)
+      .then(async (r: { why: string; lost?: boolean }) => {
+        if (r.why) this.log(`Keeper wasn't told the head his Ship tap was for: ${r.why}`);
+        if (r.lost) await this.notice(HEAD_LOST).catch(() => {});
+      });
     return "to Cain";
   }
 

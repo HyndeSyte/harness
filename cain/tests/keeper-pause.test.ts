@@ -8,20 +8,21 @@ import { InstallWatch, WATCH_MS } from "../../keeper/rootfs/opt/keeper/install.t
 import { holdMark } from "../../keeper/rootfs/opt/keeper/main.ts";
 import { REPORT_APPS } from "../../keeper/rootfs/opt/keeper/report.ts";
 import { handle } from "../../keeper/rootfs/opt/keeper/server.ts";
-import { CALL_MS, CHANGED, HOLD_APPS, NOT_OWN } from "../rootfs/opt/cain/link/installs";
+import { CALL_MS, CHANGED, HEAD_LOST, HOLD_APPS, NOT_OWN } from "../rootfs/opt/cain/link/installs";
 import { RESUME, STOP } from "../rootfs/opt/cain/link/core";
-import { MIN, PR, rig, SHA1, SHIP_KEYS, SHIP_PUB } from "./link-rig";
+import { MIN, PR, rig, SHA1, SHA2, SHIP_KEYS, SHIP_PUB } from "./link-rig";
 
 const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", TOK = "cain-test-token-01", CID = `k:hold:${H}`;
 const opts = { watch: [CAIN], report: [`${H}:8098`], tokens: [`${CAIN}=${TOK}`], ship_public_key: SHIP_PUB };
 const rep = (version: string) => ({ format: 1, app: "harness", version, build: "ab".repeat(8), status: "ok", invariants: {} });
 
 async function both(o: { own?: boolean; old?: boolean } = {}) {
-  const f = { own: o.own ?? true, down: false, lost: 0, stops: false, signed: [] as any[], before: null as null | (() => unknown), version: "0.29.0", answer: rep("0.29.0") as unknown };
+  const f = { own: o.own ?? true, down: false, fail: 0, lost: 0, stops: false, signed: [] as any[], before: null as null | (() => unknown), version: "0.29.0", answer: rep("0.29.0") as unknown };
   const logs: string[] = [], call = async (path: string, body: any) => {
     const word = body?.do === "word";
     if (word && f.before) { const go = f.before; f.before = null; await go(); }
     if (f.down) return null;
+    if (f.fail) return { status: f.fail, body: {} };
     if (f.stops) r.stop.stopped = true;
     if (o.old) return { status: 404, body: {} };
     const a = await handle(k, new Request(`http://keeper${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${TOK}` }, body: body && JSON.stringify(body) }), "172.30.33.5", () => {});
@@ -39,9 +40,9 @@ async function both(o: { own?: boolean; old?: boolean } = {}) {
   return { r, f, k, view: () => k.hold.view(H, "", "").body as any, look: () => r.link.holdsLook(), said: () => r.ephemerals().at(-1)?.content,
     breaks: async (version: string) => { f.version = version; f.answer = null; await poll(WATCH_MS / POLL_MS + 2); },
     cards: () => Object.entries(r.state().messages).filter(([, m]) => m.hold && !m.outcome).map(([id]) => id),
-    ship: async () => {
-      r.github.facts = { head: SHA1, commits: 1, files: 1, areas: [], bumps: [{ app: "Harness", version: "0.29.9" }] };
-      return r.msg((await r.link.ship({ text: "Harness 0.1.1 is a small fix.", item: "none", pr: PR, head: SHA1 }) as any).message);
+    ship: async (head = SHA1) => {
+      r.github.facts = { head, commits: 1, files: 1, areas: [], bumps: [{ app: "Harness", version: "0.29.9" }] };
+      return r.msg((await r.link.ship({ text: "Harness 0.1.1 is a small fix.", item: "none", pr: PR, head }) as any).message);
     },
     press: (id: string, cid = CID, over = {}) => r.tap(r.msg(id), cid, over),
     on: () => { (k.st.hold!.taps ??= {}).alone = 1; },
@@ -55,12 +56,19 @@ test("from empty: nothing shown or signed; only a Ship tap names its head", asyn
   await b.yes(await b.ship()); expect(b.f.signed.length).toBe(1); expect(b.k.st.hold!.named).toEqual([{ app: H, version: "0.29.9", head: SHA1 }]);
   expect(b.view()).toMatchObject({ auto: false, alone: false }); expect(Object.keys(HOLD_APPS)).toEqual([...REPORT_APPS.keys()]);
 });
-test("Keeper down at a Ship tap: the same word goes again, for 2 hours, then one line", async () => {
-  for (const back of [true, false]) {
-    const b = await both(); await b.look(); b.f.down = true; await b.yes(await b.ship()); await b.look(); b.r.restart(); const n = b.r.posts();
-    b.f.down = !back; if (!back) b.r.later(121 * MIN); await b.look(); await b.look(); expect(b.f.signed.length).toBe(1);
+test("Keeper down, or failing, at a Ship tap: the same word goes again, for 2 hours, then one line", async () => {
+  for (const back of [true, false]) for (const fail of [0, 503]) {
+    const b = await both(); await b.look(); b.f.down = !fail; b.f.fail = fail; await b.yes(await b.ship()); await b.look(); b.r.restart(); const n = b.r.posts();
+    if (back) { b.f.down = false; b.f.fail = 0; } else b.r.later(121 * MIN); await b.look(); await b.look(); expect(b.f.signed.length).toBe(1);
     expect([b.k.st.hold!.named.length, b.r.posts() - n]).toEqual(back ? [1, 0] : [0, 1]);
   }
+});
+test("one head is kept per version: the newest tap's; a Stop drops it; a refusal is one line", async () => {
+  const b = await both(), heads = () => b.k.st.hold!.named.map((n) => n.head); await b.look(); b.f.down = true; await b.yes(await b.ship()); await b.yes(await b.ship());
+  let n = b.r.posts(); b.r.later(121 * MIN); await b.look(); expect(b.r.posts() - n).toBe(1);
+  await b.yes(await b.ship()); b.f.down = false; await b.yes(await b.ship(SHA2)); await b.look(); expect(heads()).toEqual([SHA2]);
+  b.f.down = true; const c = await b.ship(); await b.yes(c); b.r.later(MIN); await b.r.tap(c, STOP); b.f.down = false; n = b.r.posts(); await b.look(); expect(heads()).toEqual([SHA2]); expect(b.r.posts()).toBe(n);
+  const e = await both(); await e.look(); (e.r.link as any).holds.enroll = "0".repeat(16); const s = await e.ship(); n = e.r.posts(); await e.yes(s); expect(e.r.last().content).toBe(HEAD_LOST); expect(e.r.posts() - n).toBe(1);
 });
 test("a pause while no-tap installs are off: a line, no card; on, a card", async () => {
   const b = await both(); await b.breaks("0.29.1"); await b.look(); expect([b.cards(), b.r.posts()]).toEqual([[], 0]);
