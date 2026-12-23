@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Keeper now remembers what should hold back an install that would go in without your tap. **No install goes in that way today, and this version starts none.** It only answers and holds.
+- After a Harness version that didn't come up working, installs without a tap are paused until you end the pause yourself. A good version afterwards doesn't end it. The version that failed is remembered, and never counts as fine again.
+- Keeper can keep its own copy of your Stop and of the switch that lets clean changes go in alone. Putting Cain back from an older backup can't undo either, or the pause. Cain can make any of them stricter; only your own tap makes one looser.
+- Whatever Keeper doesn't know, can't read or hasn't seen lately counts as stopped, switched off or paused.
+- Cain doesn't use this yet: his side comes in a later update. Until then everything reads as held, and your Stop and your Ship cards work as before.
+- The install watch needs its alert check (`harness_alert`), as before. Without it Keeper sees no bad install and starts no pause.
+- Nothing for you to do. As after every Keeper update, any rollback drills recorded for Cain have to be run again; once is enough, after the Keeper updates now being built are all in.
+
 ## 0.3.0
 
 - **Keeper now notices by itself when a new Harness version doesn't come up working**, and tells you once on your phone, without Cain or Discord. It says once more when Harness has worked again for 15 minutes.

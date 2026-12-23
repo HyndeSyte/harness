@@ -32,10 +32,10 @@ function rig(disk: any = first()) {
     k.hold.fresh = (s) => w.fresh(s);
   };
   boot();
-  const poll = async (n = 1) => { for (let i = 0; i < n; i++) { f.now += POLL_MS; f.mono += POLL_MS; await w.poll({ [H]: 8098 }); } };
+  const poll = async (n = 1) => { for (let i = 0; i < n; i++) { f.now += POLL_MS; f.mono += POLL_MS; k.heartbeat(); await w.poll({ [H]: 8098 }); } };
   const call = async (method: string, path: string, body?: unknown, token = TOK) => {
     const r = await handle(k, new Request(`http://keeper${path}`, { method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), "172.30.33.5", () => {});
-    return { status: r.status, ...(await r.json()) as any };
+    return { ...(await r.json()) as any, http: r.status };
   };
   const view = (version = "0.29.9", h = head(9)) => call("GET", `/installs?app=${H}&version=${version}&head=${h}`);
   const hold = (what: string, app = "") => call("POST", "/installs/hold", { what, app });
@@ -46,7 +46,7 @@ function rig(disk: any = first()) {
     return `${prefix}.${p}.${sign(null, Buffer.from(`${prefix}.${p}`), key).toString("base64url")}`;
   };
   const send = (word: unknown) => call("POST", "/installs/word", { word });
-  const tap = async (say: string) => { const r = await send(await make(say)); expect(r.status).toBe(200); };
+  const tap = async (say: string) => { const r = await send(await make(say)); expect(r.http).toBe(200); };
   const install = async (version: string, answer: unknown) => { f.info = { version, state: "started" }; f.answer = answer; await poll(END + 2); };
   // everything fine: a good watched install and his three taps
   const fine = async () => { await poll(); await install("0.29.1", rep("0.29.1")); for (const say of ["running", "alone", "clear"]) await tap(say); return r; };
@@ -57,16 +57,16 @@ function rig(disk: any = first()) {
 describe("0.4.0: the answer", () => {
   test("from empty nothing is fine; with all of it right only the missing drill record is left, so it never says yes", async () => {
     const r = rig(), e = await r.view();
-    expect(e).toMatchObject({ status: 200, auto: false, stop: "not known", alone: false, paused: true, install: { state: "not known", version: null }, offered: "not failed", enroll_id: ENROLL });
+    expect(e).toMatchObject({ http: 200, auto: false, stop: "not known", alone: false, paused: true, install: { state: "not known", version: null }, offered: "not failed", enroll_id: ENROLL });
     await r.fine();
     expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, paused_why: "", install: { state: "well", version: "0.29.1" } });
   });
   test("asking saves nothing; only Cain's App may ask or tell, and only for Harness", async () => {
     const r = await rig().fine(), n = r.f.writes, disk = r.f.disk;
     await r.view(); expect(r.f.writes).toBe(n); expect(r.f.disk).toBe(disk);
-    for (const [m, p] of [["GET", `/installs?app=${H}`], ["POST", "/installs/hold"], ["POST", "/installs/word"]]) expect((await r.call(m, p, m === "POST" ? { what: "stop" } : undefined, TOK_H)).status).toBe(403);
-    expect((await r.call("GET", `/installs?app=${CAIN}`)).status).toBe(400); expect((await r.hold("pause", CAIN)).status).toBe(400); expect((await r.hold("running")).status).toBe(400);
-    expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect((await r.call("POST", "/installs/clear", {})).status).toBe(404);
+    for (const [m, p] of [["GET", `/installs?app=${H}`], ["POST", "/installs/hold"], ["POST", "/installs/word"]]) expect((await r.call(m, p, m === "POST" ? { what: "stop" } : undefined, TOK_H)).http).toBe(403);
+    expect((await r.call("GET", `/installs?app=${CAIN}`)).http).toBe(400); expect((await r.hold("pause", CAIN)).http).toBe(400); expect((await r.hold("running")).http).toBe(400);
+    expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect((await r.call("POST", "/installs/clear", {})).http).toBe(404);
   });
   test("what is installed isn't known while the watch is off, the Supervisor is silent, or the last read is old", async () => {
     const state = async (r: any) => (await r.view()).install.state;
@@ -79,11 +79,11 @@ describe("0.4.0: the answer", () => {
 
 describe("0.4.0: Stop and the switch outlive Cain", () => {
   test("Stop, then Cain restored from an older backup: still stopped, whatever that Cain sends", async () => {
-    const r = rig(); const old = await r.make("running"); expect((await r.send(old)).status).toBe(200);
+    const r = rig(); const old = await r.make("running"); expect((await r.send(old)).http).toBe(200);
     const unsent = await r.make("running");                       // signed before the Stop, sent after it
-    expect((await r.hold("stop")).status).toBe(200); expect((await r.hold("ask")).status).toBe(200);
+    expect((await r.hold("stop")).http).toBe(200); expect((await r.hold("ask")).http).toBe(200);
     // the restored Cain has the same token and key and thinks nothing is stopped; it has no new tap
-    for (const word of [old, unsent, "", null, { say: "running" }]) expect((await r.send(word)).status).toBe(409);
+    for (const word of [old, unsent, "", null, { say: "running" }]) expect((await r.send(word)).http).toBe(409);
     await r.hold("pause", H); await r.call("POST", "/installs/challenge", {});
     r.boot(); expect(await r.view()).toMatchObject({ stop: "stopped", alone: false, paused: true });
     await r.tap("running"); expect((await r.view()).stop).toBe("running");
@@ -91,16 +91,16 @@ describe("0.4.0: Stop and the switch outlive Cain", () => {
   test("a word that isn't his tap's is refused", async () => {
     const r = rig(); await r.hold("stop");
     for (const w of [await r.make("running", {}, OTHER), await r.make("running", {}, LINK.privateKey, "rot1"), await r.make("running", { enroll: "0".repeat(16) }), await r.make("running", { challenge: "0".repeat(24) }), await r.make("running", { kind: "hc-key-rotated" }),
-      await r.make("running", { v: 2 }), await r.make("running", { app: H }), await r.make("clear", { app: CAIN }), await r.make("everything")]) expect((await r.send(w)).status).toBe(409);
-    const late = await r.make("running"); r.f.now += CHALLENGE_MS + 1; expect((await r.send(late)).status).toBe(409);
+      await r.make("running", { v: 2 }), await r.make("running", { app: H }), await r.make("clear", { app: CAIN }), await r.make("everything")]) expect((await r.send(w)).http).toBe(409);
+    const late = await r.make("running"); r.f.now += CHALLENGE_MS + 1; expect((await r.send(late)).http).toBe(409);
     const tampered = (await r.make("alone")).split("."); tampered[1] = Buffer.from(Buffer.from(tampered[1], "base64url").toString().replace("alone", "running")).toString("base64url");
-    expect((await r.send(tampered.join("."))).status).toBe(409); expect((await r.view()).stop).toBe("stopped");
-    delete r.k.st.pinnedKey!.confirmed; expect((await r.call("POST", "/installs/challenge", {})).status).toBe(409);
+    expect((await r.send(tampered.join("."))).http).toBe(409); expect((await r.view()).stop).toBe("stopped");
+    delete r.k.st.pinnedKey!.confirmed; expect((await r.call("POST", "/installs/challenge", {})).http).toBe(409);
   });
   test("a word that couldn't be saved isn't taken; a Stop that couldn't be saved holds", async () => {
     const r = rig(); await r.hold("stop"); const w = await r.make("running");
-    r.f.saves = false; expect((await r.send(w)).status).toBe(503); expect((await r.view()).stop).toBe("stopped");
-    r.f.saves = true; await r.tap("running"); r.f.saves = false; expect((await r.hold("stop")).status).toBe(503); expect((await r.view()).stop).toBe("stopped");
+    r.f.saves = false; expect((await r.send(w)).http).toBe(503); expect((await r.view()).stop).toBe("stopped");
+    r.f.saves = true; await r.tap("running"); r.f.saves = false; expect((await r.hold("stop")).http).toBe(503); expect((await r.view()).stop).toBe("stopped");
   });
 });
 
@@ -109,7 +109,7 @@ describe("0.4.0: the pause and what failed", () => {
     const r = await rig().fine(); await r.call("POST", "/installs/head", { app: H, version: "0.29.2", head: head(2) });
     const early = await r.make("clear");                         // signed before the bad install
     await r.install("0.29.2", null); expect(r.f.pages.length).toBe(1);
-    expect((await r.send(early)).status).toBe(409);
+    expect((await r.send(early)).http).toBe(409);
     expect(await r.view()).toMatchObject({ paused: true, paused_why: "0.29.2 didn't work after its install: it doesn't answer", install: { state: "bad" }, stop: "running" });
     r.boot(); await r.install("0.29.3", rep("0.29.3")); expect(await r.view()).toMatchObject({ paused: true, install: { state: "well" } });
     // the failed head offered again, by either name, also after his tap
@@ -130,8 +130,8 @@ describe("0.4.0: the pause and what failed", () => {
   });
   test("a head is named before its install, not changed after", async () => {
     const r = await rig().fine(), name = (version: string, h: string) => r.call("POST", "/installs/head", { app: H, version, head: h });
-    expect((await name("0.29.2", head(1))).status).toBe(200); expect((await name("0.29.2", head(2))).status).toBe(200);
-    await r.install("0.29.2", null); expect((await name("0.29.2", head(3))).status).toBe(409); expect((await name("0.29.2", "x")).status).toBe(400);
+    expect((await name("0.29.2", head(1))).http).toBe(200); expect((await name("0.29.2", head(2))).http).toBe(200);
+    await r.install("0.29.2", null); expect((await name("0.29.2", head(3))).http).toBe(409); expect((await name("0.29.2", "x")).http).toBe(400);
     expect((await r.view("0.29.9", head(2))).offered).toBe("failed"); expect((await r.view("0.29.9", head(3))).offered).toBe("not failed");
   });
 });
