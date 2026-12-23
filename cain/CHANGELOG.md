@@ -2,8 +2,8 @@
 
 ## 0.35.7
 
-- When a laptop session goes quiet for most of a day while it still holds something on your list, Cain's bot tells you once, by name, so the work isn't left half done. A laptop that is off or away with nothing held is never named.
-- It never comes between 10 PM and 7 AM: it waits for the morning. If you were told and the work moves again or is done, one quiet line says so.
+- When a laptop session goes a day without a word and its hold on an item runs out, the item now goes to Cain as work at once, instead of lying there unseen. He is told it was held on the laptop, so he doesn't start it over blindly.
+- You hear nothing then. Only if nobody has touched it a day later does one plain line come in your next morning message, without a push.
 
 ## 0.35.6
 

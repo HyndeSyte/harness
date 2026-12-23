@@ -18,6 +18,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
+import { noteRanOut, ranOutPass, reviveRanOut, type RanOut } from "./ran-out.ts";
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -344,7 +345,7 @@ type Waiting = { req: Request; since: string; local: boolean };
 // STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
 // marked file sent again with its own id inside its mark's window is still an id already used.
 type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus;
-  commitments?: StoreSeen; stallIds?: Record<string, string> };
+  commitments?: StoreSeen; stallIds?: Record<string, string>; ranOut?: RanOut };   // ranOut: laptop holds that ran out (ran-out.ts)
 // A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
 export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
 
@@ -379,7 +380,7 @@ function revive(j: any): State | null {
   if (j.stallIds && typeof j.stallIds === "object" && !Array.isArray(j.stallIds))
     for (const [id, at] of Object.entries(j.stallIds)) if (STALL_ID.test(id) && typeof at === "string" && !Number.isNaN(Date.parse(at))) stallIds[id] = at;
   return { holds, waiting, alive: typeof j.alive === "string" ? j.alive : undefined, downtime,
-    ...(Object.keys(stallIds).length ? { stallIds } : {}),
+    ...(Object.keys(stallIds).length ? { stallIds } : {}), ...(j.ranOut ? { ranOut: reviveRanOut(j.ranOut) } : {}),
     ...(typeof j.pushed === "string" && /^[0-9a-f]{40}$/.test(j.pushed) ? { pushed: j.pushed } : {}),
     ...(seen && Number.isSafeInteger(seen.next) && Number.isSafeInteger(seen.count) && seen.next >= 1 && seen.count >= 0
       ? { commitments: { next: seen.next, count: seen.count } } : {}) };
@@ -605,6 +606,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       const ended = Object.keys(st.holds).filter((k) => expired(st.holds[k], now, st.downtime));
       if (ended.length) {
         const who = ended.map((k) => `${k} (${st.holds[k].holder})`).join(", ");
+        st.ranOut = noteRanOut(st.ranOut, ended.map((k) => [k, st!.holds[k]]), t.read(PENDING_PATH));
         for (const k of ended) delete st.holds[k];
         republish(`Holds: ${who} ended after a day without a word from the holder`);
       }
@@ -703,6 +705,13 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
     const before = !outcomes[i] && it.req ? book.get(it.req.id) : undefined;
     if (before && !existsSync(outcomeFile(cfg, before.id))) writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
   });
+  // Laptop holds that ran out: to Cain, and a day later to his morning message (ran-out.ts).
+  if (st.ranOut && Object.keys(st.ranOut).length) {
+    const t = tree(cfg), was = JSON.stringify(st.ranOut);
+    st.ranOut = ranOutPass(st.ranOut, { holds: st.holds, downtime: st.downtime, list: t.read(PENDING_PATH), site: t.read(SURFACE_FILE),
+      now: cfg.now?.() ?? new Date(), tz: cfg.tz, say: (line) => relay(cfg, line) });
+    if (JSON.stringify(st.ranOut) !== was) writeAtomic(stateFile(cfg), JSON.stringify(st));
+  }
 }
 
 // Once a day: the deterministic check, written to state/record-check.md.

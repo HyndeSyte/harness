@@ -59,7 +59,6 @@ import { dlopen, FFIType } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
-import { laptopPass } from "./laptop";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
@@ -1078,13 +1077,6 @@ function noticeCall(p: Paths) {
   };
 }
 
-// Laptop work that went quiet (laptop.ts), with the files it reads and the one it keeps.
-export function laptopQuiet(p: Paths, tz: string, now = Date.now(), notice: PassDeps["notice"] = noticeCall(p)): void {
-  const kept = join(p.dir, "laptop-quiet.json"), state = join(env.RECORD_DIR ?? "/data/record", "state");
-  laptopPass({ now, tz, holds: () => text(env.RECORD_HOLDS ?? "/data/record-holds.json"), list: () => text(join(state, "PENDING.md")),
-    site: () => text(join(state, "surface.md")), kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (...a) => notice("say", ...a as string[]) });
-}
-
 async function pingOnce(raw: string | undefined): Promise<boolean> {
   const b = heartbeatUrl(raw);
   if (b.kind !== "ok") return false;
@@ -1119,7 +1111,6 @@ if (import.meta.main) {
         try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
         try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
-        try { laptopQuiet(p, tz); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`the laptop work check failed: ${(e as Error).name}`); }
         await Bun.sleep(PASS_EVERY_S * 1000);
       }
     } else if (cmd === "pass") {

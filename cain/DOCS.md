@@ -1364,13 +1364,6 @@ back anything, it has no Supervisor access, and no switch.
   that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
   every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
   One install's start once sent four messages at once.
-- **Laptop work that went quiet** (0.35.7, `probe/laptop.ts`): every 5 minutes the probe looks for an open item a
-  laptop session holds with no word on it for 23 hours, an hour before the record keeper gives it back, counted as he
-  counts it. His bot says it once, with a push, several in one line, each named as on his site or else "something on
-  your open list". From 10 PM to 7 AM nothing is said; it waits for 7. A new word on it, its row in Done or its holder letting it go ends
-  it: with a line without a push if it was told, with none if not. What was told is in `/data/probe/laptop-quiet.json`.
-  A send that ran out of time may have gone: it goes once more, then counts as told. While the keeper's file is over
-  30 minutes old, nothing is judged.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
@@ -1526,6 +1519,11 @@ or `git show origin/main:state/holds.json` in a clone.
 - A hold ends after 24 hours without a word from its holder on that item. Time the
   keeper couldn't work doesn't count toward the 24 hours: the box off, or rounds that
   couldn't push (GitHub down, or refusing pushes).
+- When a laptop session's hold ends that way on an open item (0.35.7, `record/ran-out.ts`), the item goes to Cain as
+  work: one line typed into his session, as for a passed item, which says it was held on the laptop, with its
+  branches, since unpushed work there can't be seen. You hear nothing. If nobody holds it and its row is unchanged 24
+  hours after that, Cain gets one line for your next morning message (between 6:30 and 7:05 AM), without a push. The
+  keeper's code decides both, from its own state.
 
 ### Requests
 
