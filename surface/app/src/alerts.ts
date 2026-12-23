@@ -29,12 +29,11 @@ interface Answer {
   stopped: Record<string, string>;
 }
 
-// Null: no answer from the Worker. "none": something else answered there (a Worker from before alerts). "full": as many
-// devices have alerts on as it keeps.
-// Whether the site's Worker has this route, once it has said. A post waits for that, so the Worker from before alerts,
-// or no Worker, is never posted to.
+// Whether the site's Worker has this route, once it has said. Nothing is posted to it before that.
 let has: boolean | undefined;
 export const hasRoute = async () => has ?? (await ask(), has);
+// Null: no answer from the Worker. "none": something else answered there (a Worker from before alerts). "full": as many
+// devices have alerts on as it keeps.
 async function ask(body?: { url: string; on?: boolean; name?: string } | { opened: true | string[] }): Promise<Answer | "none" | "full" | null> {
   if (body && !has) {
     const a = await ask();
@@ -207,7 +206,7 @@ export async function sawQuestions(ids: string[]): Promise<boolean> {
 // The questions the last alert was about, or null when it can't be asked. Asking says he opened them, so the Worker
 // doesn't tell them again in the morning.
 export async function alerted(): Promise<string[] | null> {
-  has = true; // an alert came, so there is no need to ask first
+  has = true; // an alert came, so it has
   const a = real(await ask({ opened: true }));
   if (!a) return null;
   await clearAlert(a.last, a.last);
