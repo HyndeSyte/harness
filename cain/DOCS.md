@@ -1108,15 +1108,9 @@ bad one back from the backup taken just before it. Cain's part:
 
 ### Since 0.35.7: what Keeper holds against installs without a tap
 
-Needs Keeper 0.4.0; with an older Keeper, or none, nothing below shows. Each minute the link reads Keeper's
-`GET /installs`. While Keeper pauses an App after a bad install, or still keeps your Stop after you turned things back on,
-your Ship cards carry a line saying so, and one card (not at night, not while stopped) has the button that ends it.
-"First seen" is when the link first read it: Keeper doesn't give its own time.
-
-Keeper takes only a word signed with the link's Ship key. The link signs one only while it handles your own tap in Discord
-(that button, Stop, Turn back on, Ship), never on a request, a file or a line of Cain's, nor an answer from your site, and never
-unless both `LINK_MODE` and `/run/cain/mode` say `own`. A Stop Keeper missed is told each minute unsigned: being stricter needs no
-signature. Installs without a tap stay off: there is no button that turns them on (`link/installs.ts`).
+With Keeper 0.4.0, the link reads its `GET /installs` each minute (`link/installs.ts`). A pause, or a Stop Keeper still has, shows
+on your Ship cards and on one card with the button that ends it, with the time the link first saw it. The link signs Keeper's word
+only while it handles your own Discord tap, and only while Cain runs as his own user. Installs without a tap stay off.
 
 ### Since 0.19.4: Cain's own installs don't go through the keeper
 

@@ -269,6 +269,9 @@ const link = new Link({
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
+  // 0.35.7 (installs.ts): signed only as his own user, by the run script's word and its file both
+  installs: { call: (path, body, ms) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, ms), sign: shipPriv ? (data) => edSign(null, data, shipPriv) : undefined,
+    own: () => process.env.LINK_MODE === "own" && runMode() === "own" },
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },
   signShip: shipPriv ? (claim) => makeToken(claim, (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.9: his tap on the rotation card, signed with the Ship key here and sent to the keeper (rotation.ts)
@@ -278,12 +281,6 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
-  // 0.35.7: Keeper's holds (installs.ts). Signed only as his own user, by the run script's word and its file both.
-  installs: {
-    call: (path, body, ms) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, ms),
-    sign: shipPriv ? (data) => edSign(null, data, shipPriv) : undefined,
-    own: () => process.env.LINK_MODE === "own" && runMode() === "own",
-  },
   land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
@@ -416,7 +413,6 @@ async function askKeeper(): Promise<void> {
     // Keeper 0.1.6: the enrollment recorded from this read too, outside any Ship pass (ship-pass.ts).
     if (r?.status === 200) { const pub = shipPub(); noteArmedEnrollment(r.body, pub ? keyFingerprint(pub) : null, enrollment, (l) => console.log(`[cain] link: ${l}`), before); }
   }
-  await link.holdsLook().catch((e) => console.log(`[cain] link: couldn't look at Keeper's holds: ${String(e).slice(0, 80)}`));
   // Keeper 0.1.9: the old Healthchecks key's rotation: one card naming its id while the keeper says a tap is needed
   if (KEEPER_TOKEN) {
     const rot = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, "/rotation");
@@ -426,6 +422,7 @@ async function askKeeper(): Promise<void> {
 }
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
+setInterval(() => { void link.holdsLook().catch((e) => console.log(`[cain] link: couldn't look at Keeper's holds: ${String(e).slice(0, 80)}`)); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 

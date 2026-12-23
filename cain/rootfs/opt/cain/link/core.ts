@@ -94,7 +94,7 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
-import { cannot, HOLD_APPS, HOLD_CHANGED, HOLD_DONE, HOLD_PREFIX, holdCardText, type Holds, holdLabel, holdShipLine, type KeeperTalk, loosen, nameHead, readHolds, shows, tellStop } from "./installs";
+import { cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdLine, holdOnShip, type Holds, type KeeperTalk, loosen, type Loosened, nameHead, readHolds, shows, tellStop } from "./installs";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -495,8 +495,7 @@ export interface Shown {
   item?: string; question?: string;  // what the card is about: a PENDING id (or "none") and a question id
   posted?: number;
   expires?: number | null;           // when its buttons stop mattering; null: no time of its own
-  hold?: { slot: string; shown: string };   // the link's card for what Keeper holds (installs.ts): the slot, and what it showed
-  ship?: { pr: string; head: string; reviewed?: string; bumps?: { app: string; version: string }[] };   // bumps: the Apps its question named; reviewed (0.19.6): the earlier head its review was of, when this one only adds main
+  ship?: { pr: string; head: string; reviewed?: string };   // reviewed (0.19.6): the earlier head its review was of, when this one only adds main
   own?: string;                      // a Ship card the link built: Cain's own line on it, the rest being the link's (0.11.0)
   buttons?: boolean;                 // it has buttons on Discord, as far as the link knows
   outcome?: "answered" | "expired" | "replaced";
@@ -513,6 +512,7 @@ export interface Shown {
     told?: boolean };                 // review round 2: a site Ship's own line to him went out (a new DM line, so it notifies);
                                       // a site Ship lands only once its card's edit (edited) and that line both went
   toggle?: string;                   // the link's own Stop notice: the button it carries (STOP or RESUME)
+  hold?: { slot: string; shown: string };   // the link's card for what Keeper holds (installs.ts), and what it showed
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
   drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
@@ -551,9 +551,9 @@ export interface State {
   saveGen?: number;                  // which save this is (publish.ts stateFile: the newer copy wins)
   cards: Record<string, Card>; messages: Record<string, Shown>;
   held?: Ask[];
+  keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds, and when first seen (installs.ts)
   migrated?: boolean;                // the one-time look over cards posted before 0.7.0 is done
   toggle?: string;                   // a Stop or Turn back on the calendar specialist didn't take yet (0.8.0)
-  keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds and when the link first saw it (installs.ts)
   // The daily check that GitHub still knows the deploy key (0.8.1): when, whether it was
   // refused, and since when GitHub hasn't answered at all.
   key?: { checked: number; refused?: boolean; unanswered?: number; toldUnanswered?: boolean };
@@ -990,11 +990,11 @@ export interface Deps {
   record?: () => RecordFiles;                                      // PENDING.md and the keeper's holds
   pull?: (pr: string) => Promise<Pull | null>;                     // a pull request now; null: can't tell
   tz?: string;                                                     // the check-ins' zone
+  installs?: KeeperTalk;                                           // Keeper's holds (installs.ts)
   stop?: { read: () => StopState; write: (stopped: boolean, at: number) => void };   // Stop everything
   signShip?: (claim: Claim) => string | null;                      // his Ship tap as a token; null: no key
   // Keeper 0.1.9: his tap on the rotation card, signed by the link's Ship key and sent to the keeper (rotation.ts)
   attestRotation?: (id: string) => Promise<{ ok: boolean; why: string }>;
-  installs?: KeeperTalk;                                           // Keeper's holds, and his taps' signed words (installs.ts)
   // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
@@ -1185,8 +1185,6 @@ function shipCard(top: string, own: string, rest: string[]): string {
   const cut = mine.length <= room ? mine : `${mine.slice(0, Math.max(0, room - 2)).trimEnd()} …`;
   return [top, cut, ...rest].join("\n");
 }
-
-const plainError = (e: unknown) => `the link hit an error (${String(e).slice(0, 80)})`;
 
 // A promise's answer, or null once ms have passed.
 async function within<T>(p: Promise<T | null>, ms: number): Promise<T | null> {
@@ -2147,105 +2145,81 @@ export class Link {
   private holds: Holds | null = null;   // Keeper's last answer
   private holdTaps = 0;                 // his taps being told to Keeper now
   private holdGen = 0;                  // moves with each: a look that overlapped one is dropped
-  naming: Promise<void> = Promise.resolve();
+  naming: Promise<unknown> = Promise.resolve();
   private async holdFlow<T>(fn: () => Promise<T>): Promise<T> {
     this.holdTaps++; this.holdGen++;
     try { return await fn(); } finally { this.holdTaps--; this.holdGen++; }
   }
-  private get tz(): string { return this.d.tz ?? "America/New_York"; }
-  private holdSlots = () => ["running", ...Object.keys(HOLD_APPS)];
-  // Each minute (main.ts). It signs nothing: a Stop Keeper hasn't got is told plainly, until it has it. A hold gets one card
-  // with one button; a card whose hold changed or ended loses it.
+  private loosen(slot: string, shown: string | null): Promise<Loosened> {
+    return this.holdFlow(() => loosen(this.d.installs!, slot, shown, () => this.stopped().stopped ? "everything is stopped here" : "")).catch(failed);
+  }
+  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card with one
+  // button, which goes once the hold changes or ends.
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
     const h = await readHolds(d);
     if (gen !== this.holdGen || !h) return;
-    if (h === "none") { this.holds = null; return; }
-    this.holds = h;
-    const st = this.stopped();
-    if (st.stopped) { if (st.at !== null && !h.stopped && await tellStop(d, false)) h.stopped = true; }
-    const s = this.d.load(), was = s.keeperHolds ?? {}, now: typeof was = {};
-    for (const slot of this.holdSlots()) {
+    this.holds = h === "none" ? null : h;
+    if (h === "none") return;
+    const st = this.stopped(), s = this.d.load(), was = s.keeperHolds ?? {}, now: typeof was = {};
+    if (st.stopped && st.at !== null && !h.stopped) await tellStop(d, false);
+    for (const slot of ["running", ...Object.keys(h.paused)]) {
       const shown = slot === "running" && st.stopped ? "" : shows(h, slot);
       if (shown) now[slot] = was[slot]?.shown === shown ? was[slot] : { shown, at: this.d.now() };
     }
-    if (JSON.stringify(now) !== JSON.stringify(was)) { s.keeperHolds = now; this.d.save(s); }
-    const open = Object.entries(s.messages).filter(([, m]) => m.hold && !m.outcome);
-    for (const [id, m] of open) if (now[m.hold!.slot]?.shown !== m.hold!.shown) await this.holdClose(id, HOLD_CHANGED, false);
+    if (gen !== this.holdGen) return;
+    if (JSON.stringify(now) !== JSON.stringify(was)) { const s1 = this.d.load(); s1.keeperHolds = now; this.d.save(s1); }
+    const open = Object.entries(this.d.load().messages).filter(([, m]) => m.hold && !m.outcome);
+    for (const [id, m] of open) if (now[m.hold!.slot]?.shown !== m.hold!.shown) await this.holdClose(id, CHANGED);
     if (st.stopped || this.quiet() || cannot(d)) return;
-    for (const [slot, { shown, at }] of Object.entries(now)) {
+    for (const [slot, x] of Object.entries(now)) {
       if (gen !== this.holdGen) return;
-      if (open.some(([, m]) => m.hold!.slot === slot && m.hold!.shown === shown)) continue;
-      const msg = await this.post(this.ownWords("notice", "link", holdCardText(slot, shown, at, this.tz)), rows([[[holdLabel(slot), `${HOLD_PREFIX}${slot}`]]], "k:"),
-        { nonce: stableNonce("hold", slot, shown, String(at)) });
+      if (open.some(([, m]) => m.hold!.slot === slot && m.hold!.shown === x.shown)) continue;
+      const msg = await this.post(holdLine(slot, x, this.d.tz) + HOLD_ASK, rows([[[holdLabel(slot), HOLD_PREFIX + slot]]], "k:"), { nonce: stableNonce("hold", slot, x.shown, String(x.at)) });
       const s2 = this.d.load();
-      this.remember(s2, msg, { kind: "notice", item: "none", question: `hold:${slot}`, posted: this.d.now(), expires: null, buttons: true, labels: [holdLabel(slot)], hold: { slot, shown } });
+      this.remember(s2, msg, { kind: "notice", item: "none", question: `hold:${slot}`, posted: this.d.now(), expires: null, buttons: true, labels: [holdLabel(slot)], hold: { slot, shown: x.shown } });
       this.d.save(s2);
     }
   }
-  // The Ship card's lines about it; none while nothing is held.
   private holdShipLines(): string[] {
-    const d = this.d.installs;
-    if (!d || !this.holds) return [];
-    const no = cannot(d), held = Object.entries(this.d.load().keeperHolds ?? {});
-    const lines = held.map(([slot, x]) => holdShipLine(slot, x.shown, x.at, this.tz, no));
-    if (no && !lines.length) lines.push(`Installs without your tap stay off: ${no}.`);
-    return lines.map((l) => this.ownWords("ship facts", "link", l));
+    if (!this.holds) return [];
+    const why = cannot(this.d.installs!), lines = Object.entries(this.d.load().keeperHolds ?? {}).map(([slot, x]) => holdLine(slot, x, this.d.tz) + holdOnShip(why));
+    return (lines.length || !why ? lines : [`Installs without your tap stay off: ${why}.`]).map((l) => this.ownWords("ship facts", "link", l));
   }
-  private async holdClose(msgId: string, line: string, done: boolean): Promise<void> {
-    const m0 = this.d.load().messages[msgId];
-    let edited = "";
+  private async holdClose(id: string, line: string, done = false): Promise<void> {
+    let content = "";
     try {
-      const { dm } = await this.identity(), now = await this.rest("GET", `/channels/${dm}/messages/${msgId}`);
-      const content = withLine(String(now?.content ?? ""), line);
-      await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = content;
-    } catch (e) { this.log(`couldn't close Keeper's card: ${String(e).slice(0, 80)}`); }
-    const s = this.d.load(), m = s.messages[msgId];
-    if (!m || !m0) return;
-    m.outcome = done ? "answered" : "expired"; m.why = done ? "answered" : "Keeper's state changed"; m.buttons = !edited;
-    if (done) { m.label = m.labels?.[0]; if (s.keeperHolds) delete s.keeperHolds[m.hold!.slot]; }
-    if (edited) m.digest = digest(edited, []);
+      const { dm } = await this.identity(), path = `/channels/${dm}/messages/${id}`, words = withLine(String((await this.rest("GET", path))?.content ?? ""), line);
+      await this.rest("PATCH", path, { content: words, components: [], allowed_mentions: { parse: [] } }); content = words;
+    } catch (e) { this.log(`couldn't close Keeper's card: ${reason(e)}`); }
+    const s = this.d.load(), m = s.messages[id];
+    if (!m) return;
+    m.outcome = done ? "answered" : "expired"; m.why = done ? "answered" : "Keeper's state changed"; m.buttons = !content;   // the sweep tries again
+    if (done) { m.label = m.labels?.[0]; delete s.keeperHolds?.[m.hold!.slot]; }
+    if (content) m.digest = digest(content, []);
     this.d.save(s);
   }
-  // His tap on that card, in Discord only. Answered at once, then told how it went well within a minute; one that didn't go
-  // leaves the card up, and tapping again is safe.
-  private async holdTap(it: any, msgId: string): Promise<string> {
-    const rec = this.d.load().messages[msgId];
-    if (!rec?.hold || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered");
-    const { slot, shown } = rec.hold, d = this.d.installs;
+  // His tap on that card, in Discord only: answered at once, then told how it went. One that didn't go leaves the card up.
+  private async holdTap(it: any, id: string, hold: NonNullable<Shown["hold"]>): Promise<string> {
     const who = it.site ? "not in Discord" : await this.who(it).catch(() => "check failed");
     await this.answer(it, ACK);
-    if (who) { this.log(`a tap on Keeper's card was refused before signing: ${who}`); return `refused: ${who}`; }
-    const may = () => this.stopped().stopped ? "everything is stopped here" : "";
-    const r = may() ? { ok: false as const, why: may() } : !d ? { ok: false as const, why: "the link can't reach Keeper" }
-      : await this.holdFlow(() => loosen(d, slot, shown, may)).catch((e) => ({ ok: false as const, why: plainError(e) }));
-    this.log(`his tap on Keeper's card (${slot}): ${r.ok ? "taken" : r.why}`);
-    if (r.ok) { await this.holdClose(msgId, HOLD_DONE(slot), true); return "keeper told"; }
-    if ("changed" in r && r.changed) { await this.ephemeral(it, HOLD_CHANGED); await this.holdClose(msgId, HOLD_CHANGED, false); return "refused: changed"; }
-    await this.ephemeral(it, `Not done: ${r.why}. The card is still up, so you can tap it again.`);
+    const r = who ? { ok: false, why: who } as Loosened : await this.loosen(hold.slot, hold.shown);
+    this.log(`a tap on Keeper's card (${hold.slot}): ${r.ok ? "taken" : r.why}`);
+    if (who) return `refused: ${who}`;
+    if (r.ok) { await this.holdClose(id, `Done: ${holdLabel(hold.slot)}.`, true); return "keeper told"; }
+    await this.ephemeral(it, r.changed ? CHANGED : `Not done: ${r.why}. The card is still up, so you can tap it again.`);
+    if (r.changed) await this.holdClose(id, CHANGED);
     return "refused";
   }
-  // Turn back on, tapped in Discord: Keeper's copy of his Stop goes too. A Keeper that never answered gets no line here: once
-  // it does, its card asks.
-  private async keeperOn(it: any): Promise<void> {
-    const d = this.d.installs, may = () => this.stopped().stopped ? "everything is stopped here" : "";
-    if (!d || it.site || may()) return;
-    const r = await loosen(d, "running", null, may).catch((e) => ({ ok: false as const, why: plainError(e) }));
-    this.log(`Keeper ${r.ok ? "knows things are back on" : `wasn't told things are back on: ${r.why}`}`);
-    if (!r.ok && this.holds) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}. Your Ship taps work as always.`);
-  }
-  private async keeperStop(it: any): Promise<void> {
+  // Stop and Turn back on, once his tap is answered. A Keeper that never answered gets no line: its card asks once it does.
+  private async keeperToggle(it: any, stop: boolean): Promise<void> {
     const d = this.d.installs;
-    if (!d) return;
-    const ok = await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false);
-    if (!ok) this.log("Keeper didn't take his Stop yet: told again each minute");
-  }
-  private nameHeads(ship: NonNullable<Shown["ship"]>): void {
-    const d = this.d.installs;
-    if (!d || !ship.bumps?.length) return;
-    this.naming = nameHead(d, ship.bumps, ship.head).catch(plainError)
-      .then((why) => { if (why) this.log(`Keeper wasn't told the head his Ship tap named: ${why}`); });
+    if (!d || (!stop && (it.site || this.stopped().stopped))) return;
+    const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
+    if (r.ok) return;
+    this.log(`Keeper didn't take his ${stop ? "Stop" : "Turn back on"}: ${r.why}`);
+    if (!stop && this.holds) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}. Your Ship taps work as always.`);
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
@@ -3062,7 +3036,7 @@ export class Link {
     const w = this.cainWords("ship", "Ship card", said, { rules: CARD_RULES, buttons: ["Ship", "Not now"], known: this.liveLabels() },
       { shipWords: true });
     // Without GitHub to read (only the tests' rig has none), the card is his words alone.
-    const built: { text: string; own?: string; reviewed?: string; bumps?: { app: string; version: string }[] } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
+    const built: { text: string; own?: string; reviewed?: string } = this.d.facts ? await this.shipText(pr, head, review, w.text) : { text: w.text, own: undefined };
     const text = built.text;
     const nonce = stableNonce("ship", pr, head, text, meta.replyTo ?? "");
     const options = ["Ship", "Not now"];
@@ -3071,7 +3045,7 @@ export class Link {
     const now = this.d.now();
     const s = this.d.load();
     this.remember(s, msg, { kind: "ship", item: meta.item, question: `ship:${m[3]}`, posted: now, expires: this.askExpiry(now),
-      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}), ...(built.bumps?.length ? { bumps: built.bumps } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
+      ship: { pr, head, ...(built.reviewed ? { reviewed: built.reviewed } : {}) }, ...(built.own !== undefined ? { own: built.own } : {}), buttons: true, labels: [...options],
       q: { q: excerpt(text), options, used: false } });
     const replaced = this.markReplaced(s, String(msg.id));
     this.d.save(s);
@@ -3115,7 +3089,7 @@ export class Link {
     return null;
   }
 
-  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string; bumps?: { app: string; version: string }[] }> {
+  private async shipText(pr: string, head: string, review: string | null, words: string, risk = false): Promise<{ text: string; own: string; reviewed?: string }> {
     const own = words.trim();
     if (!own) throw new Refusal("a Ship card needs a line saying what he'll notice");
     let rev: Reviewed | null = null;
@@ -3240,7 +3214,7 @@ export class Link {
       const said = merged ? (inMain ? IN_MAIN : MERGED_UNREAD)
         : !checks ? CHECKS_UNREAD : checks.some((c) => c.state === "running") ? CHECKS_RUNNING : CHECKS_PASSED;
       const github = this.ownWords("ship facts", "link", f ? githubLine(f, said) : factsLine(null));
-      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), ...this.holdShipLines()]), own, ...(f?.bumps ? { bumps: f.bumps } : {}), ...(earlier ? { reviewed: earlier } : {}) };
+      return { text: shipCard(shipQuestion(f), own, [github, ...(cutLines ?? [rev ? `${rev.line} ${REVIEW_READ}` : NO_REVIEW, ...(earlier ? [REVIEW_EARLIER] : [])]), ...this.holdShipLines()]), own, ...(earlier ? { reviewed: earlier } : {}) };
     } catch (e) {
       if (e instanceof Refusal) throw e;
       // A held change's cut head never goes out on the plain card: without its lines and its checks it would be held.
@@ -3581,7 +3555,7 @@ export class Link {
     if (cid === STOP) {
       this.setStop(true);
       const out = await this.stopTap(it, cid, msgId);
-      await Promise.all([this.cancelLandings(), this.keeperStop(it)]);   // after his tap is answered, within Discord's 3 seconds
+      await Promise.all([this.cancelLandings(), this.keeperToggle(it, true)]);   // after his tap is answered, within Discord's 3 seconds
       return out;
     }
     // 0.28.0: every other tap runs under its card's own key, and so does an answer from his site (siteTap): the first
@@ -3641,11 +3615,7 @@ export class Link {
     if (rec.grant && cid.startsWith("q:")) return this.underKey(`grant:${rec.grant.key}`, () => this.grantTapLocked(it, cid, msgId));
     // Keeper 0.1.9: his tap on the rotation card, under that card's own lock
     if (rec.rotation && cid === `${ROTATION_PREFIX}${rec.rotation.id}`) return this.underKey(`rotation:${rec.rotation.id}`, () => this.rotationTap(it, msgId));
-    // 0.35.7: his tap on the card for what Keeper holds (installs.ts), under this card's key
-    if (rec.hold) {
-      if (cid === `${HOLD_PREFIX}${rec.hold.slot}`) return this.holdTap(it, msgId);
-      await this.answer(it, ACK); return "refused: not this card's button";
-    }
+    if (rec.hold && cid === HOLD_PREFIX + rec.hold.slot) return this.holdTap(it, msgId, rec.hold);   // installs.ts
     // Keeper 0.1.13: his tap on a drill card, under that card's own lock
     if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
     // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
@@ -3673,7 +3643,12 @@ export class Link {
     }
     if (siteButton(cid)) { await this.answer(it, ACK); return "refused: not this card's button"; }
     if (cid.startsWith("q:")) return this.onQuestion(it, cid, msgId);
-    if (cid === RESUME) return this.holdFlow(async () => { this.setStop(false); const out = await this.stopTap(it, cid, msgId); await this.keeperOn(it); return out; });
+    if (cid === RESUME) return this.holdFlow(async () => {
+      this.setStop(false);
+      const out = await this.stopTap(it, cid, msgId);
+      await this.keeperToggle(it, false);
+      return out;
+    });
     return this.toSpecialist(it, cid, msgId);
   }
 
@@ -4315,7 +4290,9 @@ export class Link {
     if (m.kind === "ask") await this.releaseHeld();
     // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
     // answered at once, as before.
-    if (landing) { this.landAfter.set(it, msgId); this.nameHeads(m.ship!); }
+    if (landing) this.landAfter.set(it, msgId);
+    if (landing && this.d.installs) this.naming = nameHead(this.d.installs, words, m.ship!.head).catch((e) => failed(e).why)
+      .then((why) => { if (why) this.log(`Keeper wasn't told the head his Ship tap was for: ${why}`); });
     return "to Cain";
   }
 
