@@ -19,10 +19,10 @@ const MOVED = "Moved in the three days before this update.";
 
 // One tap from Home: how many are in motion (their rows are on In motion's page), then Next, then Later by area.
 export default function Roadmap() {
+  const one = useState(""); // the one open fold
   const state = useBoard();
   const router = useRouter();
   const { openItem } = useSheet();
-  const one = useState(""); // the fold that is open: one at a time
   return (
     <Screen state={state} barTitle="Roadmap" heading={() => "Roadmap"} sub={(b) => roadmapLine(b, state.now)} testID="roadmap">
       {(board) => {
@@ -91,7 +91,7 @@ function Fold({ one: [at, to], id, name, count, what, children }: { one: [string
   const open = at === id;
   const insets = useSafeAreaInsets();
   const ref = useRef<HostInstance>(null);
-  // One closing above it could carry its name off the top. Kept clear of the bars, as Listen's cards are.
+  // One closing above could carry its name off the top. Clear of the bars, as Listen's cards are.
   useLayoutEffect(() => {
     const el: unknown = ref.current;
     if (!open || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;

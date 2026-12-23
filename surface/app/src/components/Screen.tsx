@@ -72,7 +72,7 @@ export function Screen({
   const wide = bordered(width, home);
 
   return (
-    // The only main part a reader finds: the router hides the page underneath.
+    // The router hides the page underneath, so a reader finds one main part.
     <View role="main" style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
       <View testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
