@@ -616,6 +616,13 @@ describe("the Worker under workerd, with a real Durable Object", () => {
 
   // Site answers (org/projects/surface/answer-on-site-spec.md): the site's posts on the app hostname, the
   // Pi's read and ack on the ingest hostname, the queue in the real Durable Object, kept across a restart.
+  test("the outage count: the owner only, and off without its key", async () => {
+    const OUTAGES = "https://surface.example.com/outages";
+    expect((await dispatch(OUTAGES)).status).toBe(403);
+    const res = await dispatch(OUTAGES, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
+    expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
+  });
+
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
     await fresh("answers", keys.publicEntry);
     const APP_ANSWERS = "https://surface.example.com/answers";
