@@ -80,7 +80,7 @@ test("only a word from his tap, now, is taken; one not saved isn't, and a Stop n
   r.f.saves = true; await r.tap("running"); r.f.saves = false; expect(await r.tell("stop")).toBe(503); expect((await r.view()).stop).toBe("stopped");
   delete r.k.st.pinnedKey!.confirmed; r.f.saves = true; expect(await r.tell("challenge")).toBe(409);
 });
-test("a bad install pauses until his tap, through restarts and a good version; what failed is known when offered again", async () => {
+test("a bad install pauses until his tap, through restarts and a good version; what failed stays known", async () => {
   const r = await fine(), name = (n: number) => r.tell("head", { app: H, version: "0.29.2", head: head(n) });
   expect(await name(1)).toBe(200); expect(await name(2)).toBe(200);
   await r.install("0.29.2", null, END); const early = await r.make("clear"); await r.poll();   // signed just before it was found bad
@@ -105,7 +105,7 @@ test("a state broken, half written, an older Keeper's or from an older backup is
   const s = await fine(); await s.install("0.29.2", null); await s.tap("clear"); s.f.now += REWIND_MS + 1; s.boot();
   expect(await s.view("0.29.2")).toMatchObject({ ...HELD, offered: "failed" });
 });
-test("a part that isn't whole takes every looser fact with it and keeps what was held", () => {
+test("a part that isn't whole takes every looser fact with it", () => {
   const h = { clear: 1, well: { version: "0.29.1", since: 1 } }, failed = [{ app: H, version: "0.29.0", head: "" }], good = { running: 1, alone: 1, apps: { [H]: h }, failed, named: [] }, held = { apps: { [H]: {} }, failed, named: [] };
   expect(parseHold(good)).toEqual(good as any);
   for (const bad of [{ running: "1" }, { alone: true }, { named: undefined }, { failed: [...failed, null] }, { apps: { [H]: { ...h, clear: -1 } } }, { apps: { [H]: h, x: {} } }]) expect(parseHold({ ...good, ...bad })).toEqual(held as any);
