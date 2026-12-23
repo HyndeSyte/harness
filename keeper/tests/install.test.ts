@@ -259,5 +259,7 @@ describe("0.3.0: Harness's alert check stands apart from Cain's", () => {
     const main = text("rootfs/opt/keeper/main.ts"), undo = /new Undo\(\{[\s\S]*?\}\);/.exec(main)![0];
     expect(/sup: \{ ([\w, ]+) \}/.exec(undo)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy"); expect(undo.match(/\bsup\b/g)!.length).toBe(1);
     expect(/const \{ ([\w, ]+) \} = sup;/.exec(main)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy");
+    // (0.4.0, round 2) the one thing main.ts sets on the install watch is the undo
+    expect([...main.matchAll(/\binstalls\s*(?:\.\s*(\w+)|\[[^\]]*\])\s*(?:[-+*\/|&?]{0,3})=(?!=)/g)].map((m) => m[1])).toEqual(["undo"]);
   });
 });

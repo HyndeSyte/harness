@@ -497,7 +497,8 @@ async function serve(): Promise<void> {
   const readReports = () => { void reports.poll(k.opts.report).catch(() => {}); };
   readReports();
   setInterval(readReports, POLL_MS);
-  // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
+  // (0.3.0) The install watch (install.ts): handed only appInfo of the Supervisor's. Off until harness_alert is set. (0.4.0)
+  // The undo set on it below backs up and restores.
   const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal, true), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   // (0.4.0) The undo.

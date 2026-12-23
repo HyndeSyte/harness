@@ -52,11 +52,11 @@ export function supervisor(token: string, base = "http://supervisor", http: Http
     // (0.1.3) The keeper's own backup of one App: partial, that App alone, no Home Assistant, no folders,
     // and background false, so the call answers once the backup is complete, with its slug. 0.1.12: protected with password
     // when one is given (every backup of a watched App, its key kept by Keeper alone); none only for the backup check's test backup.
-    async makeBackup(app: string, name: string, password?: string): Promise<{ slug: string } | { why: string }> {
+    async makeBackup(app: string, name: string, password?: string): Promise<{ slug: string } | { why: string; none?: boolean }> {   // (0.4.0) none: a 4xx, nothing made
       try {
         const r = await call("POST", "/backups/new/partial", { name, addons: [app], homeassistant: false, folders: [], background: false, ...(password ? { password } : {}) }, BACKUP_CALL_MS);
         if (r.ok && typeof r.data?.slug === "string" && r.data.slug) return { slug: r.data.slug };
-        return { why: `${r.status}${r.message ? ` ${r.message}` : ""}` };
+        return { why: `${r.status}${r.message ? ` ${r.message}` : ""}`, ...(r.status >= 400 && r.status < 500 ? { none: true } : {}) };
       } catch (e) {
         return { why: String((e as Error)?.name ?? e).slice(0, 80) };
       }
