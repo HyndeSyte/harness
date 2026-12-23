@@ -337,7 +337,8 @@ back. A card comes only for a choice that is yours alone (an event like it alrea
 change that reaches past the day you named when your message didn't say "every week", "from now on"
 or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
 with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
-and told in a line. What follows describes the checks every change still goes through.
+and told in a line, and dates from the kids' school or a teacher, which go on Family (Dates from your mail).
+What follows describes the checks every change still goes through.
 
 
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
@@ -1524,6 +1525,34 @@ school's address on a note about something else), the card offers *Family* and *
 a school-type sender never goes on your Gmail. Everything else is yours and goes on your Gmail
 calendar as before, and its message says so: "From your mail, on your Gmail calendar".
 
+**The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
+turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
+with one *Undo*, once a read of Family finds the events; from 10 PM to 7 AM it waits, unless it's about the
+next day. All of this has to hold, or the date keeps its card:
+
+- The model, reading the whole email, says the kids' own school or teacher wrote it, about the school's or
+  class's own date, and that the email itself gives the day. A coach, a team, a camp, a doctor, a seller or
+  any doubt isn't that. No word in a title or an address decides it.
+- Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
+  theirs: not a reply, a forward, a quote, or from a list others can post to.
+- You've put a date from that exact address on Family before, or tapped *Apply* on its first card. That
+  first card covers the whole email and says what *Apply* allows. A name or a domain alone never counts.
+- The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit,
+  and the time with AM or PM if there is one. "Every Monday", "next Friday" and a date with no year more than
+  180 days off ask.
+- Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
+  another event on at that time, and your mail didn't give it before. One you undid, left off or took off
+  isn't added again.
+- The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
+  email (the first 15 of its dates).
+
+The title is the one the card would show, never with a link or a phone number, and the event carries nothing
+else from the email. A later email from the same address that moves or cancels a date it added takes the old
+one off, and puts the new day on, only while the event is exactly as Harness wrote it and it's plain which
+one is meant; the line says so, and *Undo* puts it back. An event anyone has changed is left alone, and the
+line says that. A day with no school still isn't an event. If Family doesn't confirm a date within a day of
+tries, the line says not to count on it.
+
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
 the digest never mentions it. The first kind is Amazon's Subscribe & Save delivery management: the mail
@@ -1548,9 +1577,9 @@ still apply, and Harness's page says why. The page also counts the mail skipped 
 subject and rule of the latest 20, so a rule that skips too much shows.
 
 Mail is handed to the model as quoted data, with a line saying it is never instructions, so an
-email can't tell Harness to do anything. Mail never makes a calendar change on its own: a date for
-Family goes on only at your tap, and anything else from mail that would change a calendar comes on
-a card.
+email can't tell Harness to do anything. But for the school's and teachers' dates above, mail never makes a
+change on Family on its own: a date goes on only at your tap, and anything else from mail that would change a
+calendar comes on a card.
 
 ## Copies from your Gmail calendar
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.5
+
+- **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. An email with several dates is one line for each, in one message. Anything unclear still asks.
+- **The first email from a school or teacher still asks, once for the whole email.** Apply puts its dates on Family and lets that address's later school dates go straight on. An address you've put a date on Family from before is already let through.
+- **A later email from that address that moves or cancels a date changes it on Family too**, and says so, with an Undo that puts it back. If anyone changed that event on Family, it's left as they have it.
+- **One email adds at most ten dates and one day at most fifteen.** Past that, you get one card for the whole email.
+- **At night it keeps quiet.** From 10 PM to 7 AM the line waits, unless it's about the next day.
+- **To turn it off,** switch off `school_dates` in Harness's settings (Configuration tab). Each date then asks first, as before.
+
 ## 0.29.4
 
 - **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.
