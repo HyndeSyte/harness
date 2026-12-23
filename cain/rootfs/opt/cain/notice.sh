@@ -149,7 +149,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="stop session switch screen deliver phone probe login restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -169,7 +169,8 @@ group_of() {
     waiting) echo screen ;;
     stalled|signin) echo deliver ;;
     phone) echo phone ;;
-    probe|needs-signin|api-down) echo probe ;;
+    probe|api-down) echo probe ;;
+    needs-signin) echo login ;;
     restarts) echo restarts ;;
     self-loop) echo self ;;
     boots) echo boots ;;
@@ -353,6 +354,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     phone) CT="Cain's alarms reach your phone again"; CM="Cain's alarms to your phone through Home Assistant passed their test again." ;;
     probe) CT="Cain's checks pass again"; CM="Cain's liveness checks pass again."
       [ "$kind" != needs-signin ] || { CT="Cain is signed in again"; CM="Cain's Claude sign-in works again, and his liveness checks pass."; } ;;
+    login) CT="Cain is signed in again"; CM="Cain's Claude sign-in works again." ;;
     restarts) CT="Cain's session stays up"; CM="Cain's session has stopped exiting early." ;;
     self) CT="Cain's session stays up"; CM="Cain's session has stopped ending on its own." ;;
     boots) CT="Cain's App stopped restarting"; CM="Cain's App container has stopped starting again and again." ;;
@@ -396,7 +398,8 @@ load() {   # load <group>
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
   [[ "$ref" =~ ^[0-9a-f]{1,32}(,[0-9a-f]{1,32})*$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
-  [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] && alarm "$kind" "$cause"
+  # (0.35.4) The sign-in alarm has its own group, login; one 0.35.3 kept in probe is still read there.
+  { [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] || [ "$G:$kind" = probe:needs-signin ]; } && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
@@ -675,7 +678,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
     signinend) groups="signinend" ;;
-    delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
+    delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
