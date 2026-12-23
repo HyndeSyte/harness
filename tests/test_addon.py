@@ -1853,28 +1853,25 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
     assert any(t.rstrip().endswith("post Dane his one morning update. Overdue promises: none. The freeze is off: no overdue promise outside Dry dock waits on you or on him. Security watch (nothing here acts): morning line.") for t in said), said
 
 
-def test_checkin_ends_with_the_project_turn_and_keeps_what_it_offered_once_it_is_in(tmp_path):
-    """Cain 0.35.7: at 12:30 and 5:30 the picker's line (projects.ts, here a stand-in) ends the check-in; the project
-    it offered is kept only once that check-in is in, so a lost one counts as no try. Never in the morning."""
-    stub, picker, offers = tmp_path / "bin", tmp_path / "projects.ts", tmp_path / "done" / "offers"
-    stub.mkdir()
+def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tmp_path):
+    """Cain 0.35.7: the picker's line (projects.ts, here a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's."""
+    bun, picker, offers = tmp_path / "bin" / "bun", tmp_path / "projects.ts", tmp_path / "done" / "offers"
+    bun.parent.mkdir()
     picker.write_text("")
-    bun = lambda body: ((stub / "bun").write_text(f'#!/bin/bash\n[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n"),
-                        (stub / "bun").chmod(0o755))
-    said = lambda out: [_said(tmp_path, l) for l in out.splitlines() if " -l " in l][-1]
-    more = {"PROJECTS_MAIN": picker.as_posix()}
-    bun('printf "Project turn: one step on kite, %s.\\nkite\\n" "$3"')
-    assert "Project turn" not in said(_checkin(tmp_path, "0712", IDLE, **more)) and not offers.exists()
-    _checkin(tmp_path, "1240", IDLE, STUB_LOSE="1", **more)
-    assert not offers.exists()
+
+    def said(now, body, day="2026-11-08", **more):
+        bun.write_text(f'#!/bin/bash\n[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
+        bun.chmod(0o755)
+        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), **more)
+        return _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
+    kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
+    assert "Project turn" not in said("0712", kite)
+    said("1240", kite, STUB_LOSE="1")
+    assert not offers.exists()                                  # lost on its way to him: no try counted
     (tmp_path / "checkin.try").unlink(missing_ok=True)
-    assert said(_checkin(tmp_path, "1740", IDLE, **more)).rstrip().endswith("Project turn: one step on kite, 2026-11-08.")
-    assert offers.read_text() == "2026-11-08 kite\n"
-    # Nothing due: no words and nothing kept. A picker that fails says so, never silence.
-    bun('printf "\\n-\\n"')
-    assert "Project turn" not in said(_checkin(tmp_path, "1240", IDLE, day="2026-11-09", **more))
-    bun("exit 1")
-    assert "couldn't work out which project is due" in said(_checkin(tmp_path, "1740", IDLE, day="2026-11-09", **more))
+    assert said("1740", kite).endswith("Project turn: kite, 2026-11-08.")
+    assert "Project turn" not in said("1240", 'printf "\\n-\\n"', day="2026-11-09")
+    assert "couldn't work out which project is due" in said("1740", "exit 1", day="2026-11-09")
     assert offers.read_text() == "2026-11-08 kite\n"
 
 

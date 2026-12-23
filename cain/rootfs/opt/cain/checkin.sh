@@ -144,7 +144,7 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
     { printf '%s %s %s %s\n' "${s_d1:--}" "${s_c1:--}" "${1%-*}" "$4" > "$overdue_seen.tmp" && mv -f "$overdue_seen.tmp" "$overdue_seen"; } 2>/dev/null \
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
-  # The project this check-in offered (projects.ts), kept only now that it is in: one never done goes behind the others.
+  # The project it offered, kept only now that it is in (projects.ts counts the tries).
   if [ -z "$again" ] && [[ "${5:--}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     { { tail -n 199 "$offers"; printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp"; mv -f "$offers.tmp" "$offers"; } 2>/dev/null
   fi
@@ -544,8 +544,7 @@ if [ "$slot" = 0710 ]; then
             | head -n 2 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r\n' '   ' | cut -c1-900)
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
-# The project turn (projects.ts, Cain 0.35.7): at 12:30 and 5:30 the check-in ends with the one project due for a step,
-# worked out from the record's project files, never from Cain's memory. A picker that fails says so.
+# At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
 offered=-; picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
   turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \

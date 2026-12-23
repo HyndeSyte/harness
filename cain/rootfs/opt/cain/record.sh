@@ -16,8 +16,7 @@
 #                               into its status (/data/record-holds.json, "overdue"); never from the working
 #                               copy. Marked stale while rounds fail; before the first count, from the last
 #                               pushed revision. One line per missed one after the count.
-#   record.sh project-check <file> <name>
-#                               whether a project's file (project-turn.md) can be used, before it is submitted
+#   record.sh project-check <file> <name>   whether a project's file (project-turn.md) can be used
 #   record.sh migrate-dry-run   what the commitments migration would write for every open item (its first
 #                               commitment, from the row's own date and next step), both files read from one
 #                               record revision (HEAD), which it names; writes nothing.
