@@ -2,10 +2,12 @@
 // 5 minutes, as root, with no model call. No list of jobs is kept: each is read from what its own work leaves
 // behind, and its due time worked out from that.
 // - A Build or an install of Cain's: his hold marked "job" (a Build can't start without one, hooks/remote-trigger.ts),
-//   BUILD_H or SHIP_H hours after his last word on it, or the Build's start if later. One the usage guard refused,
-//   that never started, isn't late for a day: after that nothing shows it didn't start later.
-// - Work on the laptop: a laptop session's hold, an hour before the keeper would end it. Each hold has its own
-//   clock, as the keeper's have: a session's word on one item renews only that one.
+//   BUILD_H or SHIP_H hours after his last word on it, or the Build's start if later. He often leaves a hold standing
+//   when its job is over, so a hold alone proves nothing: the job is over once its item is off the open table, and a
+//   Build also once none of his files of running cloud jobs (written at the start, gone once he has dealt with the
+//   end) is as new as its start. One the usage guard refused, that never started, isn't late.
+// - Work on the laptop: a session, not each item it holds, an hour before the keeper would end its newest hold. Its
+//   last word is the newest sign of it: any of its holds renewed, or any request of its the record took.
 // - The nightly check: NIGHT_H hours after the "Last run" in the record's state/stall-check.md.
 // - A PC job the PC had begun: its file says failed, in doubt, or its lease is out. (One never begun is told by
 //   the PC job keeper's own notices.)
@@ -16,7 +18,7 @@
 // late any more. A hold the keeper ended meanwhile is read back from the record's log for ENDED_H hours; when that
 // can't be read, or its commit didn't go, that one is lost. An App that dies between the send and the save says it
 // once more: twice is better than never.
-import { parseHolds, type Downtime, type Hold } from "../record/core.ts";
+import { openCell, openRows, parseHolds, type Downtime, type Hold } from "../record/core.ts";
 import { SKEW_MS, STATES } from "../pcjobs/core.ts";
 import { HOLD_DEDUPE_MS } from "../guard.ts";
 import { WINDOW_MS } from "../other-cap.ts";
@@ -38,6 +40,8 @@ export interface LateDeps {
   now: number; tz: string;                 // now in milliseconds
   read: (path: string) => string | null;   // "holds", "guard" (the usage guard's log), "starts", or a record path
   ended: () => [string, Hold][];           // the holds the keeper ended in the last ENDED_H hours, as they stood
+  spoke: (holder: string) => number;       // when the record last took a request from this holder, 0 when none is known
+  runs: () => number[] | null;             // when each of Cain's files of a running cloud job was written, null when unknown
   jobs: () => (string | null)[] | "missing";   // each file of the PC job queue's copy, null for one that can't be read
   kept: () => string | null; keep: (text: string) => void;
   say: (text: string) => boolean;          // true only once his bot took it
@@ -91,20 +95,33 @@ function buildRun(d: LateDeps, h: Hold): { start: number; refused: boolean } {
 
 function recordJobs(d: LateDeps, holds: Record<string, Hold>, downtime: Downtime, kept: Kept): Job[] {
   const { now, tz } = d, out: Job[] = [];
-  const surface = d.read("state/surface.md"), open = d.read("state/PENDING.md");
-  for (const [id, h] of [...d.ended().filter(([k, x]) => holds[k]?.taken !== x.taken), ...Object.entries(holds)]) {
-    const laptop = h.holder.startsWith("laptop:"), said = Date.parse(h.renewed);
-    if (!laptop && !h.job) continue;
-    const ship = !laptop && /^ship\b/i.test(h.job!), bound = (laptop ? LAPTOP_H : ship ? SHIP_H : BUILD_H) * H;
-    const run = laptop || ship ? null : buildRun(d, h), from = Math.max(said, run?.start ?? 0), due = dueAt(from, bound, downtime);
-    const name = plainName(cell(surface, id, "title"), h.branches) || plainName(cell(open, id, "item"), h.branches);
-    out.push({ key: laptop ? `${id}|${h.renewed}` : `${id}|${h.taken}|${h.job}`, late: now >= due && !run?.refused,
-      line: `${laptop ? "Work on your laptop" : ship ? "An install" : "A build"}${name ? `: ${name}` : ", with no plain name on your list"}. ${
-        run && !run.start ? "It may not have started. " : ""}No word since ${when(from, now, tz)}; due by ${when(due, now, tz)}.` });
+  const surface = d.read("state/surface.md"), pending = d.read("state/PENDING.md"), open = openRows(pending), files = d.runs();
+  const all = [...d.ended().filter(([id]) => !holds[id]), ...Object.entries(holds)];
+  const name = (id: string, h: Hold) => plainName(cell(surface, id, "title"), h.branches) || plainName(openCell(pending, id, "Item") ?? "", h.branches);
+  const add = (key: string, what: string, named: string, from: number, bound: number, more = "") => {
+    const due = dueAt(from, bound * H, downtime);
+    out.push({ key, late: now >= due, line: `${what}${named ? `: ${named}` : ", with no plain name on your list"}. ${more}No word since ${when(from, now, tz)}; due by ${when(due, now, tz)}.` });
+  };
+  for (const [id, h] of all) {
+    if (h.holder.startsWith("laptop:") || !h.job || !open.has(id)) continue;
+    const ship = /^ship\b/i.test(h.job), run = ship ? null : buildRun(d, h);
+    // Its start on record, or, once one could have aged out of it, the take.
+    const start = run ? run.start || (now - Date.parse(h.taken) > WINDOW_MS ? Date.parse(h.taken) : 0) : 0;
+    if (run?.refused || (start && files && !files.some((t) => t >= start))) continue;
+    add(`${id}|${h.taken}|${h.job}`, ship ? "An install" : "A build", name(id, h), Math.max(Date.parse(h.renewed), run?.start ?? 0), ship ? SHIP_H : BUILD_H, run && !start ? "It may not have started. " : "");
+  }
+  for (const holder of new Set(all.map(([, h]) => h.holder).filter((x) => x.startsWith("laptop:")))) {
+    const its = all.filter(([, h]) => h.holder === holder), mine = its.filter(([id]) => open.has(id));
+    const held = Math.max(...its.map(([, h]) => Date.parse(h.renewed)));
+    if (!mine.length || now < held + LAPTOP_H * H) continue;
+    const said = Math.max(held, d.spoke(holder)), n = mine.length - 1;
+    let named = "";
+    for (const [id, h] of mine) if (!named) named = name(id, h);
+    add(`${holder}|${said}`, "Work on your laptop", named && n ? `${named}, and ${n} other thing${n > 1 ? "s" : ""} on your list` : named, said, LAPTOP_H);
   }
   const ran = Date.parse(/^Last run: (\S+)/m.exec(d.read("state/stall-check.md") ?? "")?.[1] ?? "");
   const night = kept.night = ran || (kept.night ?? now), due = night + NIGHT_H * H;
-  out.push({ key: `nightly|${night}`, late: now > due, line: `The nightly check of your open list. No run since ${when(night, now, tz)}; due by ${when(due, now, tz)}.` });
+  out.push({ key: `nightly|${night}`, late: now > due, line: `The nightly check of your open list. ${ran ? `No run since ${when(night, now, tz)}` : "No run on record yet"}; due by ${when(due, now, tz)}.` });
   return out;
 }
 
@@ -123,7 +140,7 @@ export function latePass(d: LateDeps): void {
   const save = () => d.keep(JSON.stringify(kept));
 
   const st = parse(d.read("holds")), holds = parseHolds(JSON.stringify(st?.holds ?? null));
-  const record = holds !== null && now - Date.parse(st.alive) < QUIET_MS;
+  const record = holds !== null && now - Date.parse(st.alive) < QUIET_MS && openRows(d.read("state/PENDING.md")).size > 0;
   const got = d.jobs(), files = got === "missing" ? [] : got.map((t) => pcJob(parse(t), now));
   const pc = got === "missing" ? !kept.queue : files.every(Boolean);   // missing: never set up, unless it was read before
   if (got !== "missing" && pc) kept.queue = true;

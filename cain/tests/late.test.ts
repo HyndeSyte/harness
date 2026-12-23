@@ -16,7 +16,7 @@ import { rig as linkRig } from "./link-rig";
 const H = 3_600_000, T0 = Date.parse("2026-12-15T15:00:00Z"), MIN5 = 1 / 12;   // 10:00 AM in New York; times below are hours after it
 const ms = (h: number) => T0 + h * H, iso = (h: number) => new Date(ms(h)).toISOString();
 const SURFACE = "| Id | Area | Theme | Title |\n|---|---|---|---|\n| P7 | dock | x | Clearer lamp cards |\n| P8 | dock | x | Porch light timer |\n";
-const PENDING = "## Open\n| ID | Item | Who |\n|---|---|---|\n| P9 | Build: a tidier shed list (pull request 12, P7): the rest of it | Laptop |\n";
+const pending = (ids: string[]) => `## Open\n\n| ID | Item | Who |\n|---|---|---|\n${ids.map((id) => `| ${id} | ${id === "P9" ? "Build: a tidier shed list (pull request 12, P7): the rest of it" : id} | Laptop |\n`).join("")}`;
 const ONE = "**A job didn't finish on time**\n", LAMP = "A build: Clearer lamp cards. It may not have started. No word since 10:00 AM; due by 2:00 PM.";
 const RUNNING = { stop: { stopped: false, at: null } };
 const run = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: `Branch: claude/x\n${text}` } } });
@@ -24,14 +24,15 @@ const run = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { actio
 // night: the nightly check's last run (undefined: just now; null: never).
 function world() {
   const w = { holds: {} as Record<string, any>, downtime: [] as any[], alive: null as number | null, raw: null as string | null, bot: true, disk: true,
-    kept: null as string | null, night: undefined as number | null | undefined, pc: [] as any, guard: "", starts: [] as any[], ended: [] as any[], sent: [] as string[] };
+    kept: null as string | null, night: undefined as number | null | undefined, pc: [] as any, guard: "", starts: [] as any[], ended: [] as any[], sent: [] as string[],
+    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: null as number[] | null };
   const hold = (id: string, holder: string, at: number, job?: string) => { w.holds[id] = { holder, for: "x", branches: ["claude/x"], ...(job ? { job } : {}), taken: iso(at), renewed: iso(at) }; };
   const pass = (at: number) => {
     latePass({ now: ms(at), tz: "America/New_York", jobs: () => w.pc === "missing" ? "missing" : w.pc.map((j: any) => typeof j === "object" && j ? JSON.stringify(j) : j),
-      ended: () => w.ended, kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
+      ended: () => w.ended, spoke: () => w.spoke && ms(w.spoke), runs: () => w.runs && w.runs.map(ms), kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
       say: (t) => { if (w.bot) w.sent.push(t); return w.bot; },
       read: (f) => ({ holds: w.raw ?? JSON.stringify({ holds: w.holds, downtime: w.downtime, alive: iso(w.alive ?? at) }), guard: w.guard, starts: JSON.stringify({ starts: w.starts }),
-        "state/surface.md": SURFACE, "state/PENDING.md": PENDING, "state/stall-check.md": w.night === null ? null : `# x\n\nLast run: ${iso(w.night ?? at)} (x)\n` })[f] ?? null });
+        "state/surface.md": SURFACE, "state/PENDING.md": pending(w.open), "state/stall-check.md": w.night === null ? null : `# x\n\nLast run: ${iso(w.night ?? at)} (x)\n` })[f] ?? null });
     return w.sent;
   };
   return { w, hold, pass };
@@ -66,6 +67,19 @@ test("a word from him moves its time; finished before it: nothing; finished afte
   delete w.holds.P8;
   expect(pass(9)).toHaveLength(1);
 });
+test("a hold left standing: nothing once its item is off the open list, or once a started Build's job file is gone", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "ship a"); hold("P8", "cain", 0, "b"); w.open = ["P8", "P9"];
+  w.starts = [{ at: iso(1), what: "Build on claude/x" }]; w.runs = [0.5];   // another job's, from before it
+  expect(pass(5)).toEqual([]);
+  w.starts = []; w.runs = [-1];                                     // past a day its start is off the file
+  for (const h of [26, 40]) expect(pass(h)).toEqual([]);
+  w.runs = [1.01];
+  expect(pass(41)).toEqual([expect.stringContaining("A build: Porch light timer. No word")]);
+  const n = world();
+  n.hold("P7", "cain", 0, "a"); n.w.runs = [];                      // no start on record: it may never have run
+  expect(n.pass(5)).toEqual([ONE + LAMP]);
+});
 test("two late at once are one message; more than fit: none cut off, the rest at the next pass", () => {
   const { w, hold, pass } = world();
   hold("P7", "cain", 0, "a"); hold("P9", "cain", 0, "b"); hold("P8", "cain", 0);   // the last, only held, is no job
@@ -97,7 +111,7 @@ test("one the usage guard refused isn't late: the real hook, link and log line. 
 test("one refused, then started, with words for longer than the starts are kept: told once it goes quiet", () => {
   const { w, hold, pass } = world();
   hold("P7", "cain", 0, "a"); w.holds.P7.renewed = iso(27);
-  w.guard = `${iso(1)}\tother\tBuild on claude/x\tplan: low\n`;   // its start, at 2, is off the file by now
+  w.guard = `${iso(1)}\tother\tBuild on claude/x\tplan: low\n`; w.runs = [2];   // its start, at 2, is off the file by now
   expect(pass(30.99)).toEqual([]);
   expect(pass(31)).toEqual([expect.stringContaining("Clearer lamp cards")]);
 });
@@ -117,15 +131,22 @@ test("one refused isn't late when the link won't log its title, or when it was l
   expect(pass(5)).toHaveLength(1);
 });
 
-test("a closed laptop is no alarm for most of a day; then each item is said on its own time, as the keeper ends each", () => {
+test("a laptop session is one line, once nothing it holds or sent had a word for most of a day", () => {
   const { w, hold, pass } = world();
-  hold("P7", "laptop:a", -1); hold("P8", "laptop:a", 0);
-  expect(pass(21.99)).toEqual([]);
-  expect(pass(22)).toEqual([`${ONE}Work on your laptop: Clearer lamp cards. No word since Dec 15 at 9:00 AM; due by 8:00 AM.`]);
-  expect(pass(23)[1]).toContain("Porch light timer");
-  w.holds.P7.renewed = iso(23.5);
-  expect(pass(46.4)).toHaveLength(2);
-  expect(pass(46.5)).toHaveLength(3);   // back, then gone again
+  hold("P7", "laptop:a", -9); hold("P8", "laptop:a", 0); hold("P50", "laptop:a", -9); hold("P9", "laptop:b", 9);   // P50 is done
+  expect(pass(22.99)).toEqual([]);
+  w.spoke = 1;                                                       // a release, or a note: no hold shows it
+  expect(pass(23.99)).toEqual([]);
+  w.ended = [["P7", w.holds.P7]]; delete w.holds.P7;                 // the keeper ends its oldest: no news
+  for (let h = 24; h < 32; h++) pass(h);
+  expect(w.sent).toEqual([`${ONE}Work on your laptop: Clearer lamp cards, and 1 other thing on your list. No word since Dec 15 at 11:00 AM; due by 10:00 AM.`]);
+  w.holds = {}; w.spoke = 31;
+  hold("P8", "laptop:a", 31);
+  expect(pass(53.99)).toHaveLength(1);
+  expect(pass(54)).toHaveLength(2);     // back, then gone again
+  const n = world();
+  n.hold("P50", "laptop:a", 0);
+  expect(n.pass(30)).toEqual([]);       // all it holds is done
 });
 test("time the record keeper itself was down isn't counted, as the keeper counts it, and the time shown says so", () => {
   const { w, hold, pass } = world();
@@ -139,6 +160,8 @@ test("the App off across the 23rd and 24th hour: the real keeper keeps the hold.
   const r = recordRig(), at = (h: number) => real({ RECORD_HOLDS: r.cfg.holds!, RECORD_DIR: r.cfg.dir }, hrs(h).getTime());
   r.inbox(["1.json", { id: "lap-take-1", from: A, ops: [{ op: "take", item: "P33", for: "x" }] }]);
   cycle(r.cfg);
+  const git = (...a: string[]) => { const x = Bun.spawnSync(["git", "-C", r.cfg.dir, "-c", "user.name=x", "-c", "user.email=x@example.com", ...a], { env: { ...process.env, GIT_COMMITTER_DATE: hrs(1.7).toISOString() } }); return x.stdout.toString(); };
+  const subject = git("log", "-1", `--grep=, from ${A})`, "--fixed-strings", "--format=%s").trim();
   r.running(hrs(22.9)); cycle(r.cfg);
   r.at(hrs(30)); cycle(r.cfg);
   expect(Object.keys(r.kept().holds)).toEqual(["P33"]);
@@ -148,6 +171,9 @@ test("the App off across the 23rd and 24th hour: the real keeper keeps the hold.
   r.running(hrs(31.5)); cycle(r.cfg);
   expect(r.kept().holds).toEqual({});
   expect(at(31.6)).toEqual(said);
+  git("commit", "--allow-empty", "-q", "-m", subject);              // the keeper's own words for a request of its, at hour 1.7
+  expect(at(31.6)).toEqual([]);
+  expect(at(31.9)).toEqual(said);   // 23 hours, and the 7.1 the App was off
 }, 60_000);
 
 test("the nightly check: a missed night once, then only for a new missed stretch; never run: counted from the first look", () => {
@@ -161,7 +187,7 @@ test("the nightly check: a missed night once, then only for a new missed stretch
   expect(pass(121)).toHaveLength(2);
   const n = world();
   n.w.night = null; n.pass(0);
-  expect(n.pass(31)).toHaveLength(1);
+  expect(n.pass(31)).toEqual([`${ONE}The nightly check of your open list. No run on record yet; due by 4:00 PM.`]);
 });
 test("a clock change moves no due time, and the words follow the clock", () => {
   const { hold, pass } = world(), sat = (Date.parse("2027-03-14T05:00:00Z") - T0) / H;   // midnight; clocks jump at 2 AM
@@ -192,9 +218,9 @@ test("a queue that can't be read is said once after an hour, never read as empty
   expect(pass(64)[1]).toContain("A PC job, to read orders");   // its day passed while it couldn't be read
 });
 
-for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving", { alive: 0 }]] as const)
+for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving", { alive: 0 }], ["without its open list", { open: [] }]] as const)
   test(`a record ${name}: said once, nothing judged from it or forgotten meanwhile, and judged again once it's back`, () => {
-    const { w, hold, pass } = world(), back = { raw: null, alive: null };
+    const { w, hold, pass } = world(), back = { raw: null, alive: null, open: w.open };
     hold("P7", "cain", 0, "a"); Object.assign(w, set);
     expect(pass(5)).toEqual([]);
     for (let i = 0; i < 30; i++) pass(6 + i * MIN5);
@@ -220,7 +246,7 @@ test("a message his bot didn't take: worked out again, without what finished, wi
 });
 
 test("Cain's own instructions give the same hours", () => {
-  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`a Build is late after ${BUILD_H} hours without a word, an install after ${SHIP_H}.`);
+  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`told of a Build with no word for ${BUILD_H} hours and an install for ${SHIP_H},`);
 });
 test("names lose what is not for him", () => {
   for (const s of ["Repair branch claude/lamp", "P12, Q3 and R-013", "PR 45: abcdef1234", "lamp_cards.ts"]) expect(plainName(s)).toBe("");
@@ -232,12 +258,16 @@ test("names lose what is not for him", () => {
 });
 test("the probe reads the real files, says it through notice.sh say, and keeps the mark", () => {
   const d = mkdtempSync(join(tmpdir(), "late-")), file = (n: string, t: string) => { writeFileSync(join(d, n), t); return join(d, n); };
-  for (const n of ["state", "jobs"]) mkdirSync(join(d, n));
+  for (const n of ["state", "jobs", "cloud"]) mkdirSync(join(d, n));
   const { w, hold } = world();
   hold("P7", "cain", 0, "a"); hold("P8", "cain", 0, "a"); w.holds.P8.branches = ["claude/b"];
-  file("state/surface.md", SURFACE);
+  hold("P9", "cain", 0, "a"); w.holds.P9.branches = ["claude/c"];
+  file("state/surface.md", SURFACE); file("state/PENDING.md", pending(["P7", "P8", "P9"]));
   file("guard.1", `${iso(1)}\tother\tBuild on claude/b\tplan: low\n`);   // refused, in the log's older half
-  expect(real({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"),
-    OTHER_STARTS: file("st", '{"starts":[]}') }, ms(5))).toEqual([["say", ONE + LAMP]]);
+  const look = () => real({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"), JOBS_DIR: join(d, "cloud"),
+    OTHER_STARTS: file("st", JSON.stringify({ starts: [{ at: iso(0), what: "Build on claude/c" }] })) }, ms(5));
+  expect(look()).toEqual([["say", ONE + LAMP]]);
+  file("cloud/cse_x", "build | c\n");                               // still running
+  expect(look()).toEqual([["say", expect.stringContaining("a tidier shed list")]]);
   expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/probe/main.ts"), "utf8")).toMatch(/for \(;;\) \{[^]*?try \{ lateJobs\(p, tz\); \}[^]*?await Bun\.sleep\(PASS_EVERY_S/);
 });

@@ -1120,8 +1120,9 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "pass", "item": "P33", "to": "laptop:<session id>"}`,
      `{"op": "release", "item": "P33"}` and `{"op": "renew", "item": "P33"}`, for an item
      you hold; a hold lapses after a day without a word from its holder, so a job that
-     runs longer renews it, and he is told a Build is late after 4 hours without a word,
-     an install after 3.
+     runs longer renews it. He is told of a Build with no word for 4 hours and an install
+     for 3, unless its item is Done or its /data/jobs file is gone: close those, never
+     renew to stay quiet.
    - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one, for
      the item's holder, who reads it before its next write.
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
