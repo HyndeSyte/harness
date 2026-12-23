@@ -357,6 +357,7 @@ class Message:
     sent: datetime
     text: str = ""
     proven: str = ""                      # school_dates.proof
+    lines: str = ""                       # all its text, on its lines
 
 
 @dataclass(frozen=True)
@@ -555,8 +556,8 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
         moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
         change = bool(m and school) and (off or moved)
-        direct, tied = school_dates.shown(m, what, day, at, today, moved, was) if m and school and it.get(
-            "sure") is True else (False, False)
+        direct, tied = school_dates.shown(
+            m, what, day, at, today, output["items"], moved, was) if m and school and it.get("sure") is True else (False, False)
         if not what or (not change if off else non_event(what)) or not today <= day <= today + AHEAD:
             continue
         out.append(Found(what, day, it["kind"], moved, at,
@@ -594,7 +595,8 @@ def title(f: Found) -> str:
     return f"{PREFIX[f.kind]}: {f.what}"
 
 
-def text_of(raw: bytes) -> str:
+def text_of(raw: bytes, lines: bool = False) -> str:
+    """Its words, cut to what's sent; or with `lines`, all of them, on their lines."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     part = msg.get_body(preferencelist=("plain", "html"))
     if part is None:
@@ -604,8 +606,12 @@ def text_of(raw: bytes) -> str:
     except (LookupError, ValueError, AttributeError):
         return ""
     if part.get_content_type() == "text/html":
+        if lines:
+            body = re.sub(r"(?i)<(br|p|/(p|div|li|tr|h\d))\b[^>]*>", "\n", _SPACE.sub(" ", body))
         body = html.unescape(_TAG.sub(" ", re.sub(r"(?is)<(script|style).*?</\1>", " ", body)))
-    return _SPACE.sub(" ", body).strip()[:MAX_TEXT]
+    elif lines:                               # a full line goes on in the next
+        body = re.sub(r"(?m)^(.{60,}?)\r?\n(?=[^\s*\u2022-])", r"\1 ", body)
+    return body if lines else _SPACE.sub(" ", body).strip()[:MAX_TEXT]
 
 
 # -- reading mail ---------------------------------------------------------------------
@@ -690,7 +696,8 @@ class Mailbox:
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
-        m.proven = school_dates.proof(raw)
+        # A day that is nobody's stands for what was cut off.
+        m.proven, m.lines = school_dates.proof(raw), text_of(raw, True) + "\n1/1/00" * (len(raw) >= MAX_BYTES)
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -741,7 +748,7 @@ class Mailbox:
 # -- the work --------------------------------------------------------------------------
 
 def _key(message_id: str, f: Found) -> str:
-    # A school date's also holds its time (two children) and sender (a Message-ID can be copied).
+    # Two children's times differ, and a Message-ID can be copied.
     own = f"|{f.school}|{f.at}" if f.school else ""
     return hashlib.sha256(f"{message_id}|{f.day.isoformat()}|{f.what.casefold()}{own}".encode()).hexdigest()[:32]
 

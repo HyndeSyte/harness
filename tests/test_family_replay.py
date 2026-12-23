@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The installed release. The repository has no release tags (the CI checkout has none either), so the
 # commit is hard-coded with the tag name it will have: the last commit on main that changed harness/.
 INSTALLED_TAG = "harness-0.29.4"
-INSTALLED_COMMIT = "b9dc02ce0fdc03dda814bc0d1b46599d3aa1319f"
+INSTALLED_COMMIT = "c9e88469f340d0b32b0647b5390db2349edfae4f"
 
 
 def _git(*args):
