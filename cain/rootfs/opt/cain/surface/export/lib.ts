@@ -1759,7 +1759,7 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
     const c = (k: string) => normalise(r.cells[k] ?? "").trim();
     const day = (k: string) => {
       const t = askedDay(c(k), madeAt);
-      return t === null ? null : gateTime(t);
+      return t === null || t > madeAt ? null : gateTime(t); // a day still to come has no age
     };
     const area = c("area").toLowerCase(), title = c("title");
     if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (later.list.length >= LATER_MAX || !(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {

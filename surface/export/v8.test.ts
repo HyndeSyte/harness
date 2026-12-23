@@ -48,6 +48,11 @@ describe("what is put off, from the record", () => {
     expect([later!.excluded, later!.list.map((r) => String(r.title))]).toEqual([9, ["Roof"]]);
   });
 
+  test("a day still to come is no day, as one that can't be read is; the day of the update is one", () => {
+    const { later } = read("| L001 | farm | Second gate | 2026-12-10 | 2027-01-05 |\n| L002 | home | Sort the garage | Dec 10 | 2026-12-09 |\n");
+    expect(later!.list.map((r) => [r.asked, r.since])).toEqual([[null, null], [null, day("2026-12-09")]] as never);
+  });
+
   test("a runaway file never makes an upload too big: past the most listed, a row is only counted", () => {
     const { later, held } = read(Array.from({ length: LATER_MAX + 2 }, (_, i) => `| L${i} | home | Idea ${i} |  | 2026-12-05 |\n`).join("") + "| L999 | home |  |  | 2026-12-05 |\n");
     expect([later!.list.length, String(later!.list.at(-1)!.title), later!.excluded, later!.unwritten, held.length]).toEqual([LATER_MAX, `Idea ${LATER_MAX - 1}`, 2, 1, 2]);
