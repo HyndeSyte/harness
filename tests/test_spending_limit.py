@@ -150,3 +150,15 @@ def test_events_the_limit_used_up_before_get_fresh_tries_once(m):  # noqa: F811
     for _ in range(meaning.MAX_TRIES + 2):
         go(m)
     assert len(m.judge.calls) == 2 * meaning.MAX_TRIES                 # once: not on every read
+
+
+@pytest.mark.parametrize("said, reason", [
+    (" You've reached your specified  API usage limits.", "spend_limit"),
+    ("This workspace has reached its API usage limits.", "spend_limit"),
+    ("prompt is too long: 250000 tokens > 200000 maximum", "http_400"),
+    ("messages.0.content: you have reached your specified API usage limits", "http_400")])
+def test_the_limit_is_known_a_little_wider_but_never_from_the_request(said, reason):
+    engine = AnthropicEngine(policy.MODELS["claude"], lambda: "k-test", Provider(0, (400, {"message": said})))
+    with pytest.raises(EngineError) as e:
+        engine.complete(system="s", user="u", schema={})
+    assert e.value.reason == reason

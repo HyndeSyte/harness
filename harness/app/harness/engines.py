@@ -28,6 +28,7 @@ enforced by the runner before any call.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
@@ -123,9 +124,10 @@ def system_blocks(system: str) -> list[dict]:
     return blocks
 
 
-# How a 400 for a spending limit set in the Console starts (docs, 2026-12-23): the organization's, a workspace's.
-_OWN_LIMIT = ("you have reached your specified api usage limits",
-              "you have reached your specified workspace api usage limits")
+# A 400 for a spending limit set in the Console (docs, 2026-12-23: "You have reached your specified API usage limits",
+# "... workspace API usage limits"), a little wider. It starts with whose limit, so a 400 naming a part of the
+# request ("messages.0...", "prompt is too long") is never one.
+_OWN_LIMIT = re.compile(r"\W*(?:you|your|this|the)\b.{0,60}\breached\b.{0,60}\bAPI\s+usage\s+limit", re.I | re.S)
 
 
 def _saw(engine, err: EngineError | None = None) -> EngineError | None:
@@ -226,7 +228,7 @@ class AnthropicEngine:
         if st in (500, 502, 503, 504, 529):
             return EngineError("retryable", "overloaded" if st == 529 else "server_error",
                                msg, retry_after=_retry_after(resp.headers), status=st)
-        if st == 400 and msg.lower().startswith(_OWN_LIMIT):
+        if st == 400 and _OWN_LIMIT.match(msg):
             return EngineError("fatal", "spend_limit", msg, status=st)
         if st == 402 or etype == "billing_error" or "credit balance" in msg.lower():
             return EngineError("fatal", "billing", msg, status=st)
