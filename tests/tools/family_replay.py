@@ -5,21 +5,15 @@ One scenario of recorded reads of his Gmail calendar's secret feed (full reads, 
 event he goes to, through the real sync loop. What it records: every write to Google (method,
 title, start, end), read by read, and how many map lookups were made.
 
-Run on main's code it is what the installed release writes for Family. Run on this head with the
-drive dry run on, it must be exactly the same: his own appointments' drives are only logged.
+Run on the installed release's code it is what that release writes for Family. Run on this head with
+the drive dry run on, it must be exactly the same: his own appointments' drives are only logged.
 
-The installed release's package can't be imported in the CI test run (the checkout there has only
-the pull request's commit), so the test (tests/test_family_replay.py) compares this head with a
-fixture of the release's recorded writes, family_replay_main.json, made by this script:
-
-    python tests/tools/family_replay.py --record     # the release's writes into the fixture
-    python tests/tools/family_replay.py --compare    # the release and this head, both run now, compared
-
-Both modes take the installed release's harness package and tests (git archive of RELEASE_TAG when
-that tag exists in the checkout, else of RELEASE_COMMIT; never of main) into a temporary folder, put
-this file beside them and run it there with pytest, so the release's code runs with its own test
-doubles. The fixture's header names the release, the tag and the commit it was recorded from.
-Nothing here touches the network: Google, the map and Family are the tests' fakes.
+The installed release is main, which is what Home Assistant installs: no release is named here, so a
+release step has nothing to edit. The test (tests/test_family_replay.py) takes main's harness and tests
+from git (fetched where the checkout has only the pull request's commit, as in CI) into a temporary
+folder, puts this file beside them and runs it there with pytest, so the release's code runs with its own
+test doubles. If main can't be read or its run fails, the test fails: it never skips. Nothing the
+scenario does touches the network: Google, the map and Family are the tests' fakes.
 
 Only the Family path is compared: writes of blocks marked as his own appointments' drives, and the
 map lookups made for his own appointments (drive.Drives.lookups, per path), are reported apart.
@@ -31,18 +25,11 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-FIXTURE = HERE / "family_replay_main.json"
-# The installed release. The repository has no release tags yet, so its commit is hard-coded: the last
-# commit on main that changed harness/ (its config.yaml says 0.29.1). Once the tag exists it's used.
-RELEASE = "Harness 0.29.1"
-RELEASE_TAG = "harness-0.29.1"
-RELEASE_COMMIT = "79539ef8abcc23beee24e48508913a66518e2213"
+ROOT = Path(__file__).resolve().parents[2]
+BRANCH = "main"                       # the installed release, as origin has it
 OUT_ENV = "FAMILY_REPLAY_OUT"
 FEED_URL = "https://calendar.google.com/calendar/ical/parent%40gmail.com/private-0123456789abcdef/basic.ics"
 
@@ -59,7 +46,7 @@ def scenario(rig, monkeypatch, *, dry: bool = True) -> dict:
 
     monkeypatch.setattr(drive, "MAX_REQUESTS_PER_READ", 2)       # lookups scarce: who goes first matters
     if dry:
-        rig.gm.own_dry_fn = lambda: True                          # this head only: main has no such option
+        rig.gm.own_dry_fn = lambda: True
 
     def u(t):
         return t.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -150,7 +137,7 @@ def scenario(rig, monkeypatch, *, dry: bool = True) -> dict:
             "own_lookups": counted["own"] - family_before.get("own", 0), "own_writes": own}
 
 
-# -- run inside a tree's tests folder by pytest (main's, for the fixture) -----------------------------------
+# -- run inside the release's tests folder by pytest -----------------------------------------------------------
 
 if os.environ.get(OUT_ENV):
     from fake_caldav import no_network  # noqa: F401,E402  (autouse)
@@ -171,55 +158,30 @@ def _run_in(tree: Path, out: Path) -> dict:
                           cwd=tree, env=env, capture_output=True, text=True)
     if done.returncode:
         sys.stderr.write(done.stdout[-4000:] + done.stderr[-4000:])
-        raise SystemExit(f"the replay failed in {tree}")
+        raise RuntimeError(f"the replay failed in {tree}")
     return json.loads(out.read_text())
 
 
-def release_ref() -> str:
-    """RELEASE_TAG when the checkout has it (and it is RELEASE_COMMIT), else RELEASE_COMMIT."""
-    found = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{RELEASE_TAG}^{{commit}}"], cwd=ROOT,
-                           capture_output=True, text=True)
-    if found.returncode == 0:
-        if found.stdout.strip() != RELEASE_COMMIT:
-            raise SystemExit(f"{RELEASE_TAG} points at {found.stdout.strip()}, not {RELEASE_COMMIT}")
-        return RELEASE_TAG
-    return RELEASE_COMMIT
+def release() -> str:
+    """The installed release's commit: main as this checkout has it from origin, fetched if it has none."""
+    ref = f"refs/remotes/origin/{BRANCH}"
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    got = git("rev-parse", "-q", "--verify", ref + "^{commit}")
+    if got.returncode:
+        fetch = git("fetch", "--quiet", "--depth=1", "--no-tags", "origin", f"+refs/heads/{BRANCH}:{ref}")
+        got = git("rev-parse", "-q", "--verify", ref + "^{commit}")
+        if got.returncode:
+            raise RuntimeError(f"the installed release ({ref}) can't be read from git, nor fetched: {fetch.stderr.strip()}")
+    return got.stdout.strip()
 
 
-def _release_tree(into: Path) -> Path:
-    tree = into / "release"
+def installed(tmp: Path) -> dict:
+    """What the installed release's own code does with the scenario, run now."""
+    tree = tmp / "release"
     tree.mkdir()
-    archive = subprocess.run(["git", "archive", release_ref(), "harness/app", "tests"], cwd=ROOT,
-                             capture_output=True, check=True).stdout
+    archive = subprocess.run(["git", "archive", release(), "harness", "tests"], cwd=ROOT, capture_output=True,
+                             check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
-    return tree
-
-
-def main(argv: list[str]) -> int:
-    mode = argv[1] if len(argv) > 1 else "--compare"
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        installed = _run_in(_release_tree(tmp), tmp / "main.json")
-        if mode == "--record":
-            header = {"release": RELEASE, "tag": RELEASE_TAG, "commit": RELEASE_COMMIT,
-                      "archived_from": release_ref()}
-            FIXTURE.write_text(json.dumps({"recorded_from": header, **installed}, indent=1) + "\n")
-            print(f"recorded {RELEASE}'s writes into {FIXTURE.relative_to(ROOT)}")
-            return 0
-        head_tree = tmp / "head"
-        head_tree.mkdir()
-        shutil.copytree(ROOT / "harness" / "app", head_tree / "harness" / "app")
-        shutil.copytree(ROOT / "tests", head_tree / "tests", ignore=shutil.ignore_patterns("__pycache__"))
-        head = _run_in(head_tree, tmp / "head.json")
-    own = head.get("own_writes") or []                               # the dry run writes nothing for him
-    head = {"writes": head["writes"], "lookups": head["lookups"]}     # the Family path only
-    installed = {"writes": installed["writes"], "lookups": installed["lookups"]}
-    same = head == installed and not own
-    print("identical" if same else "DIFFERENT")
-    if not same:
-        print(json.dumps({"release": installed, "head": head, "head_own_writes": own}, indent=1))
-    return 0 if same else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    return _run_in(tree, tmp / "release.json")

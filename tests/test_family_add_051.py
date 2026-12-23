@@ -254,8 +254,22 @@ def test_the_docs_do_not_imply_no_alerts():
 
 def test_the_version_agrees_everywhere():
     from harness import __version__
-    assert f'version: "{__version__}"' in (ADDON / "config.yaml").read_text(encoding="utf-8")
-    assert __version__ == "0.29.2"
+    assert f'\nversion: "{__version__}"\n' in (ADDON / "config.yaml").read_text(encoding="utf-8")
+
+
+def test_the_app_reads_its_version_from_config_as_the_image_lays_it_out(tmp_path):
+    """config.yaml is the one place it is written: in the image it sits beside the package's folder (Dockerfile)."""
+    from harness import _version
+    docker = (ADDON / "Dockerfile").read_text(encoding="utf-8")
+    assert docker.index("buildid.py /tmp") < docker.index("mv /tmp/harness-build/config.yaml /opt/harness/config.yaml")
+    assert "assert harness.__version__ != 'unknown'" in docker           # an image that can't tell isn't built
+    config, package = tmp_path / "harness" / "config.yaml", tmp_path / "harness" / "harness"
+    package.mkdir(parents=True)
+    assert _version(package) == "unknown"
+    for text, version in (('name: X\nversion: "9.8.7"\n', "9.8.7"), ("version: 9.8.7\n", "9.8.7"),
+                          ('version: "9.8"\n', "unknown"), ('version: "9.8.7"\nversion: "9.8.8"\n', "unknown")):
+        config.write_text(text, encoding="utf-8")
+        assert _version(package) == version
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

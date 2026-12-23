@@ -1,7 +1,7 @@
-"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git at BASE, fetched if missing).
+"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git, fetched if missing).
 
-BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
-so the two can't drift apart. If its planner can't be read the test fails: it never skips.
+Main is the installed release, found as the Family replay finds it (family_replay.release), so the two can't drift
+apart. If its planner can't be read the test fails: it never skips.
 
 A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
 empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
@@ -27,7 +27,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
 import family_replay  # noqa: E402
 
-BASE = family_replay.RELEASE_COMMIT
 ROOT = Path(__file__).resolve().parents[1]
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
@@ -43,17 +42,8 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner():
-    def show():
-        return subprocess.run(["git", "show", f"{BASE}:harness/app/harness/sync_plan.py"], cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8")
-    got = show()
-    if got.returncode:
-        subprocess.run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", "origin", BASE], cwd=ROOT,
-                       capture_output=True)
-        got = show()
-    if got.returncode:
-        pytest.fail(f"main's planner at {BASE} (the installed release) can't be read from git, nor fetched: "
-                    f"{got.stderr.strip()}")
+    got = subprocess.run(["git", "show", f"{family_replay.release()}:harness/app/harness/sync_plan.py"], cwd=ROOT,
+                         capture_output=True, text=True, encoding="utf-8", check=True)
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
@@ -217,17 +207,9 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
     assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
 
 
-def test_the_base_is_the_installed_release():
-    """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
-    import json
-    assert BASE == family_replay.RELEASE_COMMIT
-    assert json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["commit"] == BASE
-    assert _main_planner().__name__ == "harness.sync_plan_main"
-
-
 def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
-    with pytest.raises(pytest.fail.Exception, match="can't be read"):
+    monkeypatch.setattr(family_replay, "BRANCH", "no-such-branch")
+    with pytest.raises(RuntimeError, match="can't be read"):
         _main_planner()
 
 
