@@ -1103,7 +1103,7 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 - **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
   it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
   are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
-  device until one does.
+  device until one does. The live check prints which stopped or fail, and when.
 - **What sends one**: an upload whose Needs you holds a question posted in Discord after
   the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
   question send none, and nor does a question already waiting when the key was set. Several at once are one
@@ -1136,15 +1136,33 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 - **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
   and are sent nothing; each device turns itself back on the next time he opens the site there.
 
+**Going live, in this order.** Nothing is sent before step 5, and before step 4 the site says "Alerts aren't
+set up yet." The live check (below) is Cain's to run after each step, never the owner's.
+
+1. The change is on `main` and its checks passed.
+2. Deploy the app (Deploy by hand, below, steps 1, 2 and 4). Until the Worker follows, it says alerts aren't set up, and
+   use counts are dropped.
+3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
+4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
+   `bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
+   The alerts line reads `set up, no device on`. Write down the id of the Worker version this made.
+5. **The owner**, on each device: open the site (on iPhone and iPad from the Home Screen), scroll to Alerts, tap
+   Turn on, then Allow. The alerts line counts them: `set up, 3 devices on`.
+6. The next real question proves it: one alert, and a tap opens that question. The alerts line shows nothing failing, and
+   GET `/counts` a `question` screen opened on that kind of device that day.
+
+**The number of devices on is what says alerts are whole.** After a key is lost or changed it reads `no device on` though
+the key is there, and each device counts again only once the site has been opened on it.
+
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
 kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
 
-**Going back** to a Worker from before alerts: delete the key first, see GET `/alerts` answer `"key":null`, wait until the
-site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
-would leave them stored. Never go back past the version that brought the key with the key still set: assume that
+**Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live
+check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back. The
+older Worker knows nothing of the addresses and would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
 
-**Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+**Going back on the site:** fix it forward too. If not, delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
 a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
 browser ends the alerts of a site that does that a few times.
 
@@ -1174,7 +1192,8 @@ nothing else: no area, item, words, address or time of day. The Worker takes onl
 itself (home's day), and with each count drops the days past 90; reading them changes nothing. Coming back after 5 minutes away counts as opening the screen again.
 The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
 
-The last 7 days' total is GET `/counts`, for the owner only. To go live it needs only the usual deploy:
+The last 7 days' total is GET `/counts`, for the owner only; the live check prints it ("12 screens opened in the
+last 7 days"). To go live it needs only the usual deploy:
 until the Worker is up, a count is dropped. Counts are kept in the same Durable Object as the snapshot, never in a
 snapshot or a log.
 
@@ -1393,8 +1412,8 @@ and each failing by name (another build id, a route served without Access or wit
 over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
 a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
 hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
-Access's refusal or without `no-store`); every request a GET but the three anonymous POSTs with the inert
-body (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
+Access's refusal or without `no-store`); every request a GET but the five anonymous POSTs with the inert
+body (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
 only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
 exporter's credentials anywhere.
 
@@ -1638,7 +1657,8 @@ if this README names another). The Cloudflare token comes from the operator's ow
 Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
-and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
+and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
+needs no order (Overdue and put off, above), and alerts have their own (Alerts, above).
 
 **Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
 (step 4) first, then regenerate the Worker's deploy file with `deploy-config.ts` (step 3) and deploy the Worker.
@@ -1705,8 +1725,8 @@ preview deployment (Pages previews, below).
 
 ### After a deploy: the live check
 
-`surface/check-live.ts` is read-only: it makes only GET requests, apart from three anonymous POSTs whose
-body no route accepts (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname,
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from five anonymous POSTs whose
+body no route accepts (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname,
 each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
 exporter's credentials. Run it after every deploy:
 
@@ -1725,10 +1745,11 @@ It prints one plain line per check:
 
 1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
    own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
-   file, the digest and the outage count, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   file, the digest, the outage count, alerts and the use count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
-   GET `/outages` there is one of the Worker's three answers (the line prints which);
+   GET `/outages` there is one of the Worker's three answers (the line prints which), GET `/alerts` says whether alerts
+   are set up, on how many devices, and whether they are getting through, and GET `/counts` how many screens he opened in the last 7 days;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
