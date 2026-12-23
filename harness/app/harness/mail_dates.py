@@ -1188,23 +1188,25 @@ class MailDates:
         Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
         So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
         it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
-        couldn't be done. With mail_dates off, or for one kept before 0.29.4 (old), nothing is written. One already
+        couldn't be done. With mail_dates off, or for one kept before 0.29.3 (old), nothing is written. One already
         sent is saved as only to be looked at (no etag) before any lookup, so turning the option on again can't write
         it; one never sent is dropped when off, and when old he is told once that it wasn't applied."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
         waiting = self._invite_retries()
-        if not waiting or not self._invites_usable():
+        if not waiting:
             return
         now, on = self.ledger.now(), self.writes_on()
         looked = [p for p in waiting
                   if _sent_etag(p) and (not on or "proof" not in p or _late(now, _when(p.get("since"))))]
         if looked:                             # off, old or late: only looked at from now on, saved before any lookup
-            for p in looked:
+            for p in looked:                   # and before the check of Google, so off can't be missed while it's unset
                 p["sent"] = {"name": p["sent"].get("name"), "looked": True}
             with self.ledger.tx() as db:
                 self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
+        if not self._invites_usable():
+            return
         left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
             inv, late, first, outcome, words, why, proof = None, True, False, "unknown", "", "", None
@@ -1223,8 +1225,9 @@ class MailDates:
                         self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
                 if first and old:
                     outcome, why = "skipped", "kept by an earlier version"   # never written: he is told it wasn't
-                    words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) was waiting "
-                             "when Harness was updated, and wasn't applied to your Gmail calendar. It's left as it is.")
+                    words = (f"An update to “{inv.summary or 'an event'}”, from the sender shown in its email "   # not
+                             f"({p['from']}), was waiting when Harness was updated, and wasn't applied to your Gmail "
+                             "calendar. It's left as it is.")   # reverified: never called its organizer
                 elif applied.get(inv.uid, -1) > inv.sequence or (first and not on):
                     outcome = "skipped"            # a newer one went, or off: never written
                 elif open_.get(inv.uid, -1) > inv.sequence:

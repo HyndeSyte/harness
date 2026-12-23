@@ -242,6 +242,7 @@ def test_one_old_and_never_sent_on_its_own_is_told_once_and_never_written(ledger
     assert g.writes == [] and md._invite_retries() == []
     [line] = said(ledger)
     assert "Practice" in line and ORG in line and "wasn't applied" in line and "—" not in line
+    assert "the sender shown in its email" in line and "organizer" not in line   # not reverified: not called so
     md._apply_invites([])
     md._apply_invites(read(md, invite_mail()))                   # the same email again: taken already
     assert g.writes == [] and len(said(ledger)) == 1
@@ -263,6 +264,22 @@ def test_off_saves_a_sent_one_as_looked_at_before_any_lookup(ledger):
     [line] = said(ledger)
     assert "Your Gmail calendar shows" in line
 
+
+
+def test_off_while_google_is_unconfigured_still_saves_a_sent_one_as_looked_at(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    g.change = lambda *a: g.writes.append("sent") or SimpleNamespace(kind="unknown", status=None)
+    md._apply_invites(read(md, invite_mail()))                   # sent once, no clear answer
+    md.on, g.configured = False, lambda: False
+    md._apply_invites([])                                        # off, and Google not set up
+    [kept] = md._invite_retries()
+    assert "etag" not in kept["sent"]                            # its etag didn't survive
+    md.on, g.configured = True, lambda: True
+    g.change = lambda *a: g.writes.append("again") or SimpleNamespace(kind="ok")
+    g.drop = lambda *a: g.writes.append("dropped") or SimpleNamespace(kind="ok")
+    md._apply_invites([])
+    assert g.writes == ["sent"]                                  # both back: nothing written
 
 def unreadable(n):
     """A genuine update whose headers hold a lone LF: not read at all."""
