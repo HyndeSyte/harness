@@ -79,8 +79,6 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
-# Since 0.35.5, "service" (kind "service": a long-running part of the App keeps ending; its supervisor, serve.sh,
-# raises it once, naming the part; the tick takes it down after an hour in which no part ended).
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -151,7 +149,8 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock service"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="$GROUPS_ALL service"   # 0.35.5: a part of the App keeps ending (serve.sh)
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -763,8 +762,7 @@ tick() {
     if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
     else clear_groups surfacewd || rc=1; fi
   elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
-  # The App's supervised parts (serve.sh, 0.35.5): each touches its .bad mark when it ends once too often. A mark
-  # an hour old goes; with none left, and the App up an hour (a new container starts with no marks), the alarm clears.
+  # serve.sh touches a part's .bad mark at each end past its limit: an hour without one, and of the App up, clears.
   local sd="${NOTICE_SERVE_DIR:-/run/cain/serve}"
   find "$sd" -maxdepth 1 -name '*.bad' -mmin +60 -delete 2>/dev/null || true
   if [ -z "$(find "$sd" -maxdepth 1 -name '*.bad' 2>/dev/null | head -n 1)" ] && [ $(( $(date +%s) - boot )) -gt 3600 ]; then clear_groups service || rc=1; fi

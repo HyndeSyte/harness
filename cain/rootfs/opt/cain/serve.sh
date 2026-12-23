@@ -2,20 +2,16 @@
 # One supervisor for one long-running part of the App (Cain 0.35.5): it starts the part, starts it again each
 # time it ends, and nothing else ever starts it.
 #   serve.sh <name> <what it is, in plain words> <seconds before a restart> <command...>
-# One copy only, kept by two kernel locks (flock) in /run/cain/serve, which go when their holders do:
-#   <name>.sup  this supervisor's alone. A second one for the same part waits 30 seconds (an earlier one may
-#               still be stopping), then leaves.
-#   <name>.run  taken before each start, on a descriptor the part and everything it starts inherit, so it is
-#               held until every process of a copy is gone. Whoever still holds it 20 seconds later belongs to
-#               a supervisor that is dead (this one holds .sup), and is killed.
-# The run script starts it under setpriv --pdeathsig TERM, and it starts the part the same way: when the run
-# script dies, however it dies, the kernel sends this the TERM, and when this dies the part gets it.
-# Every end counts. In a row: ends of runs shorter than 10 minutes. In a window: ends in the last 4 hours,
-# however long each ran. At 3 in a row or 5 in the window he is told once (notice.sh tell service), tried
-# again at each later end until notice.sh has kept it. The first 3 restarts wait the part's own seconds,
-# then the wait doubles up to 10 minutes, and it keeps trying for ever. Times come from /proc/uptime, which a
-# change of the clock doesn't move. notice.sh's tick takes the alarm down after an hour with no end (the .bad
-# mark, touched at each one). A part that hangs without ending isn't seen here.
+# One copy only, by two kernel locks (flock) in /run/cain/serve, which go when their holders do:
+#   <name>.sup  this supervisor's alone. A second one waits 30 seconds (the first may be stopping), then leaves.
+#   <name>.run  taken before each start and inherited by the part and all it starts. Whoever holds it 20 seconds
+#               later was left by a dead supervisor, and is killed.
+# The run script starts this under setpriv --pdeathsig TERM, and this starts the part the same way: when either
+# dies, however it dies, the kernel sends what it started a TERM.
+# 3 ends in a row (runs under 10 minutes) or 5 in 4 hours tell him once (notice.sh tell service, tried again at
+# each end until kept). Three restarts wait the part's own seconds, then the wait doubles up to 10 minutes, for
+# ever. Times are /proc/uptime. notice.sh's tick takes the alarm down after an hour with no end (the .bad mark).
+# A part that hangs without ending isn't seen.
 set -u
 name="${1:?name}"; label="${2:?label}"; base="${3:?seconds}"; shift 3
 DIR="${SERVE_DIR:-/run/cain/serve}"; NOTICE="${SERVE_NOTICE:-/opt/cain/notice.sh}"

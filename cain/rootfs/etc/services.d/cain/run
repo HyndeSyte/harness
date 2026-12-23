@@ -101,12 +101,9 @@ nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 # A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
 bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }
 # An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
-# The long-running parts below each run under one supervisor of their own (serve.sh, Cain 0.35.5): it starts the
-# part again whenever it ends, keeps it to one copy with kernel locks, and tells Dane once when it keeps ending.
-# Before, a part that exited on an error ended its own loop under errexit and stayed down until the App restarted.
-# serve is the last line of the subshell that sets the part's environment, as before. The supervisor gets a TERM
-# from the kernel when this script dies, however it dies (setpriv --pdeathsig), and passes it on. serve_roll, from
-# the loops below, starts a supervisor again where none holds its lock (one that was killed).
+# Each long-running part below runs under a supervisor of its own (serve.sh, Cain 0.35.5): before, one that exited
+# on an error ended its loop under errexit and stayed down. The kernel TERMs the supervisor when this script dies
+# (setpriv --pdeathsig); serve_roll, from the loops below, starts one again where none holds its lock.
 SERVED=""
 serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }
 served() { SERVED="$SERVED $1"; "svc_$1"; }
