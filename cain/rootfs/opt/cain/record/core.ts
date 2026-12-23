@@ -484,8 +484,9 @@ export function itemKnown(text: string | null, id: string): boolean {
 // ---- His site's lines (state/surface.md), one per open item. One missing never stops a request: it is owed, and named. ----
 
 export const OWED_MAX = 20;   // the ids named at once; count is all of them
-export type Owed = { count: number; items: string[]; his?: true; why?: string };   // his: one of them waits on him
+export type Owed = { count: number; items: string[]; why?: string };
 export const NO_LINES = `${SURFACE_FILE} can't be read as one table of lines`;
+const FULL = `${SURFACE_FILE} is at its ${MAX_BYTES / 1000} KB limit`;
 export const owedOf = (ids: string[]): Owed => ({ count: ids.length, items: ids.slice(0, OWED_MAX) });
 export const owedText = (o: Owed) => `a line on his site for ${o.items.join(", ")}${o.count > o.items.length ? ` and ${o.count - o.items.length} more` : ""}${o.why ? ` (${o.why})` : ""}`;
 
@@ -516,13 +517,13 @@ function setLine(text: string, id: string, set: Record<string, string>): Edit {
 }
 
 // Why a written line can't go on his site: the site's own check, then words that aren't plain.
-const NOT_PLAIN = /\bpull requests?\b|\bPR ?#?\d+\b|\bclaude\/|\b[\w-]+\.(?:ts|sh|md|json|py|ya?ml)\b/i;
+const NOT_PLAIN = /\bpull requests?\b|\bPR ?#?\d+\b|\bclaude\/|\b[\w-]+\.(?:ts|sh|md|json|py|ya?ml)\b|#\d{3,}\b|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/i;
 function lineWhy(l: SurfaceLine, now: number, pending: string | null): string | null {
   const why = lineProblem(l, now) ?? (linePrivate(l) ? "it carries the private marker" : null);
   if (why) return why;
   for (const [k, v] of [["Title", l.title], ["Status", l.status], ["Waits", l.waits ?? ""], ["Done", l.done]])
     if (NOT_PLAIN.test(v) || (v.match(/\b[A-Za-z]{1,3}\d+\b/g) ?? []).some((w) => itemKnown(pending, w.toUpperCase())))
-      return `${k} names an item id, a file or a pull request; use plain words`;
+      return `${k} names an item id, a file, a pull request or a commit; use plain words`;
   return null;
 }
 
@@ -1506,9 +1507,14 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (!frontMatter(survivor).replaces.includes(o.path))
       return rejected(`${o.path}: ${o.merged_into} must list it under replaces`);
   }
-  // His site's lines, once the other ops are in. A file that can't be read stops nothing: the line op is set aside.
+  // His site's lines, once the other ops are in. A file that can't be read, or has no room, stops nothing: the line op is
+  // set aside. An item that leaves the open list takes its line with it.
   const safe = (read: (p: string) => string | null, p: string) => { try { return read(p); } catch { return null; } };
   const linesWere = safe(tree.read, SURFACE_FILE), openNow = openRows(current(PENDING_PATH)), setAside: string[] = [];
+  let aside = NO_LINES;
+  const gone = new Set([...everOpen].filter((id) => !openNow.has(id)).map((id) => id.toUpperCase()));
+  const kept = safe(current, SURFACE_FILE), drop = (linesOf(kept) ?? []).filter((l) => gone.has(l.id.toUpperCase())).map((l) => l.line - 1);
+  if (drop.length) writes.set(SURFACE_FILE, kept!.split("\n").filter((_, i) => !drop.includes(i)).join("\n"));
   for (const o of req.ops ?? []) {
     if (o.op !== "line") continue;
     const id = o.item, asRead = openRow(tree.read(PENDING_PATH), id), text = safe(current, SURFACE_FILE);
@@ -1521,17 +1527,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if ("conflict" in e) return conflict(e.conflict);
     const why = lineWhy(linesOf(e.text)!.find((l) => l.id.toUpperCase() === id)!, at.getTime(), current(PENDING_PATH));
     if (why) return rejected(`line ${id}: ${why}`);
-    if (Buffer.byteLength(e.text) > MAX_BYTES) return rejected(`${SURFACE_FILE}: over ${MAX_BYTES / 1000} KB`);
+    if (Buffer.byteLength(e.text) > MAX_BYTES) { aside = FULL; setAside.push(id); continue; }
     writes.set(SURFACE_FILE, e.text);
-  }
-  // An item opened again owes its old line again: its Written is emptied.
-  const had = new Set((linesOf(linesWere) ?? []).map((l) => l.raw));
-  for (const id of openNow.keys()) {
-    if (origOpen.has(id) || !had.size) continue;
-    const text = safe(current, SURFACE_FILE), old = (linesOf(text) ?? []).filter((l) => l.id.toUpperCase() === id.toUpperCase());
-    if (old.length !== 1 || !old[0].written || !had.has(old[0].raw)) continue;
-    const e = setLine(text!, id.toUpperCase(), { written: "" });
-    if ("text" in e) writes.set(SURFACE_FILE, e.text);
   }
   // Commitments, once every op is in (docs/design/nothing-stalls.md, sections 1 and 2), judged on the
   // request's final record. Whenever the open list is written, every item that was open at any point
@@ -1582,17 +1579,16 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (typeof stored === "string" && !parseCommitments(stored, ctx.storeSeen))
     return rejected(`this change would leave ${COMMITMENTS_PATH} unreadable, so nothing is written`);
   // A change that changes nothing would be logged as done for nothing.
-  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${NO_LINES}, so no line was written` : "changes nothing");
+  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${aside}, so no line was written` : "changes nothing");
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
-  // Owed: of the items whose row this request changed, and any whose line it took away.
-  let owed: Owed | undefined = setAside.length ? { ...owedOf([...new Set(setAside)]), why: NO_LINES } : undefined;
-  if (!owed && (writes.has(PENDING_PATH) || writes.has(SURFACE_FILE))) {
+  // Owed: the lines set aside, and of the items whose row this request changed, or whose line it took away.
+  let owed: Owed | undefined;
+  if (setAside.length || writes.has(PENDING_PATH) || writes.has(SURFACE_FILE)) {
     const was = owedLines(tree.read(PENDING_PATH), linesWere), row = new Set(changedBetween(origOpen, openNow).map((id) => id.toUpperCase()));
-    const left = (owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id));
-    const his = (id: string) => waitsOnOwner(...(["Who", "Next step", "Waits for"] as const).map((f) => openCell(after, id, f) ?? "") as [string, string, string]);
-    if (left.length) owed = { ...owedOf(left), ...(left.some(his) ? { his: true } : {}) };
+    const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
+    if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
   return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}) };
 }
@@ -1631,15 +1627,9 @@ function noteProblem(text: string): string | null {
 export type Finding = { kind: string; path: string; detail: string };
 
 // files: the text of what's checked; exists: every path in the record (and every
-// folder), so links to anything in it count as good. day: his date, for the lines owed.
-export function hygiene(files: Map<string, string>, exists: Set<string> = new Set(files.keys()), day?: string): Finding[] {
+// folder), so links to anything in it count as good.
+export function hygiene(files: Map<string, string>, exists: Set<string> = new Set(files.keys())): Finding[] {
   const out: Finding[] = [];
-  // An open item still without its line once it has been open a full day; most items close sooner.
-  const pend = files.get(PENDING_PATH);
-  if (pend !== undefined && day) {
-    const late = owedLines(pend, files.get(SURFACE_FILE) ?? null)?.filter((id) => (readDay(openCell(pend, id, "Since") ?? "", day, null, true) ?? "") <= addDays(day, -2));
-    if (!late || late.length) out.push({ kind: "site lines", path: SURFACE_FILE, detail: late ? `owed: ${owedText(owedOf(late))}` : NO_LINES });
-  }
   const known = new Set(exists);
   for (const p of exists) { const parts = p.split("/"); for (let i = 1; i < parts.length; i++) known.add(parts.slice(0, i).join("/")); }
   const ids = new Map<string, string>();

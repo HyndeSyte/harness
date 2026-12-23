@@ -1560,7 +1560,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
-| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file or a pull request, or one for an item that isn't open. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1614,11 +1614,11 @@ and `remove`:
   the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
   old. A night's other lines are told once and never repeated on a later morning.
 - A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
-  ids and the count), to Cain for his own requests and for anyone's item that waits on Dane, at each check-in, and in the
-  nightly check once the item has been open a full day. Owed means an open row, not marked private, with no line, two
-  lines, or a line whose Written is empty. An item opened again finds its old line's Written emptied, so it is owed again.
-  When `state/surface.md` can't be read as one table nothing else stops: a `line` op is set aside, the rest lands, and the
-  outcome, the check-in and the nightly check say so.
+  ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
+  two lines, or a line whose Written is empty. An item that leaves the open list takes its line with it, so one opened
+  again owes a new line. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
+  else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
+  can't be read).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row

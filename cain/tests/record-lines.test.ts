@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { check, clone, fetch } from "../tools/record-lib.ts";
-import { OWED_MAX, hygiene, openRow, owedLines, parseRequest, plan, rowHash, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { blobSha, cycle, nightly } from "../rootfs/opt/cain/record/main.ts";
+import { MAX_BYTES, OWED_MAX, openRow, owedLines, parseRequest, plan, rowHash, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { A, B, PENDING, SA, T0, cleanEnv, rig, sh } from "./rig.ts";
 
 const P = "state/PENDING.md", S = "state/surface.md";
@@ -32,15 +32,7 @@ describe("a new item without its line", () => {
     expect(r.holds().P50.holder).toBe(B);
     expect(r.upstream("state/notes/P50.md")).toContain("the switch is fine");
     expect(r.upstream(S)).toBe(LINES);
-    expect(r.relayed()).toBe("");                  // the sender's to write, until it waits on him
     expect(r.kept().owed).toEqual({ count: 1, items: ["P50"] });   // what the check-in reads
-    // Cain hears of his own, and at once of anyone's that waits on the owner.
-    r.cain({ id: "cain-add-1", ops: [add("P51")] });
-    r.inbox(["2.json", { id: "lap-add-2", from: A, ops: [add("P52", { Who: "Dane" })] }]);
-    cycle(r.cfg);
-    expect(r.relayed()).toContain("Request cain-add-1, from cain, landed and still owes a line on his site for P51: add it with a line op.");
-    expect(r.relayed()).toContain(`Request lap-add-2, from ${A}, landed, for something that waits on Dane, and still owes a line on his site for P52`);
-    expect(r.outcome("cain-add-1")).toMatchObject({ owed: { items: ["P51"] } });
   }, 60_000);
 
   test("owes nothing with its line in the same request, in any order, closed in it, or marked private", () => {
@@ -68,12 +60,14 @@ describe("a new item without its line", () => {
     expect(many.owed.items).toHaveLength(OWED_MAX);
   });
 
-  test("an item opened again owes its old line again", () => {
+  test("an item that leaves the open list takes its line with it, so opened again it owes one", () => {
+    for (const nl of ["\n", "\r\n"]) {
+      const out = run([{ op: "row-close", item: "P33", evidence: "done" }], { [P]: PENDING, [S]: LINES.replace(/\n/g, nl) });
+      expect(out.writes.get(S)).toBe((HEAD + line("P11") + line("P44")).replace(/\n/g, nl));
+      expect(out.owed).toBeUndefined();
+    }
     const closed = PENDING.replace(/\| P44 .*\n/, "");
-    const out = run([{ op: "put", path: P, content: PENDING, base: blobSha(closed) }], { [P]: closed, [S]: LINES });
-    expect(out.owed.items).toEqual(["P44"]);
-    expect(out.writes.get(S).split("\n").slice(0, 6)).toEqual(LINES.split("\n").slice(0, 6));
-    expect(out.writes.get(S)).toContain("| P44 | home | | A thing of his | Being built now. | | It works. | cain | | |");
+    expect(run([{ op: "put", path: P, content: PENDING, base: blobSha(closed) }], { [P]: closed, [S]: HEAD + line("P11") + line("P33") }).owed.items).toEqual(["P44"]);
   });
 });
 
@@ -99,9 +93,11 @@ describe("the line op", () => {
     expect(why({ Title: "x".repeat(61) })).toContain("longer than 60");
     for (const k of ["Status", "Waits", "Done"]) expect(why({ [k]: "x".repeat(161) })).toContain(`${k} is `);
     expect(why({ Written: "now" })).toContain("Written isn't a column");
-    expect(why({ Waits: "After P33 is in." })).toBe("line P50: Waits names an item id, a file or a pull request; use plain words");
-    expect(why({ Status: "The pull request is open." })).toContain("Status names");
-    expect(run([add("P50"), { op: "line", item: "P50", set: { ...GOOD, Waits: "The W2 form, and the M4 bolts." } }]).state).toBe("ok");
+    expect(why({ Waits: "After P33 is in." })).toBe("line P50: Waits names an item id, a file, a pull request or a commit; use plain words");
+    for (const word of ["The pull request is open.", "PR 12 is open.", "See #345.", "It is in notes.md now.", "On claude/porch now.", "Built as 1a2b3c4."])
+      expect(why({ Status: word })).toContain("Status names");
+    expect(why({ Status: "#private ring them" })).toBe("line P50: it carries the private marker");
+    expect(run([add("P50"), { op: "line", item: "P50", set: { ...GOOD, Waits: "The W2 form, the M4 bolts, unit #12 and order 1234567." } }]).state).toBe("ok");
   });
 
   test("never for an item that isn't open", () => {
@@ -121,7 +117,7 @@ describe("the line op", () => {
 });
 
 describe("lines that can't be read stop nothing", () => {
-  test("the rest of a request lands, its line set aside and named; the round, the count and the nightly check go on", () => {
+  test("the rest of a request lands, its line set aside and named; the round and the count go on", () => {
     for (const bad of [undefined, "# nothing here\n", LINES + "\n" + LINES]) {
       const files = { [P]: PENDING, ...(bad ? { [S]: bad } : {}) };
       expect(run([add("P50")], files)).toMatchObject({ state: "ok" });
@@ -136,15 +132,19 @@ describe("lines that can't be read stop nothing", () => {
     expect(cycle(r.cfg).ok).toBe(true);
     expect(r.states("cain-add-1")).toEqual(["done"]);
     expect(r.kept().owed).toMatchObject({ count: 0, why: expect.stringContaining("can't be read") });
-    expect(nightly(r.cfg)).toBe(true);
-    expect(r.upstream("state/record-check.md")).toContain("can't be read as one table");
   }, 60_000);
-});
 
-test("the nightly check names an owed line once its item has been open a full day", () => {
-  const f = (s: string) => hygiene(new Map([[P, PENDING], [S, s]]), undefined, "2026-11-11");
-  expect(f(LINES)).toEqual([]);
-  expect(f(HEAD)).toEqual([{ kind: "site lines", path: S, detail: "owed: a line on his site for P11" }]);   // P33 opened Nov 10, P44 today
+  test("a full file: the rest lands, the line is set aside and named with the reason, and a closed item makes room", () => {
+    const full = LINES + "\n" + "x".repeat(MAX_BYTES - Buffer.byteLength(LINES) - 20) + "\n", files = { [P]: PENDING, [S]: full };
+    const both = [add("P50"), { op: "line", item: "P50", set: GOOD }];
+    const out = run(both, files);
+    expect(out).toMatchObject({ state: "ok", owed: { count: 1, items: ["P50"], why: `${S} is at its 200 KB limit` } });
+    expect([...out.writes.keys()]).toEqual([P]);
+    expect(run([{ op: "line", item: "P33", base: base("P33"), set: { Status: "x".repeat(150) } }], files)).toMatchObject({ state: "rejected", reason: `${S} is at its 200 KB limit, so no line was written` });
+    const room = run([...both, { op: "row-close", item: "P44", evidence: "done" }], files);
+    expect(room.owed).toBeUndefined();
+    expect(room.writes.get(S)).toContain("| P50 | home |");
+  });
 });
 
 // tools/record-send.sh runs the tools as main has them, so from the merge to the install they are newer than the keeper.

@@ -14,7 +14,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
   openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, owedText, KEEPER_KNOWS, NO_LINES,
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, KEEPER_KNOWS, NO_LINES,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Owed, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
@@ -568,9 +568,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
-        told.set(base.id, [...lentLines({ ...base, state: "done" }, p.lent),
-          // Cain hears of the lines his own requests leave owed, and of anyone's when the item waits on Dane.
-          ...(p.owed && (base.from === "cain" || p.owed.his) ? [`Request ${base.id}, from ${base.from}, landed${p.owed.his ? ", for something that waits on Dane," : ""} and still owes ${owedText(p.owed)}: add it with a line op.`] : [])]);
+        told.set(base.id, lentLines({ ...base, state: "done" }, p.lent));
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
@@ -732,8 +730,8 @@ export function nightly(cfg: Config): boolean {
       }
     };
     walk("", false);
+    const findings = hygiene(files, exists);
     const day = (cfg.now?.() ?? new Date()).toLocaleDateString("en-CA", { timeZone: cfg.tz });
-    const findings = hygiene(files, exists, day);
     const report = hygieneReport(findings, day);
     const p = join(cfg.dir, "state", "record-check.md");
     const strip = (s: string) => s.replace(/^\d{4}-\d\d-\d\d: /m, "");

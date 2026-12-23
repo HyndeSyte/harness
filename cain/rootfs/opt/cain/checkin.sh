@@ -497,7 +497,7 @@ owed=$(jq -r '.owed | objects | if .why then "unread" elif ((.count | numbers) /
 case "$owed" in
   "") ;;
   unread) lead="${lead}The lines for his site can't be read as one table (state/surface.md), so no new item reaches it: repair that file. " ;;
-  *) lead="${lead}Open items with no line on his site: ${owed}. Write each with a line op (Your record). " ;;
+  *) lead="${lead}Open items with no line on his site: ${owed}. Write each with a line op (Your record); a line needs no hold, so those others hold too. " ;;
 esac
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The

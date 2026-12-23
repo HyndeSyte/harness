@@ -1107,13 +1107,12 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    An item's row (state/PENDING.md) changes with row ops, one item each. A cell can't
    hold `|` or a new line.
    - `{"op": "row", "item": "P08", "base": "<row sha>", "set": {"Next step": "..."}}`:
-     change an open row (Item, Who, Next step, Waits for, Done when); the base
+     an open row (Item, Who, Next step, Waits for, Done when); the base
      is `/opt/cain/record.sh rowsha P08`.
    - `{"op": "row-add", "item": "P45", "cells": {"Item": "...", "Who": "Cain", "Next step": "..."}}`
    - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves it to Done.
    - `{"op": "line", "item": "P45", "set": {"Area": "home", "Title": "...", "Status": "...", "Done": "...", "Move": "cain"}}`:
-     its line on his site (add the `base` if the row was open). A new item gets one in the same request;
-     one left out is owed, and named until written.
+     its line on his site, no hold needed. Send a new item's with it (`base` if the row was open).
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An
