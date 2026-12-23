@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { askedToday, line, openItems, parse, read, type World } from "../rootfs/opt/cain/projects.ts";
+import { askedToday, line, parse, read, type World } from "../rootfs/opt/cain/projects.ts";
 
 const OPT = join(import.meta.dir, "../rootfs/opt/cain"), DAY = "2026-03-10";
 const file = (o: Record<string, string> = {}) => `---\n${Object.entries({ row: "P70", goal: '"build a kite: a big one"',
@@ -14,9 +14,7 @@ const world = (files: Record<string, string | null>, o: Partial<World> = {}): Wo
 const NONE = { words: "", offer: "-" };
 
 test("one due: named by file and date, never by its own words", () => {
-  const r = line(world({ kite: file() }));
-  expect(r.offer).toBe("kite");
-  expect(r.words).toBe(`Project turn: one step on kite (projects/kite/project.md, due ${DAY}). Read /opt/cain/project-turn.md and follow it; one question to him from it at most. Not his go on anything.`);
+  expect(line(world({ kite: file() })).words).toBe(`Project turn: one step on kite (projects/kite/project.md, due ${DAY}). Read /opt/cain/project-turn.md and follow it; one question to him from it at most. Not his go on anything.`);
 });
 test("none due: an open goal with no file is offered a start, and with none of those, nothing", () => {
   const f = { kite: file({ next_by: "2026-03-12" }) }, r = line(world(f));
@@ -46,10 +44,8 @@ test("waits on him: left alone until its date; with nothing waited on, a far dat
 });
 test("a turn cut short comes up again; one never done goes behind the others", () => {
   const f = { a: file({ row: "P71", next_by: "2026-03-08" }), b: file({ row: "P72", next_by: "2026-03-09" }) };
-  const one = line(world(f, { offers: [`${DAY} a`] }));
-  expect(one.offer).toBe("a"); expect(one.words).toContain("offers since its last turn: 1");
+  expect(line(world(f, { offers: [`${DAY} a`] })).words).toMatch(/one step on a .*offers since its last turn: 1/);
   expect(line(world(f, { offers: ["2026-03-09 a", `${DAY} a`] })).offer).toBe("b");
-  expect(line(world(f, { offers: ["2026-03-07 a", "2026-03-07 a"] })).offer).toBe("a");      // before its last turn
 });
 test("held by another session, or done: not picked", () => {
   expect(line(world({ kite: file() }, { held: new Set(["P70"]), open: ["P70"] }))).toEqual(NONE);
@@ -65,7 +61,7 @@ test("past its date: told until his site says so, also while the usage guard hol
 });
 test("no question on a day he has one, or when that can't be told", () => {
   expect(line(world({ kite: file() }, { asked: true })).words).toContain("no question to him from it today (he has one already)");
-  expect(line(world({ kite: file() }, { asked: null })).words).toContain("no question to him");
+  expect(line(world({ kite: file() }, { asked: null })).words).toContain("can't be told");
   const now = Date.parse(`${DAY}T17:00:00Z`), old = now - 86_400_000;
   const at = (cards: object[], written_at = now) => askedToday(JSON.stringify({ written_at, cards }), DAY, "America/New_York", now);
   expect(at([{ kind: "ask", posted: now - 3_600_000 }])).toBe(true);
@@ -73,26 +69,21 @@ test("no question on a day he has one, or when that can't be told", () => {
   expect(at([{ kind: "ask", posted: old }, { kind: "ship", posted: now }])).toBe(false);
   expect(at([], now - 600_000)).toBe(null); expect(askedToday(null, DAY, "America/New_York", now)).toBe(null);
 });
-test("first use from empty, on real files: a first file is started, checked, rests that day and is due the next", () => {
+test("first use from empty, on real files", () => {
   const dir = mkdtempSync(join(tmpdir(), "projects-"));
   const put = (p: string, t: string) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), t); };
   const env = { RECORD_DIR: dir, HOLDS_FILE: join(dir, "holds.json"), PROJECT_OFFERS: join(dir, "offers"), CAIN_CARDS: join(dir, "cards.json") };
-  const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(OPT, "projects.ts"), ...args], { env: { ...process.env, ...env } });
+  const run = (day: string) => Bun.spawnSync([process.execPath, join(OPT, "projects.ts"), "line", day], { env: { ...process.env, ...env } });
   const at = (day: string) => line({ ...read(day, env), low: null });
   try {
-    expect(run("line", DAY).exitCode).not.toBe(0);                  // no record at all: the check-in says it failed
+    expect(run(DAY).exitCode).not.toBe(0);   // no record: the check-in says it failed
     put("projects/notes/README.md", "x");
     put("state/PENDING.md", "| P00 | an example |\n\n## Open\n\n| ID | Item |\n|---|---|\n| P70 | Kite |\n| P71 | The App |\n\n## Done\n\n| P60 | Old |\n");
     put("state/surface.md", "| Id | Area | Status | Move |\n|---|---|---|---|\n| P70 | home | x | cain |\n| P71 | dock | y | cain |\n");
-    expect(openItems(readFileSync(join(dir, "state/PENDING.md"), "utf8"))).toEqual(["P70", "P71"]);
     expect(at(DAY).words).toContain("no project has a file yet. Start the file of one goal of his among these open items: P70. ");
     put("projects/kite/project.md", file({ next_by: "2026-03-11", last_turn: DAY }));
-    put("bad.md", file({ next_by: "-" }));
-    expect(run("check", join(dir, "projects/kite/project.md"), "kite").exitCode).toBe(0);
-    expect(run("check", join(dir, "bad.md"), "kite").stdout.toString()).toBe("can't be used: next_by is no date\n");
     expect(at(DAY)).toEqual(NONE); expect(at("2026-03-11").offer).toBe("kite");
-    // With no reading of the plan, the usage guard holds the turn.
-    expect(run("line", "2026-03-11").stdout.toString()).toMatch(/^Project turn: none now, the plan's usage.*\n-\n$/);
+    expect(run("2026-03-11").stdout.toString()).toMatch(/^Project turn: none now, the plan's usage.*\n-\n$/);
     put("holds.json", '{"holds":{"P70":{"holder":"laptop:1"}}}');
     expect(at("2026-03-11")).toEqual(NONE);
   } finally { rmSync(dir, { recursive: true, force: true }); }

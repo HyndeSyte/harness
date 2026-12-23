@@ -16,7 +16,6 @@
 #                               into its status (/data/record-holds.json, "overdue"); never from the working
 #                               copy. Marked stale while rounds fail; before the first count, from the last
 #                               pushed revision. One line per missed one after the count.
-#   record.sh project-check <file> <name>   whether a project's file (project-turn.md) can be used
 #   record.sh migrate-dry-run   what the commitments migration would write for every open item (its first
 #                               commitment, from the row's own date and next step), both files read from one
 #                               record revision (HEAD), which it names; writes nothing.
@@ -95,7 +94,5 @@ case "${1:-}" in
     if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)"' "$f"; else echo waiting; fi ;;
   overdue|migrate-dry-run)
     RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" "$1" ;;
-  project-check)
-    exec bun "${CAIN_PROJECTS_MAIN:-/opt/cain/projects.ts}" check "${2:?file}" "${3:?name}" ;;
-  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | project-check <file> <name> | migrate-dry-run" >&2; exit 2 ;;
+  *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run" >&2; exit 2 ;;
 esac

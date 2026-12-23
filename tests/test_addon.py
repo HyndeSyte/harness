@@ -1854,7 +1854,7 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
 
 
 def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tmp_path):
-    """Cain 0.35.7: the picker's line (projects.ts, here a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's."""
+    """Cain 0.35.7: projects.ts (a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's."""
     bun, picker, offers = tmp_path / "bin" / "bun", tmp_path / "projects.ts", tmp_path / "done" / "offers"
     bun.parent.mkdir()
     picker.write_text("")
@@ -1867,7 +1867,7 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
     kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
     assert "Project turn" not in said("0712", kite)
     said("1240", kite, STUB_LOSE="1")
-    assert not offers.exists()                                  # lost on its way to him: no try counted
+    assert not offers.exists()    # lost on its way: no try counted
     (tmp_path / "checkin.try").unlink(missing_ok=True)
     assert said("1740", kite).endswith("Project turn: kite, 2026-11-08.")
     assert "Project turn" not in said("1240", 'printf "\\n-\\n"', day="2026-11-09")

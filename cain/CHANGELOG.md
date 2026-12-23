@@ -2,9 +2,9 @@
 
 ## 0.35.7
 
-- Your projects move without a push from you. Each has one small file in your private record: your goal in your words, the next step and its date. At the 12:30 and 5:30 check-ins Cain takes one real step on the one that is due.
+- Your projects move without a push from you. Each has a small file in your private record, and at 12:30 and 5:30 Cain takes one real step on the one that is due.
 - What moved shows on that project's line on your site, with no message. A project past its date says "Overdue since" there until it moves.
-- At most one question a day comes from this, with buttons, and none on a day you already have one. Nothing is sent, bought or booked without your OK, as now.
+- At most one question a day comes from this, with buttons, and none on a day you already have one. Nothing is sent, bought or booked without your OK.
 - It pauses while your weekly Claude allowance is low.
 
 ## 0.35.6

@@ -1,6 +1,6 @@
 # A project turn
 
-One real step on the project the check-in named, written down, with its next date set. Never his go on anything.
+One real step on the project the check-in named, written down, with its next date. Never his go on anything.
 
 ## The file: `projects/<name>/project.md` in the record
 
@@ -43,11 +43,10 @@ last_turn: 2026-01-06
    morning's asks, and set `next_by` to the day after.
 5. Write it all in one record request: the file (a turn line, `next_step`, `next_by`, `waits_on`, `last_turn` today),
    the row's Next step, and its state/surface.md line, whose Status says what moved in plain words, with no "Overdue
-   since". Run `/opt/cain/record.sh project-check <your copy> <name>` first. Nothing moved until its status is done.
+   since". Nothing moved until the request's status is done.
 6. No Discord message for a turn that only moved.
 
-If the step can't be done here, that is the result: write what stopped it, make the next step one that can be done,
-and date it. Never leave the file as it was.
+If the step can't be done here, that is the result: write what stopped it and a dated next step that can be done.
 
 ## Starting a file
 Pick an item that is a goal of his with more than one step left, not a chore. Quote his own words for it with their

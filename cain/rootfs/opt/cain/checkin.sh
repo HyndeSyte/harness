@@ -46,7 +46,7 @@ od_seen_read() {
 }
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
-offers="$dir/offers"                             # the projects check-ins offered: "<day> <name>" a line
+offers="$dir/offers"                             # "<day> <name>": the projects check-ins offered (projects.ts)
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -119,7 +119,7 @@ drop_head() {   # drop_head <the line's cksum>: the queue's first line leaves it
   fi
   tail -n +2 "$work" > "$work.tmp" && mv -f "$work.tmp" "$work"
 }
-checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note listed, or -> <overdue count, or -> <project offered, or ->
+checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note listed, or ->   and the overdue count and the project offered, or -
   # Run again over its own work (an App stopped before its try was forgotten), it moves nothing on:
   # the records it named stay to be named again, never ones it didn't name (outside round 24).
   local again=""
@@ -144,8 +144,7 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
     { printf '%s %s %s %s\n' "${s_d1:--}" "${s_c1:--}" "${1%-*}" "$4" > "$overdue_seen.tmp" && mv -f "$overdue_seen.tmp" "$overdue_seen"; } 2>/dev/null \
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
-  # The project it offered, kept only now that it is in (projects.ts counts the tries).
-  if [ -z "$again" ] && [[ "${5:--}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  if [ -z "$again" ] && [ "${5:--}" != - ]; then
     { { tail -n 199 "$offers"; printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp"; mv -f "$offers.tmp" "$offers"; } 2>/dev/null
   fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
@@ -548,9 +547,8 @@ fi
 offered=-; picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
   turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
-    || turn="Project turn: none, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."
-  offered=$(printf '%s\n' "$turn" | sed -n 2p | tr -cd 'A-Za-z0-9._-'); offered="${offered:--}"
-  turn=$(printf '%s\n' "$turn" | head -n 1 | tr -d '\000-\010\013\014\016-\037\177' | tr '\t\r' '  ')
+    || turn="Project turn: none, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."$'\n-'
+  offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
   [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then

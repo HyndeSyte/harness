@@ -1,31 +1,30 @@
-// Which of the owner's projects is due for a step (Cain 0.35.7), from one file each in his record,
-// projects/<name>/project.md. checkin.sh ends the 12:30 and 5:30 check-ins with its line; Cain then follows
-// project-turn.md. It writes nothing, and only names, item ids and dates go into the line, never a file's words.
-//   projects.ts line <YYYY-MM-DD>     the check-in's words (may be empty), then the project offered, or -
-//   projects.ts check <file> <name>   whether a project file can be used (record.sh project-check)
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+// Which of the owner's projects is due for a step (Cain 0.35.7), from projects/<name>/project.md in his record.
+// checkin.sh ends the 12:30 and 5:30 check-ins with its line; Cain follows project-turn.md. It writes nothing, and
+// only names, item ids and dates go into the line, never a file's words.
+//   projects.ts line <YYYY-MM-DD>   the check-in's words (may be empty), then the project offered, or -
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { decide, paths, readings } from "./guard.ts";
 
-const PER_DAY = 2;               // project turns a day, at most
-const WEEK = 7;                  // with nothing waited on, a project comes up this many days after its last turn at the latest
-const MAX_BYTES = 200_000, DAY = 86_400_000;
+const PER_DAY = 2;       // project turns a day, at most
+const WEEK = 7;          // with nothing waited on, a project comes up at most this many days after its last turn
+const DAY = 86_400_000;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/, ITEM = /^[A-Z][A-Z0-9._-]*\d[A-Z0-9._-]*$/;
 
 type Site = Map<string, { area: string; move: string; status: string }>;
 export type World = {
   day: string; files: { name: string; text: string | null }[];
-  open: string[] | null; site: Site; held: Set<string>;     // open: null when the list can't be read
-  offers: string[];                                         // "<day> <name>" for each check-in that went in
-  low: string | null;                                       // why the usage guard holds this work, if it does
-  asked: boolean | null;                                    // he has a question today already; null: can't tell
+  open: string[] | null; site: Site; held: Set<string>;    // open: null when the list can't be read
+  offers: string[];          // "<day> <name>" for each check-in that went in
+  low: string | null;        // why the usage guard holds this work, if it does
+  asked: boolean | null;     // he has a question today already; null: can't tell
 };
 
 const ms = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 const dateOf = (v = "") => { const d = /^\d{4}-\d{2}-\d{2}(?!\S)/.exec(v)?.[0] ?? ""; return ms(d) && iso(ms(d)) === d ? d : ""; };
 
-// A field that is missing or can't be read is a fault, said by name; the project is never dropped for it.
+// A field that is missing or can't be read is a fault, never a reason to drop the project.
 export function parse(name: string, text: string | null, day: string) {
   const p = { name, row: "", due: "", last: "", waits: false, done: false, faults: [] as string[] };
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\s/.exec(`${text ?? ""}\n`);
@@ -51,10 +50,10 @@ export function parse(name: string, text: string | null, day: string) {
 export function line(w: World): { words: string; offer: string } {
   const all = w.files.map((f) => parse(f.name, f.text, w.day)).filter((p) => !p.done), out: string[] = [];
   for (const p of all) if (p.row && w.open && !w.open.includes(p.row)) p.faults.push(`${p.row} is not in the open list`);
-  const broken = all.filter((p) => p.faults.length);
-  if (broken.length) out.push(`Project files to fix first: ${broken.map((p) => `${p.name} (${p.faults.join(", ")})`).join("; ")}.`);
+  const broken = all.filter((p) => p.faults.length).map((p) => `${p.name} (${p.faults.join(", ")})`);
+  if (broken.length) out.push(`Project files to fix first: ${broken.join("; ")}.`);
 
-  // Past its date shows on his site until it moves: checked against the site's own line.
+  // Said until his site shows it.
   const unsaid = all.filter((p) => p.due && p.due < w.day && p.last < w.day && !/^overdue since/i.test(w.site.get(p.row)?.status ?? ""));
   if (unsaid.length) out.push(`Projects past their date and not shown so on his site: ${unsaid.map((p) => `${p.name} (${p.row}, since ${p.due})`).join("; ")}. Start each one's Status there with "Overdue since <that day>:".`);
 
@@ -70,7 +69,7 @@ export function line(w: World): { words: string; offer: string } {
   const p = due[0];
   if (p) out.push(`Project turn: one step on ${p.name} (projects/${p.name}/project.md, due ${p.due || "now"}${p.waits ? ", waits on someone: look for the answer first" : ""}${tries(p) ? `, offers since its last turn: ${tries(p)}` : ""}).`);
   else {
-    // Nothing due: one more goal of his gets its file. Eight are named, moving on each day, so all come round.
+    // Eight are named, moving on each day, so all come round.
     const at = ((ms(w.day) / DAY) * 8) % fresh.length;
     out.push(`Project turn: ${all.length ? "none is due" : "no project has a file yet"}. Start the file of one goal of his among these open items: ${[...fresh.slice(at), ...fresh.slice(0, at)].slice(0, 8).join(", ")}.`);
   }
@@ -80,19 +79,19 @@ export function line(w: World): { words: string; offer: string } {
 }
 
 const plain = (path: string): string | null => {      // a regular file of a sane size, never through a link
-  try { const s = lstatSync(path); return s.isFile() && s.size <= MAX_BYTES ? readFileSync(path, "utf8") : null; } catch { return null; }
+  try { const s = lstatSync(path); return s.isFile() && s.size <= 200_000 ? readFileSync(path, "utf8") : null; } catch { return null; }
 };
 const cells = (l: string) => l.split("|").slice(1).map((c) => c.trim());
-export function openItems(text: string | null): string[] | null {
+function openItems(text: string | null): string[] | null {
   const part = /^## +open[ \t\r]*\n([\s\S]*?)(?=^## |(?![\s\S]))/im.exec(text ?? "")?.[1];
   return part === undefined ? null : part.split("\n").map((l) => cells(l)[0] ?? "").filter((id) => ITEM.test(id));
 }
-export function siteLines(text: string | null): Site {
+function siteLines(text: string | null): Site {
   const rows = (text ?? "").split("\n").map(cells), cols = rows.find((c) => c[0] === "Id") ?? [];
   const at = (c: string[], k: string) => c[cols.indexOf(k)] ?? "";
   return new Map(rows.filter((c) => ITEM.test(c[0] ?? "")).map((c) => [c[0], { area: at(c, "Area"), move: at(c, "Move"), status: at(c, "Status") }]));
 }
-// A question of Cain's posted today or still up, by the link's own list of cards, rewritten every minute.
+// A question of Cain's posted today or still up, by the link's list of cards (rewritten every minute).
 export function askedToday(text: string | null, day: string, tz: string, now: number): boolean | null {
   try {
     const v = JSON.parse(text!);
@@ -103,25 +102,19 @@ export function askedToday(text: string | null, day: string, tz: string, now: nu
 
 export function read(day: string, env: Record<string, string | undefined> = process.env, now = new Date()): World {
   const record = env.RECORD_DIR ?? "/data/record", root = join(record, "projects"), p = paths(env);
-  const files = readdirSync(root).filter((n) => NAME.test(n) && readdirSafe(join(root, n)).includes("project.md"))
+  const files = readdirSync(root).filter((n) => NAME.test(n) && existsSync(join(root, n, "project.md")))
     .map((name) => ({ name, text: plain(join(root, name, "project.md")) }));
   let holds: Record<string, { holder?: string }> = {};
   try { holds = JSON.parse(plain(env.HOLDS_FILE ?? "/data/record-holds.json")!).holds ?? {}; } catch { /* the check-in says so itself */ }
-  // The plan's floor only: a turn runs no paid review seat, so their caps don't hold it.
+  // The plan's floor only: a turn runs no paid review seat.
   const v = decide("other", { ...readings({ settingsFile: p.settings, spendFile: p.spend, tz: p.tz, now }), seats: [] }, now);
   return { day, files, held: new Set(Object.keys(holds).filter((k) => holds[k]?.holder !== "cain")),
     open: openItems(plain(join(record, "state/PENDING.md"))), site: siteLines(plain(join(record, "state/surface.md"))),
     offers: (plain(env.PROJECT_OFFERS ?? "/data/checkins/offers") ?? "").split("\n"), low: v.ok === false ? v.why : null,
     asked: askedToday(plain(env.CAIN_CARDS ?? "/data/trust/cards.json"), day, p.tz, now.getTime()) };
 }
-function readdirSafe(d: string): string[] { try { return readdirSync(d); } catch { return []; } }
 
 if (import.meta.main) {
-  const [cmd, a, b] = process.argv.slice(2);
-  if (cmd === "line") { const r = line(read(a)); console.log(`${r.words}\n${r.offer}`); }
-  else {
-    const p = parse(b, plain(a), new Date().toLocaleDateString("en-CA", { timeZone: paths().tz }));
-    console.log(p.faults.length ? `can't be used: ${p.faults.join(", ")}` : `good: ${p.done ? "done" : `comes up ${p.due}`}`);
-    process.exit(p.faults.length ? 1 : 0);
-  }
+  const r = line(read(process.argv[3]));
+  console.log(`${r.words}\n${r.offer}`);
 }
