@@ -48,6 +48,9 @@ seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
 offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-ins offered (projects.ts keep); not in $dir, swept weekly
 picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
+# Project turns (0.35.8) only with the App's project_turns option on: the run script's PROJECT_TURNS, exactly "true".
+# Anything else, unset or unreadable included, is off: no project line, and the picker never runs.
+turns=""; [ "${PROJECT_TURNS:-}" = true ] && [ -f "$picker" ] && turns=1
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -548,12 +551,16 @@ if [ "$slot" = 0710 ]; then
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
 # At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
+# In the morning, a no-step fault that has lasted a day or more (projects.ts morning), in one line.
 offered=-
-if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
+if [ -n "$turns" ] && [ "$slot" != 0710 ]; then
   turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
     || turn="Projects: no step now, the App couldn't work out which project is due."$'\n-'
   offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
   [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
+  [ -n "$turn" ] && watch="$watch $turn"
+elif [ -n "$turns" ]; then
+  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" morning "$day" 2>/dev/null | head -n 1 | cut -c1-900) || turn=""
   [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then

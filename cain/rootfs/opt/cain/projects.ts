@@ -1,4 +1,4 @@
-// Which of the owner's projects is due for a step (Cain 0.35.7), from projects/<name>/project.md in his record.
+// Which of the owner's projects is due for a step (Cain 0.35.8), from projects/<name>/project.md in his record.
 // checkin.sh ends the 12:30 and 5:30 check-ins with its line; Cain follows project-turn.md. Only names, item ids and
 // dates go into the line, never a file's words. It offers only a project whose file already exists: a file is opened
 // outside a turn. It fails closed: when anything it needs can't be read or doesn't check out, it offers no turn and
@@ -7,6 +7,7 @@
 //   projects.ts check <name>        just before a turn's record write: "ok <row>" only while it is open, eligible,
 //                                   unheld and readable
 //   projects.ts keep <day> <name>   once the check-in is in: adds "<day> <name>" to the offers file
+//   projects.ts morning <day>       the morning's line when the same no-step fault has lasted a day or more, or nothing
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync,
   unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -192,43 +193,70 @@ export function check(w: World, name: string): string {
   return `ok ${p.row}`;
 }
 
-// Once a check-in is in: the offers file (the only state this keeps) gets "<day> <name>", the newest 200 kept. It is
-// written whole into a new file of a random name, made exclusively (never through a link) in its own folder, which
-// is made if missing and must be a real folder reached through no link; then renamed over the old one. One that
-// can't be read is left as it is.
-export function keep(day: string, name: string, env: Record<string, string | undefined> = process.env): string {
-  if (!dateOf(day) || day !== day.trim() || !NAME.test(name)) return "no: that is no day and project name";
-  const file = resolve(env.PROJECT_OFFERS ?? "/data/project-offers"), dir = dirname(file);
+// A small state file of this picker's, replaced whole: the new text goes into a new file of a random name, made
+// exclusively (never through a link) in its own folder, which is made if missing and must be a real folder reached
+// through no link; every byte is written (a short write is followed by the rest, and a write that makes no progress
+// fails), synced, then renamed over the old one. One that can't be read is left as it is.
+type Write = (fd: number, buf: Uint8Array, off: number, len: number) => number;
+const writeAll: Write = (fd, buf, off, len) => writeSync(fd, buf, off, len);
+function replace(file: string, next: (old: string) => string, write: Write = writeAll): string {
+  const dir = dirname(file);
   if (kind(dir) === "none") try { mkdirSync(dir, { mode: 0o700 }); } catch { return "no: its folder couldn't be made"; }
   const d = kind(dir);
   let real = "";
   try { real = realpathSync(dir); } catch { /* said below */ }
   if (!d || d === "none" || d.isSymbolicLink() || !d.isDirectory() || real !== dir) return "no: its folder is a link or can't be used";
   const old = plain(file);
-  if (old === null) return "no: the offers file can't be read";
-  const text = [...(old === "none" ? [] : old.split("\n").filter(Boolean).slice(-199)), `${day} ${name}`].join("\n") + "\n";
+  if (old === null) return `no: the ${basename(file)} file can't be read`;
+  const buf = Buffer.from(next(old === "none" ? "" : old));
   const tmp = join(dir, `.${basename(file)}.${randomBytes(12).toString("hex")}`);
   let fd = -1, made = false;
   try {
     fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     made = true;
-    writeSync(fd, text); fsyncSync(fd); closeSync(fd); fd = -1;
+    for (let at = 0; at < buf.length;) {
+      const n = write(fd, buf, at, buf.length - at);
+      if (!Number.isInteger(n) || n <= 0 || n > buf.length - at) throw new Error("short write");
+      at += n;
+    }
+    fsyncSync(fd); closeSync(fd); fd = -1;
     renameSync(tmp, file);
   } catch {
     if (fd >= 0) try { closeSync(fd); } catch { /* gone */ }
     if (made) try { unlinkSync(tmp); } catch { /* nothing to take back */ }   // never a file this didn't make
-    return "no: the offers file couldn't be written";
+    return `no: the ${basename(file)} file couldn't be written`;
   }
   return "ok";
+}
+
+// Once a check-in is in: the offers file (the picker's record of what it offered) gets "<day> <name>", the newest 200 kept.
+export function keep(day: string, name: string, env: Record<string, string | undefined> = process.env, write?: Write): string {
+  if (!dateOf(day) || day !== day.trim() || !NAME.test(name)) return "no: that is no day and project name";
+  return replace(resolve(env.PROJECT_OFFERS ?? "/data/project-offers"),
+    (old) => [...old.split("\n").filter(Boolean).slice(-199), `${day} ${name}`].join("\n") + "\n", write);
+}
+
+// The no-step fault (0.35.8): what stops every step, kept with when it was first seen ("<ms> <why>"), so that one lasting
+// a day or more is named in the morning. The usage guard's pause hides no fault. Returns the morning's line, or "".
+const NOSTEP = "Projects: no step now, ";
+export function fault(w: World, env: Record<string, string | undefined> = process.env, now = new Date(), write?: Write): string {
+  const a = assess({ ...w, low: null }), t = now.getTime();
+  const why = "no" in a && a.no.startsWith(NOSTEP) ? a.no.slice(NOSTEP.length).replace(/\.$/, "") : "";
+  const file = resolve(env.PROJECT_FAULT ?? "/data/project-fault"), old = plain(file);
+  const m = typeof old === "string" ? /^(\d+) (.*)\n?$/.exec(old) : null, since = m && m[2] === why ? Number(m[1]) : t;
+  if (since === t && (why || (old !== "none" && old !== ""))
+    && replace(file, () => (why ? `${t} ${why}\n` : ""), write) !== "ok") return "Projects: the App can't keep its note of project faults.";
+  return why && t - since >= DAY ? `Projects stuck since ${iso(since)}: no project step since then, ${why}.` : "";
 }
 
 if (import.meta.main) {
   const [cmd, arg, more] = process.argv.slice(2), env = process.env;
   const ownDay = () => new Date().toLocaleDateString("en-CA", { timeZone: paths(env).tz });
-  if (cmd === "line") { const r = line(read(arg)); console.log(`${r.words}\n${r.offer}`); }
+  if (cmd === "line") { const w = read(arg), r = line(w); fault(w, env); console.log(`${r.words}\n${r.offer}`); }
+  else if (cmd === "morning") console.log(fault(read(arg, env, new Date(), false), env));
   else if (cmd === "check" || cmd === "keep") {
     const r = cmd === "keep" ? keep(arg ?? "", more ?? "", env)
       : NAME.test(arg ?? "") ? check(read(ownDay(), env, new Date(), false), arg) : "no: that is no project name";
     console.log(r); process.exit(r.startsWith("ok") ? 0 : 1);
-  } else { console.error("projects.ts line <day> | check <name> | keep <day> <name>"); process.exit(2); }
+  } else { console.error("projects.ts line <day> | morning <day> | check <name> | keep <day> <name>"); process.exit(2); }
 }

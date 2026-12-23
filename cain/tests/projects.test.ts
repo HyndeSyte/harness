@@ -1,9 +1,9 @@
 // The project picker. All names are invented.
 import { expect, test } from "bun:test";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { check, keep, line, parse, read, type World } from "../rootfs/opt/cain/projects.ts";
+import { check, fault, keep, line, parse, read, type World } from "../rootfs/opt/cain/projects.ts";
 
 const OPT = join(import.meta.dir, "../rootfs/opt/cain"), DAY = "2026-03-10";
 const file = (o: Record<string, string> = {}) => `---\n${Object.entries({ row: "P70", goal: '"build a kite: a big one"',
@@ -261,6 +261,50 @@ test("keep: never a predictable name, never through a link, and never over a fil
     // Its source opens with O_EXCL and O_NOFOLLOW, and the name carries random bytes.
     const src = readFileSync(join(OPT, "projects.ts"), "utf8");
     expect(src).toContain("constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW"); expect(src).toContain("randomBytes(12)");
+  } finally { r.done(); }
+});
+
+// 0.35.8: every byte is written before the sync and rename; a write that falls short is followed by the rest.
+test("keep: short writes are finished, and an incomplete replacement never succeeds", () => {
+  const r = rig();
+  try {
+    const kept = r.env.PROJECT_OFFERS, dir = dirname(kept), calls: number[] = [];
+    const short = (fd: number, buf: Uint8Array, off: number, len: number) => { calls.push(len); return writeSync(fd, buf, off, Math.min(len, 3)); };
+    expect(keep(DAY, "kite", r.env, short)).toBe("ok");
+    expect(readFileSync(kept, "utf8")).toBe(`${DAY} kite\n`); expect(calls.length).toBe(Math.ceil(`${DAY} kite\n`.length / 3));
+    for (const stuck of [() => 0, () => -1, () => 1.5, () => 999]) {
+      let first = true;
+      const bad = (fd: number, buf: Uint8Array, off: number, len: number) => (first ? ((first = false), writeSync(fd, buf, off, 4)) : stuck());
+      expect(keep(DAY, "boat", r.env, bad)).toBe("no: the offers file couldn't be written");
+      expect(readFileSync(kept, "utf8")).toBe(`${DAY} kite\n`); expect(readdirSync(dir)).toEqual(["offers"]);
+    }
+    const thrown = () => { throw new Error("disk full"); };
+    expect(keep(DAY, "boat", r.env, thrown)).toBe("no: the offers file couldn't be written");
+    expect(readFileSync(kept, "utf8")).toBe(`${DAY} kite\n`); expect(readdirSync(dir)).toEqual(["offers"]);
+  } finally { r.done(); }
+});
+
+// 0.35.8: the same no-step fault for a day or more is named in the morning, once in one line; a new fault starts again.
+test("fault: the same no-step fault lasting a day is named in the morning, in one line", () => {
+  const r = rig();
+  try {
+    const env = { ...r.env, PROJECT_FAULT: join(r.dir, "kept/fault") }, t0 = Date.parse("2026-03-10T16:30:00Z");
+    const at = (h: number, o: Partial<World> = {}) => fault({ ...read(DAY, env, new Date(t0), false), ...o }, env, new Date(t0 + h * 3_600_000));
+    r.put("record/projects/kite/project.md", file({ goal: "-" }));
+    expect(at(0)).toBe("");
+    expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe(`${t0} a project file can't be used: kite (no goal)\n`);
+    expect(at(23)).toBe("");
+    const said = at(24, { low: "the plan has 6% left" });     // a pause hides no fault
+    expect(said).toBe("Projects stuck since 2026-03-10: no project step since then, a project file can't be used: kite (no goal).");
+    expect(said.split("\n").length).toBe(1); expect(at(40)).toBe(said);
+    r.put("record/projects/kite/project.md", file({ next_by: "-" }));   // another fault: counted from now
+    expect(at(41)).toBe(""); expect(at(64)).toBe(""); expect(at(65)).toStartWith("Projects stuck since 2026-03-12:");
+    r.put("record/projects/kite/project.md", file());                  // fixed: forgotten
+    expect(at(66)).toBe(""); expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe("");
+    r.put("record/projects/kite/project.md", file({ goal: "-" }));
+    expect(at(67)).toBe(""); expect(at(90)).toBe(""); expect(at(91)).not.toBe("");
+    rmSync(env.PROJECT_FAULT); mkdirSync(env.PROJECT_FAULT);            // its note can't be kept: said, never a silent pass
+    expect(at(92)).toBe("Projects: the App can't keep its note of project faults.");
   } finally { r.done(); }
 });
 

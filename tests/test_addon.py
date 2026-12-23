@@ -129,7 +129,8 @@ def test_cain_config_denies_every_api_and_mapping():
     # job keeper's token and repo name, the security watch's and the probe's heartbeat URLs
     # (secrets like keys: password fields), and (0.17.0) the keeper App's address and Cain's token
     # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.21.0)
-    # the site feed's three tokens (password fields) and its Access token's expiry day. Nothing else.
+    # the site feed's three tokens (password fields) and its Access token's expiry day, and (0.35.8) the project turns
+    # switch, off by default. Nothing else.
     text = (CAIN / "config.yaml").read_text()
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
@@ -138,7 +139,7 @@ def test_cain_config_denies_every_api_and_mapping():
         '  owner_user_id: ""\n  notice_hook: ""\n'
         '  pc_jobs_token: ""\n  pc_jobs_repo: "HyndeSyte/pc-jobs"\n  heartbeat_url: ""\n  probe_heartbeat_url: ""\n'
         '  keeper_url: "http://0fcc2575-keeper:8097"\n  keeper_token: ""\n  keeper_accept_min: 5\n'
-        '  surface_access_client_id: ""\n  surface_access_client_secret: ""\n  surface_publisher_token: ""\n  surface_access_expires: ""\nschema:\n'
+        '  surface_access_client_id: ""\n  surface_access_client_secret: ""\n  surface_publisher_token: ""\n  surface_access_expires: ""\n  project_turns: false\nschema:\n'
         "  github_token: password?\n  gemini_api_key: password?\n  perplexity_api_key: password?\n"
         "  anthropic_api_key: password?\n  review_limit_usd: float(0,20)\n  gemini_monthly_usd: float(0,200)\n"
         "  perplexity_monthly_usd: float(0,200)\n  anthropic_monthly_usd: float(0,200)\n"
@@ -148,7 +149,7 @@ def test_cain_config_denies_every_api_and_mapping():
         "  heartbeat_url: password?\n  probe_heartbeat_url: password?\n"
         "  keeper_url: match(^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$)?\n  keeper_token: password?\n  keeper_accept_min: int(1,15)?\n"
         "  surface_access_client_id: password?\n  surface_access_client_secret: password?\n  surface_publisher_token: password?\n"
-        "  surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?\n")
+        "  surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?\n  project_turns: bool?\n")
 
 
 def test_cain_owner_user_id_takes_a_user_id_or_nothing():
@@ -1855,12 +1856,15 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
     assert any(t.rstrip().endswith("post Dane his one morning update. Overdue promises: none. The freeze is off: no overdue promise outside Dry dock waits on you or on him. Security watch (nothing here acts): morning line.") for t in said), said
 
 
-def _project_bun(tmp_path, body):
-    """A stand-in bun: `line` runs body; `keep` logs its arguments to kept.log, failing when keep.fail exists."""
+def _project_bun(tmp_path, body, morning=""):
+    """A stand-in bun: `line` runs body, `morning` runs morning; `keep` logs its arguments to kept.log, failing when
+    keep.fail exists. Every call to the picker is logged to picker.log."""
     bun, log, fail = tmp_path / "bin" / "bun", tmp_path / "kept.log", tmp_path / "keep.fail"
     bun.parent.mkdir(exist_ok=True)
-    bun.write_text(f'#!/bin/bash\nif [ "$2" = keep ]; then printf "%s|%s|%s\\n" "$PROJECT_OFFERS" "$3" "$4" >> "{log.as_posix()}"; '
-                   f'[ -e "{fail.as_posix()}" ] && exit 1; exit 0; fi\n[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
+    bun.write_text(f'#!/bin/bash\ncase "$1" in *projects.ts) echo "$2" >> "{(tmp_path / "picker.log").as_posix()}";; esac\n'
+                   f'if [ "$2" = keep ]; then printf "%s|%s|%s\\n" "$PROJECT_OFFERS" "$3" "$4" >> "{log.as_posix()}"; '
+                   f'[ -e "{fail.as_posix()}" ] && exit 1; exit 0; fi\n[ "$2" = morning ] && {{ {morning or ":"}; exit 0; }}\n'
+                   f'[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
     bun.chmod(0o755)
     return log, fail
 
@@ -1873,7 +1877,8 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
 
     def said(now, body, day="2026-11-08", **more):
         log, _ = _project_bun(tmp_path, body)
-        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), **more)
+        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(),
+                       PROJECT_TURNS="true", **more)
         return _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
     kept = lambda: (tmp_path / "kept.log").read_text() if (tmp_path / "kept.log").exists() else ""
     kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
@@ -1898,7 +1903,7 @@ def test_checkin_says_when_a_project_offer_cant_be_kept(tmp_path):
     picker.write_text("")
     log, fail = _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"')
     fail.write_text("")
-    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix())
+    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), PROJECT_TURNS="true")
     assert log.read_text().endswith("|kite\n")
     assert "[cain] project offer couldn't be kept" in (tmp_path / "runs.out").read_text()
     assert not offers.parent.exists()
@@ -1906,6 +1911,42 @@ def test_checkin_says_when_a_project_offer_cant_be_kept(tmp_path):
     assert '"$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}"' in src
     assert 'offers="${PROJECT_OFFERS:-/data/project-offers}"' in src
     assert "$offers.tmp" not in src and "+start" not in src
+
+
+def test_checkin_project_turns_are_off_unless_the_option_is_exactly_true(tmp_path):
+    """Cain 0.35.8: with project_turns not set, or set to anything but true (an unreadable option reads as empty), no
+    check-in carries a project line and the picker never runs. The run script hands the option in."""
+    picker = tmp_path / "projects.ts"
+    picker.write_text("")
+    calls = tmp_path / "picker.log"
+    _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"', morning='echo "Projects stuck since 2026-11-01: x."')
+    for i, value in enumerate([None, "", "false", "null", "TRUE", "yes", "1", "true ", " true"]):
+        more = {} if value is None else {"PROJECT_TURNS": value}
+        for slot in ("0712", "1240", "1740"):
+            (tmp_path / "checkin.try").unlink(missing_ok=True)
+            out = _checkin(tmp_path, slot, IDLE, day=f"2026-11-{10 + i:02d}", PROJECTS_MAIN=picker.as_posix(),
+                           OVERDUE_SEEN=(tmp_path / "od").as_posix(), **more)
+            text = _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1])
+            assert "Project" not in text, (value, slot, text)
+    assert not calls.exists() and not (tmp_path / "kept.log").exists()
+    run = (CAIN / "rootfs/etc/services.d/cain/run").read_text(encoding="utf-8")
+    assert 'PROJECT_TURNS="$(opt project_turns)"' in run and "REVIEW_CAP_CODEX_RUNS PROJECT_TURNS\n" in run
+
+
+def test_checkin_morning_names_a_lasting_project_fault_only_while_turns_are_on(tmp_path):
+    """Cain 0.35.8: in the morning, with the switch on, projects.ts morning's line (a fault a day old or more) ends the
+    check-in; nothing when it says nothing; never a turn in the morning."""
+    picker = tmp_path / "projects.ts"
+    picker.write_text("")
+    stuck = "Projects stuck since 2026-11-06: no project step since then, a project file can't be used: kite (no goal)."
+    _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"', morning=f'echo "{stuck}"')
+    out = _checkin(tmp_path, "0712", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true", OVERDUE_SEEN=(tmp_path / "od").as_posix())
+    assert _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip().endswith(stuck)
+    assert (tmp_path / "picker.log").read_text() == "morning\n"
+    _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"')
+    out = _checkin(tmp_path, "0712", IDLE, day="2026-11-09", PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true",
+                   OVERDUE_SEEN=(tmp_path / "od").as_posix())
+    assert "Project" not in _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1])
 
 
 def test_checkin_fires_once_in_its_hour_and_only_when_cain_is_idle(tmp_path):

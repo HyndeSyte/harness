@@ -7,7 +7,9 @@
 - A step never asks you anything. A decision it needs from you goes into the project's file and its item, for the morning's asks. Nothing is sent, bought or booked.
 - If any project file can't be read, no step happens that time, and the check-in says why in one line.
 - What moved shows on its line on your site. A project past its date can say "Overdue since" there, set only by a step on that project.
-- It pauses while your weekly Claude allowance is low. It is not switched on for you until a separate change that blocks sending, buying, booking and searching during a step is in.
+- It pauses while your weekly Claude allowance is low.
+- If the same problem keeps every step back for a day or more, the morning check-in tells you in one line.
+- It is off, and stays off until a separate change that blocks sending, buying, booking and searching during a step is in. Then you switch it on with the App's new project_turns option. Until then nothing of this runs.
 
 ## 0.35.7
 

@@ -121,9 +121,9 @@ its own.
   meanwhile stays greyed and is named to you as a stuck card. A card whose buttons can't be put
   back within 30 minutes is named to you in one line and stays as it is. Link buttons, which only open a page, stay as they are.
 
-## Project turns (since 0.35.7)
+## Project turns (since 0.35.8, off)
 
-At 12:30 and 5:30 the check-in can name one of your projects for one real step, from its file in your record
+When switched on, at 12:30 and 5:30 the check-in can name one of your projects for one real step, from its file in your record
 (`projects/<name>/project.md`). At most two steps a day, none while your weekly Claude allowance is low.
 
 - Only projects that already have a file take a turn. A turn never opens a new project file: Cain opens one when you
@@ -134,9 +134,12 @@ At 12:30 and 5:30 the check-in can name one of your projects for one real step, 
   the check-in says why in one line. That line asks for nothing: nothing is repaired and no Status changes from it.
 - A Status (such as "Overdue since") changes only in the turn on that same project, after a last check that its
   item is still open, on your site, not parked and not held by another session.
+- When the same fault has kept every step back for a day or more, the morning check-in names it in one line.
 
-**Not switched on for you yet.** It waits for its own change: a hook that refuses sending, buying, booking,
-searching and delegated work during a project turn. Project turns go on only once that hook is in.
+**Off, and stays off until a later change lands:** a hook that refuses sending, buying, booking, searching and
+delegated work during a project turn. Off means no project line in any check-in, and the picker never runs. Once
+that hook is in, the switch is the App's `project_turns` option (Settings, Apps, Cain, Configuration): set it to
+on, save, and restart the App. Any other value, or none, is off.
 
 ## Words that reach you
 
