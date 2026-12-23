@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.4
+
+- A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
+- The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
+- A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
+- Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
+
 ## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
