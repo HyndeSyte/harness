@@ -580,6 +580,20 @@ def test_a_late_retry_of_an_earlier_form_changes_nothing(m):
     assert written(m) == now and corrections_made(m) == 1 and m.gmail_times(PT_ID) == ("09:00", "10:00")
 
 
+def test_a_form_that_never_ran_is_never_called_done(m):
+    mid = m.he_says("move the lesson to 3")
+    lost = "didn't go through, and a later one from the same message took its place"
+    hand(m, mid, move("Lesson", 15, 16))                      # a question; the next one runs in its place
+    ends(m, "executed", mid, move("PT", 15, 16))
+    ends(m, "already", mid, move("Lesson", 15, 16), said=lost)
+    hand(m, mid, move("Lesson", 9, 10))                       # the same, in a request that is itself a correction
+    ends(m, "executed", mid, move("PT", 9, 10))
+    now = written(m)
+    ends(m, "already", mid, move("Lesson", 9, 10), said=lost)
+    ends(m, "already", mid, move("PT", 9, 10), said="(it's done)")
+    assert written(m) == now and m.gmail_times(PT_ID) == ("09:00", "10:00")
+
+
 def test_undo_that_after_a_correction_undoes_the_correction(m, clock):
     mid = told(m, "PT is at 11", move("PT", 11, 12))
     clock.advance(minutes=1)

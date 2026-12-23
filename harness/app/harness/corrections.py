@@ -267,8 +267,14 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         ledger.get_meta(f"job_asked:{j}") or ledger.get_meta(f"job_change:{j}"))) == want]
     ran += [e["job"] for n, e in enumerate(hist) if e.get("form") == want and e.get("job") in states and not (
         n == len(hist) - 1 and states[e["job"]] in REOPENS) and e["job"] not in ran]       # a stale one too
+    last = {e.get("job"): e.get("form") for e in hist}      # run again in place, a request did only its newest form
+    kept = [j for j in ran if last.get(j, want) == want]
+    if ran and not kept:
+        return Verdict("already", "That change didn't go through, and a later one from the same message took its "
+                                  "place, so it wasn't tried again. Nothing was done now. If he still wants it, he can "
+                                  "ask for it in a new message.")
     if ran:
-        job = ran[-1]
+        job = kept[-1]
         mine = [i for i, r in enumerate(rows) if r["job_id"] == job and r["state"] == "executed"]
         if any(rows[i]["undo_state"] in UNDOING for i in mine):
             return already("it was done, and is being undone")
