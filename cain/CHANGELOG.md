@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.35.8
+## 0.35.9
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.8
+
+- While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
+- "Cain is signed in again" comes once, even when the App couldn't save that it was said.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning.
+- While his bot hasn't said he is signed in again, or may not have, the Home Assistant notification says so in plain words instead of still saying his sign-in is refused. One that may never have been said is let go after a day.
 
 ## 0.35.7
 
