@@ -431,10 +431,12 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
-// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already, so the exclusion and the backup check stay as they are.
+// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already. An old one left could match a restore.
 export function holdMark(dir = DRILL_SPENT_PATH) {
   const path = join(dir, "hold-mark"), tmp = `${path}.tmp`;
-  return { read: (): any => readJson(path), write: (v: unknown): void => { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } };
+  return { read: (): any => readJson(path), write: (v: unknown): void => {
+    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
+  } };
 }
 async function serve(): Promise<void> {
   const token = process.env.SUPERVISOR_TOKEN ?? "";

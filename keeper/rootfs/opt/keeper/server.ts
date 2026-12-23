@@ -40,7 +40,7 @@
 // The confirm commands' real gate is the container's network mode (host_network: false, config.yaml): only a
 // process inside Keeper's own container reaches its loopback. The codes in the log aren't secret from anyone
 // who can read Keeper's log; they show the confirmer read the log for that very challenge.
-// (0.4.0) GET, POST /installs: Cain's App only, what is held against installs with no tap (hold.ts view, read only, and tell).
+// (0.4.0) GET, POST /installs: Cain's App only (hold.ts view, read only, and tell).
 import { REGISTRAR, SLUG, type Keeper } from "./core.ts";
 
 export const MAX_BODY = 4096;

@@ -73,7 +73,7 @@ export interface InstallDeps {
   save: () => void;
   log: (line: string) => void;
   name: (slug: string) => string;
-  hold?: { saw: (slug: string) => void; bad: (slug: string, r: InstallRec, why: string) => boolean; well: (slug: string, r: InstallRec) => void };   // (0.4.0) hold.ts
+  hold?: Pick<import("./hold.ts").InstallHold, "saw" | "bad" | "well">;   // (0.4.0)
 }
 
 export class InstallWatch {

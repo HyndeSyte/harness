@@ -677,7 +677,7 @@ export interface State {
   mhbRec?: MhbRec;                               // (0.1.6) the missed-heartbeat drill, confirmed
   hcRwSaid?: string;                             // (0.1.6) the read-write key already paged (its hash)
   installs?: Record<string, InstallRec>;         // (0.3.0) the install watch's records (install.ts); absent until it is on
-  hold?: Hold;                                   // (0.4.0) hold.ts; absent: nothing is known, so all is held
+  hold?: Hold;                                   // (0.4.0) hold.ts; absent: all is held
   queue: QueueItem[];
   hcPinged: number;
   hcDelivered: number;                           // the last heartbeat ping Healthchecks answered 2xx
@@ -874,7 +874,6 @@ export class Keeper {
     const f = saved as any; if (f?.format === 1 && f.hold) this.st.hold = parseHold(f.hold);   // (0.4.0)
   }
 
-  // (0.4.0) hold.ts: handed nothing that installs, backs up, restores or restarts
   readonly hold = new InstallHold({ now: () => this.now(), get: () => (this.st.hold ??= emptyHold()), set: (h) => { this.st.hold = h; }, save: () => this.save(), log: (l) => this.d.log(l),
     key: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key && (p.confirmed || p.enrollId === this.st.hold?.enroll) ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId! }; },
     installs: () => this.st.installs ?? {}, open: () => this.open().map((a) => a.id) });
