@@ -16,12 +16,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
-from .ledger import Ledger, iso
+from .ledger import Ledger, LedgerBusy, iso
 from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
@@ -42,6 +43,9 @@ AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
 READ_DUE = {FAMILY: timedelta(minutes=15), PERSONAL: timedelta(minutes=45)}
 WRITE_DUE = timedelta(hours=1)
 BLIND_DUE = timedelta(hours=2)        # a calendar with an event tied to no blocks, before a health item
+QUIET = (time(22, 0), time(7, 0))     # his night: a health line waits for the morning
+EMPTY_ASKED = 3                        # events asked for by id when a calendar reads as empty,
+EMPTY_AGAIN = timedelta(minutes=3)     # and all of it asked again this long after
 # Guards.
 MAX_DELETES = 10                       # more removals than this in one cycle, and over a third of what it owns,
 DELETE_SHARE = 1 / 3                   # wait for a full read to agree (a bad read can't empty a calendar)
@@ -68,7 +72,7 @@ def _now_utc(now: datetime) -> datetime:
 
 class SyncEngine:
     def __init__(self, ledger: Ledger, google, client, *, tz: str, address_fn, name_fn, home_fn, school_fn,
-                 work_fn, option_fn, drives=None, places=None, notify=None, build_fn=lambda: ""):
+                 work_fn, option_fn, drives=None, places=None, notify=None, build_fn=lambda: "", alert=None):
         self.ledger = ledger
         self.store = SyncStore(ledger)
         self.google = google
@@ -83,8 +87,10 @@ class SyncEngine:
         self.drives = drives
         self.places = places
         self.notify = notify or (lambda text: None)
+        self.alert = alert or (lambda text: self.notify(text))      # straight to him, not through Cain
         self.build_fn = build_fn
         self.proof = None                   # sync_proof.Proof, set by the caller
+        self.known = lambda cal: False      # the input watch told him it can't be reached, set by the caller
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -92,6 +98,7 @@ class SyncEngine:
         self.last_sources: dict[str, object] = {}
         self._read_at: dict[str, datetime] = {}     # when each calendar was last read whole and clean
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
+        self._empty: dict[str, datetime] = {}       # calendars that read as empty, by id too: since when
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
         self._read_clean: set[str] = set()          # calendars read in full and stored since the last cycle, no failure after
@@ -135,16 +142,21 @@ class SyncEngine:
             return                          # single flight
         self._busy = True
         now = now or self.ledger.now()
+        self.unsaid = None                  # why its failure couldn't be recorded: then the pass counts as failed
         try:
             self._tick(now)
         except Exception:
             log.exception("sync: cycle failed")
             try:
+                self.ledger.set_meta("sync_failed_at", iso(now))     # a write even when its item is open already
                 self._raise_once(Issue(CYCLE, "write", "Calendar sync stopped working; it keeps trying.",
                                        now + WRITE_DUE))
                 self._health_lines(now)
-            except Exception:
+            except Exception as e:
                 log.exception("sync: its health couldn't be recorded")
+                if not isinstance(e, LedgerBusy):
+                    self.poke()             # each pass, until it can
+                    self.unsaid = e
         finally:
             self._busy = False
 
@@ -177,7 +189,7 @@ class SyncEngine:
         if self.proof is not None and self.proof.running():
             self._dirty = True
         last = self._last_plan_at()
-        if not (read_any or self._dirty or last is None or now - last >= PLAN_EVERY):
+        if not (read_any or self._dirty or last is None or not timedelta(0) <= now - last < PLAN_EVERY):
             self._health_lines(now)
             return
         if not all((self.store.cursor(c) and self.store.cursor(c).complete) for c in CALENDARS):
@@ -203,7 +215,8 @@ class SyncEngine:
     # -- reads ----------------------------------------------------------------------------------------
     def _due(self, cal: str, now: datetime) -> bool:
         at = self._next.get(cal)
-        return at is None or now >= at
+        # Further off than any wait there is: the clock was set back.
+        return at is None or now >= at or at - now > FAMILY_EVERY_NIGHT
 
     def _every(self, cal: str, now: datetime) -> timedelta:
         if self.proof is not None and self.proof.running():
@@ -227,7 +240,7 @@ class SyncEngine:
                 continue
             self._next[cal] = now + self._every(cal, now)
             cur = self.store.cursor(cal)
-            full = nightly or cur is None or not cur.complete or not (cur.token or cur.ctag)
+            full = nightly or cur is None or not cur.complete or not (cur.token or cur.ctag) or cal in self._empty
             cursor = {"token": cur.token, "ctag": cur.ctag} if cur is not None else {}
             if cal == PERSONAL:
                 got = sync_read.read_personal(self.google, self.address_fn(), cursor, full=full)
@@ -239,8 +252,24 @@ class SyncEngine:
                 self.ledger.set_meta(NIGHTLY, now.astimezone(ZoneInfo(self.tz)).date().isoformat(), db)
         return changed
 
+    def _really_empty(self, cal: str, rids: list[str]) -> bool:
+        """Some of the events it had, asked for by id: only a clear "gone" to each is a yes."""
+        return all(self.google.really_gone(self.address_fn(), rid) if cal == PERSONAL
+                   else self.client.fetch(rid)[0].kind == "gone"
+                   for rid in rids[::max(1, len(rids) // EMPTY_ASKED)][:EMPTY_ASKED])
+
     def _take(self, cal: str, got: sync_read.Read, now: datetime) -> bool:
         key = f"read|{cal}"
+        had = sorted(self.store.source(cal)) if got.complete and got.full and not got.upserts else []
+        if had and not self._really_empty(cal, had):
+            self._empty.pop(cal, None)
+            got.complete, got.why = False, "it came back empty, though it had events"
+        elif had:
+            # A fault on their side could say both, so both are asked once more, some minutes on.
+            since = min(self._empty.get(cal, now), now)
+            self._empty[cal] = since
+            if now - since < EMPTY_AGAIN:
+                got.complete, got.why = False, "it came back empty, and is read once more to be sure"
         if not got.complete:
             name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
             self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
@@ -248,6 +277,7 @@ class SyncEngine:
             self._failed.add(cal)
             self._read_clean.discard(cal)
             return False
+        self._empty.pop(cal, None)
         self.store.clear_health(key)
         self._failed.discard(cal)
         self._read_clean.discard(cal)               # clean again only once a full read is stored (below)
@@ -532,7 +562,8 @@ class SyncEngine:
         if len(deletes) > MAX_DELETES and len(deletes) > live * DELETE_SHARE:
             def fresh(c: str) -> bool:
                 cur = self.store.cursor(c)
-                return bool(cur and cur.full_at and now - datetime.fromisoformat(cur.full_at) < timedelta(minutes=5))
+                return bool(cur and cur.full_at and
+                            timedelta(0) <= now - datetime.fromisoformat(cur.full_at) < timedelta(minutes=5))
             if not all(fresh(c) for c in CALENDARS):
                 # Many removals at once: hold them until a full read agrees (one is asked for now). Both
                 # calendars: what these follow (a copy's source is on Personal) may be on the other one.
@@ -564,20 +595,35 @@ class SyncEngine:
         for key in open_ - set(plan.issues):
             self.store.clear_health(key)
 
+    def _night(self, now: datetime) -> bool:
+        return not (QUIET[1] <= now.astimezone(ZoneInfo(self.tz)).time() < QUIET[0])
+
+    def said(self, cal: str) -> bool:
+        """He was told this calendar can't be read, and it still can't."""
+        try:
+            h = self.store.health(f"read|{cal}") if self.store.mode() in (ACTIVE, SHADOW) else None
+        except sqlite3.Error:
+            return False                    # its fault never silences the input watch
+        return bool(h and h.told_at and not h.cleared_at)
+
     def _health_lines(self, now: datetime) -> None:
         """Past its deadline, one line; one more when it clears. Planner issues (a place not known yet)
         aren't told here: Cain asks for places through the place book, and they clear on their own. The one
         planner issue he is told of is a school run left off (_run_off_lines)."""
         self._run_off_lines(now)
+        if self._night(now):
+            return
         for h in self.store.due_untold(now):
             if h.kind == RUN_OFF:
                 continue
-            if h.kind in ("read", "write"):
-                self.notify(h.detail)
+            if h.kind == "write" and any(map(self.said, CALENDARS)):
+                continue                    # it follows from the outage he knows of
+            if h.kind in ("read", "write", "switch") and not self.known(h.key.removeprefix("read|")):
+                self.alert(h.detail)
             self.store.told(h.key)
         for h in self.store.cleared_told():
-            if h.kind in ("read", "write"):
-                self.notify("Calendar sync is working again.")
+            if h.kind in ("read", "write"):     # "switch" has its own (_maybe_activate)
+                self.alert("Calendar sync is working again.")
             self.store.forget_health(h.key)
 
     def _run_off_lines(self, now: datetime) -> None:
@@ -635,6 +681,7 @@ class SyncEngine:
             return
         # A switch-over held before (too many old blocks then) is settled now: left open past its deadline it
         # would read as a problem of the first day and roll straight back.
+        held = self.store.health("switch|legacy")
         self.store.clear_health("switch|legacy")
         with self.ledger.tx() as db:
             for row in adopted + legacy:
@@ -643,10 +690,12 @@ class SyncEngine:
         self.store.set_mode(ACTIVE)
         self._dirty = True
         log.info("sync: active; %d old blocks kept as they are, %d to come off", len(adopted), len(legacy))
-        if self.ledger.get_meta(TOLD_ON) != self.build_fn():
+        was_told = held is not None and held.told_at
+        if was_told or self.ledger.get_meta(TOLD_ON) != self.build_fn():
             with self.ledger.tx() as db:
                 self.ledger.set_meta(TOLD_ON, self.build_fn(), db)
-            self.notify("The new calendar sync is on. Changes on either calendar now follow within a few minutes.")
+            (self.alert if was_told and not self._night(now) else self.notify)(
+                "The new calendar sync is on. Changes on either calendar now follow within a few minutes.")
 
     def _adoption(self, plan: Plan) -> tuple[list[OwnedRow], list[OwnedRow]]:
         """The old copiers' blocks, as their tables list them and a read still finds them: each that
@@ -732,8 +781,9 @@ class SyncEngine:
             self.ledger.set_meta(ROLLED_BUILD, self.build_fn(), db)
             self.ledger.event("sync_rolled_back", {"why": why}, db=db)
         log.warning("sync: rolled back: %s", why)
-        self.notify(f"The new calendar sync handed back to the old one: {why}. Nothing for you to do; "
-                    "I'm fixing it.")
+        # At night through Cain: the old one goes on.
+        (self.notify if self._night(now) else self.alert)(
+            f"The new calendar sync handed back to the old one: {why}. The old one takes over from here.")
 
     def _take_off(self) -> None:
         """Each live block this owns comes off if it still says what this wrote; one he edited, or one

@@ -1,0 +1,475 @@
+"""When Harness stops doing its job he hears it, once, in plain words, and it never says it's fine when it isn't:
+/health while passes fail, the sync's lines straight to him, a morning digest that can't be written, a clock set
+back, and a calendar that comes back empty. All names are invented; no network."""
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from harness import __main__ as main_mod
+from harness import daily, discord_chat, handover, inputs, migrate, report
+from harness import sync_store as ss
+from harness.controller import NO_DIGEST
+from harness.ledger import LedgerBusy
+from harness.net import HttpResponse, TransportError
+from harness.sync_model import FAMILY, PERSONAL, Issue
+from conftest import OWNER
+from fake_caldav import FAMILY_PATH, no_network  # noqa: F401
+from test_family_add import on, rig  # noqa: F401
+from test_sync_engine import (ON_LINE, TOMORROW, activate, at, classify, copies, fam_ics, family_events, old_copy,
+                              proof_passed, settle, store, tick, timed, w)  # noqa: F401
+
+BACK = "Calendar sync is working again."
+
+
+# -- /health ---------------------------------------------------------------------------------------------
+
+def run_main(monkeypatch, passes, woken=None):
+    """main() over a controller whose passes do what `passes` says (None: a good one); /health after each."""
+    inbox, seen, left = handover.Inbox.for_tests(lambda: "t"), [], list(passes)
+
+    class Pool:
+        def shutdown(self, **kw):
+            pass
+
+    class Fake:
+        handovers, executor, ledger = inbox, Pool(), type("L", (), {"close": lambda self: None})()
+        mail_judge = meaning = None
+        shutdown = drain_on_stop = startup = lambda self: None
+
+        def _wait(self, s):
+            if woken is not None:
+                woken.append(s)
+
+        def tick(self):
+            if len(left) < len(passes):
+                seen.append(inbox.health())
+            if not left:
+                raise main_mod.Stop()
+            inbox.beat()
+            problem = left.pop(0)
+            if problem is not None:
+                raise problem
+    fake = Fake()
+    monkeypatch.setattr(main_mod, "build", lambda *a, **k: (fake, fake, None))
+    monkeypatch.setattr(main_mod.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(main_mod.os, "umask", lambda m: 0)
+    monkeypatch.setattr(main_mod, "scrub_environment", lambda: None)
+    monkeypatch.setattr(main_mod, "configure_logging", lambda: None)
+    assert main_mod.main() == 0
+    return seen
+
+
+def test_health_stops_saying_ok_after_three_failed_passes_and_says_it_again_after_a_good_one(monkeypatch):
+    full = sqlite3.OperationalError("database or disk is full")
+    seen = run_main(monkeypatch, [None, full, None, full, full, full, full, None])
+    assert [h["status"] for h in seen] == ["ok", "ok", "ok", "ok", "ok", "stuck", "stuck", "ok"]
+    assert seen[-2]["failing"] == 4 and "failing" not in seen[-1]
+
+
+def test_a_start_that_keeps_failing_and_the_report_say_so_too():
+    inbox = handover.Inbox.for_tests(lambda: "t")
+    assert inbox.health()["status"] == "starting"
+    inbox.passed(3)
+    assert inbox.health()["status"] == "stuck"          # the word Cain's watch calls down
+    assert report.Reporter().report(inbox)["status"] == "stuck"      # and one Keeper reads
+
+
+@pytest.mark.parametrize("failing_before", [False, True])
+def test_records_that_take_no_writes_fail_every_pass_until_they_do(w, monkeypatch, failing_before):
+    classify(w, monkeypatch, {})
+    activate(w)
+    if failing_before:                                  # its health item is open already
+        real = w.e._cycle
+        w.e._cycle = lambda now: 1 / 0
+        w.e.poke()
+        tick(w, 60)
+        assert store(w).health("cycle|any") is not None
+        w.e._cycle = real
+    w.ledger.db.execute("PRAGMA query_only=ON")
+    for wait in (60, 3, 3, 3):                          # from the first read due on, each pass
+        tick(w, wait)
+        assert isinstance(w.e.unsaid, sqlite3.OperationalError)      # the controller fails the pass with it
+    w.ledger.db.execute("PRAGMA query_only=OFF")
+    w.errors.clear()
+    tick(w, 3)
+    assert w.e.unsaid is None
+
+
+def test_google_and_icloud_both_down_fail_no_pass(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    monkeypatch.setattr(w.g, "request", lambda *a, **k: (_ for _ in ()).throw(TransportError("network", "OSError")))
+    w.ic.down = True
+    tick(w, 60, 90)                                     # an exception here would be a failed pass
+
+
+def test_a_failed_pass_leaves_his_taps_able_to_wake_the_loop(monkeypatch):
+    woken = []
+    run_main(monkeypatch, [RuntimeError("boom"), RuntimeError("boom"), None], woken)
+    assert woken == [2, 4]
+
+
+# -- one part of a pass that fails ----------------------------------------------------------------------------
+
+def test_a_sync_that_cant_keep_its_own_health_fails_the_pass_and_nothing_else(on, w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.e._cycle = lambda now: 1 / 0
+    monkeypatch.setattr(w.e.store, "health", lambda key: (_ for _ in ()).throw(sqlite3.DatabaseError("malformed")))
+    for wait in (60, 3, 3):                             # each pass, or three in a row would never come
+        w.e.poke()
+        tick(w, wait)                                   # it goes on to the old copiers and the rest
+        assert isinstance(w.e.unsaid, sqlite3.DatabaseError)
+    assert w.e.said(FAMILY) is False
+    monkeypatch.setattr(w.e, "tick", lambda: None)
+    on.c.sync, watched = w.e, []
+    monkeypatch.setattr(on.c, "_watch_inputs", lambda: watched.append(1))
+    on.ledger.enqueue(chat_id=OWNER, kind="reply", text="hello")
+    with pytest.raises(sqlite3.DatabaseError):
+        on.tick()
+    assert watched and on.ledger.db.execute("SELECT state FROM outbox WHERE text='hello'").fetchone()[0] == "sent"
+    w.errors.clear()
+
+
+def test_records_that_are_only_busy_fail_no_pass(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    real = w.e._cycle
+    w.e._cycle = lambda now: (_ for _ in ()).throw(LedgerBusy("busy"))
+    w.e.poke()
+    with monkeypatch.context() as m:
+        m.setattr(w.ledger, "set_meta", lambda *a, **k: (_ for _ in ()).throw(LedgerBusy("busy")))
+        tick(w, 60)
+    assert w.e.unsaid is None
+    w.e._cycle = real
+    w.errors.clear()
+
+
+# -- how the sync's lines reach him --------------------------------------------------------------------------
+
+def test_a_health_line_goes_straight_out_and_other_lines_through_cain(on):
+    on.c.sync_notice("The new calendar sync is on.")
+    on.c.sync_notice(BACK, "sync")
+    kinds = [r["kind"] for r in on.ledger.db.execute("SELECT kind FROM outbox ORDER BY id DESC LIMIT 2")]
+    assert kinds == ["sync", "notice"]
+    sent = []
+
+    class Link:
+        def card(self, text, rows, kind, **kw):
+            sent.append((text, rows, kind))
+            return 1
+    discord_chat.LinkChat(Link()).send_message(1, BACK, kind="sync")
+    assert sent == [(BACK, [], "alert")]
+
+
+def test_a_fault_at_night_is_told_once_in_the_morning_and_one_over_by_then_never(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = direct.append
+    activate(w)
+    tick(w, 3600, 34)                                   # past the first day, to 10 PM and on
+    assert w.e._night(w.clock())
+    w.ic.down = True
+    tick(w, 600, 6)
+    w.ic.down = False
+    tick(w, 600, 6)                                     # over by itself in the night
+    w.ic.down = True
+    while w.e._night(w.clock()):
+        assert direct == []
+        tick(w, 600)
+    tick(w, 600, 3)
+    assert direct == ["Calendar sync couldn't read the Family calendar: Family couldn't be read."]
+    w.ic.down = False
+    tick(w, 600, 3)
+    assert direct[1:] == [BACK] and w.told == [ON_LINE]
+
+
+@pytest.mark.parametrize("ends", ["night", "day"])
+def test_a_told_fault_that_comes_and_goes_in_the_night_is_said_to_be_over_once(w, monkeypatch, ends):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = direct.append
+    activate(w)
+    tick(w, 3600, 32)
+    w.ic.down = True
+    while not w.e._night(w.clock()):
+        tick(w, 300)
+    assert len(direct) == 1
+    for down in (False, True, False, True):             # fixed after 10 PM, one failed read, fixed, failing again
+        w.ic.down = down
+        tick(w, 600, 2)
+    w.ic.down = ends == "day"
+    while w.e._night(w.clock()):
+        tick(w, 600)
+    tick(w, 600, 6)
+    assert direct[1:] == ([BACK] if ends == "night" else [])
+    w.ic.down = False
+    tick(w, 600, 3)
+    assert direct[1:] == [BACK]
+
+
+def test_one_outage_is_told_by_the_sync_or_the_input_watch_never_both(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    tick(w, 3600, 25)                                   # past the first day, where failed writes roll back
+    w.ic.down = True
+    tick(w, 60, 20)
+    assert len(w.told) == 2 and w.e.said(FAMILY)        # the sync's own; the watch leaves it out from here
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    tick(w, 60, 90)
+    assert len(w.told) == 2 and store(w).health("write|any") is not None     # its failed writes aren't another
+    w.ic.down = False
+    tick(w, 60, 5)
+    assert w.told[2:] == [BACK] and not w.e.said(FAMILY)
+    w.e.known = lambda cal: cal == FAMILY               # told by the input watch this time
+    w.ic.down = True
+    tick(w, 60, 30)
+    assert len(w.told) == 3
+    w.ic.down = False
+    tick(w, 60, 5)
+    assert w.told[3:] == [BACK]
+
+
+def test_the_input_watch_leaves_out_what_the_sync_told(ledger, clock):
+    watch = inputs.Watch(ledger, tz="America/Chicago", active={inputs.FAMILY: lambda: True})
+    for _ in range(8):
+        ledger.input_failed(inputs.FAMILY, "couldn't reach iCloud", inputs.UNREACHABLE)
+        clock.advance(hours=1)
+    watch.elsewhere = lambda: {inputs.FAMILY}
+    assert watch.tell(OWNER) == 0 and not watch.said(inputs.FAMILY)
+    watch.active[inputs.GOOGLE] = lambda: True          # another outage doesn't bring it along
+    for _ in range(8):
+        ledger.input_failed(inputs.GOOGLE, "couldn't reach Google", inputs.UNREACHABLE)
+        clock.advance(hours=1)
+    ledger.input_failed(inputs.FAMILY, "couldn't reach iCloud", inputs.UNREACHABLE)
+    assert watch.tell(OWNER) == 1 and watch.said(inputs.GOOGLE) and not watch.said(inputs.FAMILY)
+    clock.advance(minutes=20)
+    watch.elsewhere = lambda: set()
+    assert watch.tell(OWNER) == 1 and watch.said(inputs.FAMILY)
+
+
+def test_the_app_joins_the_two(tmp_path, monkeypatch):
+    monkeypatch.setattr(handover, "check_local", lambda path: None)      # neither works on a Windows laptop
+    monkeypatch.setattr(migrate, "hold_process_lock", lambda path, wait_s=0: True)
+    c, web, listener = main_mod.build(str(tmp_path), port=0, family_port=0)
+    try:
+        c.inputs.active = {inputs.GOOGLE: lambda: True}
+        assert not c.sync.known(PERSONAL) and not c.sync.known("write|any") and c.inputs.elsewhere() == set()
+        for _ in range(2):
+            c.ledger.input_failed(inputs.GOOGLE, "Google refused the service account key", inputs.REFUSED)
+        c.inputs.tell(OWNER)
+        assert c.sync.known(PERSONAL) and not c.sync.known(FAMILY)
+        c.sync.store.set_mode(ss.ACTIVE)
+        c.sync.store.raise_health(Issue(f"read|{FAMILY}", "read", "x", c.ledger.now()))
+        c.sync.store.told(f"read|{FAMILY}")
+        assert c.inputs.elsewhere() == {inputs.FAMILY}
+        c.config = c.base_config
+        c.sync.alert(BACK)
+        assert c.ledger.db.execute("SELECT kind FROM outbox ORDER BY id DESC").fetchone()["kind"] == "sync"
+    finally:
+        web.shutdown()
+        listener.shutdown()
+        c.executor.shutdown(wait=False)
+        c.ledger.close()
+
+
+def test_a_switch_over_that_is_held_is_told_once_and_once_when_it_is_on(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    for n in range(21):
+        old_copy(w, n + 10, "Dane - Doctor", at(TOMORROW, 8) + timedelta(days=n), at(TOMORROW, 9) + timedelta(days=n))
+    proof_passed(w)
+    tick(w, 1200, 9)
+    assert w.told == ["Calendar sync didn't take over: it would take off 21 old blocks at once."]
+    for path in sorted(family_events(w.ic))[:5]:
+        w.ic.remove(path)
+    tick(w, 600, 6)
+    assert store(w).mode() == ss.ACTIVE and w.told[1:] == [ON_LINE]
+
+
+def test_a_held_switch_over_that_goes_on_at_night_is_said_through_cain(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = direct.append
+    for n in range(21):
+        old_copy(w, n + 10, "Dane - Doctor", at(TOMORROW, 8) + timedelta(days=n), at(TOMORROW, 9) + timedelta(days=n))
+    proof_passed(w)
+    tick(w, 1200, 9)
+    assert len(direct) == 1
+    while not w.e._night(w.clock()):
+        tick(w, 600)
+    for path in sorted(family_events(w.ic))[:5]:
+        w.ic.remove(path)
+    tick(w, 600, 4)
+    assert store(w).mode() == ss.ACTIVE and len(direct) == 1 and w.told == [ON_LINE]
+
+
+# -- the morning digest -------------------------------------------------------------------------------------
+
+def digests(on):
+    return [r["text"] for r in on.ledger.db.execute("SELECT text FROM outbox WHERE kind IN ('digest', 'sync')")]
+
+
+def test_a_digest_that_fails_once_is_written_a_little_later(on, monkeypatch):
+    real, tries = on.c._compose_digest, []
+
+    def once(paused):
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("boom")
+        return real(paused)
+    monkeypatch.setattr(on.c, "_compose_digest", once)
+    on.ledger.set_meta("digest_date", "")
+    on.tick()                                           # the pass itself doesn't fail
+    on.tick()
+    assert len(tries) == 1 and not on.ledger.get_meta("digest_date") and digests(on) == []
+    on.clock.advance(minutes=6)
+    on.tick()
+    on.tick()
+    assert len(tries) == 2 and len(digests(on)) == 1 and digests(on) != [NO_DIGEST]
+
+
+@pytest.mark.parametrize("fails", ["compose", "deliver"])
+def test_a_digest_that_cant_be_written_is_said_once(on, monkeypatch, fails):
+    if fails == "compose":
+        monkeypatch.setattr(on.c, "_compose_digest", lambda paused: 1 / 0)
+    else:
+        monkeypatch.setattr(daily, "deliver", lambda *a, **k: 1 / 0)
+    on.ledger.set_meta("digest_date", "")
+    for _ in range(6):
+        on.tick()                                       # no pass is lost to it
+        on.clock.advance(minutes=6)
+    assert digests(on) == [NO_DIGEST]
+
+
+def test_an_early_digest_that_fails_is_told_at_seven(on, monkeypatch):
+    monkeypatch.setattr(on.c, "_compose_digest", lambda paused: 1 / 0)
+    on.c.config = replace(on.c.config, digest_time="05:00")
+    tz = ZoneInfo(on.c.config.timezone)
+    while on.clock().astimezone(tz).hour != 5:
+        on.clock.advance(minutes=20)
+    on.ledger.set_meta("canary_date", daily.local_date(on.clock(), on.c.config.timezone))
+    on.ledger.set_meta("digest_date", "")
+    while on.clock().astimezone(tz).hour < 7:
+        on.tick()
+        assert digests(on) == []
+        on.clock.advance(minutes=6)
+    for _ in range(3):
+        on.tick()
+        on.clock.advance(minutes=6)
+    assert digests(on) == [NO_DIGEST]
+
+
+# -- a clock set back ----------------------------------------------------------------------------------------
+
+def test_a_clock_set_back_some_hours_reads_and_copies_at_once(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.clock.advance(hours=-6)                           # the same day, so no nightly read hides it
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    tick(w, 20, 3)
+    assert len(copies(w.ic)) == 1
+
+
+# -- a calendar that comes back empty ------------------------------------------------------------------------
+
+def many(w, n=14):
+    for i in range(n):
+        day = TOMORROW + timedelta(days=i)
+        w.g.put(timed(f"dentist{i}", "Dentist", at(day, 15), at(day, 16)))
+        w.ic.seed(f"{FAMILY_PATH}visit{i}.ics", fam_ics(f"visit{i}", "Doctor visit", at(day, 10), at(day, 11)))
+    settle(w)
+
+
+def whole(w):
+    """Both calendars read whole again: their tokens no longer count."""
+    for cal in (PERSONAL, FAMILY):
+        store(w).set_cursor(cal, complete=False)
+    w.e.poke()
+
+
+def empty_lists(w, monkeypatch, on=True):
+    """Each calendar's list comes back whole, well formed and empty, however often it's asked."""
+    for fake, is_list, answer in (
+            (w.g, lambda m, url, kw: m == "GET" and url.split("?")[0].endswith("/events"),
+             HttpResponse(200, {}, json.dumps({"kind": "calendar#events", "items": [], "nextSyncToken": "s1"}).encode())),
+            (w.ic, lambda m, url, kw: b"calendar-query" in (kw.get("body") or b""),
+             HttpResponse(207, {}, b'<D:multistatus xmlns:D="DAV:"></D:multistatus>'))):
+        real = type(fake).request.__get__(fake)
+
+        def request(method, url, real=real, is_list=is_list, answer=answer, **kw):
+            body = kw.get("body")
+            kw["body"] = body.encode() if isinstance(body, str) else body
+            return answer if on and is_list(method, url, kw) else real(method, url, **kw)
+        monkeypatch.setattr(fake, "request", request)
+
+
+def test_empty_reads_again_and_again_clear_nothing_and_he_is_told(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    many(w)
+    was = (len(copies(w.ic)), len(w.g.ours()))
+    assert min(was) == 10                               # the visits on work days
+    tick(w, 3600, 21)                                   # past the first day's roll back, by day
+    was = (len(copies(w.ic)), len(w.g.ours()))
+    whole(w)
+    empty_lists(w, monkeypatch)
+    tick(w, 60, 60)
+    assert (len(copies(w.ic)), len(w.g.ours())) == was
+    assert sorted("\n\n".join(w.told[1:]).split("\n\n")) == [
+        "Calendar sync couldn't read the Family calendar: it came back empty, though it had events.",
+        "Calendar sync couldn't read your Gmail calendar: it came back empty, though it had events."]
+    empty_lists(w, monkeypatch, on=False)
+    n = len(w.told)
+    tick(w, 60, 5)
+    assert (len(copies(w.ic)), len(w.g.ours())) == was and set(w.told[n:]) == {BACK}
+
+
+def test_an_empty_list_with_not_found_by_id_is_asked_again_before_anything_comes_off(w, monkeypatch):
+    """A fault on their side can say both at once: his events are gone for two minutes, and back."""
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    many(w)
+    was = (len(copies(w.ic)), len(w.g.ours()))
+    whole(w)
+    empty_lists(w, monkeypatch)
+    monkeypatch.setattr(w.e, "_really_empty", lambda cal, rids: True)
+    tick(w, 60, 2)
+    assert (len(copies(w.ic)), len(w.g.ours())) == was
+    empty_lists(w, monkeypatch, on=False)
+    tick(w, 60, 10)
+    assert (len(copies(w.ic)), len(w.g.ours())) == was and w.told == [ON_LINE] and not w.e._empty
+
+
+def test_a_calendar_he_really_emptied_is_followed(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    many(w)
+    for path in list(w.ic.family()):
+        w.ic.remove(path)                               # Family emptied, and only a whole read left to say so
+    for i in range(14):
+        w.g.cancel(f"dentist{i}")
+    whole(w)
+    tick(w, 60, 10)
+    assert copies(w.ic) == {} and w.g.ours() == {} and w.told == [ON_LINE]
+
+
+# -- a normal day ---------------------------------------------------------------------------------------------
+
+def test_a_normal_day_says_nothing(w, monkeypatch):
+    classify(w, monkeypatch, {"Doctor visit": "kids"})
+    activate(w)
+    many(w, 3)
+    for hour in range(26):                              # a day and a night, with a change and a blip now and then
+        tick(w, 60, 57)
+        w.ic.down = hour % 5 == 0
+        tick(w, 60, 3)
+        w.ic.down = False
+        w.g.edit("dentist1", summary=f"Dentist {hour}")
+    w.g.cancel("dentist2")
+    tick(w, 60, 5)
+    assert len(copies(w.ic)) == 2 and w.told == [ON_LINE]
+    assert store(w).open_health() == []

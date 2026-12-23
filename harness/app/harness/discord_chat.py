@@ -35,7 +35,7 @@ STOP, RESUME = "k:stop", "k:resume"
 TOGGLE_KINDS = ("digest", "stopped", "resumed", "alert")   # carry Stop / Turn back on
 # Out at once, as the link's "alert", with no buttons: an input that stopped (inputs.py), where
 # there's nothing to decide.
-PLAIN_ALERTS = ("input", "quote")
+PLAIN_ALERTS = ("input", "quote", "sync")
 
 # The words a few older messages use for commands that don't exist here. Only what some message
 # still says: none of them asks him to send anything again (org rule R-004).

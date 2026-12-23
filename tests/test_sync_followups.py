@@ -608,7 +608,7 @@ def test_the_blind_notice_clock_survives_a_restart(w, monkeypatch):
     assert h is not None and h.cleared_at is None, "two hours from when it first went blind, not from the restart"
     w.ic.remove(FAMILY_PATH + "junk.ics")
     _full_read(w)
-    settle(w)
+    tick(w, 60, 6)                                   # its only event: an empty calendar is read twice
     assert store(w).blind_since(FAMILY) is None
 
 

@@ -323,8 +323,8 @@ Rules:
   - a write unconfirmed
   - an adoption conflict
 
-  Past its due time he gets one line, and one line when it clears, through the same notice path
-  `family_gmail._problem` uses. No cards.
+  Past its due time he gets one line, and one line when it clears, straight out as an input that
+  stopped is (kind "sync"), and in the morning when it's night. No cards.
 - **Status:** `status_line()` for the Ingress page, and a `/health` field.
 
 ## Options (`config.yaml`)

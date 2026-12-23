@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.4
+
+- **When keeping your calendars in step stops, you hear it yourself.** One message when it stops and one when it works again, straight to you instead of through Cain, and never at night: a problem still there in the morning is told at 7:00.
+- **Harness no longer says it's fine while nothing gets done.** If it fails at its work again and again, a full disk included, you get the message you'd get if it had stopped.
+- **The morning calendar digest isn't lost to one failure.** Harness tries again every five minutes, and says so if there won't be one.
+- **A calendar that suddenly reads as empty clears nothing.** Harness asks for some of its events one by one, twice, a few minutes apart. If you really emptied it, the blocks made from it still come off.
+- **A clock that jumps back no longer pauses your calendars**, and Harness no longer says it's fixing something when it isn't.
+
 ## 0.29.3
 
 - **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.

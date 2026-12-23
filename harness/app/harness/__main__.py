@@ -39,6 +39,7 @@ from .mail_judge import MailJudge, option_on as mail_judge_on, spec as mail_judg
 from .mirror_shadow import read_days
 from .net import CalDavTransport, GoogleTransport, MapTransport, UrllibTransport
 from .setup_web import SetupApp, serve
+from .sync_model import FAMILY, PERSONAL
 from .vault import Vault
 
 SCRUB = ("SUPERVISOR_TOKEN", "HASSIO_TOKEN")
@@ -181,7 +182,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         school_fn=lambda: school_address_from_options(data_dir),
         work_fn=lambda: sync_engine.work_from_options(data_dir),
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
-        notify=lambda text: controller.sync_notice(text), build_fn=app_build)
+        notify=lambda text: controller.sync_notice(text), build_fn=app_build,
+        alert=lambda text: controller.sync_notice(text, "sync"))
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
@@ -222,6 +224,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
         inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account)
+    of = {PERSONAL: inputs.GOOGLE, FAMILY: inputs.FAMILY}     # one outage is told by one of the two
+    sync.known = lambda cal: controller.inputs.said(of.get(cal, ""))
+    controller.inputs.elsewhere = lambda: {of[cal] for cal in of if sync.said(cal)}
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
     keeper = DiscordKeeper(DiscordAPI(discord_token, DiscordTransport()), store.get, store.set)
@@ -347,7 +352,7 @@ def degraded(data_dir: str, port: int, why: str, *, lock_wait: bool = False, fil
     return out
 
 
-class Stop(Exception):
+class Stop(BaseException):
     """Raised from the signal handler so a blocking wait is interrupted at
     once, not after its timeout: Home Assistant gives an add-on a limited
     time to stop before it kills it."""
@@ -393,12 +398,14 @@ def main() -> int:
                     started = True
                 controller.tick()
                 failures = 0
+                controller.handovers.passed(0)
             except Stop:
                 raise
             except (Exception, TransactionAborted) as e:   # never die quietly; never spin
                 failures += 1
+                controller.handovers.passed(failures)
                 log.error("tick failed (%d in a row): %s: %s", failures, type(e).__name__, e)
-                time.sleep(min(60, 2 ** min(failures, 6)))
+                controller._wait(min(60, 2 ** min(failures, 6)))    # his taps still wake it
     except Stop:
         pass
     log.info("harness stopping")
