@@ -383,8 +383,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
     surfacewd) CT="Your site is up to date again"; CM="Your site is up to date again." ;;
     usage) CT="The week's Claude allowance has reset"; CM="The week's Claude allowance has reset, so the count of what Cain uses starts again." ;;
-    # Once he is told that Cain is signed out, that alarm's end is the one he hears.
-    signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; [ ! -e "$DIR/login" ] || CM="" ;;
+    # While the sign-in alarm stands, its end is the one he hears.
+    signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
@@ -707,7 +707,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
       fi
       clear=1
       # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
-      save || { if [ "$G" = login ]; then rc=6; else rc=1; fi; continue; }
+      save || { case $G in login|usage|signinend) rc=6 ;; *) rc=1 ;; esac; continue; }
       if [ "$discord" = 1 ] && [ -n "$CM" ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
@@ -780,7 +780,7 @@ check_readback() {
   esac
   return 0
 }
-stands() { local g; for g; do if load "$g" && [ "$clear" != 1 ]; then return 0; fi; done; return 1; }   # one of these groups' alarms is up
+stands() { local g; for g; do [ -f "$DIR/$g" ] && ! grep -qx 'clear 1' "$DIR/$g" && return; done; return 1; }   # one of these groups' alarms is up
 tick() {
   local rc=0 last fp="" fp_last g h
   last="$(head -n 1 "$PROBED" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9' || true)"
@@ -791,24 +791,26 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
-  # Its own kind and group (round 2). A feed that runs can still leave the site behind (once for 42 hours, waiting on his
-  # OK): "current", beside it, is when a tick last saw it up to date. That is told after 2 hours, one that waits on his OK
-  # after a day (he was asked), and not while the feed's own stop, lock or setup alarm stands. One alarm an outage, none in the App's
-  # first FEED_STALE_S, down only once the site is up to date.
-  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur why="" by=7200
+  # Its own kind and group (round 2). A running feed can leave the site behind: "current" is when a tick last saw it up to
+  # date. Told after 2 hours (a day when it waits on his OK), not while the feed's stop, lock or setup alarm stands.
+  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur why="" by=7200 m c
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"; cur="${fs%/*}/current"
-  if [ ! -f "$fs" ]; then why="the feed has written no status since the App started"
-  elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then why="the feed stopped writing its status"
-  elif grep -qE '^surface feed: (up to date|uploaded)|last upload never' "$fs"; then touch "$cur" || true; clear_groups surfacewd || rc=1
-  elif [ ! -f "$cur" ]; then touch "$cur" || true   # not known yet: an alarm that stands stays
+  m=$(stat -c %Y "$fs" 2>/dev/null) || m=0; c=$(stat -c %Y "$cur" 2>/dev/null) || c=0
+  if [ "$m" = 0 ]; then why="the feed has written no status since the App started"
+  elif [ $((now - m)) -gt "$FEED_STALE_S" ]; then why="the feed stopped writing its status"
+  elif grep -qE '^surface feed: (up to date|uploaded)' "$fs"; then touch "$cur" || true; clear_groups surfacewd || rc=1
+  elif [ "$c" = 0 ]; then touch "$cur" || true   # not known yet: an alarm that stands stays
   else
     if grep -q "until the owner enables" "$fs"; then by="$DAY"; fi
-    if [ $((now - $(stat -c %Y "$cur"))) -gt "$by" ] && ! stands surfaceoff surfacelock surfacesetup; then why="behind your list since $(date -d "@$(stat -c %Y "$cur")" '+%A at %-I:%M %p')"; fi
+    if [ $((now - c)) -gt "$by" ] && ! stands surfaceoff surfacelock surfacesetup; then why="behind your list since $(date -d "@$c" '+%A at %-I:%M %p')"; fi
   fi
   if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && ! stands surfacewd; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
-    if [ "$clear" = 1 ]; then finish_clear || rc=1; elif ! waits "$kind"; then deliver || rc=1; fi
+    if [ "$clear" = 1 ]; then finish_clear || rc=1
+    # One cause, one alarm, on a retry too.
+    elif ! waits "$kind" && ! { [ "$g" = usage ] && stands stuck && grep -qx 'kind usage-limit' "$DIR/stuck"; } \
+      && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
   done
   return "$rc"
 }

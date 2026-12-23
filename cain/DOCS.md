@@ -407,9 +407,9 @@ terms file it can't read; a failed check says whether it retries soon or waits f
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site isn't being updated" (the feed's
 status over 15 minutes old, or missing 15 minutes after the App started; or a feed that
-runs while your site stays behind your list for 2 hours; when it waits on an OK of yours, a day, for you were asked).
+runs while your site stays behind your list for 2 hours, a site that never uploaded included; when it waits on an OK of yours, a day, for you were asked).
 That one pushes, comes once an outage and only from 9 AM to 9 PM, not in the App's first 15 minutes nor for a site
-behind while the feed's own stop, lock or setup alarm stands; one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+behind while the feed's own stop, lock or setup alarm stands (one not yet through stays back too); one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1251,9 +1251,10 @@ back anything, it has no Supervisor access, and no switch.
   answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
   You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
   step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); one line says when he
-  answers. While another alarm tells of the same outage (his parts down, a sign-in), or a sign-in is being settled, this
-  one is held, and the 30 minutes start again once that is over. After the clock jumped, or the App didn't look for 30
-  minutes, he gets his fresh start first. You hear it at once, worded as a session that
+  answers. While another alarm tells of the same outage (his parts down, a sign-in, the App's own stop) this one is held,
+  and the 30 minutes start again once that is over; while a sign-in is only being settled, for an hour from the freeze at
+  most. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
+  on time; after the clock jumped, or the App didn't look for 30 minutes, he gets his fresh start first. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
   he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
@@ -1395,8 +1396,8 @@ back anything, it has no Supervisor access, and no switch.
   above) and tells you once when 80 percent of the week's allowance is used, with the day and time it resets. It comes only
   from 9 AM to 9 PM; one reached at night waits for the morning, and is dropped if the week was reset meanwhile. A figure
   that is missing, over 2 hours old or past its reset says nothing. Running out is the usage limit's own alarm, at any
-  hour, and while that stands nothing is said here. One quiet line comes at the reset, and at an early one, whether or not
-  the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
+  hour, and while that stands nothing is said here (a reading of 100 percent included). After the 80 percent notice, one
+  quiet line comes at the reset, and at an early one, whether or not the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
   once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the
   App never repeats it.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or

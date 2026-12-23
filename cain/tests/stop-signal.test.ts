@@ -861,10 +861,35 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     const f = { h: { asked: T }, limit: null, excused: false, judge: true };
     const st = { raised: "frozen" as const, at: T, told: false, life: T, fresh: T, freshRun: E, freshPass: "a".repeat(16) };
     for (const step of [{}, { taken: T + 10 }, { taken: T + 10, ended: T + 15 }, { taken: T + 10, ended: T + 15, restarted: T + 20 }]) {
-      const now = T + STOP_BOUND_S, j = stopJudge({ ...st, ...step }, { ...f, now, elsewhere: true });
+      const now = T + STOP_BOUND_S, j = stopJudge({ ...st, ...step }, { ...f, now, elsewhere: 2 });
       expect([step, j.tell, j.st.told, j.st.life]).toEqual([step, undefined, false, now]);
       if ("restarted" in step) expect(stopJudge(j.st, { ...f, now: now + 30 }).tell).toBeUndefined();   // his new session gets its time
       else expect(stopJudge(j.st, { ...f, now: now + 30 }).tell?.kind).toBe("frozen-nostart");         // still true once that is over
+    }
+  });
+  test("a sign-in that stays unsettled for hours holds the freeze at most twice the bound; one already told holds it for good", () => {
+    const f = { h: { asked: T }, limit: null, excused: false, judge: true };
+    for (const e of [1, 2]) {
+      let st: ReturnType<typeof stopJudge>["st"] = { raised: "frozen", at: T, told: false, life: T, fresh: T, freshRun: E, freshPass: "a".repeat(16) }, told: number | undefined;
+      for (let now = T + PASS_EVERY_S; now <= T + 6 * 3600 && told === undefined; now += PASS_EVERY_S) {
+        const j = stopJudge(st, { ...f, now, elsewhere: e });
+        st = j.st;
+        if (j.tell) told = now;
+      }
+      expect([e, told]).toEqual(e === 1 ? [1, T + 2 * STOP_BOUND_S] : [2, undefined]);
+    }
+  });
+  test("a freeze first judged past the bound: told at the next look when the passes ran on time, from now after a gap", () => {
+    const f = { h: { asked: T - 3600, answered: T - 3600 }, limit: null, excused: false, judge: true, since: T - 3600, run: E, pass: "a".repeat(16) };
+    const now = T, alive = T - STOP_BOUND_S - 120;
+    // A late pass (the last one 7 minutes ago): his last sign of life stands, and the next look tells.
+    const late = stopJudge({}, { ...f, now, alive, prev: now - 420 });
+    expect([late.fresh !== undefined, late.st.life]).toEqual([true, alive]);
+    expect(stopJudge(late.st, { ...f, now: now + 2 * HEAL_PASS_S }).tell?.kind).toBe("frozen");
+    // The previous pass past the bound too, the clock set back, or none: the bound runs from here.
+    for (const prev of [now - STOP_BOUND_S - 60, now + 600, undefined]) {
+      const j = stopJudge({}, { ...f, now, alive, prev });
+      expect([prev, j.st.life, stopJudge(j.st, { ...f, now: now + 2 * HEAL_PASS_S }).tell]).toEqual([prev, now, undefined]);
     }
   });
   test("the state is kept before the mark: when it can't be, no mark, and told as before (round 1, 6)", async () => {
@@ -949,7 +974,7 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     expect(stopJudge(c.st, { ...f, now: bound - 1 }).tell).toBeUndefined();
     const told = stopJudge(c.st, { ...f, now: bound, judge: false });
     expect(told).toMatchObject({ st: { ...c.st, told: true }, tell: { kind: "frozen-unhealed" } });
-    expect(stopJudge(c.st, { ...f, now: bound, elsewhere: true }).tell).toBeUndefined();     // he heard another way
+    expect(stopJudge(c.st, { ...f, now: bound, elsewhere: 2 }).tell).toBeUndefined();     // he heard another way
     // A stop kept before this version, with no life: from the raise.
     const old = { ...c.st, life: undefined };
     expect(stopJudge(old, { ...f, now: T + ANSWER_S + HEAL_MAX_S - 1 }).tell).toBeUndefined();

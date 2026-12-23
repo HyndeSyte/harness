@@ -141,14 +141,16 @@ export function lineTokens(line: string, since: number): number {
   return n;
 }
 
-// The week's figure alone (percent, its reset and when it was read, epoch seconds), for the probe (probe/ahead.ts). null: unknown.
+// The week's figure for probe/ahead.ts (percent, reset, read at; seconds). null: unknown or not all finite.
 export type WeekUsed = { used: number; resets: number; at: number };
 export function readWeekUsed(o: { file?: string; uid?: number; now?: Date } = {}): WeekUsed | null {
   const f = readPlanFile(o.file ?? planFile(), o.uid ?? planUid());
   if (!f || typeof f === "string") return null;
   const p = planFraction(f.text, o.now ?? new Date(), f.mtimeMs), r = p.fraction === null ? null : JSON.parse(f.text);
-  return r && { used: r.used_percentage, resets: r.resets_at, at: Math.floor(Date.parse((p as { at: string }).at) / 1000) };
+  return r && weekUsed(r, Math.floor(Date.parse((p as { at: string }).at) / 1000));
 }
+export const weekUsed = (r: any, at: number): WeekUsed | null =>
+  [r?.used_percentage, r?.resets_at, at].every(Number.isFinite) ? { used: r.used_percentage, resets: r.resets_at, at } : null;
 
 export function readPlanUsage(o: { dir?: string; file?: string; uid?: number; now?: Date } = {}): PlanReading {
   const now = o.now ?? new Date();

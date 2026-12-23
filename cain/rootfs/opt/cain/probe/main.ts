@@ -387,7 +387,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const alive = Math.max(h.answered ?? 0, Math.min(Math.ceil(wrote), now), h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
   const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
-    elsewhere: appStopped || had !== "" || told || out !== undefined,
+    elsewhere: told || appStopped || had !== "" ? 2 : +(out !== undefined), prev: lastPass ?? undefined,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();

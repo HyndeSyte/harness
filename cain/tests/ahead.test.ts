@@ -2,11 +2,11 @@
 // Each once, by day, and once when it is over. Every figure here is made up.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(60_000);
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { signinEnd } from "../rootfs/opt/cain/c1/signin-facts";
-import { readWeekUsed } from "../rootfs/opt/cain/plan-usage";
+import { readWeekUsed, weekUsed } from "../rootfs/opt/cain/plan-usage";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "../rootfs/opt/cain/probe/ahead";
 import { localTime } from "../rootfs/opt/cain/probe/core";
 import { keep } from "../rootfs/opt/cain/statusline";
@@ -45,6 +45,8 @@ describe("the week's Claude allowance", () => {
     expect(said([[0, 79.9], [1, 80], [2, 95], [3, 100], [4, 100]], 8)).toEqual([`1 usage-most ${WHEN}`]);
     expect(said([[0, 97]], 50)).toEqual([`0 usage-most ${WHEN}`, "48 clear usage"]);
     expect(said([[0, 79], [1, 79.9]], 50)).toEqual([]);                            // never told: nothing is over
+    // All of it used is the usage limit's to tell; a reset after it is still counted.
+    expect(said([[0, 100], [1, 100], [3, 0], [3.5, 1], [10, 85]], 12)).toEqual([`10 usage-most ${WHEN}`]);
   });
   test("a free reset in mid-week, from 97 to 0 with the week's end unchanged: good news, no fault and no new week", () => {
     const spent = [[0, 81], [2, 97]] as const, reset = [[3, 0], [3.25, 0], [3.5, 1]] as const;
@@ -81,6 +83,10 @@ describe("the week's Claude allowance", () => {
     expect(read(61_000)).toBeNull();                                              // past its reset
     writeFileSync(file, JSON.stringify({ used_percentage: 80, resets_at: resets_at + D, at: now.toISOString() }));
     expect(read(121 * 60_000)).toBeNull();                                        // over 2 hours old
+    // Only finite numbers: a missing or odd field is no reading, never a low one.
+    expect(weekUsed({ used_percentage: 2, resets_at: 9 }, 5)).toEqual({ used: 2, resets: 9, at: 5 });
+    for (const [r, at] of [[{ used_percentage: 2, resets_at: 9 }, NaN], [{ resets_at: 9 }, 5], [{ used_percentage: 2 }, 5], [{ used_percentage: NaN, resets_at: 9 }, 5],
+      [{ used_percentage: 2, resets_at: "2026-11-22T15:00:00Z" }, 5], [null, 5]] as const) expect(weekUsed(r, at)).toBeNull();
   });
 });
 
@@ -158,5 +164,29 @@ describe("in notice.sh", () => {
     for (const a of [["tell", "signin-ends", "Sunday"], ["tell", "needs-signin", ""], ["clear", "signinend"], ["clear", "login"]]) expect(w.run(...a)).toBe(0);
     expect(w.bot().length).toBe(3);
     expect(w.bot()[2]).toBe("quiet|Cain's Claude sign-in works again.");
+    // A sign-in alarm already over, its notification still to come down: the warning's end is said.
+    const v = world(), nd = join(v.d, "c1", "notice.d");
+    expect(v.run("tell", "signin-ends", "Sunday")).toBe(0);
+    writeFileSync(join(nd, "login"), "kind needs-signin\ncause \nsent 1\nfp \ndiscord 0\nclear 1\nshown 1\ntold 0\nref \n");
+    expect(v.run("clear", "signinend")).toBe(0);
+    expect(v.bot().at(-1)).toBe("quiet|Cain is signed in anew, so the warning about his sign-in's end is over.");
+  });
+  test("a clear that can't be saved says so apart (6), so the probe keeps its told mark and clears again", () => {
+    const w = world(), nd = join(w.d, "c1", "notice.d");
+    for (const [k, g] of [["usage-most", "usage"], ["signin-ends", "signinend"]]) {
+      expect(w.run("tell", k, "Sunday")).toBe(0);
+      mkdirSync(join(nd, `.${g}.tmp`));
+      expect([g, w.run("clear", g)]).toEqual([g, 6]);
+      rmSync(join(nd, `.${g}.tmp`), { recursive: true });
+      expect([g, w.run("clear", g), existsSync(join(nd, g))]).toEqual([g, 0, false]);
+    }
+  });
+  test("one not yet through stays back on a retry while the usage limit's alarm stands", () => {
+    const w = world();
+    writeFileSync(join(w.d, "down"), "");
+    for (const k of ["usage-most", "usage-limit"]) expect(w.run("tell", k, "x")).toBe(0);   // kept, not through
+    rmSync(join(w.d, "down"));
+    w.run("tick"); w.run("tick");
+    expect(w.bot().map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
   });
 });
