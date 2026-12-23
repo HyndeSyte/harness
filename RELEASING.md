@@ -367,6 +367,8 @@ above, which is off.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
+   Harness's step is only its `config.yaml`, its `Dockerfile` label and its `CHANGELOG.md`: its code
+   and tests read the version, and never repeat it or name a release or its commit.
 4. Run the tests:
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).

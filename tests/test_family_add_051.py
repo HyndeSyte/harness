@@ -1,6 +1,7 @@
 """0.5.1: a stopped tap, /checkadds with a card open, pasted context, honest words about
 alerts, and standing rules that need his tap."""
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -254,8 +255,58 @@ def test_the_docs_do_not_imply_no_alerts():
 
 def test_the_version_agrees_everywhere():
     from harness import __version__
-    assert f'version: "{__version__}"' in (ADDON / "config.yaml").read_text(encoding="utf-8")
-    assert __version__ == "0.29.2"
+    assert __version__ != "unknown"
+    assert f'\nversion: "{__version__}"\n' in (ADDON / "config.yaml").read_text(encoding="utf-8")
+    labels = re.findall(r'io\.hass\.version="([^"]*)"', (ADDON / "Dockerfile").read_text(encoding="utf-8"))
+    assert labels == [__version__]                                       # the image's label says the same
+
+
+def _laid_out(package, *configs, marked=False):
+    """A package folder, with a config.yaml (its version as given) in each of `configs`, and the image's marker."""
+    package.mkdir(parents=True)
+    for folder, version in configs:
+        (folder / "config.yaml").write_text(f'name: X\nversion: "{version}"\n', encoding="utf-8")
+    if marked:
+        (package.parent / "BUILD_ID").write_text("0123456789abcdef\n", encoding="utf-8")
+    return package
+
+
+def test_the_image_reads_the_config_its_dockerfile_leaves_beside_the_build_id(tmp_path):
+    from harness import _version
+    docker = (ADDON / "Dockerfile").read_text(encoding="utf-8")
+    assert docker.index("> /opt/harness/BUILD_ID") < docker.index("mv /tmp/harness-build/config.yaml /opt/harness/config.yaml")
+    assert "assert harness.__version__ != 'unknown'" in docker           # an image that can't tell isn't built
+    app = tmp_path / "opt" / "harness"
+    package = _laid_out(app / "harness", (app, "9.8.7"), marked=True)
+    assert _version(package) == "9.8.7"
+    for bad in (b'version: "9.8"\n', b'version: "9.8.7"\nversion: "9.8.8"\n', b"name: X\n", b'version: "9.8.7"\n\xff'):
+        (app / "config.yaml").write_bytes(bad)
+        assert _version(package) == "unknown", bad
+
+
+@pytest.mark.parametrize("where", ["opt/harness/harness", "x/app/harness", "x/harness/app/harness"])
+def test_an_image_never_reads_the_config_of_the_folders_above(tmp_path, where):
+    """Reviews of the first try: the folder above may hold app/, a Dockerfile and a config.yaml by chance."""
+    from harness import _version
+    package = tmp_path / where
+    above = package.parents[1]
+    _laid_out(package, (above, "1.2.3"), marked=True)
+    (above / "Dockerfile").write_text("FROM x\n", encoding="utf-8")
+    (above / "app").mkdir(exist_ok=True)
+    assert _version(package) == "unknown"                                # its own is missing
+    (package.parent / "config.yaml").write_text('version: "1.3.0"\n', encoding="utf-8")
+    assert _version(package) == "1.3.0"
+
+
+def test_a_source_tree_with_no_config_is_unknown_whatever_lies_around_it(tmp_path):
+    from harness import _version
+    addon = tmp_path / "harness"
+    package = _laid_out(addon / "app" / "harness", (addon / "app", "1.2.3"), (tmp_path, "1.2.4"))
+    assert _version(package) == "unknown"
+    (addon / "config.yaml").write_text('version: "1.2.5"\n', encoding="utf-8")
+    assert _version(package) == "1.2.5"
+    neither = tmp_path / "lib" / "harness"                               # no marker and not the source tree's shape
+    assert _version(_laid_out(neither, (neither.parent, "1.2.6"), (tmp_path, "1.2.7"))) == "unknown"
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

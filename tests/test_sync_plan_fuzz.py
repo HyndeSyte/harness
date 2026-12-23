@@ -1,7 +1,7 @@
-"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git at BASE, fetched if missing).
+"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git, mains_code.py).
 
-BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
-so the two can't drift apart. If its planner can't be read the test fails: it never skips.
+When the planner is exactly main's, every day is still held to the rules below, but nothing was compared: the test then
+ends as a skip that says so, never a pass. If main's planner can't be read the test fails.
 
 A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
 empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import math
 import random
-import subprocess
 import sys
 import types
 from datetime import datetime, time, timedelta, timezone
@@ -25,10 +24,9 @@ from harness.sync_model import DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
-import family_replay  # noqa: E402
+import mains_code  # noqa: E402
 
-BASE = family_replay.RELEASE_COMMIT
-ROOT = Path(__file__).resolve().parents[1]
+PLANNER = "harness/app/harness/sync_plan.py"
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
 HOME, SCHOOL = "10 Home St, Town, VA", "1 School St, Town, VA"
@@ -42,22 +40,12 @@ WAY_BACK = {**WAY_THERE, "event": DRIVE_BACK}
 BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
-def _main_planner():
-    def show():
-        return subprocess.run(["git", "show", f"{BASE}:harness/app/harness/sync_plan.py"], cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8")
-    got = show()
-    if got.returncode:
-        subprocess.run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", "origin", BASE], cwd=ROOT,
-                       capture_output=True)
-        got = show()
-    if got.returncode:
-        pytest.fail(f"main's planner at {BASE} (the installed release) can't be read from git, nor fetched: "
-                    f"{got.stderr.strip()}")
+def _main_planner(commit):
+    code = mains_code.git(mains_code.ROOT, "show", f"{commit}:{PLANNER}").stdout.decode("utf-8")
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
-    exec(compile(got.stdout, "sync_plan_main.py", "exec"), mod.__dict__)
+    exec(compile(code, "sync_plan_main.py", "exec"), mod.__dict__)
     return mod
 
 
@@ -217,23 +205,26 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
     assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
 
 
-def test_the_base_is_the_installed_release():
-    """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
-    import json
-    assert BASE == family_replay.RELEASE_COMMIT
-    assert json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["commit"] == BASE
-    assert _main_planner().__name__ == "harness.sync_plan_main"
+def test_a_planner_of_mains_that_cant_be_read_fails_and_never_skips():
+    with pytest.raises(RuntimeError, match="main's code can't be read: git show 0000"):
+        _main_planner("0" * 40)
 
 
-def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
-    with pytest.raises(pytest.fail.Exception, match="can't be read"):
-        _main_planner()
+def test_the_same_planner_is_reported_as_not_compared_never_as_a_pass(monkeypatch):
+    def same(path):
+        raise mains_code.Unchanged("nothing to compare")
+    monkeypatch.setattr(mains_code, "baseline", same)
+    with pytest.raises(pytest.skip.Exception, match="nothing to compare"):
+        test_the_planner_against_mains(0, monkeypatch)
 
 
 @pytest.mark.parametrize("seed", range(4))
 def test_the_planner_against_mains(seed, monkeypatch):
-    old = _main_planner()
+    try:
+        base, same = mains_code.baseline(PLANNER), ""
+    except mains_code.Unchanged as unchanged:
+        base, same = "", str(unchanged)
+    old = new if same else _main_planner(base)
     rng = random.Random(8_289 + seed)
     kept: list[list] = []
     chain = new._chain
@@ -248,7 +239,8 @@ def test_the_planner_against_mains(seed, monkeypatch):
         drives = _drives(rng)
         personal, family, at_home = _day(rng)
         kept.clear()
-        p_new, p_old = _plan(new, personal, family, drives), _plan(old, personal, family, drives)
+        p_new = _plan(new, personal, family, drives)
+        p_old = p_new if same else _plan(old, personal, family, drives)
         assert kept, "the planner no longer calls _chain through the module: this fuzz would see nothing"
         new_by, old_by = _spans(p_new), _spans(p_old)
         what = f"day {seed}.{n}: {personal} {family} {drives}, blocks then {old_by}, now {new_by}"
@@ -292,4 +284,6 @@ def test_the_planner_against_mains(seed, monkeypatch):
         counted["free at home"] += freed
     print(seed, counted)
     assert counted["same"] and counted["rule applies"]
-    assert not wrong, f"{len(wrong)} days:\n" + "\n".join(wrong[:10])
+    assert not wrong, f"{len(wrong)} days, against main's planner at {base or same}:\n" + "\n".join(wrong[:10])
+    if same:
+        pytest.skip(same)
