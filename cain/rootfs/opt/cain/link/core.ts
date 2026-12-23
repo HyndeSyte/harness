@@ -551,7 +551,7 @@ export interface State {
   saveGen?: number;                  // which save this is (publish.ts stateFile: the newer copy wins)
   cards: Record<string, Card>; messages: Record<string, Shown>;
   held?: Ask[];
-  keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds, and when first seen (installs.ts)
+  keeperHolds?: Record<string, { shown: string; at: number }>;   // what Keeper holds, since when seen
   migrated?: boolean;                // the one-time look over cards posted before 0.7.0 is done
   toggle?: string;                   // a Stop or Turn back on the calendar specialist didn't take yet (0.8.0)
   // The daily check that GitHub still knows the deploy key (0.8.1): when, whether it was
@@ -2199,7 +2199,7 @@ export class Link {
     if (content) m.digest = digest(content, []);
     this.d.save(s);
   }
-  // His tap on that card, in Discord only: answered at once, then told how it went.
+  // His tap on that card, in Discord only.
   private async holdTap(it: any, id: string, hold: NonNullable<Shown["hold"]>): Promise<string> {
     const who = it.site ? "not in Discord" : await this.who(it).catch(() => "check failed");
     await this.answer(it, ACK);

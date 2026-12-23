@@ -17,11 +17,12 @@ const opts = { watch: [CAIN], report: [`${H}:8098`], tokens: [`${CAIN}=${TOK}`],
 const rep = (version: string) => ({ format: 1, app: "harness", version, build: "ab".repeat(8), status: "ok", invariants: {} });
 
 async function both(o: { own?: boolean; key?: boolean; old?: boolean } = {}) {
-  const f = { own: o.own ?? true, down: false, lost: 0, signed: [] as any[], before: null as null | (() => unknown), version: "0.29.0", answer: rep("0.29.0") as unknown };
+  const f = { own: o.own ?? true, down: false, lost: 0, stops: false, signed: [] as any[], before: null as null | (() => unknown), version: "0.29.0", answer: rep("0.29.0") as unknown };
   const logs: string[] = [], call = async (path: string, body: any) => {
     const word = body?.do === "word";
     if (word && f.before) { const go = f.before; f.before = null; await go(); }
     if (f.down) return null;
+    if (f.stops) r.stop.stopped = true;
     if (o.old) return { status: 404, body: {} };
     const a = await handle(k, new Request(`http://keeper${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${TOK}` }, body: body && JSON.stringify(body) }), "172.30.33.5", () => {});
     return word && f.lost-- > 0 ? null : { status: a.status, body: await a.json() };
@@ -54,7 +55,7 @@ test("from empty: nothing shown or signed; only a Ship tap names its head", asyn
   expect(b.view()).toMatchObject({ auto: false, alone: false }); expect(Object.keys(HOLD_APPS)).toEqual([...REPORT_APPS.keys()]);
 });
 test("a bad install: one card, a line on the Ship card, and his tap ends it once", async () => {
-  const b = await bad(), [id] = b.cards(); b.r.restart(); await b.look(); expect(b.cards()).toEqual([id]);
+  const b = await bad(), [id] = b.cards(); b.r.restart(); b.r.later(6 * MIN); await b.look(); expect(b.cards()).toEqual([id]);
   expect(b.r.msg(id).content).toMatch(/^Installs of Harness without your tap are paused \(first seen Nov 11, 8:\d\d AM\): 0\.29\.1 didn't work after its install: it doesn't answer\. Your tap below ends that\./);
   expect((await b.ship()).content).toContain("it doesn't answer. Your Ship tap installs as always and doesn't end this;");
   expect(await b.press(id)).toBe("keeper told"); expect(b.view()).toMatchObject({ paused: false, auto: false, alone: false });
@@ -79,6 +80,7 @@ test("a state that changed, even under his tap, isn't loosened", async () => {
   const b = await bad(), [id] = b.cards(); await b.breaks("0.29.2"); await b.press(id); expect(b.said()).toBe(CHANGED); expect(b.f.signed).toEqual([]);
   await b.look(); const [next] = b.cards(); expect(b.r.msg(next).content).toContain("0.29.2 didn't work");
   b.f.before = () => b.breaks("0.29.3"); expect(await b.press(next)).toBe("refused"); expect(b.view().paused).toBe(true);
+  await b.look(); const n = b.f.signed.length; b.f.stops = true; await b.press(b.cards()[0]); expect(b.f.signed.length).toBe(n);
 });
 test("Stop and Turn back on reach Keeper; one it missed is told, or asked for, later", async () => {
   const b = await both(), c = await b.ship(), stop = () => b.view().stop, on = () => b.r.tap(b.r.last(), RESUME); await b.look(); b.r.harnessDown.down = true;
@@ -91,7 +93,6 @@ test("Keeper down, slow, older or not confirmed: one line in time, and a retry i
   const b = await bad(), [id] = b.cards(); expect(2 * 4 * CALL_MS).toBeLessThan(MIN);
   b.f.down = true; await b.press(id); expect(b.said()).toBe("Not done: Keeper didn't answer. The card is still up, so you can tap it again.");
   b.f.down = false; b.f.lost = 1; expect(await b.press(id)).toBe("keeper told"); expect(b.view().paused).toBe(false);
-  b.f.lost = 1; await b.yes(await b.ship()); expect(b.k.st.hold!.named[0].head).toBe(SHA1);
   const u = await bad({ key: false }); await u.press(u.cards()[0]); expect(u.said()).toContain("no enrolled Ship key");
   const o = await both({ old: true }); await o.look(); expect((await o.ship()).content).not.toContain("without your tap");
 });

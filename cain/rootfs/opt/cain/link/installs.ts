@@ -82,8 +82,7 @@ export async function nameHead(d: KeeperTalk, card: string, head: string): Promi
     if (!version) continue;
     const c = cannot(d) || await challenge(d, "running");   // for its enrollment
     if (typeof c === "string") return c;
-    const w = word(d, { say: "head", enroll: c.enroll, app, version, head });
-    const r = await d.call("/installs", w, CALL_MS) ?? await d.call("/installs", w, CALL_MS);
+    const r = await d.call("/installs", word(d, { say: "head", enroll: c.enroll, app, version, head }), CALL_MS);
     if (r?.status !== 200) return said(r);
   }
   return "";

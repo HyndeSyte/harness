@@ -5,7 +5,7 @@
 - When Keeper pauses installs without your tap because a new calendar App version didn't work, your Ship cards say why and since when, and one card has a button that ends the pause. If things changed since, the tap does nothing and says so; if Keeper doesn't answer, you hear it within a minute and can tap again.
 - Your Stop and Turn back on reach Keeper too, and your Ship tap tells it which exact change it was for.
 - Only your own tap in Discord does this: nothing Cain writes or runs can, and nothing is signed while he isn't running in his locked-down way.
-- Installs without your tap stay off, as before.
+- Installs without your tap stay off.
 
 ## 0.35.6
 
