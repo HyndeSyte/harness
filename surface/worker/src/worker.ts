@@ -395,9 +395,8 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
   return new Response(null, { status: 404 });
 }
 
-// The newest snapshot version his page last said it reads (its x-surface-reads), 7 until one says more. The Worker names
-// 8 to the link only after such a page, so version 8 never comes before the app that shows it, whichever is deployed
-// first or put back. A page refused the stored snapshot lowers it, and Cain's next upload is one that page reads.
+// The newest snapshot version his page last said it reads (x-surface-reads), 7 until one says more: the Worker names 8
+// to the link only after such a page. A page refused the stored snapshot lowers it, so Cain's next upload is one it reads.
 const PAGE_READS = "page:reads";
 const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
 async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
@@ -419,7 +418,7 @@ export class SnapshotStore {
       } catch {
         return Response.json({ result: "failed" });
       }
-      // Only his page's own read says it. A note that can't be kept never keeps the page from its snapshot.
+      // A note that can't be kept never keeps the page from its snapshot.
       const reads = Number(request.headers.get(READS_HEADER));
       if (reads) await notePage(this.state.storage, reads, isStored(held) ? Number(versionOf(held)) : 0).catch(() => {});
       if (held === undefined) return Response.json({ result: "empty" });
@@ -937,8 +936,7 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
   const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
-  // Its Retry can't help a page that doesn't read this version; every build answers a 401 with "Sign in again", which
-  // reloads it.
+  // Every build answers a 401 with "Sign in again", which reloads the page; Retry would not help it.
   if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so

@@ -32,7 +32,6 @@ export function Press({
   children: ReactNode;
   testID?: string;
   disabled?: boolean;
-  // A control that folds a list: whether it is open now.
   expanded?: boolean;
   haptic?: boolean;
   // false: a disabled control keeps its full colour (one that is only busy, and still read).

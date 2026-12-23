@@ -38,6 +38,7 @@ export default function Home() {
         const motion = motionSummary(board, state.now);
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
+        const plan = roadmapLine(board, state.now);
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
@@ -85,18 +86,14 @@ export default function Home() {
             ) : (
               <Empty testID="empty-motion">Nothing is moving right now.</Empty>
             )}
-            <View style={styles.under}>
-              <LinkRow title="Roadmap" line={roadmapLine(board, state.now)} label={`Roadmap. ${roadmapLine(board, state.now)}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
+            <View style={{ marginTop: 8, gap: 8 }}>
+              <LinkRow title="Roadmap" line={plan} label={`Roadmap. ${plan}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
+              {!overdueKnown(board) ? null : oldest ? (
+                <LinkRow title={lateLine} line={oldest} label={`${lateLine}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" />
+              ) : (
+                <Empty testID="overdue-none">{lateLine}</Empty>
+              )}
             </View>
-            {overdueKnown(board) ? (
-              <View style={styles.under}>
-                {oldest ? (
-                  <LinkRow title={lateLine} line={oldest} label={`${lateLine}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" />
-                ) : (
-                  <Empty testID="overdue-none">{lateLine}</Empty>
-                )}
-              </View>
-            ) : null}
           </>
         );
         const life = (
@@ -138,6 +135,5 @@ const CARDS_ON_DESKTOP = 8;
 const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
   cards: { gap: 12 },
-  under: { marginTop: 8 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });

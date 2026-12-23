@@ -43,12 +43,12 @@ import {
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
-import { SNAPSHOT_VERSION_7 } from "../../shared/v7";
+import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
 import { SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../../shared/v8";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Later, LaterRow, Move, Offer, Overdue, Talk, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, LaterRow, Move, Offer, Talk, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -86,11 +86,8 @@ export interface Board {
   // inbox key his messages are sealed to, and the last entries, each opened only with this device's box key.
   // Versions 4 to 6 carry none (absent): the Talk sheet then copies and opens Discord as before.
   talk?: Talk;
-  // Version 8 (shared/v8.ts): the overdue promises, as the record's own code counts them. Absent (versions 4 to 7
-  // carry none) says nothing at all; null (it couldn't be counted) reads as can't tell, never as none.
+  // Version 8 (shared/v8.ts): overdue promises, and ideas put off. Absent before it; null is can't tell, never none.
   overdue?: Overdue | null;
-  // Version 8 too: what is put off and never reached the open list, titles only. Absent or null (its file couldn't
-  // be read) says so on the Roadmap, never that there is nothing.
   later?: Later | null;
 }
 
@@ -112,7 +109,7 @@ export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7 || s.version === SNAPSHOT_VERSION_8) &&
+  return [SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6, SNAPSHOT_VERSION_7, SNAPSHOT_VERSION_8].includes(s.version as number) &&
     s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
@@ -127,8 +124,8 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // Version 5 is version 4 plus its waiting rows and live (shared/v5.ts), checked the same way. Version 6
 // (shared/v6.ts) is version 5 plus each row's offer, the settled answers, the devices and the pending
 // enrollment, each checked by the shared shape checks. Version 7 (shared/v7.ts) is version 6 plus the sealed
-// talk, checked by talkProblem. Version 8 (shared/v8.ts) is version 7 plus the overdue promises and what is put
-// off; one of those that isn't its shape reads as can't tell (toBoard), and the rest still loads.
+// talk, checked by talkProblem; its signed fields are SIGNED_FIELDS_V7.
+// Version 8 (shared/v8.ts) adds overdue and later; a malformed one reads as can't tell (toBoard), the rest still loads.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
@@ -271,8 +268,7 @@ export function toBoard(raw: {
     ...("pending" in raw ? { enrolling } : {}),
     // The talk only whole (check verified its shape already); anything else reads as none.
     ...(raw.talk !== undefined && talkProblem(raw.talk) === null ? { talk: raw.talk as Talk } : {}),
-    // Only whole; anything else reads as can't tell. A promise on an item this board doesn't draw keeps its place
-    // in the count, with no item.
+    // Only whole, else can't tell. A promise on an item not drawn here still counts, with no item.
     ...(raw.overdue !== undefined ? { overdue: overdueProblem(raw.overdue, sent) === null ? overdueOn(raw.overdue as Overdue | null, ids) : null } : {}),
     ...(raw.later !== undefined ? { later: laterProblem(raw.later) === null ? (raw.later as Later | null) : null } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
@@ -334,7 +330,6 @@ export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: F
 async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    // The newest version it reads; the Worker holds back a later one.
     res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers: { "x-surface-reads": "8" } });
   } catch {
     return { ok: false, reason: "offline" };

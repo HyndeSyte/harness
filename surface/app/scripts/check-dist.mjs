@@ -67,8 +67,8 @@ export function snapshotFiles(dir) {
   });
 }
 
-// Addresses a reload or a direct link must get the app at: every screen's own (the Roadmap, In motion,
-// Needs you, each of the nine areas), the old address that now redirects (/everything-else), an unknown
+// Addresses a reload or a direct link must get the app at: every screen's own (In motion, Needs you,
+// each of the nine areas), the old address that now redirects (/everything-else), an unknown
 // area, and dotted ones typed by hand, which the app shows as no area.
 export const SAMPLE_PATHS = [
   "/in-motion",

@@ -758,6 +758,9 @@ describe("snapshot version 7 in the store's order", () => {
       expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // an old tab, or an older app put back
       expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
     }
+    // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
+    for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, 401, 7]);
+    expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
     // The exporter's own reads say nothing about a page.
     await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
     expect(await upload()).toBe(8);

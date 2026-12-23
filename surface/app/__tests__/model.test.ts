@@ -72,6 +72,14 @@ describe("the state line, in Cain's voice", () => {
 
 describe("where items go", () => {
   test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Bike tune-up"]));
+  test("Needs you runs most days late first; a tie, one with no promise, and a promise on something not shown change nothing", () => {
+    const b = you(5);
+    const order = (list: { item: string | null; days: number }[]) => needsYou({ ...b, overdue: { count: list.length, list } }).map((i) => i.id);
+    expect(order([])).toEqual(["Y0", "Y1", "Y2", "Y3", "Y4"]);
+    // Y3 by its worst promise, not its first or its sum; Y1 and Y2 tie and keep their order.
+    expect(order([{ item: "Y2", days: 4 }, { item: "Y3", days: 1 }, { item: "Y3", days: 7 }, { item: "Y1", days: 4 }, { item: "Y4", days: 6 }, { item: null, days: 99 }])).toEqual(["Y3", "Y4", "Y1", "Y2", "Y0"]);
+    expect(b.items.slice(0, 5).map((i) => i.id)).toEqual(["Y0", "Y1", "Y2", "Y3", "Y4"]);
+  });
   test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Roof rack for the car"]));
   test("Next from Cain lists the moving ones before the idle ones", () => {
     const f2 = fx.items[2];

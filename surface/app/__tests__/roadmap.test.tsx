@@ -59,7 +59,7 @@ test("one whose time on the list can't be read goes last, with no age, and leave
   const b = board([item("A1", "queued", 1, 9, lost), item("A9", "queued", 4, 9), item("A5", "queued", 2, 9), item("A2", "queued", 6, 9)]);
   expect(ids(roadmap(b).next)).toEqual(["A2", "A9", "A5", "A1"]);
   show(<Roadmap />, b);
-  expect([screen.queryByTestId("age-A1"), text("age-A9")]).toEqual([null, "On the list 4 days"]);
+  expect([text("row-A1"), text("row-A9")]).toEqual(["UndatedWaiting on: Other Cain work first", "Thing A9Waiting on: Other Cain work firstOn the list 4 days"]);
 });
 
 test("each row says what it waits on and its age, and opens its sheet; Later stays closed until tapped", () => {
@@ -67,7 +67,7 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
   expect(text("sub")).toBe("2 in motion, 3 next. Can't tell how many are for later.");
   expect(text("needs-line")).toBe("One thing needs you, up top on Home.");
   expect(["sec-moving", "sec-next", "sec-later"].map(text)).toEqual(["In motion", "Next", "Later"]);
-  expect(rows()).toEqual(["F6", "F2", "F4", "F5", "F7"]);
+  expect(rows()).toEqual(["F4", "F5", "F7"]);
   expect(text("row-F4")).toBe("Renew library cardWaiting on: Other Cain work firstOn the list 18 days");
   expect(screen.getByTestId("row-F7").getAttribute("aria-label")).toBe("Cain keeps a reading list. Waiting on: Other Cain work first. You asked 18 days ago.");
   const fold = screen.getByTestId("fold-home");
@@ -78,6 +78,17 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
   expect(text("item-sheet")).toContain("Pick a paint colour for the hall");
   fireEvent.click(fold);
   expect(rows()).not.toContain("F3");
+});
+
+test("In motion is one row with its count, which opens In motion; with the other parts it still counts every item once", () => {
+  const b = board([item("M1", "cain", 9, 1), item("M2", "queued", 9, 2), item("N1", "cain", 9, 5), item("L1", "parked", 9, 5), item("Y1", "you", 9, 1)]);
+  show(<Roadmap />, b);
+  expect(text("moving-row")).toBe("2 in motionMoved in the three days before this update.");
+  expect(rows()).toEqual(["N1"]);
+  fireEvent.click(screen.getByTestId("fold-else"));
+  expect(2 + rows().length).toBe(b.items.filter((i) => i.move !== "you").length);
+  fireEvent.click(screen.getByTestId("moving-row"));
+  expect(mockRouter.push).toHaveBeenLastCalledWith("/in-motion");
 });
 
 test("a long Next shows its first eight and folds the rest, counted, so Later stays near", () => {
@@ -106,7 +117,7 @@ test("nothing open: every part stays with its own line, and Later never says the
 });
 
 const idea = (title: string, area = "farm", over = {}) => ({ area, title, asked: null, since: "2026-11-30T00:00:00.000Z", ...over });
-test("ideas put off join Later by area after the parked ones, counted, with their age by its day, and nothing to open", () => {
+test("ideas put off join Later by area after the parked ones, counted, with the day he asked when it is known, and nothing to open", () => {
   const list = [idea("Second gate"), idea("First gate", "farm", { asked: "2026-11-15T00:00:00.000Z" }), idea("Sort the garage", "home", { since: null })];
   show(<Roadmap />, toBoard({ ...makeFixture(now), later: { unwritten: 1, excluded: 2, list } }));
   // Every one is counted: 1 parked, 3 listed, 1 with no title yet, 2 held back.
@@ -114,7 +125,7 @@ test("ideas put off join Later by area after the parked ones, counted, with thei
   expect(["fold-farm", "fold-home"].map((f) => screen.getByTestId(f).getAttribute("aria-label"))).toEqual(["Farm, 2 for later", "Home, 2 for later"]);
   fireEvent.click(screen.getByTestId("fold-farm"));
   fireEvent.click(screen.getByTestId("fold-home"));
-  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Second gateOn the list 3 days", "First gateYou asked 18 days ago", "Sort the garage"]);
+  expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(["Second gate", "First gateYou asked 18 days ago", "Sort the garage"]);
   expect(rows().pop()).toBe("F3");
   expect(screen.getAllByTestId("later-note").map((n) => n.textContent)).toEqual(["1 more for later is being written up.", "2 more for later aren't shown here."]);
   expect(screen.getAllByRole("button").map((n) => n.textContent)).not.toContain("Sort the garage");

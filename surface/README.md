@@ -5,7 +5,7 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
-The **Roadmap** is one tap from Home (its own row under In motion): In motion, then Next, then Later
+The **Roadmap** is one tap from Home (its own row under In motion): how many are in motion, then Next, then Later
 grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
 item goes where is decided by the app's code (The Roadmap screen, below).
 
@@ -557,7 +557,8 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   when the keeper marked it stale or it is over an hour old. Home says it in one row that opens Overdue
   (`app/src/app/overdue.tsx`), and the line at the top never says all is clear, or in hand, above it. "No overdue
   promises" is only ever a counted zero; null, or anything malformed, says it can't tell; a snapshot from before
-  version 8 shows no row at all. An old snapshot dates the count and the lateness.
+  version 8 shows no row at all. An old snapshot dates the count and the lateness. In Needs you the things to do run
+  most days late first, the rest in their order, on Home and on its own page; live rows still come before them.
 - **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
@@ -572,7 +573,9 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **A page that can't read version 8** (one left open on an older build, or an older app put back) gets a 401 for a
   stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. The refusal also
   stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
-  that reads 8 turns it on again, so with an old one left open the overdue row can be missing for a few minutes.
+  that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
+  overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
+  after the upload (Deploy by hand, step 6).
 - **Going back to a Worker from before version 8** (any from before Cain 0.35.7's): put the older app back first, open it
   once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
   version 8 it finds stored, so nothing Cain sends would go up.
@@ -1026,18 +1029,27 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 `/roadmap` (`app/src/app/roadmap.tsx`) draws what the snapshot already carries (version 4 on), and version 8's
 `later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
 
-- **In motion**: what has its proof (`isMoving`), the same items In motion's own screen calls moving.
+- **In motion**: what has its proof (`isMoving`), as one row with the count. It opens In motion's own screen, which
+  lists the same items.
 - **Next**: the rest that aren't parked, each with what it waits on and its age. Longest on the list first
   (`since`, then the number in its code), which is the open list's own order: the snapshot sorts its items
   by move and last step, so the app sorts them back. Past eight, the rest fold under them with their count.
 - **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
-  tiles' order, each area closed to its name and count until tapped. An idea is a title and its age, with nothing
-  more to open.
+  tiles' order, each area closed to its name and count until tapped. An idea is a title, and when he asked if that day is
+  known, with nothing more to open. The day the file was written is not its age, so it is not shown.
 
 What is counted but not listed gets a line each: what needs him, rows still being written up, rows left out,
 and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the
 snapshot, or a null one, Later says the ideas can't be shown, never that there are none. Home's count for later is
 every one of these, listed or not; while the ideas can't be read it says it can't tell, and gives no number.
+
+### What an area's page shows
+
+Each of the nine (`app/src/app/area/[id].tsx`) lists its open items, one with an overdue promise saying how late it is
+in place of its last move, then **Saved for later**: that area's put-off ideas from `later`. An area with none has no
+such section; when the list is missing or can't be read, every area says the ideas can't be shown. Ideas with no title yet
+or held back carry no area, so only the Roadmap counts them. There are no money figures: nothing in the snapshot
+carries any.
 
 ### Opening with no signal
 
@@ -1187,7 +1199,8 @@ in no phase, the phase refused by the gate as anything but its three words (a pr
 the refusal naming the path only), version 3's shape under `wellFormed` and its signature (version 2 now
 refused), and the Worker storing and serving it (in Bun and under workerd). The app's own Roadmap: every
 item in exactly one place whatever its move and last step, the open list's order, each row's words and age,
-Later closed until tapped, the counted lines, an empty list and a missing one, and Home's way in.
+Later closed until tapped, the counted lines, an empty list and a missing one, and Home's way in. An area's page: a
+late item's line, its saved ideas, none, and a missing or broken list; and Needs you with the latest first.
 
 **Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
 tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
@@ -1573,6 +1586,9 @@ revision).
    ```sh
    SURFACE_BUILD_ID="$SHA" bun surface/check-live.ts
    ```
+
+6. **Reload every page of the site left open** in any browser the operator can reach. A page still on the build before
+   reads an older snapshot version, and until it is reloaded it can take turns with the new one (version 8, above).
 
 The Worker's secrets are set by the operator with `"$W" secret put <NAME> --config
 surface/worker/wrangler.deploy.toml` (each value typed or piped in, never written to a file in the repository),

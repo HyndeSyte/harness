@@ -2,7 +2,7 @@
 // items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
-import type { Board, Item, LaterRow, Overdue, Reason } from "./snapshot";
+import type { Board, Item, Reason } from "./snapshot";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -62,7 +62,7 @@ export const liveAsks = (b: Board) => b.waiting ?? [];
 const asked = (b: Board) => new Set(liveAsks(b).map((w) => w.item).filter((x): x is string => !!x));
 export const needsYou = (b: Board) => {
   const live = asked(b);
-  return b.items.filter((i) => i.move === "you" && !live.has(i.id));
+  return lateFirst(b, b.items.filter((i) => i.move === "you" && !live.has(i.id)));
 };
 // Rows past the ones sent (round 1 of review: waiting_more), shown as one line with a link to his DM.
 export const moreAsks = (b: Board) => (b.dmLink ? (b.waitingMore ?? 0) : 0);
@@ -171,10 +171,8 @@ export const nextFromCain = (b: Board) => {
   const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
   return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
 };
-// The Roadmap: every item that isn't his move, each in exactly one of three. In motion is what has its proof
-// (isMoving, the same count as everywhere else). Later is what is parked, whatever its last step says. Next is
-// the rest, the ones Cain has but that stand still included. Next and Later run longest on the list first: the
-// open list grows at its end, so that is its own order; two added at one time go by their record codes' numbers, and one whose time can't be read goes last.
+// The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run longest on the list
+// first (the open list's own order), a tie by code number, one whose time can't be read last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
   const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
   const at = (i: Item) => (i.since ? Date.parse(i.since) : Infinity);
@@ -185,15 +183,13 @@ export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[]
     later: listed.filter((i) => i.move === "parked"),
   };
 }
-// Later by area, in the tiles' fixed order, only the areas with something in them: the parked items, then what is
-// put off and not on the open list (Board.later), in its file's order.
+// Only the areas with something in them: the parked items, then the ideas put off (Board.later).
 export const laterByArea = (b: Board) => {
   const { later } = roadmap(b);
   const off = b.later?.list ?? [];
   return AREA_LIST.map((a) => ({ ...a, items: later.filter((i) => i.area === a.id), putOff: off.filter((r) => r.area === a.id) })).filter((a) => a.items.length + a.putOff.length);
 };
-// "2 in motion, 12 next, 18 later."; with an old snapshot, when that was true. Later counts every saved idea, the
-// ones with no title yet and the ones held back too; while the ideas can't be read, it says so instead of a number.
+// Later counts every saved idea, unwritten and held back too; an unread list says so instead of a number.
 export function roadmapLine(b: Board, now: Date): string {
   const { moving, next, later: parked } = roadmap(b);
   const at = motionAsOf(b, now);
@@ -204,7 +200,7 @@ export function roadmapLine(b: Board, now: Date): string {
   const later = parked.length + b.later.list.length + b.later.unwritten + b.later.excluded;
   return `${some || later ? `${going}, ${later} later` : "Nothing in motion, next or later"}${when}`;
 }
-// What the Roadmap counts but doesn't list: what needs him (Home's own cards) and Cain's own fixes (sent as counts).
+// What the Roadmap counts but doesn't list.
 export const needsLine = (b: Board) => {
   const n = needCount(b);
   return n ? `${cap(things(n))} ${n === 1 ? "needs" : "need"} you, up top on Home.` : null;
@@ -213,9 +209,7 @@ export const fixesLine = (b: Board) => {
   const n = fixesTotal(b);
   return n ? `Cain also has ${n} of his own ${n === 1 ? "fix" : "fixes"} open, counted in Dry dock.` : null;
 };
-// What Later has to say beside its lists: that the put-off ideas can't be shown (a snapshot from before version 8
-// carries none, and a null couldn't be read), never that there are none; else how many aren't listed; else, with
-// nothing for later at all, that.
+// Said beside Later's lists. A missing or unread list is never said to be empty.
 export function laterNotes(b: Board): string[] {
   const l = b.later;
   if (!l) return [`Ideas saved for later that aren't on the open list can't be shown ${l === null ? "right now" : "yet"}.`];
@@ -262,8 +256,7 @@ export function stateLine(b: Board, now?: Date): string {
           : unwritten
             ? `${cap(countWord(unwritten))} ${unwritten === 1 ? "is" : "are"} being written up.`
             : null;
-  // Nothing is in hand, and nothing is all clear, while a promise is past its date: that is said instead. With a
-  // count this update couldn't make, the words don't vouch for more than they know.
+  // Never "in hand" or "all clear" above an overdue promise, nor when the count couldn't be made.
   const broken = late ? `${cap(countWord(late))} ${late === 1 ? "promise is" : "promises are"} overdue.` : null;
   const cant = overdueKnown(b) && !overdueOf(b);
   const rest = (whole: string) => idle ?? unsure ?? known(broken ?? (cant ? null : whole)) ?? broken;
@@ -327,14 +320,11 @@ export function motionSummary(b: Board, now?: Date): { title: string; line: stri
   return { title, line: parts.join(" ") };
 }
 
-// The overdue promises (snapshot.ts, Board.overdue): the record's own count, or null when this update can't say:
-// none in it, one the record couldn't work out, or an update with no readable time. Only a real zero is a zero.
-export const overdueOf = (b: Board): Overdue | null => (Number.isFinite(instant(b.madeAt)) ? (b.overdue ?? null) : null);
-// Whether this update speaks of overdue promises at all: one from before the count did (version 7 and older, or
-// saved from then) doesn't, and then Home says nothing about them rather than that it can't tell.
+// The record's own count of overdue promises, or null when this update can't say. Only a real zero is a zero.
+export const overdueOf = (b: Board) => (Number.isFinite(instant(b.madeAt)) ? (b.overdue ?? null) : null);
+// False for an update from before the count (version 7 and older): Home then says nothing about it.
 export const overdueKnown = (b: Board) => b.overdue !== undefined;
 const daysLate = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
-// Home's one count, and the Overdue screen's line: "3 overdue promises"; with an old snapshot, when it was true.
 export function overdueLine(b: Board, now: Date): string {
   const o = overdueOf(b);
   if (!o) return "Can't tell what's overdue right now.";
@@ -342,28 +332,25 @@ export function overdueLine(b: Board, now: Date): string {
   return `${o.count || "No"} overdue promise${o.count === 1 ? "" : "s"}${at ? ` ${at}` : ""}${o.count ? "" : "."}`;
 }
 const oldest = (days: number[]) => daysLate(Math.max(...days));
-// How late the oldest is, with the time it was true of an old snapshot, as the count has: null with none.
 export function overdueOldest(b: Board, now: Date): string | null {
   const o = overdueOf(b);
   if (!o?.count) return null;
   const at = motionAsOf(b, now);
   return `${o.count === 1 ? "It" : "The oldest"} ${at ? "was" : "is"} ${oldest(o.list.map((e) => e.days))} late${at ? ` ${at}` : ""}.`;
 }
-// The items those promises are on, the latest first, each once with its own line ("5 days late", "2 promises
-// late, the oldest by 5 days"), dated like the count, and how many promises are on something this snapshot doesn't show.
-export function overdueRows(b: Board, now: Date): { rows: { item: Item; note: string }[]; elsewhere: number } {
-  const days = new Map<string, number[]>();
-  const o = overdueOf(b);
+const lateDays = (b: Board, i: Item) => (overdueOf(b)?.list ?? []).filter((e) => e.item === i.id).map((e) => e.days);
+const mostLate = (b: Board, i: Item) => Math.max(0, ...lateDays(b, i));
+// Most days late first; the rest keep their order.
+const lateFirst = (b: Board, items: Item[]) => [...items].sort((x, y) => mostLate(b, y) - mostLate(b, x));
+// "5 days late", dated like the count; null for an item with no overdue promise.
+export function lateNote(b: Board, i: Item, now: Date): string | null {
+  const days = lateDays(b, i);
   const at = motionAsOf(b, now);
-  const when = at ? ` ${at}` : "";
-  for (const e of o?.list ?? []) if (e.item) days.set(e.item, [...(days.get(e.item) ?? []), e.days]);
-  const rows = b.items
-    .filter((i) => days.has(i.id))
-    .map((item) => ({ item, late: days.get(item.id)! }))
-    .sort((x, y) => Math.max(...y.late) - Math.max(...x.late))
-    .map(({ item, late }) => ({ item, note: (late.length === 1 ? `${oldest(late)} late` : `${late.length} promises late, the oldest by ${oldest(late)}`) + when }));
-  return { rows, elsewhere: (o?.list ?? []).filter((e) => !e.item).length };
+  if (!days.length) return null;
+  return (days.length === 1 ? `${oldest(days)} late` : `${days.length} promises late, the oldest by ${oldest(days)}`) + (at ? ` ${at}` : "");
 }
+// The items those promises are on, and how many promises are on something not shown.
+export const overdueItems = (b: Board) => ({ items: lateFirst(b, b.items.filter((i) => mostLate(b, i))), elsewhere: (overdueOf(b)?.list ?? []).filter((e) => !e.item).length });
 export const elsewhereLine = (n: number, more: boolean) => `${n}${more ? " more" : ""} ${n === 1 ? "is on something" : "are on things"} not shown here.`;
 
 // Rows still being written up, counted in words; "more" whenever other items of the board are listed above
@@ -430,14 +417,12 @@ export function whenLine(item: Item, now: Date, withMoved = true): string {
 }
 
 // How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
-export function ageLine(item: Pick<Item, "asked" | "since">, now: Date, asDay = false): string | null {
+export function ageLine(item: Item, now: Date): string | null {
   if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
   if (!item.since) return null;
-  const since = daysAgo(item.since, now, asDay);
+  const since = daysAgo(item.since, now);
   return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
-// A put-off idea's: both its times are days, so its day is never shifted by the time zone.
-export const putOffAge = (r: LaterRow, now: Date) => ageLine({ asked: r.asked, since: r.since ?? "" }, now, true);
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
 export function askLine(item: Item, now: Date): string {

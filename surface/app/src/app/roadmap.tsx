@@ -1,31 +1,34 @@
+import { useRouter } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { Icon } from "../components/Icon";
-import { Empty, ItemRow, List, Section, sentences, styles as parts, surface } from "../components/Parts";
+import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
-import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, putOffAge, roadmap, roadmapLine, unwrittenLine } from "../model";
+import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
 import { useSheet } from "../sheet";
-import type { Item, LaterRow } from "../snapshot";
+import type { Item } from "../snapshot";
 import { SPACE, useTheme } from "../theme";
 
-// How many Next rows stand open; the rest fold under them, so Later is never a long scroll away.
+// The rest fold under these, so Later is never a long scroll away.
 const NEXT_SHOWN = 8;
+const MOVED = "Moved in the three days before this update.";
 
-// The Roadmap, one tap from Home: everything in motion, then what comes next in the open list's order with what
-// each waits on, then what is for later, folded by area. Every item that isn't his move is in exactly one of the
-// three (model.ts, roadmap), and what is counted but not listed is said in a line, so nothing goes missing quietly.
+// One tap from Home: how many are in motion (their rows are on In motion's page), then Next, then Later by area.
 export default function Roadmap() {
   const state = useBoard();
+  const router = useRouter();
   const { openItem } = useSheet();
   return (
     <Screen state={state} barTitle="Roadmap" heading={() => "Roadmap"} sub={(b) => roadmapLine(b, state.now)} testID="roadmap">
       {(board) => {
         const { moving, next } = roadmap(board);
         const at = motionAsOf(board, state.now);
-        const row = (i: Item) => <PlanRow key={i.id} item={i} now={state.now} onOpen={() => openItem(i, board)} />;
+        const row = (i: Item) => (
+          <PlanRow key={i.id} title={i.title} waits={`Waiting on: ${i.waits ?? "Nothing right now"}`} age={ageLine(i, state.now)} onOpen={() => openItem(i, board)} testID={`row-${i.id}`} />
+        );
         const needs = needsLine(board);
         const uncounted = [unwrittenLine(board), hiddenLine(board), fixesLine(board)].filter((l): l is string => !!l);
         return (
@@ -33,11 +36,7 @@ export default function Roadmap() {
             {needs ? <Empty testID="needs-line">{needs}</Empty> : null}
             <Section title={at ? `In motion ${at}` : "In motion"} testID="sec-moving" />
             {moving.length ? (
-              <List>
-                {moving.map((i) => (
-                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
-                ))}
-              </List>
+              <LinkRow title={`${moving.length} in motion`} line={MOVED} label={`${moving.length} in motion. ${MOVED}`} onPress={() => router.push("/in-motion")} testID="moving-row" />
             ) : (
               <Empty testID="empty-moving">{motionEmpty(board)}</Empty>
             )}
@@ -60,7 +59,7 @@ export default function Roadmap() {
                 <Fold key={a.id} id={a.id} name={a.name} count={a.items.length + a.putOff.length} what="for later">
                   {a.items.map(row)}
                   {a.putOff.map((r, i) => (
-                    <IdeaRow key={i} row={r} now={state.now} />
+                    <IdeaRow key={i} row={r} />
                   ))}
                 </Fold>
               ))}
@@ -81,46 +80,6 @@ export default function Roadmap() {
         );
       }}
     </Screen>
-  );
-}
-
-// One thing not moving yet, kept short to scan: what it is, what it waits on, how old it is. One tap opens its sheet.
-function PlanRow({ item, now, onOpen }: { item: Item; now: Date; onOpen: () => void }) {
-  const theme = useTheme();
-  const waits = `Waiting on: ${item.waits ?? "Nothing right now"}`;
-  const age = ageLine(item, now);
-  return (
-    <Press onPress={onOpen} label={sentences(item.title, waits, age)} hint="Opens where it stands" testID={`row-${item.id}`} style={[parts.row, surface(theme, false)]}>
-      <View style={parts.rowText}>
-        <T variant="bodyStrong">{item.title}</T>
-        <T variant="subhead" color={theme.muted}>
-          {waits}
-        </T>
-        {age ? (
-          <T variant="footnote" color={theme.muted} testID={`age-${item.id}`}>
-            {age}
-          </T>
-        ) : null}
-      </View>
-    </Press>
-  );
-}
-
-// An idea put off, with no work started: what it is and how old. There is no more to open, so it is no button.
-function IdeaRow({ row, now }: { row: LaterRow; now: Date }) {
-  const theme = useTheme();
-  const age = putOffAge(row, now);
-  return (
-    <View style={[parts.row, surface(theme, false)]} testID="idea">
-      <View style={parts.rowText}>
-        <T variant="bodyStrong">{row.title}</T>
-        {age ? (
-          <T variant="footnote" color={theme.muted}>
-            {age}
-          </T>
-        ) : null}
-      </View>
-    </View>
   );
 }
 

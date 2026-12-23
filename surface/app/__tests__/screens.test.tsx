@@ -691,6 +691,67 @@ describe("the other screens", () => {
     expect(screen.getAllByTestId(/^row-/).length).toBe(2);
   });
 
+  const idea = (title: string, area: string, asked: string | null = null) => ({ area, title, asked, since: "2026-12-02T00:00:00.000Z" });
+  const five = ["One budget", "Compare insurers", "Close the old account", "Name a target", "Ask about fees"].map((t) => idea(t, "money"));
+  const ideas = (list: unknown[], over = {}) => ({ unwritten: 0, excluded: 0, list, ...over });
+  const money = (over = {}) => {
+    const items = makeFixture(now).items.map((i) => (["F4", "F5"].includes(i.id) ? { ...i, area: "money" as const } : i));
+    set(toBoard({ ...makeFixture(now, { items }), later: ideas([...five, idea("Fix the gate", "farm")]), ...over }));
+    mockParams = { id: "money" };
+    return show(<AreaScreen />);
+  };
+
+  test("an area's page has its open items and its own saved ideas: two and five are seven things", () => {
+    money();
+    expect(text("sec-saved")).toBe("Saved for later");
+    expect(screen.getAllByTestId("idea").map((n) => n.textContent)).toEqual(five.map((i) => i.title));
+    expect(screen.getAllByTestId(/^(row-|idea$)/).length).toBe(7);
+  });
+
+  test("an area's late item says how late it is; the others keep their proof line, and no list hides a late one", () => {
+    const overdue = { count: 3, list: [{ item: "F5", days: 5 }, { item: "F7", days: 2 }, { item: "F7", days: 8 }] };
+    const page = money({ overdue });
+    expect([text("moved-F4"), text("moved-F5")]).toEqual(["Last moved 18 days ago", "5 days late"]);
+    expect(screen.getByTestId("row-F5").getAttribute("aria-label")).toMatch(/\. 5 days late$/);
+    page.unmount();
+    mockParams = { id: "dock" };
+    show(<AreaScreen />);
+    expect([text("moved-F6"), text("moved-F7")]).toEqual(["Last moved 2 hours ago", "2 promises late, the oldest by 8 days"]);
+  });
+
+  test("ideas that are missing or can't be read say so on every kind of area; none has no section", () => {
+    const said = (id: string, later?: unknown) => {
+      set(toBoard({ ...makeFixture(now), ...(later === undefined ? {} : { later }) }));
+      mockParams = { id };
+      const { unmount } = show(<AreaScreen />);
+      const out = [screen.queryByTestId("sec-saved") !== null, screen.queryByTestId("saved-note")?.textContent ?? null];
+      unmount();
+      return out;
+    };
+    const cant = (when: string) => [true, `Ideas saved for later that aren't on the open list can't be shown ${when}.`];
+    for (const id of ["money", "dock"]) {
+      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([cant("yet"), cant("right now"), cant("right now")]);
+      expect([said(id, ideas([])), said(id, ideas([idea("Fix the gate", "farm")], { excluded: 2 }))]).toEqual([[false, null], [false, null]]);
+      expect(said(id, ideas([idea("Something", id)]))).toEqual([true, null]);
+    }
+  });
+
+  test("Needs you puts the latest first and keeps the rest in order, on Home and on its own page", () => {
+    const base = makeFixture(now).items[0];
+    const items = ["Y1", "Y2", "Y3", "Y4", "Y5"].map((id) => ({ ...base, id, title: `Ask ${id}` }));
+    const order = (overdue?: unknown) =>
+      [<Home />, <NeedsYou />].map((el) => {
+        set(toBoard({ ...makeFixture(now, { items }), overdue }));
+        const { unmount } = show(el);
+        const got = screen.getAllByTestId(/^need-Y\d-open$/).map((n) => n.getAttribute("data-testid")!.slice(5, 7));
+        unmount();
+        return got;
+      });
+    const list = [{ item: "Y3", days: 2 }, { item: "Y5", days: 9 }];
+    expect(order({ count: 2, list })).toEqual([["Y5", "Y3", "Y1"], ["Y5", "Y3", "Y1", "Y2", "Y4"]]);
+    for (const none of [undefined, null, { count: 0, list: [] }]) expect(order(none)).toEqual([["Y1", "Y2", "Y3"], ["Y1", "Y2", "Y3", "Y4", "Y5"]]);
+  });
+
   test("an empty area keeps its header and says so", () => {
     mockParams = { id: "farm" };
     show(<AreaScreen />);
