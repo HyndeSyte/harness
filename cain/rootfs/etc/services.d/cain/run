@@ -684,7 +684,8 @@ checkins() {
     REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
     REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
     REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
-    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
+    PROJECT_TURNS="$(opt project_turns)"   # 0.35.8: checkin.sh runs project turns only when this is exactly "true"
+    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS PROJECT_TURNS
     while true; do "$OPT/checkin.sh" || true; sleep 5; done
   ) &
 }

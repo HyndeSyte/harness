@@ -121,6 +121,37 @@ its own.
   meanwhile stays greyed and is named to you as a stuck card. A card whose buttons can't be put
   back within 30 minutes is named to you in one line and stays as it is. Link buttons, which only open a page, stay as they are.
 
+## Project turns (since 0.35.8, off)
+
+When switched on, at 12:30 and 5:30 the check-in can name one of your projects for one real step, from its file in your record
+(`projects/<name>/project.md`). At most two steps a day, none while your weekly Claude allowance is low.
+
+- Only projects that already have a file take a turn. A turn never opens a new project file: Cain opens one when you
+  talk about a goal, or a laptop session does, as before.
+- A turn never asks you anything. When a step needs your decision, the question goes into the project's file and its
+  item's Next step, and comes to you with the morning's asks.
+- If any project file can't be read, is a link, or has no item row, no project takes a turn at that check-in, and
+  the check-in says why in one line. That line asks for nothing: nothing is repaired and no Status changes from it.
+- A Status (such as "Overdue since") changes only in the turn on that same project, after a last check that its
+  item is still open, on your site, not parked and not held by another session.
+- A project is never offered before the `next_by` its file gives. Among the projects due, one with nothing waited on
+  and no turn for a week goes first.
+- When the same fault has kept every step back since an earlier day, the next morning check-in names it in one line:
+  one first seen at 12:30 is named at 7:10 the next morning. A fault is counted by his calendar days, not hours.
+- A picker that fails or runs out of time, or a fault note the App can't save, is marked for you: Cain tells you in one
+  line at that check-in, even at 12:30 and 5:30.
+- The App's project words come last in a check-in, after a marker it takes out of everything else there (notes, the
+  security watch); Cain takes a project turn only from after that marker.
+
+**Off, and stays off until a later change lands:** the hook `/opt/cain/hooks/project-turn.ts`, which refuses
+sending, buying, booking, searching and delegated work during a project turn. Turns run only while that file is
+in the App, the settings Claude loads (`/etc/claude-code/managed-settings.json`) run it before every tool, blocking on
+failure, and the switch is on; with the switch on and the hook missing or not registered, each check-in logs one line
+and runs nothing. Off means no project line in any check-in, no offer kept, and the picker never runs; turning it off also
+clears the fault note, so a fault is counted afresh when it is on again (a note that can't be cleared is logged once). Once that hook is in, the switch is the
+App's `project_turns` option (Settings, Apps, Cain, Configuration): set it to on, save, and restart the App. Any
+other value, or none, is off.
+
 ## Words that reach you
 
 Rules in the App check what reaches you: no em dashes, Apps not add-ons, nothing hidden

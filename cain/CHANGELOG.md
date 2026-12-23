@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.35.8
+
+- Project turns are in, and off. Don't switch them on yet: they run only once a separate change that blocks sending, buying, booking and searching during a step is in and registered in Cain's settings, and even with the new project_turns option on, nothing runs until then. Until then nothing below happens.
+- Once on, your projects could move without a push from you. Each has a small file in your private record, and at 12:30 and 5:30 Cain would take one real step on the one that is due, at most two a day, never before the date its file gives.
+- Only a project that already has a file would get a step. A new project file is opened as before, by Cain when you talk about a goal or by a laptop session, never during a step.
+- A step would never ask you anything. A decision it needs from you would go into the project's file and its item, for the morning's asks. Nothing would be sent, bought or booked.
+- If any project file can't be read, or the App can't work out which project is due, no step would happen that time, and the check-in would say why in one line.
+- What moved would show on its line on your site. A project past its date could say "Overdue since" there, set only by a step on that project.
+- It would pause while your weekly Claude allowance is low.
+- If the same problem kept every step back since an earlier day, the next morning's check-in would tell you in one line.
+- If the App's own project picker failed, Cain would tell you in one line at that check-in, even at 12:30 or 5:30.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
