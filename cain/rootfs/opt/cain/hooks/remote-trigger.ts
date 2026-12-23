@@ -1,6 +1,6 @@
-// Cain's guard on the RemoteTrigger tool: a PreToolUse hook, wired in settings.json
-// (a crash refuses too). An accident guard on his cloud jobs, until his session is
-// sealed off:
+// Cain's guard on the RemoteTrigger tool: a PreToolUse hook, wired in settings.json, which starts it
+// without a shell, in root's folder and with a clean environment (a crash refuses too). An accident
+// guard on his cloud jobs, until his session is sealed off:
 //   - only run, list_runs and get_run_log, and only on the Build and Ship routines;
 //     a run's body is {"text": ...} and nothing else;
 //   - a Build run names its branch ("Branch: claude/<slug>"), and every branch it names
@@ -41,17 +41,19 @@
 import { readFileSync } from "node:fs";
 import { parseHolds } from "../link/core.ts";
 import { findToken, publicKey, pullOf, readToken, signedAt } from "../ship-token.ts";
-import { readStop, type StopState, stoppedWhy } from "../stop.ts";
+import { readStop, type StopState, stoppedWhy, TRUST_DIR } from "../stop.ts";
 import { CAIN_KEY_FILE, decide as guardDecide, labelOf, LINK_DECIDES_BUILDS, LINK_URL, paths, postHold, readings, type Label, type Verdict } from "../guard.ts";
 import { TEST_MODE_VAR, testMode } from "../capfiles.ts";
 
 export const BUILD = "trig_015FTxexzFDZyjYjzw39bPv8";
 export const SHIP = "trig_015NTtUUC5DN82zDJBwmcq1r";
 const ACTIONS = new Set(["run", "list_runs", "get_run_log"]);
-const HOLDS = process.env.CAIN_HOLDS ?? "/data/record-holds.json";
-// The paths can be moved only for the tests: the hook runs in the environment Claude Code
-// was started with, which Cain's session doesn't set.
-const SHIP_PUB = process.env.CAIN_SHIP_PUB ?? "/data/trust/ship.pub";
+// Fixed paths, never from a variable. The tests give the script a folder of theirs to use in place of
+// /data, as its one argument; settings.json gives none.
+const HOLDS = "/data/record-holds.json";
+const SHIP_PUB = "/data/trust/ship.pub";
+const STOP = `${TRUST_DIR}/stop.json`;
+const inData = (path: string) => path.replace(/^\/data(?=\/)/, () => process.argv[2] ?? "/data");
 const PR_LINK = /github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/i;
 
 // What a Ship run is checked against: the link's public Ship key (null: none), the Stop
@@ -275,7 +277,13 @@ export async function decideAll(call: any, holdsText: string | null, env: Env,
   return p.ok ? "" : p.pending ? `This Ship run hasn't started yet: ${p.why}.` : `The link didn't let this Ship run start: ${p.why}.`;
 }
 
+// Fails closed: an error or a rejection nothing caught ends the hook with exit 2, which refuses the call.
+export function failClosed(): void {
+  for (const ev of ["uncaughtException", "unhandledRejection"]) process.on(ev, () => process.exit(2));
+}
+
 if (import.meta.main) {
+  failClosed();
   let reason: string;
   if (testMode()) reason = `${TEST_MODE_VAR} is set, a tests-only variable, so no Build or Ship run starts. The App's run script never sets it: log it as a Build item.`;
   else {
@@ -283,7 +291,7 @@ if (import.meta.main) {
     const now = Date.now();
     const reading = (label: Label, what: string): Verdict => label !== "other" ? { ok: true }
       : guardDecide(label, readings({ settingsFile: p.settings, spendFile: p.spend, tz: p.tz, now: new Date(now) }), new Date(now));
-    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(HOLDS), { pub: read(SHIP_PUB), stop: readStop(), now }, reading, (l, w) => postHold(l, w, { kind: "build" }),
+    try { reason = await decideAll(JSON.parse(await Bun.stdin.text()), read(inData(HOLDS)), { pub: read(inData(SHIP_PUB)), stop: readStop(inData(STOP)), now }, reading, (l, w) => postHold(l, w, { kind: "build" }),
       (tok) => postShipPass(tok), (tok, why) => postShipPassCancel(tok, why)); }
     catch { reason = "couldn't read the RemoteTrigger call, so it's refused"; }
   }

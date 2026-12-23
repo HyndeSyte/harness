@@ -65,8 +65,15 @@ export const ID = /^[a-z0-9][a-z0-9-]{2,63}$/;
 export function parseBrief(raw: string): { brief?: Brief; error?: string } {
   let j: any;
   try { j = JSON.parse(raw); } catch { return { error: "not JSON" }; }
-  return checkBrief(j);
+  const c = checkBrief(j);
+  return c.brief?.pr && !showsDiff(c.brief.body) ? { error: NO_DIFF } : c;
 }
+// Asked of a pull request's brief as it is submitted, so one already queued still runs. A diff: a hunk with a changed line
+// (a blank context line may have lost its one space), or git's words for a move, a mode or a binary file, which has none.
+export const NO_DIFF = "it is of a pull request and its body has no diff: put in the part review.sh diff prints";
+const HUNK = /^@@ [^\n]*\n(?:(?:[ \\\r][^\n]*)?\n)*[+-]/m;
+const NO_LINES = /^diff --git [^\n]*\n(?:old mode \d+\nnew mode \d|similarity index 100%\nrename from )|^Binary files [^\n]* differ$/m;
+export const showsDiff = (body: string): boolean => HUNK.test(body) || NO_LINES.test(body);
 // Cain 0.32.0, the two-round rules only: what a last round's brief says a hold does next. The runner takes it off
 // before the brief's own check and keeps it with the round, never in the stored brief. Under today's rules nothing is
 // taken off. review.sh and the inbox don't carry the two fields yet: that is the follow-up piece's.
@@ -359,9 +366,14 @@ export function blankEarlierNumbers(earlier: string[]): { earlier: string[]; bla
 // A failure returns only the reasons (never the text): the caller keeps no findings, sends nothing, and blocks
 // the round as an earlierCheck failure does.
 export function prepareEarlier(earlier: string[], termsText: TermsText): { ok: true; earlier: string[]; blanked: number } | { ok: false; why: string[] } {
-  const before = earlierOtherCheck(earlier, termsText);
+  // An address at a domain reserved for examples (RFC 2606, 6761) goes out as [email], if it is the whole address and its
+  // name is plain letters: any other name blocks, so no part of it is left behind the mask.
+  const example = /(?<![\p{L}\p{M}\p{N}_.%+@-]|[\p{L}\p{M}\p{N}]['\u0080-\u{10ffff}]|\d (?=\d))[a-z]+@([\w-]+\.)*(example\.(com|net|org)|[\w-]+\.(example|test|invalid|localhost))(?![.%+-]*[\p{L}\p{M}\p{N}_@])/giu;
+  const masked = earlier.map((e) => normalizeText(String(e)).replace(example, "[email]"));
+  let before = earlierOtherCheck(earlier, termsText);
+  if (!before.ok && before.why.every((w) => w.startsWith("an email"))) before = earlierOtherCheck(masked, termsText);
   if (!before.ok) return before;
-  const e = blankEarlierNumbers(earlier);
+  const e = blankEarlierNumbers(masked);
   const after = earlierCheck(e.earlier, termsText);
   if (!after.ok) return after;
   return { ok: true, ...e };
@@ -572,7 +584,7 @@ function promptToday(b: Outbound, role: Role): { system: string; user: string } 
   if (b.needs_facts && (role === "reviewer" || role === "stand-in")) sys.push("Some claims depend on current facts: use web search where it matters and cite what you relied on in the fix.");
   if (b.round_kind === "fixes") {
     sys.push(...FIX_RULE);
-    const earlier = (b.earlier ?? []).map((e, i) => `${i + 1}. ${e}`).join("\n") || "(none kept)";
+    const earlier = (b.earlier ?? []).map((e, i) => `${i + 1}. ${e}`).join("\n") || "(none: the last round that answered left no findings)";
     return { system: sys.join("\n"), user: `Topic: ${b.topic}\nQuestion: ${b.question}\n\n<earlier>\n${earlier}\n</earlier>\n\n<brief>\n${b.body}\n</brief>` };
   }
   sys.push(MARK_EVERY, SEVERITY_TEST);
@@ -581,15 +593,20 @@ function promptToday(b: Outbound, role: Role): { system: string; user: string } 
 
 // ---- Failures ----
 
-export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap";
+export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "limit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap";
 export class SeatError extends Error {
   // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
   public auth_version?: string;
   constructor(public kind: ErrorKind, message: string, public cost_usd = 0) { super(message); }
 }
 
-export function classifyHttp(status: number, text: string): ErrorKind {
-  const t = text.toLowerCase();
+// A usage or spending limit set on the provider's account. A 429 that only says "usage limit" can be a short rate limit.
+const ACCOUNT_LIMIT = /regain access|enforced_spend_limit|(?:monthly|spend(?:ing)?) (?:usage |spend(?:ing)? )?(?:limit|cap)/;
+const USAGE_LIMIT = /\b(?:reached|exceeded|hit|over)\b[^.]{0,60}\busage limit/;
+// field: the provider's structured error code and message only; a usage limit is read from it alone, never from echoed text.
+export function classifyHttp(status: number, text: string, field = text): ErrorKind {
+  const t = text.toLowerCase(), f = field.toLowerCase();
+  if ([400, 402, 403, 429].includes(status) && (ACCOUNT_LIMIT.test(f) || (status !== 429 && USAGE_LIMIT.test(f)))) return "limit";
   const money = /credit|balance|billing|prepa|insufficient|payment|out of funds|quota exceeded for.*billing/.test(t);
   if (status === 402) return "credit";
   if (status === 401 || status === 403) return money ? "credit" : "auth";
@@ -625,6 +642,7 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
     if (kind === "quota") return "Codex usage limit on the ChatGPT plan; it resets on its own, nothing to do";
     if (kind === "cap") return "the monthly Codex run cap is reached; raise codex_monthly_runs in the add-on's options if wanted";
   }
+  if (kind === "limit") return `the usage limit set on the ${LABEL[seat]} API account is reached${/, back on [\d-]+(?: at [\d:]+ UTC)?/.exec(detail)?.[0] ?? " (it gave no date it is back)"}; to have it sooner, raise the limit in ${where[seat]}`;
   if (kind === "unconfigured") return `no key yet: put one in the Cain add-on's options (${option[seat]})`;
   if (kind === "credit") return seat === "claude" ? `Claude API credit used up or the workspace limit reached: ${where.claude}` : `prepaid balance empty: top up in ${where[seat]} (auto-reload stays off)`;
   if (kind === "auth") return `key refused: make a new key in ${where[seat].replace(/ billing$/, "")} and put it in the add-on's options (${option[seat]})`;
@@ -664,7 +682,7 @@ export function tokenCost(model: string, day: string, input: number, output: num
 // Before a call: the most it could cost, from the brief's length and the output cap.
 export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
-  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
+  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + (b.earlier ?? []).join("").length + 2_000) / 3);
   const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
   return tokenCost(model, day, input, maxOut) + searches;
 }
@@ -688,6 +706,8 @@ export type Review = {
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
+  // No round before left an answer that can be read (rounds.ts admit): counted as a later round, but sent and read whole.
+  unread?: boolean;
   // Cain 0.30.4: for a fix-only round, how many number-like runs in its earlier findings were blanked to
   // "[number]" before they were checked and sent (blankEarlierNumbers): a count, never the digits.
   earlier_blanked?: number;
@@ -769,6 +789,9 @@ export function seatName(s: SeatRun): string {
   return s.stands_in_for ? `Claude stand-in for ${LABEL[s.stands_in_for]}` : s.seat === "openai" ? "OpenAI (Codex)" : LABEL[s.seat];
 }
 
+// Why a stand-in ran, when it was about money.
+const STOPPED_BY: Partial<Record<ErrorKind, string>> = { cap: " (stopped by a cost limit)", limit: " (stopped by its usage limit)", credit: " (out of credit)" };
+
 // The one line that says who reviewed it and how (Cain 0.11.0): verdicts.md ends with it, and
 // once the review is done (sayLine) the relay line gives it to Cain to say as it is and
 // /data/trust/reviewed.json carries it for his Ship cards and the message gate. Every seat that answered, in the order verdicts.md
@@ -782,7 +805,8 @@ export function reviewedLine(r: Review): string | null {
   const done = r.seats.filter((s) => s.state === "done" && Object.hasOwn(LABEL, s.seat) && VERDICTS.includes(s.verdict as Verdict)
     && (!s.stands_in_for || Object.hasOwn(LABEL, s.stands_in_for)));
   if (!done.length) return null;
-  const who = (s: SeatRun) => (s.stands_in_for ? `Claude standing in for ${LABEL[s.stands_in_for]}` : LABEL[s.seat]);
+  const who = (s: SeatRun) => (s.stands_in_for ? `Claude standing in for ${LABEL[s.stands_in_for]}${
+    STOPPED_BY[r.seats.find((x) => x.seat === s.stands_in_for && !x.stands_in_for)?.error?.kind!] ?? ""}` : LABEL[s.seat]);
   return `Reviewed: ${done.map((s) => `${who(s)}, ${human(s.verdict)}${s.seat === "claude" ? " (not independent)" : ""}`).join("; ")}.`;
 }
 
@@ -915,7 +939,7 @@ export function roundLine(r: Review): string | null {
   if (!r.change || !r.round) return null;
   const g = grantedNote(r);
   const of = r.cap ? ` of ${r.cap}${g ? `, ${g},` : ""}` : "";
-  const kind = r.round_kind === "fixes" ? "fix-only" : "full";
+  const kind = r.unread ? "full, as no round before left an answer that can be read" : r.round_kind === "fixes" ? "fix-only" : "full";
   // Round 2: a round that ended with no seat answering is lost, and still counts.
   if (r.status === "incomplete" && !r.seats.some((s) => s.state === "done"))
     return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: no seat answered, so it has no result. It still counts.`;

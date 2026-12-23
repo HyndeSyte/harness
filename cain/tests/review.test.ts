@@ -73,7 +73,7 @@ describe("briefs", () => {
 
   test("a pull request's review names its pr and head (0.11.0): checked, kept on the Pi, never sent", () => {
     const PR = "https://github.com/HyndeSyte/harness/pull/18", HEAD = "3B5ADE4053B779305B36DAADDF01AEAF06AE11F3";
-    const ok = parseBrief(JSON.stringify({ ...brief(), pr: PR, head: HEAD })).brief!;
+    const ok = parseBrief(JSON.stringify({ ...brief(), pr: PR, head: HEAD, body: "@@ -1 +1 @@\n+x" })).brief!;
     expect(ok).toMatchObject({ pr: PR, head: HEAD.toLowerCase() });
     expect(parseBrief(JSON.stringify({ ...brief(), pr: "https://github.com/someone/else/pull/1" })).error).toContain("pr must be the pull request's address");
     expect(parseBrief(JSON.stringify({ ...brief(), head: "3b5ade4" })).error).toContain("head must be the pull request's full 40-character head sha");

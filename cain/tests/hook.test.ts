@@ -1,14 +1,13 @@
 // Cain's PreToolUse hook on RemoteTrigger (hooks/remote-trigger.ts).
 import { describe, expect, test } from "bun:test";
 import { sign as edSign } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { branchesOf, BUILD, decide, SHIP } from "../rootfs/opt/cain/hooks/remote-trigger";
 import { claimFor, makeToken } from "../rootfs/opt/cain/ship-token";
+import { dataFolder, HOOK_SCRIPT, hookEntry, OPT, runHook } from "./hook-entry";
 import { keeperHolds, SHIP_KEYS, SHIP_PUB } from "./link-rig";
 
-const HOOK = join(import.meta.dir, "../rootfs/opt/cain/hooks/remote-trigger.ts");
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const PR5 = "https://github.com/HyndeSyte/harness/pull/5";
 const call = (tool_input: any) => ({ tool_name: "RemoteTrigger", hook_event_name: "PreToolUse", tool_input });
@@ -91,18 +90,12 @@ describe("the RemoteTrigger hook", () => {
   });
 
   test("runs as Claude Code calls it: a refusal is a deny with its reason, a good call says nothing", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cain-hook-"));
-    writeFileSync(join(dir, "record-holds.json"), holds);
-    writeFileSync(join(dir, "ship.pub"), `${SHIP_PUB}
-`);
-    writeFileSync(join(dir, "stop.json"), JSON.stringify({ stopped: false, at: 0 }));   // running, as the link writes it
+    const data = dataFolder({ "record-holds.json": holds, "trust/ship.pub": `${SHIP_PUB}\n`,
+      "trust/stop.json": JSON.stringify({ stopped: false, at: 0 }) });   // running, as the link writes it
     const hook = async (input: string) => {
-      const p = Bun.spawn(["bun", HOOK], { stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
-        env: { ...process.env, CAIN_HOLDS: join(dir, "record-holds.json"), CAIN_SHIP_PUB: join(dir, "ship.pub"), CAIN_STOP_FILE: join(dir, "stop.json"),
-          REVIEW_GUARD_LOG: join(dir, "guard.log"), REVIEW_SETTINGS: join(dir, "settings.json"), REVIEW_SPEND: join(dir, "spend.json"), CAIN_HOME: join(dir, "home") } });
-      const out = await new Response(p.stdout).text();
-      expect(await p.exited).toBe(0);
-      return out;
+      const r = await runHook(input, data);
+      expect(r.code).toBe(0);
+      return r.out;
     };
     const denied = JSON.parse(await hook(JSON.stringify(run(BUILD, `Fix ${PR5}`))));
     expect(denied.hookSpecificOutput.hookEventName).toBe("PreToolUse");
@@ -116,21 +109,29 @@ describe("the RemoteTrigger hook", () => {
   });
 
   test("is wired in Cain's settings so a crash refuses too, and its routines are the ones in his rules", async () => {
-    const settings = JSON.parse(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/settings.json"), "utf8"));
-    const pre = settings.hooks.PreToolUse.find((h: any) => h.matcher === "RemoteTrigger");
-    const command: string = pre.hooks[0].command;
-    expect(command).toBe("bun /opt/cain/hooks/remote-trigger.ts || exit 2");
-    // A hook that times out lets the call through unless its failure blocks (Claude Code 2.1.295+).
-    // The one exception is the message gate, which fails open on purpose: silencing Cain is
-    // worse than one unchecked reply, and its safety net reads what went out (discord-send.test.ts).
-    for (const e of settings.hooks.PreToolUse) for (const h of e.hooks)
-      if (!String(h.command).includes("/discord-send.ts")) expect(h.onFailure).toBe("block");
-    // Claude Code reads exit 2 as a refusal: a hook that dies refuses, rather than letting the run through.
-    const crash = Bun.spawn(["bash", "-c", command.replace("/opt/cain/hooks/remote-trigger.ts", join(tmpdir(), "no-such-hook.ts"))],
-      { stdout: "ignore", stderr: "ignore" });
-    expect(await crash.exited).toBe(2);
+    // A hook that dies or times out lets the call through unless its failure blocks (Claude Code 2.1.295+).
+    expect(hookEntry().onFailure).toBe("block");
+    const crash = await runHook("{}", dataFolder({}), { script: "/opt/cain/hooks/no-such-hook.ts" });
+    expect([crash.out, crash.code === 0]).toEqual(["", false]);
+    // An error or a rejection nothing caught exits 2, which refuses the call.
+    for (const end of ["throw new Error(\"x\")", "Promise.reject(new Error(\"x\"))"]) {
+      const dir = dataFolder({ "end.ts": `import { failClosed } from ${JSON.stringify(HOOK_SCRIPT)}; failClosed(); setTimeout(() => { ${end}; }, 1);` });
+      expect((await runHook("{}", dir, { script: join(dir, "end.ts") })).code).toBe(2);
+    }
+    // With nothing it can read in its folder, a run is refused, not let through.
+    expect(JSON.parse((await runHook(JSON.stringify(run(BUILD, GOOD_BUILD)), dataFolder({}))).out).hookSpecificOutput.permissionDecision).toBe("deny");
     const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8");
     expect(rules).toContain(`Build: \`${BUILD}\``);
     expect(rules).toContain(`Ship: \`${SHIP}\``);
+  });
+
+  test("starts with a clean environment, in Cain's own folder, and takes no path from a variable", async () => {
+    const dir = dataFolder({ "seen.ts": `import { existsSync, readFileSync } from "node:fs"; const at = "/proc/self/environ";
+      console.log(JSON.stringify({ made: process.env.MADE_UP ?? null, cwd: process.cwd(), given: existsSync(at) ? readFileSync(at, "utf8") : null }));` });
+    const { made, cwd, given } = JSON.parse((await runHook("", dir, { script: join(dir, "seen.ts"), env: { MADE_UP: "1" } })).out);
+    expect(made).toBeNull();
+    if (process.platform === "linux") expect(given).toBe("HOME=/nonexistent\0");   // all it's given
+    expect(cwd.replaceAll("\\", "/")).toBe(OPT);
+    expect(readFileSync(HOOK_SCRIPT, "utf8")).not.toContain("process.env");
   });
 });

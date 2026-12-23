@@ -1625,8 +1625,10 @@ def test_cains_remote_trigger_hook_is_wired_and_shipped():
     import json
     hooks = json.loads((CAIN / "rootfs/opt/cain/settings.json").read_text())["hooks"]["PreToolUse"]
     pre = [h for h in hooks if h["matcher"] == "RemoteTrigger"]
-    # A hook that crashes refuses (exit 2), rather than letting the run through.
-    assert len(pre) == 1 and pre[0]["hooks"][0]["command"] == "bun /opt/cain/hooks/remote-trigger.ts || exit 2"
+    # A hook that crashes refuses (onFailure), rather than letting the run through; started without a shell.
+    assert len(pre) == 1 and len(pre[0]["hooks"]) == 1
+    entry = pre[0]["hooks"][0]
+    assert entry["args"][-1] == "/opt/cain/hooks/remote-trigger.ts" and entry["onFailure"] == "block"
     hook = (CAIN / "rootfs/opt/cain/hooks/remote-trigger.ts").read_text(encoding="utf-8")
     rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     for trig in re.findall(r"trig_[A-Za-z0-9]+", hook):

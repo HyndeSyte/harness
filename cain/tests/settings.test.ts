@@ -103,11 +103,21 @@ describe("Cain's permissions", () => {
     expect(all).not.toContain("discord-read.ts");
     expect(Object.keys(settings.hooks)).toEqual(["PreToolUse"]);
     expect(settings.hooks.PreToolUse.map((e: any) => e.matcher)).toEqual(["RemoteTrigger"]);
-    expect(settings.hooks.PreToolUse[0].hooks[0]).toEqual({ type: "command", command: "bun /opt/cain/hooks/remote-trigger.ts || exit 2", timeout: 15, onFailure: "block" });
+    expect(settings.hooks.PreToolUse[0].hooks[0]).toEqual({ type: "command", command: "/command/emptyenv",
+      args: ["/usr/bin/env", "-i", "-C", "/opt/cain", "HOME=/nonexistent", "/usr/local/bin/bun", "/opt/cain/hooks/remote-trigger.ts"],
+      timeout: 15, onFailure: "block" });
   });
 });
 
 describe("nothing of his own adds to his rules (C1)", () => {
+  test("every managed hook starts without a shell, from a full path, and one that fails refuses the call", () => {
+    for (const e of Object.values(settings.hooks).flat() as any[]) for (const h of e.hooks) {
+      expect(Array.isArray(h.args)).toBe(true);
+      expect(h.command).toMatch(/^\/[\w./-]+$/);
+      expect(h.onFailure).toBe("block");
+    }
+  });
+
   test("only these managed hooks, permission rules and plugins count", () => {
     expect(settings.allowManagedHooksOnly).toBe(true);
     expect(settings.allowManagedPermissionRulesOnly).toBe(true);

@@ -12,7 +12,7 @@ import type { SeatAnswer } from "../rootfs/opt/cain/review/seats/common.ts";
 
 type Given = Partial<Brief & Next>;
 const PRN = (n: number) => `https://github.com/HyndeSyte/harness/pull/${n}`;
-const brief = (over: Given = {}): Brief & Next => ({ id: "two-a", topic: "The lane's states", question: "Is this sound?", body: "Keep each deadline.",
+const brief = (over: Given = {}): Brief & Next => ({ id: "two-a", topic: "The lane's states", question: "Is this sound?", body: "Keep each deadline.\n@@ -1 +1 @@\n+x",
   needs_facts: false, consequential: false, seats: ["gemini"], pr: PRN(50), label: "core", ...over });
 const out = (over: Partial<Outbound> = {}): Outbound => ({ topic: "t", question: "q", body: "b", needs_facts: false, consequential: false, ...over });
 const marks = (problems: string[]) => validateAnswer({ verdict: "approve_with_changes", findings: problems.map((problem, i) => ({ rank: i + 1, problem, fix: "f" })) }).answer!.findings;

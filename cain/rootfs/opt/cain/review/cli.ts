@@ -21,7 +21,7 @@ import { FINAL, LABEL, SEATS, newReview, parseBrief, privacyCheck, resultJson, s
 import { configFromEnv } from "./config.ts";
 import { DIFF_ROOM, MAX_ROOM, diffBody, readDiff } from "./diff.ts";
 import { CUT_KIND, admitCut, parseCutBrief, type CutBrief } from "./cut.ts";
-import { atCap, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
+import { atCap, earlierOf, existsReview, loadReview, readTerms, type Ledger, type Health } from "./runner.ts";
 import { DEFAULT_ROUND_CAP, admit, countedRounds, decisionOf, groupOf, readRounds } from "./rounds.ts";
 import { capWords, grantsFor, grantWords, readGrants } from "./grants.ts";
 import { fetchCounts, guard, guardLines, labelOf, postHold, readSettings, readings } from "../guard.ts";
@@ -83,7 +83,7 @@ switch (cmd) {
     // it takes the brief, and its answer is the one that counts).
     const rounds = readRounds(cfg.roundsFile!);
     if (!rounds) fail("blocked: the review rounds file can't be read, so no round can be counted. Nothing was queued; log it as a Build item.", 3);
-    const a = admit(rounds!, b, roundCap(), grants(), cfg.tz);
+    const a = admit(rounds!, b, roundCap(), grants(), cfg.tz, (done) => earlierOf(cfg.queueDir, done));
     if (!a.ok) fail(a.why, 3);
     const label = labelOf(b.label)!;
     // Round 2: the guard's log is root's (0640); a refusal here goes to the link, which decides again and

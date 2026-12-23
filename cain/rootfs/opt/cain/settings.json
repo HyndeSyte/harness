@@ -108,7 +108,9 @@
       {
         "matcher": "RemoteTrigger",
         "hooks": [
-          { "type": "command", "command": "bun /opt/cain/hooks/remote-trigger.ts || exit 2", "timeout": 15, "onFailure": "block" }
+          { "type": "command", "command": "/command/emptyenv",
+            "args": ["/usr/bin/env", "-i", "-C", "/opt/cain", "HOME=/nonexistent", "/usr/local/bin/bun", "/opt/cain/hooks/remote-trigger.ts"],
+            "timeout": 15, "onFailure": "block" }
         ]
       }
     ]

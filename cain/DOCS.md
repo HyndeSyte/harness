@@ -78,7 +78,8 @@ its own.
   so far against each cap, and flags a day that jumps (over 3 times the week before and at
   least $1, once the seat was used on at least 3 of those 7 days; or over a fifth of the month's
   cap): the cheapest sign of a stolen key or a loop. It also says when the month so far, at its
-  rate, would pass a seat's cap. A seat at its monthly cap runs no reviews until the month turns.
+  rate, would pass a seat's cap. A seat at its monthly cap runs no reviews until the month turns. The cap
+  also counts what the seat's calls out now may cost, across every review, so two reviews never pass it together.
 - **Key ages.** The App notes the day it first observed each key or token it holds (by a hash
   of it, never the key itself) in `/data/keys.json`. The morning check-in names a key within 14
   days of an expiry noted for it (`/opt/cain/keeper.sh key-expiry <name> <YYYY-MM-DD>`), and,
@@ -477,7 +478,13 @@ list fails closed), so a blanked run can't break up what they would catch: an em
 local part is a run of digits, a phone number, or a private term with digits in it still blocks the
 round, nothing sent, and the round keeps only the reasons, never the findings. Only then does it
 blank the runs, and finally it runs the whole check over the blanked text, so what is checked is
-exactly what is sent. The blanking and the check find the runs with one shared matcher, and look
+exactly what is sent. An address at a domain reserved for examples (`example.com`, `.net` and `.org` with
+anything under them, and names ending in `.example`, `.test`, `.invalid` or `.localhost`) whose name is plain
+letters is replaced whole (a name with a digit, a dot or a plus tag in it blocks the round)
+by `[email]` before the address pattern runs, so it doesn't block the round and never leaves; every other
+address still blocks, the other patterns and your list still read the findings as they were, and a brief's
+own text and the cut check are not touched.
+The blanking and the check find the runs with one shared matcher, and look
 for them in each finding on its own, as each is sent (one numbered line each). In a fix-only round
 the earlier findings are therefore sent in normalized form (the canonical form the check reads:
 compatibility characters folded, invisible characters dropped, each run of spaces or line breaks one
@@ -504,9 +511,15 @@ with its own reason, when the round is taken as well as when it is sent, and `re
 same way (0.31.2); no list at all blocks as before. A match names its kind (or the list's line), never the text. A blocked round sends nothing
 and doesn't count toward the cap.
 
-The earlier findings come only from the runner's own record: it reads the change's previous round
-from the rounds recorded under that change's own key in its rounds file (each round by its id) and the
-queue record that round left, which must be that round of that change. A brief has no field for them,
+The earlier findings come only from the runner's own record: those of the newest answered round counted
+for the change in its rounds file (none when that answer was clean; its own and those of the changes linked to it by supersedes, each by
+its id), from the queue record that round left, which must be that round of that change. A superseded change's
+findings are carried because its replacement is the same work and must still fix them; they pass the same check as
+the change's own. While any of those rounds is still running (or is kept as started, its queue file not yet
+written), the next is refused. When none left findings or a clean approval (an answer that didn't approve and
+named nothing isn't one), or a newer one's can't be told
+(a damaged, missing or mismatched file, even once marked lost), the next is refused until the brief says `"round_kind": "full"` and holds the
+whole change; the record, the result and the hold then treat it as full (no serious count, no hold), and it still counts. A brief has no field for them,
 so a brief carrying earlier findings, or any field not in its allowlist, is refused whole and nothing
 is queued. A round id is one change's: a brief whose id is already a round of another change is
 refused and nothing is queued.
@@ -567,8 +580,9 @@ seat: a finding holds a change only if the change itself causes it, and a risk t
 without it is filed as its own Build item instead. Every seat marks each finding SERIOUS or FOLLOW-UP;
 in a fix-only round an unmarked one still counts as serious.
 
-A review of a pull request can carry the real diff in its brief, after Cain's short statement of
-scope, so the seats judge code they were shown rather than a summary. `review.sh diff <base> <head>
+A review of a pull request carries the real diff in its brief, after Cain's short statement of scope, so
+the seats judge code they were shown rather than a summary. A brief with no diff is refused (one of only
+documents or tests shows those); whether it is whole, or the named head's, isn't checked. `review.sh diff <base> <head>
 [checkout] [room]` builds that part from a checkout on the Pi with git alone. Vendored and generated
 files are left out and named. When the rest doesn't fit the room (50,000 characters by default, of the
 brief's 60,000), tests and docs go first and are named; a code file that still doesn't fit is named

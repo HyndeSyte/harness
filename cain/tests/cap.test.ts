@@ -63,14 +63,14 @@ const SSN = `${D(1, 3)}-${D(4, 2)}-${D(6, 4)}`;
 const PHONE = `${D(5, 3)}-${D(8, 3)}-${D(7, 4)}`;
 // Cain 0.30.6: the email fixtures are built at runtime too, so this file holds no literal address.
 const AT_SIGN = String.fromCharCode(64);
-const EMAIL = ["someone", "example.com"].join(AT_SIGN);
+const EMAIL = ["someone", "notexample.com"].join(AT_SIGN);     // not a domain reserved for examples: it blocks
 const unexcused = (sent: string[]) => sent.flatMap((f) => accountRuns(normalizeText(f)).filter((r) => !r.excused));
 
 describe("A: the runner counts rounds per change and refuses past the cap", () => {
-  test("three rounds go, the fourth is refused with the count and the rule, under a new id too", () => {
+  test("three rounds go, the fourth is refused with the count and the rule, under a new id too", async () => {
     const t = runnerRig();
-    expect(t.runner.admitAndQueue(brief({ id: "cap-r1" }))).toBeNull();
-    expect(t.runner.admitAndQueue(brief({ id: "cap-r2" }))).toBeNull();          // fixes by default now
+    expect(t.runner.admitAndQueue(brief({ id: "cap-r1" }))).toBeNull(); await t.runner.tick();
+    expect(t.runner.admitAndQueue(brief({ id: "cap-r2" }))).toBeNull(); await t.runner.tick();          // fixes by default now
     expect(t.runner.admitAndQueue(brief({ id: "cap-r3", round_kind: "fixes" }))).toBeNull();
     expect(t.get("cap-r2")).toMatchObject({ change: "pr-40", round: 2, cap: 3, round_kind: "fixes" });
     const why = t.runner.admitAndQueue(brief({ id: "cap-r4-new-id" }))!;
@@ -80,10 +80,10 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(countedRounds(t.rounds(), "pr-40").length).toBe(3);
   });
 
-  test("a replacement pull request carries the count over, and so does going back to the old one", () => {
+  test("a replacement pull request carries the count over, and so does going back to the old one", async () => {
     const t = runnerRig();
-    t.runner.admitAndQueue(brief({ id: "rep-1" }));
-    t.runner.admitAndQueue(brief({ id: "rep-2" }));
+    t.runner.admitAndQueue(brief({ id: "rep-1" })); await t.runner.tick();
+    t.runner.admitAndQueue(brief({ id: "rep-2" })); await t.runner.tick();
     // The same scope moves to pull request 41: one round left between them.
     expect(t.runner.admitAndQueue(brief({ id: "rep-3", pr: PRN(41), supersedes: PRN(40) }))).toBeNull();
     expect(t.get("rep-3")).toMatchObject({ change: "pr-41", round: 3, round_kind: "fixes" });
@@ -92,20 +92,20 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.runner.admitAndQueue(brief({ id: "rep-6", pr: PRN(42), supersedes: PRN(41) }))).toContain("has had 3");
   });
 
-  test("a plan's change key counts the same way, and the count survives a restart", () => {
+  test("a plan's change key counts the same way, and the count survives a restart", async () => {
     const t = runnerRig();
     const plan = { pr: undefined, change: "garden-plan" };
-    for (const id of ["gp-1", "gp-2", "gp-3"]) expect(t.runner.admitAndQueue(brief({ id, ...plan }))).toBeNull();
+    for (const id of ["gp-1", "gp-2", "gp-3"]) { expect(t.runner.admitAndQueue(brief({ id, ...plan }))).toBeNull(); await t.runner.tick(); }
     const again = new Runner(t.cfg, { seats: {}, now: () => NOW, log: () => {} });
     expect(again.admitAndQueue(brief({ id: "gp-4", ...plan }))).toContain("garden-plan has had 3");
     expect(again.admitAndQueue(brief({ id: "gp-5", pr: undefined, change: "garden-plan-v2", supersedes: "garden-plan" }))).toContain("has had 3");
   });
 
-  test("a brief names its change; a full second round and a fix-only first round are refused", () => {
+  test("a brief names its change; a full second round and a fix-only first round are refused", async () => {
     const t = runnerRig();
     expect(t.runner.admitAndQueue(brief({ id: "nc-1", pr: undefined }))).toContain("names the change it reviews");
     expect(t.runner.admitAndQueue(brief({ id: "nc-2", round_kind: "fixes" }))).toContain("nothing to check fixes against");
-    t.runner.admitAndQueue(brief({ id: "nc-3" }));
+    t.runner.admitAndQueue(brief({ id: "nc-3" })); await t.runner.tick();
     expect(t.runner.admitAndQueue(brief({ id: "nc-4", round_kind: "full" }))).toContain("fix-only round");
   });
 
@@ -288,7 +288,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
   // the round never blanks it: the float is shown blanked only by the standalone blankEarlierNumbers call below.
   const TAIL = ` and the ${FLOAT} total.`;
   for (const [id, name, words, why, digits] of [
-    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}${AT_SIGN}example.com about it${TAIL}`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
+    ["oe", "an email whose local part ends in a run that is blanked", `Mail ${LOCAL}${AT_SIGN}notexample.com about it${TAIL}`, "an email address in the earlier findings", D(1, 2) + D(2, 3)],
     ["ot", "a private term whose digits are a run that is blanked", `The config names ${TERM} in full${TAIL}`, "private term on line 3 of the list, in the earlier findings", D(3, 9)],
     ["op", "a spaced phone number, itself a run that is blanked", `Call ${D(5, 3)} ${D(8, 3)} ${D(7, 4)} about it${TAIL}`, "a phone number in the earlier findings", `${D(8, 3)} ${D(7, 4)}`],
     ["oi", "an international phone number, mostly a run that is blanked", `Call ${INTL} about it${TAIL}`, "a phone number in the earlier findings", `${D(7, 4)} ${D(9, 4)}`],
@@ -323,6 +323,54 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
       expect(countedRounds(t.rounds(), "pr-40").length).toBe(1);        // blocked, so it doesn't count, as before
     });
   }
+  // An address at a domain reserved for examples (RFC 2606, 6761) is masked in the earlier findings; no other is.
+  const at = (l: string, d: string) => l + AT_SIGN + d;
+  test("earlier findings with example addresses go out masked: checked as sent, the source round's record unchanged", async () => {
+    const words = [`A reply to ${at("alice", "example.com")} and <${at("bob", "mail.Example.org")}>, prints ${FLOAT}.`, `Not ${at("x", "example.net")}.`];
+    const t = runnerRig({ seat: answerWith(...words) });
+    t.runner.admitAndQueue(brief({ id: "ex-1" }));
+    await t.runner.tick();
+    const file = join(t.cfg.queueDir, "ex-1.json"), kept = readFileSync(file, "utf8");
+    expect(t.runner.admitAndQueue(brief({ id: "ex-2", body: "Fix: gone." }))).toBeNull();
+    writeFileSync(t.cfg.termsFile, `${TERMS}Globex\n`);                 // so the send prepares them again and compares
+    await t.runner.tick();
+    const sent = ["Gemini: A reply to [email] and <[email]>, prints 0.[number].", "Gemini: Not [email]."];
+    expect(t.calls.length).toBe(2);
+    expect(t.calls[1].brief.earlier).toEqual(sent);
+    expect(t.get("ex-2").earlier).toEqual(sent);
+    expect(earlierCheck(sent, TERMS)).toEqual({ ok: true });
+    expect(readFileSync(file, "utf8")).toBe(kept);
+    expect(kept).toContain(at("alice", "example.com"));
+  });
+  test("only a whole address at a reserved domain is masked; a lookalike, a longer one or one beside it still blocks", () => {
+    const mail = "an email address in the earlier findings";
+    for (const d of ["example.com", "EXAMPLE.net", "example.org", "a.b.example.com", "corp.example", "x.test", "a.x.invalid", "app.localhost"])
+      expect(prepareEarlier([`to '${at("abc", d)}'. Then`], TERMS)).toEqual({ ok: true, earlier: ["to '[email]'. Then"], blanked: 0 });
+    for (const w of [at("a", "example.com.evil.net"), at("a", "notexample.com"), at("a", "my-example.com"), at("a", "example.co"), at("a", "x.tests"),
+      at("a", "x.test.net"), at("a", "example.com-x.net"), at("a", "example.com..evil.net"), at("a", "example.com\u200B.evil.net"), at("a", "example.com\u00E9.net"),
+      at("a1", "example.com"), at("a.b", "example.org"), at("a+tag", "x.test"), at("m\u00FCller", "example.com"), at("\u738B1", "example.com"), at("e\u0301.b", "x.test"), at("o'neil", "x.test"), at("jo\u2010ann", "x.test"),
+      at(at("a", "evil.net"), "example.com"), at(at("a", "example.com"), "evil.net"), at(at("a", "example.com."), "evil.net"),
+      `${at("a", "example.com")},${at("b", "evil.net")}`, `${D(1, 4)} ${at(D(2, 4), "example.com")}`])
+      expect(prepareEarlier([`to ${w} now`], TERMS)).toEqual({ ok: false, why: [mail] });
+    // Each finding on its own, and the check of a cut (earlierCheck alone) and of a brief as before.
+    expect(prepareEarlier([`to ${at("a", "example.com")}`, `to ${EMAIL}`], TERMS)).toEqual({ ok: false, why: [mail] });
+    expect(earlierCheck([at("a", "example.com")], TERMS, { joined: true })).toEqual({ ok: false, why: [mail] });
+    expect(privacyCheck(brief({ body: at("a", "example.com") }), TERMS)).toEqual({ ok: false, why: ["an email address"] });
+  });
+  test("a private term or a number inside or beside a masked address still blocks, and it is named", () => {
+    const terms = `${TERMS}Globex\n${at("sam", "example.com")}\n`, line = (n: number) => `private term on line ${n} of the list, in the earlier findings`;
+    for (const [w, why] of [
+      [at("globex", "example.com"), line(3)], [at("a", "globex.example"), line(3)], [`Globex ${at("a", "example.com")}`, line(3)],
+      [`Acme Corp<${at("a", "example.com")}>`, line(2)], [at("sam", "example.com"), line(4)],
+      [at(PHONE, "example.com"), "a phone number in the earlier findings"], [at(SSN, "example.com"), "an SSN-shaped number in the earlier findings"],
+    ]) expect(prepareEarlier([w], terms)).toEqual({ ok: false, why: ["an email address in the earlier findings", why] });
+    expect(prepareEarlier([at("a", "example.com")], null)).toMatchObject({ ok: false });   // no list: fails closed
+  });
+  test("masking stays fast on long unbroken text", () => {
+    const n = 50_000, t0 = performance.now();
+    for (const w of ["a".repeat(n), at("a", "b".repeat(n)), at("a", "b.".repeat(n / 2)), at("a", "").repeat(n / 2), at("a", "example.com") + ".".repeat(n)]) prepareEarlier([w], TERMS);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+  });
   // Cain 0.30.6: the private-terms list is read again at send time. A term added after the round was taken is
   // checked against the earlier findings as they were, not only against the blanked text.
   test("a term added between admission and send that overlaps a blanked run blocks the round, nothing sent", async () => {
@@ -631,7 +679,7 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     // review.sh submit, with that list: refused with the reason, nothing left in the inbox. (Read as text with
     // replacement characters, its first line would still have been a usable list and the brief would have passed.)
     const bf = join(dir, "b.json");
-    writeFileSync(bf, JSON.stringify(brief({ id: "cli-unreadable" })));
+    writeFileSync(bf, JSON.stringify(brief({ id: "cli-unreadable", body: "@@ -1 +1 @@\n+x" })));
     const env = { ...process.env, REVIEW_QUEUE: join(dir, "q"), REVIEW_INBOX: join(dir, "in"), REVIEW_TERMS: f, REVIEW_SPEND: join(dir, "spend.json"),
       REVIEW_ROUNDS: join(dir, "rounds.json"), REVIEW_SETTINGS: join(dir, "settings.json") };
     const cli = (...a: string[]) => spawnSync(process.execPath, [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), ...a], { encoding: "utf8", env });
@@ -791,14 +839,15 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(why).toContain("Nothing was queued.");
     expect(countedRounds(t.rounds(), "pr-41").map((x) => x.id)).toEqual(["oc-b1"]);
     expect(t.get("oc-a1").change).toBe("pr-40");
-    // Even a rounds file that lists pr-40's round under pr-41 gives pr-41's fix-only round none of its findings.
+    // Even a rounds file that lists pr-40's round under pr-41 gives pr-41's next round none of its findings,
+    // and isn't passed over either: what that round answered can't be told, so the change is read whole.
     const file = t.cfg.roundsFile!;
     const j = JSON.parse(readFileSync(file, "utf8"));
     j.changes["pr-41"].rounds.push({ ...j.changes["pr-40"].rounds[0] });
     writeFileSync(file, JSON.stringify(j));
-    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), body: "Fix: done." }))).toBeNull();
-    expect(t.get("oc-b2").round_kind).toBe("fixes");
-    expect(t.get("oc-b2").earlier).toEqual(["Gemini: Its own finding."]);
+    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), body: "Fix: done." }))).toContain("send the whole change");
+    expect(t.runner.admitAndQueue(brief({ id: "oc-b2", pr: PRN(41), round_kind: "full" }))).toBeNull();
+    expect(t.get("oc-b2").earlier).toBeUndefined();
     await t.runner.tick();
     expect(JSON.stringify(t.calls.at(-1)!.brief)).not.toContain("The other change's finding.");
   });
@@ -836,11 +885,11 @@ describe("A: the runner counts rounds per change and refuses past the cap", () =
     expect(t.get("src-6").blocked_why).toContain("a phone number");
   });
 
-  test("review.sh prints the refusal and leaves nothing, reading the runner's cap and rounds", () => {
+  test("review.sh prints the refusal and leaves nothing, reading the runner's cap and rounds", async () => {
     const t = runnerRig();
-    for (const id of ["cl-1", "cl-2", "cl-3"]) t.runner.admitAndQueue(brief({ id }));
+    for (const id of ["cl-1", "cl-2", "cl-3"]) { t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
     const f = join(t.dir, "b.json");
-    writeFileSync(f, JSON.stringify(brief({ id: "cl-4" })));
+    writeFileSync(f, JSON.stringify(brief({ id: "cl-4", body: "@@ -1 +1 @@\n+x" })));
     mkdirSync(join(t.dir, "in"), { recursive: true });
     const r = spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), "submit", f], { encoding: "utf8", env: { ...process.env,
       REVIEW_QUEUE: t.cfg.queueDir, REVIEW_INBOX: join(t.dir, "in"), REVIEW_TERMS: t.cfg.termsFile, REVIEW_SPEND: t.cfg.spendFile,
@@ -1085,20 +1134,20 @@ describe("F: the plan-usage reader, and an unknown or stale reading fails closed
 });
 
 describe("G: review.sh spend prints the runner's caps and the round counts; guard prints two lines", () => {
-  test("spend reads the caps the runner wrote, not its own environment's", () => {
+  test("spend reads the caps the runner wrote, not its own environment's", async () => {
     const t = runnerRig();
     t.cfg.caps = { gemini: 12, perplexity: 6, claude: 45, openaiRuns: 321 };
     t.runner.writeSettings();
     // The CLI counts a change as open by the wall clock (a round in the last 30 days), as the live runner
     // does with its own clock; so the rounds are seeded now, not at the rig's fixed NOW, or this fails a month on.
     t.later(Date.now() - NOW.getTime());
-    t.runner.admitAndQueue(brief({ id: "sp-1" }));
+    t.runner.admitAndQueue(brief({ id: "sp-1" })); await t.runner.tick();
     t.runner.admitAndQueue(brief({ id: "sp-2" }));
     const env = { ...process.env, REVIEW_SPEND: t.cfg.spendFile, REVIEW_ROUNDS: t.cfg.roundsFile, REVIEW_SETTINGS: join(t.dir, "settings.json"),
       REVIEW_CAP_GEMINI_USD: "8", REVIEW_CAP_CODEX_RUNS: "200", CAIN_HOME: join(t.dir, "home"), REVIEW_GUARD_LOG: join(t.dir, "guard.log"), CAIN_TEST_MODE: "1" };
     const cli = (cmd: string) => spawnSync("bun", [join(import.meta.dir, "../rootfs/opt/cain/review/cli.ts"), cmd], { encoding: "utf8", env });
     const out = cli("spend").stdout;
-    expect(out).toContain("Gemini: $0.00 / $12.00");
+    expect(out).toContain("Gemini: $0.01 / $12.00");
     expect(out).toContain("OpenAI: $0.00 / 321 runs");
     expect(out).toContain("Claude: $0.00 / $45.00");
     expect(out).not.toContain("/ $8.00");

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.6
+
+- Outside reviews run more reliably. A follow-up round on a change that replaced an earlier one checks the fixes against the earlier one's findings, and waits until the round before has answered. A review can no longer go out without the change itself, and a change to only documents or tests can now be reviewed.
+- When a review provider hits its monthly usage limit, Cain stops retrying it and his health report says when it is back. The review line says when Claude stood in because of a cost limit, a usage limit or an empty balance.
+- Two reviews running at once can no longer pass a provider's monthly cap together.
+- The check on Cain's Build and Ship runs starts more directly and more safely. What it allows and refuses is unchanged, and if it can't start or runs too long, the run is still refused.
+
 ## 0.35.5
 
 - A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.

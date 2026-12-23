@@ -42,7 +42,8 @@ finish() { step -- final; sudo rm -rf "$d" "$fp"; ran=$((ran + 1)); }
 #   record-write  the record keeper takes a laptop's take, note and pass from a scratch record's inbox,
 #                 refuses a malformed request with its reason, and answers Cain's record.sh as his user
 #   build-hook    the RemoteTrigger hook, run as Claude Code runs it as his user, lets a well-formed Build
-#                 run through and refuses malformed ones and a Ship run without his tap
+#                 run and a Ship run with his tap through, refuses the others, and starts without a shell
+#                 and with a clean environment
 #   ship-card     the link builds a Ship card from a stand-in GitHub served inside the container (no
 #                 network, no token), and refuses one for a pull request with a failing check
 tls() {   # tls <dir>: a throwaway CA, and a certificate from it for the stand-ins' names (ship-card)
