@@ -50,10 +50,9 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
     const ha = Bun.spawnSync(["bash", NOTICE, "text", "asked-loop", "13 in 24 hours"], { stdout: "pipe" }).stdout.toString();
     expect(ha).toContain("The Supervisor's log says who asked.");
   });
-  test("what needs him, or means he can't answer, still pushes; a sign-in date that can't be read needs nothing of him", () => {
-    expect(dm("signin-unread").mode).toBe("quiet");
+  test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "signin-ends", "usage-most", "usage-all", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "usage-most", "surface-stopped", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -112,11 +111,11 @@ function world(o: { bot?: "ok" | "none" | "joined"; ha?: boolean; notice?: strin
   if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   // Home Assistant unavailable: no notice_hook set.
   writeFileSync(join(d, "options.json"), JSON.stringify(o.ha === false ? {} : { notice_hook: "h".repeat(40) }));
-  const env: Record<string, string | undefined> = { ...process.env, NOTICE_HOUR: "12", PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
+  const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
     NOTICE_OPTIONS: join(d, "options.json"), NOTICE_PROBED: join(d, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
   const run = (...a: string[]) => Bun.spawnSync(["bash", o.notice ?? NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" });
   const lines = (f: string) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").split("\n").filter(Boolean) : []);
-  return { d, run, lines, hour: (h: number) => { env.NOTICE_HOUR = String(h); } };
+  return { d, run, lines };
 }
 // tells takes the restart alarms only: a copy of notice.sh whose tells also takes exited stands in for a moment that
 // holds an alarm of another kind that needs him.
@@ -230,50 +229,6 @@ describe("round 1: one sign-in alarm, told once", () => {
   });
 });
 
-describe("the week's plan usage in notice.sh", () => {
-  test("each stage once to his bot and Home Assistant, with no daily repeat, and down at the reset", () => {
-    const w = world(), at = "on Sunday, November 22 at 10:00 AM";
-    for (const k of ["usage-most", "usage-most", "usage-all"]) expect(w.run("tell", k, at).exitCode).toBe(0);
-    const f = join(w.d, "c1", "notice.d", "usage");
-    writeFileSync(f, readFileSync(f, "utf8").replace(/^sent [0-9]+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86400}`));
-    w.run("tick");                                                   // two days on: no daily repeat
-    expect(w.lines("ha")).toEqual(["on usage-most", "on usage-all"]);
-    expect(w.lines("bot").map((l) => l.split("** ")[0])).toEqual(["push|**Cain has used most of the week's Claude allowance", "push|**The week's Claude allowance is all used"]);
-    expect(w.lines("bot").every((l) => l.includes(at))).toBe(true);
-    expect(w.run("clear", "usage").exitCode).toBe(0);
-    expect(w.lines("ha").at(-1)).toBe("clear usage-all");
-  }, 60_000);
-  test("one Discord missed is retried by the tick, and one the reset overtakes is never sent late", () => {
-    const w = world({ ha: false }), alert = join(w.d, "opt", "alert.sh"), ok = readFileSync(alert, "utf8");
-    const down = () => writeFileSync(alert, "#!/bin/bash\nexit 1\n"), up = () => writeFileSync(alert, ok);
-    down();
-    w.run("tell", "usage-most", "on Sunday");
-    w.run("tick");
-    expect(w.lines("bot")).toEqual([]);
-    up();
-    w.run("tick"); w.run("tick");
-    expect(w.lines("bot").length).toBe(1);
-    expect(w.lines("bot")[0]).toStartWith("push|**Cain has used most");
-    down();
-    w.run("tell", "usage-all", "on Sunday");
-    w.run("clear", "usage");
-    up();
-    w.run("tick");
-    expect(w.lines("bot").filter((l) => l.includes("all used"))).toEqual([]);
-  }, 60_000);
-  test("one that didn't get through in the evening isn't sent by a tick at night; the stop's own alarm is", () => {
-    const w = world({ ha: false }), alert = join(w.d, "opt", "alert.sh"), ok = readFileSync(alert, "utf8");
-    writeFileSync(alert, "#!/bin/bash\nexit 1\n");
-    for (const [k, c] of [["usage-all", "on Sunday"], ["signin-ends", "on or about Sunday"], ["usage-limit", "seen on his screen"]]) w.run("tell", k, c);
-    writeFileSync(alert, ok);
-    w.hour(21); w.run("tick");
-    w.hour(8); w.run("tick");
-    expect(w.lines("bot").map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
-    w.hour(9); w.run("tick"); w.run("tick");
-    expect(w.lines("bot").slice(1).map((l) => l.split("** ")[0]).sort()).toEqual(["push|**Cain's sign-in ends soon", "push|**The week's Claude allowance is all used"]);
-  }, 60_000);
-});
-
 describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
   test("a keeper line pushes; the heals count passes quiet", () => {
     const w = world();
@@ -335,7 +290,6 @@ describe("review round 1, fix 1: the restart counts that can mean Cain keeps cra
     expect(quiet.filter((k) => RESTARTS.includes(k)).sort()).toEqual(["asked-loop", "update-asked"]);
     for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock"])
       expect([k, quiet.includes(k)]).toEqual([k, true]);
-    for (const k of ["surface-stopped", "surface-behind"]) expect([k, quiet.includes(k)]).toEqual([k, false]);
   });
   test("a moment of asked-loop, update-asked, start-loop and update-starts goes as one message without the silent flag", () => {
     const w = realBot({ ha: false });

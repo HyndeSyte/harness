@@ -2,13 +2,12 @@
 // told once when Claude refuses his sign-in or it is gone, never while he works, whatever his screen or his output says.
 // The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-setDefaultTimeout(120_000);
+setDefaultTimeout(30_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alarmFor, type Hourly, limitInTranscript, localTime, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
+import { alarmFor, type Hourly, limitInTranscript, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
 import { type Faults, paths, restOf, runPass, signinLook, TAIL_MAX, transcriptTail, watchedTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
-import { signinDue, signinJudge, type SigninKept, signinWarn } from "../rootfs/opt/cain/probe/signin-ends";
 import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
 
 const NOTICE = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
@@ -31,9 +30,9 @@ const NONE = { refused: 0, worked: 0 };
 
 // His session, seen as the probe sees it. claude: what a turn does now (null: nothing takes one, as at a login menu).
 function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
-  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
+  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw"), PROBE_MODE_FILE: join(dir, "mode") });
   const w = {
-    dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState["state"], end: null as number | null, faults: {} as Faults,
+    dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
     lines: [] as string[] | null, other: null as string[] | null, sid: "s1", capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
     send: null as null | ((...a: string[]) => number),                   // notice.sh itself (sender, below), in place of the code
     async pass(at: number, more: Partial<PassDeps> = {}) {
@@ -41,8 +40,8 @@ function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
       const tail = w.lines?.join("\n") ?? "", newest = (w.other ?? w.lines)?.join("\n") ?? "", view = { capture: w.capture, prompt: w.prompt };
       const d: PassDeps = { p, now: at, tz: "America/New_York", mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => screenOf(w.capture, w.prompt),
         view: () => view, transcript: () => w.other ?? w.lines ? { sig: String(newest.length), tail: newest } : null,
-        session: () => w.lines ? { id: w.sid, tail } : null, signin: () => ({ state: w.file, end: w.file === "ok" ? w.end : null }), faults: w.faults,
-        ping: async () => { w.pings++; return true; }, notice: (...a) => { if (!["fresh-lock", "signin-unread"].includes(a[1])) w.said.push(a.slice(0, 2).join(" ")); return w.send ? w.send(...a) : w.code; }, ...more };   // fresh-lock: a machine without flock
+        session: () => w.lines ? { id: w.sid, tail } : null, signin: () => w.file, faults: w.faults,
+        ping: async () => { w.pings++; return true; }, notice: (...a) => { if (a[1] !== "fresh-lock") w.said.push(a.slice(0, 2).join(" ")); return w.send ? w.send(...a) : w.code; }, ...more };   // fresh-lock: a machine without flock
       const r = await runPass(d);
       if (existsSync(p.ask) && w.claude) {
         rmSync(p.ask);
@@ -234,7 +233,7 @@ describe("told once when it is refused or gone, and once when it is over", () =>
   });
   test("a file good again before he is told takes back what only it said; one that can't be read changes nothing", () => {
     const h: Hourly = {};
-    const look = (at: number, f: SigninState["state"]) => signedOut(h, at, NONE, f, false, null);
+    const look = (at: number, f: SigninState) => signedOut(h, at, NONE, f, false, null);
     expect(look(T, "out")).toBe("open");
     expect(look(T + 5 * MIN, "unread")).toBe("open");
     expect(look(T + 6 * MIN, "ok")).toBeUndefined();
@@ -405,179 +404,15 @@ describe("his sign-in file, as the probe asks for it", () => {
   const st = (o: unknown) => signinState("/x", now, () => ({ ok: true, raw: Buffer.from(typeof o === "string" ? o : JSON.stringify({ claudeAiOauth: o })) }));
   test("gone only when it surely holds none that can work", () => {
     const both = { accessToken: "a", refreshToken: "r" };
-    expect(st({ ...both, expiresAt: now + 1, refreshTokenExpiresAt: now + day })).toEqual({ state: "ok", end: T + 86400 });
-    expect(st({ ...both, expiresAt: now + 2 * day, refreshTokenExpiresAt: now + day }).end).toBe(T + 86400);   // the renewal's, though the access outlasts it
-    expect(st({ ...both, expiresAt: now + day, refreshTokenExpiresAt: now - 1000 })).toEqual({ state: "ok", end: T - 1 });   // past, and still accepted
-    expect(st({ accessToken: "a", expiresAt: now + day })).toEqual({ state: "ok", end: T + 86400 });                // no renewal saved
-    expect(st({ ...both, expiresAt: now - 1 })).toEqual({ state: "ok", end: null });                            // no limit given: it renews itself
-    for (const o of [{ ...both, expiresAt: now - 1, refreshTokenExpiresAt: now }, { accessToken: "", refreshToken: "", refreshTokenExpiresAt: now + day }, undefined]) expect(st(o)).toEqual({ state: "out", end: null });
-    expect(st('{"claudeAi')).toEqual({ state: "unread", end: null });
-    for (const why of ["missing", "denied", "link", "unreadable"] as const) expect([why, signinState("/x", now, () => ({ ok: false, why })).state]).toEqual([why, why === "missing" ? "out" : "unread"]);
+    expect(st({ ...both, expiresAt: now + 1, refreshTokenExpiresAt: now + day })).toBe("ok");
+    expect(st({ ...both, expiresAt: now + day, refreshTokenExpiresAt: now - 1 })).toBe("ok");
+    expect(st({ ...both, expiresAt: now - 1 })).toBe("ok");                            // no limit given: it renews itself
+    for (const o of [{ ...both, expiresAt: now - 1, refreshTokenExpiresAt: now }, { accessToken: "", refreshToken: "", refreshTokenExpiresAt: now + day }, undefined]) expect(st(o)).toBe("out");
+    expect(st('{"claudeAi')).toBe("unread");
+    for (const why of ["missing", "denied", "link", "unreadable"] as const) expect([why, signinState("/x", now, () => ({ ok: false, why }))]).toEqual([why, why === "missing" ? "out" : "unread"]);
   });
-  test("its line, and anything else is unread", () => {
-    expect(signinLook("ok 1795000000")).toEqual({ state: "ok", end: 1795000000 });
-    expect(["ok -", "out -", "unread -", "", "ok", "out -\nok -", "ok sk-made-up"].map((l) => signinLook(l).state)).toEqual(["ok", "out", "unread", "unread", "unread", "unread", "unread"]);
-  });
-  test("the command prints that one line, and nothing of the tokens", () => {
-    const d = mkdtempSync(join(tmpdir(), "signin-file-")), end = Math.floor(Date.now() / 1000) + 86400;
-    writeFileSync(join(d, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "madeupaccess", refreshToken: "madeuprenew", expiresAt: 1, refreshTokenExpiresAt: end * 1000 } }), { mode: 0o600 });
-    const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../rootfs/opt/cain/c1/signin-facts.ts"), "state", d]);
-    expect(r.stdout.toString() + r.stderr.toString()).toBe(`ok ${end}\n`);
-  });
-});
-
-describe("before it ends: a warning at 30 days or fewer and one at 7", () => {
-  const TZ = "America/New_York", day = 86400, ok = (end: number | null): SigninState => ({ state: "ok", end }), unread: SigninState = { state: "unread", end: null };
-  // What he hears, by the day (from T, 10 AM his time): one look a day, or more often.
-  function hears(k: SigninKept, from: number, to: number, f: (i: number) => SigninState, step = 1) {
-    const said: string[] = [];
-    for (let i = from; i < to; i += step) {
-      const j = signinJudge(k, f(i), T + i * day, TZ); k = j.k;
-      if (j.tell) said.push(`${i} ${j.tell.join(" ")}`);
-      if (j.clear) said.push(`${i} clear`);
-    }
-    return { k, said };
-  }
-  const LAST = ", and this is the last reminder before then";
-  test("once each, not daily; signed in anew it is taken back, and he hears only the 7-day one", () => {
-    const a = hears({}, 0, 39, () => ok(T + 40 * day));
-    expect(a.said).toEqual(["10 signin-ends on or about Wednesday, December 30", `33 signin-ends on or about Wednesday, December 30${LAST}`]);
-    expect(hears(a.k, 39, 69, () => ok(T + 69 * day)).said).toEqual(["39 clear", `62 signin-ends on or about Thursday, January 28${LAST}`]);
-    expect(hears({}, 0, 60, (i) => ok(T + (i + 30) * day)).said.filter((s) => s.includes("signin-ends")).length).toBe(1);   // an end that moves at every use
-  });
-  test("looked at from 9 AM to 9 PM, once a day", () => {
-    const at = (h: number, m: number) => localTime(2026, 11, 20, h, m, TZ);
-    expect([signinDue({}, at(8, 59), TZ), signinDue({}, at(9, 0), TZ), signinDue({}, at(20, 59), TZ), signinDue({}, at(21, 0), TZ), signinDue({ day: "2026-11-20" }, at(12, 0), TZ)]).toEqual([false, true, true, false, false]);
-  });
-  test("an end that moves by a few days is no new sign-in, but one moved on by little steps is in the end", () => {
-    for (const [told, left] of [[7, 2], [7, 6], [30, 9], [30, 14], [30, 25]]) for (const later of [3700, 2 * day, 3 * day]) {
-      const k = { day: "2026-11-19", end: T + left * day, told, at: T + left * day };
-      expect(signinJudge(k, ok(k.end + later), T, TZ)).toEqual({ k: { day: "2026-11-20", end: k.end + later, told, at: k.at } });
-    }
-    // Signed in anew two days after the 30-day warning: the end moves by 2 days, its whole term ahead.
-    expect(signinJudge({ day: "2026-11-19", end: T + 28 * day, told: 30, at: T + 28 * day }, ok(T + 30 * day), T, TZ).clear).toBe(true);
-    const k = { day: "2026-11-19", end: T + 6 * day, told: 7, at: T + 6 * day };
-    const moved = hears(k, 0, 14, (i) => ok(T + Math.min(6 + 2 * i, 20) * day)).said.map((s) => s.split(" ").slice(0, 2).join(" "));
-    expect([moved[0], ...moved.filter((s) => !s.includes("clear"))]).toEqual(["4 clear", "13 signin-ends"]);   // a clear with nothing up says nothing
-    // Signed in anew for 7 days or fewer: told once the day he was told of has passed, and once.
-    expect(hears({ day: "2026-11-19", end: T + 2 * day, told: 7, at: T + 2 * day }, 0, 7, () => ok(T + 7 * day)).said).toEqual([`2 signin-ends on or about Friday, November 27${LAST}`]);
-  });
-  test("a date that can't be read is told once, after three looks in a row, and taken back once it reads", () => {
-    for (const f of [unread, ok(null)]) {
-      const a = hears({ day: "2026-11-19", end: T + 3 * day, told: 30, at: T + 3 * day }, 0, 10, () => f, 0.5);   // its old end passes meanwhile
-      expect(a.said).toEqual(["1 signin-unread no date could be read from the sign-in file"]);
-      expect(hears(a.k, 10, 12, () => ok(T + 60 * day)).said).toEqual(["10 clear"]);
-    }
-    expect(hears({}, 0, 6, (i) => i % 3 ? unread : ok(T + 60 * day)).said).toEqual([]);
-  });
-  // The whole pass, from the first one after the install, with 15 days left as the App's clock would see it.
-  async function installed() {
-    const w = world(); w.end = T + 15 * day;
-    await w.run(T, T + 60 * MIN);
-    expect(w.said).toEqual(["tell signin-ends"]);                          // the first look, and no 7-day one yet
-    const again = world(w.dir); again.end = w.end;                         // the App started anew
-    await again.pass(T + day);
-    expect(again.said).toEqual([]);
-    await again.pass(T + 8 * day); await again.pass(T + 9 * day);
-    expect(again.said).toEqual(["tell signin-ends"]);
-    again.said = [];
-    return again;
-  }
-  test("nothing done: the warning is dropped when the end has passed, and the sign-in alarm speaks, once", async () => {
-    const w = await installed(), end = T + 15 * day;
-    await w.pass(end - 5 * MIN);
-    w.file = "out"; w.claude = "refused";
-    await w.run(end, end + 2 * 60 * MIN);
-    expect(w.said).toEqual(["clear signinend", TOLD]);
-  });
-  test("signed in 4 days before: taken back at the next pass, whatever the hour, and quiet until 7 days before the new end", async () => {
-    const w = await installed(), t = T + 11 * day;
-    await w.pass(t);
-    w.end = t + 30 * day;
-    await w.run(t + 5 * MIN, t + 30 * MIN);
-    expect(w.said).toEqual(["clear signinend"]);
-    for (let i = 1; i <= 22; i++) await w.pass(t + i * day);
-    expect(w.said).toEqual(["clear signinend"]);
-    await w.pass(t + 23 * day); await w.pass(t + 24 * day);
-    expect(w.said).toEqual(["clear signinend", "tell signin-ends"]);
-  });
-  test("a whole pass keeps to 9 AM too: nothing at 8:55, however many passes, and told at 9", async () => {
-    const w = world(); w.end = T + 15 * day;                               // T is 10 AM his time
-    await w.run(T - 2 * 60 * MIN, T - 65 * MIN);
-    expect(w.said).toEqual([]);
-    await w.pass(T - 60 * MIN);
-    expect(w.said).toEqual(["tell signin-ends"]);
-  });
-  test("one notice.sh didn't take is told again at the next pass", async () => {
-    const w = world(); w.end = T + 15 * day; w.code = 75;
-    await w.pass(T);
-    w.code = 0;
-    await w.run(T + 5 * MIN, T + 30 * MIN);
-    expect(w.said).toEqual(["tell signin-ends", "tell signin-ends"]);
-  });
-});
-
-// The file, the judge and the hours together, from an invented file: L, the renewal's limit in it; X, the access's.
-describe("the warning through more than a month, a look every half hour", () => {
-  const TZ = "America/New_York", H = 3600, day = 24 * H, NINE = T - H;
-  type File = { L?: number; X?: number } | null;
-  function month(file: (t: number) => File, o: { from?: number; days?: number; step?: number; k?: SigninKept; clock?: (t: number) => number } = {}) {
-    const said: string[] = [], from = o.from ?? T;
-    let k = o.k ?? {};
-    for (let real = from; real < from + (o.days ?? 45) * day; real += o.step ?? H / 2) {
-      const t = o.clock?.(real) ?? real, f = file(t);
-      const s = signinState("/x", t * 1000, () => f ? { ok: true, raw: Buffer.from(JSON.stringify({ claudeAiOauth: { accessToken: "made-up-a", refreshToken: "made-up-r", expiresAt: (f.X ?? 0) * 1000, ...(f.L ? { refreshTokenExpiresAt: f.L * 1000 } : {}) } })) } : { ok: false, why: "missing" });
-      k = signinWarn(k, signinLook(`${s.state} ${s.end ?? "-"}`), t, TZ, (...a) => {
-        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(t * 1000));
-        said.push(`${((t - T) / day).toFixed(1)} ${a.slice(0, 2).join(" ")}${a[0] === "tell" && (h < 9 || h >= 21) ? " AT NIGHT" : ""}`); return 0;
-      }) ?? k;
-    }
-    return { said, k };
-  }
-  const rolling = (t: number) => (Math.floor(t / (8 * H)) + 1) * 8 * H, L = T + 29.5 * day;   // the access, renewed every 8 hours
-  const TWO = ["0.0 tell signin-ends", "23.0 tell signin-ends"];
-  test("nothing done: two pushes, by day, and dropped at the end", () => {
-    expect(month((t) => ({ L, X: Math.min(rolling(t), L) })).said).toEqual([...TWO, "29.5 clear signinend"]);
-  });
-  test("the date passed and Claude still accepts him: the same, and nothing more for as long as that lasts", () => {
-    expect(month((t) => ({ L, X: rolling(t) })).said).toEqual([...TWO, "29.5 clear signinend"]);
-  });
-  test("signed in early, at 10 PM: taken back at once, then one push 7 days before the new end", () => {
-    const s = T + 25.5 * day;
-    expect(month((t) => ({ L: t < s ? L : s + 30 * day, X: rolling(t) }), { days: 60 }).said).toEqual([...TWO, "25.5 clear signinend", "49.0 tell signin-ends", "55.5 clear signinend"]);
-  });
-  test("signed in late, 2 days after it ended: nothing at that sign-in, then one push 7 days before the new end", () => {
-    const s = T + 31.5 * day;
-    expect(month((t) => t < s ? { L, X: Math.min(rolling(t), L) } : { L: s + 30 * day, X: rolling(t) }, { days: 60 }).said).toEqual([...TWO, "29.5 clear signinend", "55.0 tell signin-ends"]);
-  });
-  test("the App first started with no sign-in, then signed in: only the push 7 days before the end", () => {
-    const s = T + 2.5 * day;
-    expect(month((t) => t < s ? null : { L: s + 30 * day, X: rolling(t) }, { days: 32 }).said).toEqual(["26.0 tell signin-ends"]);
-  });
-  test("no date in the file: one word, which is no push", () => {
-    expect(month((t) => ({ X: rolling(t) })).said).toEqual(["0.0 tell signin-unread"]);
-  });
-  test("the date moves on at every renewal: one push, taken back", () => {
-    const said = month((t) => ({ L: rolling(t) - 8 * H + 30 * day, X: rolling(t) })).said;
-    expect(said.filter((x) => x.includes("tell"))).toEqual(["0.0 tell signin-ends"]);
-  });
-  test("the file out before its date: the warning is taken back at that very look, not at 9 AM", () => {
-    const out = T + 12 * day + 5 * H;                                      // 3 PM
-    expect(month((t) => t < out ? { L, X: rolling(t) } : null, { days: 14 }).said).toEqual(["0.0 tell signin-ends", "12.2 clear signinend"]);
-  });
-  test("a first look late in the evening waits for the morning", () => {
-    expect(month((t) => ({ L, X: rolling(t) }), { from: T + 13.5 * H, days: 2 }).said).toEqual(["1.0 tell signin-ends"]);
-  });
-  test("one look that read it out at 9 AM, or a clock far ahead for a moment: neither warning comes again", () => {
-    const seven = { day: "2026-11-19", end: T + 5 * day, told: 7, at: T + 5 * day }, f = (t: number) => ({ L: T + 5 * day, X: rolling(t) });
-    expect(month((t) => t === NINE ? null : f(t), { from: T - 2 * H, days: 4, k: seven }).said).toEqual(["-0.0 clear signinend"]);
-    expect(month(f, { from: T, days: 4, k: seven, clock: (t) => t === T + H ? t + 40 * day : t }).said).toEqual(["40.0 clear signinend"]);
-    const thirty = { ...seven, end: T + 20 * day, told: 30, at: T + 20 * day };   // and the 7-day one still does
-    expect(month((t) => t === NINE ? null : { L: T + 20 * day, X: rolling(t) }, { from: T - 2 * H, days: 19, k: thirty }).said).toEqual(["-0.0 clear signinend", "14.0 tell signin-ends"]);
-    // Taken back at 8 AM, the day's own look still comes at 9.
-    expect(month((t) => t === NINE - H ? null : { L: T + 6 * day, X: rolling(t) }, { from: T - 2 * H, days: 2, k: { ...thirty, end: T + 6 * day, at: T + 6 * day } }).said).toEqual(["-0.1 clear signinend", "-0.0 tell signin-ends"]);
-    // Not told yet, and one such look: the first warning isn't lost.
-    expect(month((t) => t === NINE ? null : { L: T + 32 * day, X: rolling(t) }, { from: T - 2 * H, days: 4, k: { day: "2026-11-19", end: T + 32 * day } }).said).toEqual(["-0.0 clear signinend", "3.0 tell signin-ends"]);
+  test("its word, and anything else is unread", () => {
+    expect(["ok", "out", "unread", "", "out\nok", "error"].map(signinLook)).toEqual(["ok", "out", "unread", "unread", "unread", "unread"]);
   });
 });
 
@@ -602,17 +437,6 @@ describe("notice.sh sends it once and its end once", () => {
     expect([bot[0], bot[3]].map((l) => l.includes("sign"))).toEqual([true, true]);
     expect(bot[3]).toBe("Cain's Claude sign-in works again.");
   });
-  test("the warning: once for each of its two texts, no daily repeat, the steps in both", () => {
-    const s = sender(true), end = T + 20 * 86400, tz = "America/New_York", f: SigninState = { state: "ok", end };
-    const [first, last] = [signinJudge({}, f, T, tz), signinJudge({ end, told: 30 }, f, end - 86400, tz)].map((j) => j.tell![1]);
-    for (const c of [first, first, last, last]) expect(s.run("tell", "signin-ends", c)).toBe(0);
-    expect([s.lines("bot").length, s.lines("ha").length]).toEqual([2, 2]);
-    for (const l of s.lines("bot")) expect(l).toContain("type /login in the box");
-    expect(s.run("clear", "signinend")).toBe(0);
-    expect(s.lines("bot").at(-1)).toContain("is over");
-    for (let i = 0; i < 2; i++) expect(s.run("tell", "signin-unread", "no date could be read from the sign-in file")).toBe(0);
-    expect(s.lines("bot").length).toBe(4);
-  });
   test("its end isn't lost while his bot is down: it stays raised, and is said once the bot is back", () => {
     const s = sender(false);
     expect(s.run("tell", "needs-signin", "")).toBe(0);
@@ -624,24 +448,24 @@ describe("notice.sh sends it once and its end once", () => {
   });
 });
 
-describe("beside a freeze that is being healed (the looks every 30 seconds)", () => {
+describe("beside a freeze being healed, and the warning before it ends", () => {
   // Frozen at T, and its quiet fresh start under way.
   const frozen = (w: ReturnType<typeof world>, o: object = {}) => {
     mkdirSync(w.p.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(w.p.mode, "own\n");
     writeFileSync(w.p.stuck, JSON.stringify({ raised: "frozen", at: T, told: false, life: T, fresh: T, freshRun: "a".repeat(16), freshPass: "b".repeat(16), taken: T + 5, ended: T + 10, restarted: T + 20, freshAt: T + 20, ...o }));
   };
   const stuck = (w: ReturnType<typeof world>) => JSON.parse(readFileSync(w.p.stuck, "utf8"));
-  test("a quick look never opens the sign-in file, tells nothing of it and loses nothing of its wait", async () => {
+  test("a quick look sends no heartbeat, tells nothing of the sign-in, and its wait goes on", async () => {
     const w = world(); w.claude = null; w.file = "out";
-    let read = 0;
-    const signin = () => { read++; return { state: "out" as const, end: null }; };
-    await w.pass(T, { signin });
-    const before = w.hourly();
-    for (let i = 1; i < 10; i++) await w.pass(T + i * 30, { signin, quick: true });
-    expect([read, w.said]).toEqual([1, []]);
+    await w.pass(T);
+    const before = w.hourly(), kept = () => [w.pings, readFileSync(w.p.passes, "utf8"), readFileSync(w.p.alive, "utf8")], full = kept();
+    for (let i = 1; i < 10; i++) await w.pass(T + i * 30, { quick: true });
+    expect(w.said).toEqual([]);
+    expect(kept()).toEqual(full);                                          // the App's own watch and heartbeat count whole passes only
     expect(w.hourly()).toMatchObject({ gone: before.gone, out: before.out, first: before.first });
-    await w.pass(T + 5 * MIN, { signin }); await w.pass(T + 10 * MIN, { signin });
-    expect([read, w.said]).toEqual([3, [TOLD]]);
+    await w.pass(T + 5 * MIN); await w.pass(T + 10 * MIN);
+    expect(w.said).toEqual([TOLD]);
   });
   test("told that he is signed out, he isn't told of a freeze too, and the looks fall back to 5 minutes; told of it if it lasts", async () => {
     const w = world(); w.claude = null;
@@ -649,35 +473,38 @@ describe("beside a freeze that is being healed (the looks every 30 seconds)", ()
     writeFileSync(w.p.signinTold, `${T}\n`);
     w.lines = [refusal(T + 1)];
     frozen(w);
-    const looks = async () => { let at = 0, n = 0; await restOf(w.p, async () => { n++; }, async (ms) => { at += ms / 1000; }, () => at); return n; };
+    const looks = async () => { let n = 0; await restOf(w.p, async () => { n++; }, async () => {}); return n; };
     expect(await looks()).toBe(0);
     await w.run(T + 5 * MIN, T + 60 * MIN);
     expect([w.said, stuck(w).told, stuck(w).life]).toEqual([[], false, T + 60 * MIN]);
     w.lines.push(reply(T + 61 * MIN));                                     // signed in again, still frozen
     await w.pass(T + 65 * MIN);
     expect([w.said, await looks()]).toEqual([[OVER], 9]);
-    await w.run(T + 70 * MIN, T + 90 * MIN);
+    await w.run(T + 70 * MIN, T + 85 * MIN);
     expect(w.said).toEqual([OVER]);
     await w.pass(T + 95 * MIN);
     expect(w.said).toEqual([OVER, "tell frozen-unhealed"]);
   });
-  test("both due at one pass: only the sign-in is told", async () => {
+  test("the fresh session is refused: only the sign-in is told, though the freeze's 30 minutes pass while that is being settled", async () => {
     const w = world(); w.claude = null;
     await w.pass(T);
     w.lines!.push(refusal(T + 60));
-    await w.pass(T + 5 * MIN);
     frozen(w, { life: T - 20 * MIN });
-    await w.pass(T + 15 * MIN);
+    await w.run(T + 5 * MIN, T + 40 * MIN);
     expect([w.said, stuck(w).told]).toEqual([[TOLD], false]);
   });
-  test("the clock set back: a refusal after it still counts", async () => {
-    const w = world(); w.claude = null;
-    await w.pass(T, { up: 86400 });
-    const to = T - 4 * 3600;
-    await w.pass(to, { up: 86400 });
-    w.lines!.push(refusal(to + 60));
-    await w.pass(to + 5 * MIN, { up: 86400 + 5 * MIN }); await w.pass(to + 15 * MIN, { up: 86400 + 15 * MIN });
-    expect(w.said).toEqual([TOLD]);
+  test("a pass warns once before it ends, kept across an App restart; signed out, that alarm alone; signed in anew, its own line alone", async () => {
+    const w = world(), day = 86400, signinEnds = () => T + 5 * day;
+    await w.run(T, T + 30 * MIN); expect(w.said).toEqual([]);
+    for (const t of [T + day, T + 2 * day]) await w.pass(t, { signinEnds });
+    expect(w.said).toEqual(["tell signin-ends"]);
+    const x = world(w.dir); x.file = "out"; x.claude = "refused";
+    const t = T + 5 * day;
+    for (let i = 0; i <= 6; i++) await x.pass(t + i * 5 * MIN, { signinEnds });
+    expect(x.said).toEqual([TOLD, "clear signinend"]);                     // the second without a word (notice.sh)
+    x.file = "ok"; x.claude = "works"; x.lines = [reply(t + 40 * MIN)]; x.said = [];
+    for (let i = 9; i <= 12; i++) await x.pass(t + i * 5 * MIN, { signinEnds: () => t + 30 * day });
+    expect(x.said).toEqual([OVER]);
   });
 });
 

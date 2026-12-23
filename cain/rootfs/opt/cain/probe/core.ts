@@ -279,7 +279,7 @@ export const SIGNIN_CAP_S = 30 * 60;
 export const SIGNIN_GAP_S = 2 * PASS_EVERY_S + SLACK_S;
 // Takes this pass's evidence in. told: the owner was told and it isn't over. runAt: when his session's run started.
 // "open": not told yet; "proven": tell (or told); neither: signed in as far as is known.
-export function signedOut(h: Hourly, now: number, says: { refused: number; worked: number }, file: SigninState["state"], told: boolean, runAt: number | null): "open" | "proven" | undefined {
+export function signedOut(h: Hourly, now: number, says: { refused: number; worked: number }, file: SigninState, told: boolean, runAt: number | null): "open" | "proven" | undefined {
   // Never ahead of the clock: a time kept while it ran fast would hide what comes after.
   const newest = (...t: number[]) => Math.min(Math.max(...t), now * 1000);
   if (file === "out") h.gone = Math.min(h.gone ?? now, now);
@@ -306,8 +306,8 @@ export function signedOut(h: Hourly, now: number, says: { refused: number; worke
 // STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the Cain App
 // alarms automation, both at the raise). A frozen session is healed first, quietly (Cain 0.25.2): the
 // App asks the run script to start his session fresh (the fresh mark, bound to the run and the pass), and
-// the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when he hasn't answered
-// by STOP_BOUND_S from his last sign of life, or when one already did within FRESH_GAP_S.
+// the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when he isn't back
+// within STOP_BOUND_S of his last sign of life, or when one already did within FRESH_GAP_S.
 // A session excused until the cap ran out is never started fresh: it is told as before. A stop he never
 // heard of clears without a word. Two raises, one signal per stop, one clear:
 //   - usage-limit: Claude Code's own limit line on his screen (anchored: limitOnScreen), or Claude Code's
@@ -325,11 +325,10 @@ export const STOP_BOUND_S = ASK_EVERY_S + ANSWER_S + PASS_EVERY_S;    // 30 minu
 // after it, 25 - 2.5 + 5 = 27.5 minutes, inside the bound. A tool running inside the same bound holds
 // the deadline of an ask (toolLive), never the cap.
 export const HOLD_MAX_S = STOP_BOUND_S - PASS_EVERY_S;
-// A quiet fresh start adds nothing to the bound: while one is under way the probe looks every HEAL_PASS_S
-// (probe/main.ts restOf), and tells HEAL_MAX_S after his last sign of life, two of those looks to spare.
+// A quiet fresh start adds nothing to that bound: meanwhile the probe looks every HEAL_PASS_S (probe/main.ts restOf) and
+// tells HEAL_MAX_S after his last sign of life, two of those looks to spare.
 export const HEAL_PASS_S = 30;
 export const HEAL_MAX_S = STOP_BOUND_S - 2 * HEAL_PASS_S;
-export interface Hourly { off?: number }   // the clock less the machine's uptime at the last pass (probe/main.ts)
 // The limit's words, in this one place. No real capture of Claude Code's own limit text is in this
 // repository (the only one kept is Codex's, review/seats/openai.ts): these are its known wordings, kept
 // narrow. Replace them from a real capture once one is kept (tests/stop-signal.test.ts names them).
@@ -482,8 +481,7 @@ export interface StopFacts {
   hint?: boolean;                                // limitHint: the limit's words elsewhere on his screen
   excused: boolean;
   judge: boolean;                                // asks run and can be answered (not a restart, a failed layer, the App's own stop)
-  elsewhere?: boolean;                           // the owner heard of it another way (the probe group, the App's own stop)
-  life?: number;                                 // alive, by his transcript's own time, not the pass that saw it change
+  elsewhere?: boolean;                           // another alarm tells of this outage, or may yet (a sign-in not settled)
   alive?: number;                                // his last sign of life: an answer, a transcript change, a restart
   since?: number;                                // the judgement (re)started: an ask made before it isn't judged
   run?: string;                                  // his session's current run, root's record, when one runs
@@ -494,7 +492,7 @@ export interface StopFacts {
 }
 const mins = (s: number) => Math.floor(s / 60);
 // What lasts across stops: the last fresh start, whether it healed, the day's heals and a line owed.
-export function across(st: Stuck): Stuck {
+function across(st: Stuck): Stuck {
   return { ...(st.freshAt !== undefined ? { freshAt: st.freshAt } : {}), ...(st.freshOk ? { freshOk: true as const } : {}),
     ...(st.heals?.length ? { heals: st.heals } : {}), ...(st.healsTold !== undefined ? { healsTold: st.healsTold } : {}),
     ...(st.says?.length ? { says: st.says } : {}) };
@@ -507,8 +505,8 @@ export function across(st: Stuck): Stuck {
 //      still asked for, no answer or transcript change since, his screen read again with nothing that
 //      excuses him), and checks the request and the answer again under the fresh lock before it publishes
 //      the taken marker; any other mark is removed and nothing is ended.
-//   4. Only the replacement run's own recorded start confirms the fresh start; the hour runs from it. The bound
-//      runs from his last sign of life, whatever step the fresh start is at, and the fresh start goes on after.
+//   4. Only the replacement run's own recorded start confirms the fresh start; the hour runs from it, the bound
+//      from his last sign of life, whatever step the fresh start is at.
 //   5. While a take is pending (taken, no replacement run yet) no answer clears, and only an answer to an
 //      ask made after the end (after the replacement start, once one did) heals. A quiet clear reads the
 //      taken marker again under the fresh lock and keeps the stop pending when one stands for it. A take
@@ -539,7 +537,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     const quiet = !told && s.fresh !== undefined;
     // The fresh start's steps as root saw them (round 2): taken, the old run ended, and the replacement
     // run's recorded start, which alone confirms it. The hour runs from that start.
-    if (s.fresh !== undefined) {
+    if (quiet) {
       if (s.taken === undefined && f.taken !== undefined) s = { ...s, taken: f.taken };
       if (s.ended === undefined && f.ended !== undefined) s = { ...s, ended: f.ended };
       if (s.restarted === undefined && f.started !== undefined) {
@@ -575,20 +573,23 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     if (s.raised === "frozen" && !s.up && (sig || f.hint))
       return { st: { ...s, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
     if (s.raised === "frozen" && quiet) {
-      // Heard another way: none of the tells below, and the bound runs from when that is over.
-      const late = FRESH_WAIT_S + SLACK_S, over = (from: number, by: number) => !f.elsewhere && f.now - from >= by;
-      if (f.elsewhere) s = { ...s, life: f.now };
+      // Told another way: none of the tells below, and the bound starts anew once that is over.
+      if (f.elsewhere) return { st: { ...s, life: f.now } };
+      const late = FRESH_WAIT_S + SLACK_S, gone = f.now - (s.life ?? s.at!);
+      // Never before the run script had two looks to take the mark: a tell takes the mark back.
+      if (gone >= HEAL_MAX_S && f.now - s.fresh! >= 2 * HEAL_PASS_S)
+        return { st: { ...s, told: true }, tell: { kind: s.restarted === undefined ? "frozen" : "frozen-unhealed", cause: `no sign of life for ${mins(gone)} minutes` } };
       if (s.restarted !== undefined) {
-        // Started fresh: only the bound below is left.
+        // Started fresh: only the bound is left.
       } else if (s.ended !== undefined) {
         // The old run ended, and no replacement run recorded within one probe interval of it.
-        if (over(s.ended, late))
+        if (f.now - s.ended >= late)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `his session was ended ${mins(f.now - s.ended)} minutes ago and no new one started` } };
       } else if (s.taken !== undefined) {
         // Taken, and the run not shown ended by TAKEN_NOSTART_S after the take (round 3, 2: from the taken
         // marker's time, a pass's room after the take expires; an answer to an ask after the take, read by
         // then, cleared quietly above).
-        if (over(s.taken, TAKEN_NOSTART_S))
+        if (f.now - s.taken >= TAKEN_NOSTART_S)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `taken ${mins(f.now - s.taken)} minutes ago and his session not seen ended` } };
       } else {
         // Back by himself before the take (an answer seen by root's broker, or his transcript moved, since
@@ -597,13 +598,9 @@ export function stopJudge(st: Stuck, f: StopFacts): {
           return { st: { ...across(s), ...(sig ? { sig } : {}) }, clear: true };
         // Not taken by the age past which the run script no longer takes it (no run took the mark, or one
         // declined it).
-        if (over(s.fresh!, late))
+        if (f.now - s.fresh! >= late)
           return { st: { ...s, told: true }, tell: { kind: "frozen-nostart", cause: `asked ${mins(f.now - s.fresh!)} minutes ago and not taken` } };
       }
-      // The bound, from his last sign of life.
-      const life = s.life ?? s.at!;
-      if (over(life, HEAL_MAX_S))
-        return { st: { ...s, told: true }, tell: { kind: "frozen-unhealed", cause: `no sign of life for ${mins(f.now - life)} minutes, ${s.restarted !== undefined ? `started fresh ${mins(f.now - s.restarted)} minutes ago` : "the fresh start not made yet"}` } };
     }
     return { st: s };
   }
@@ -628,15 +625,16 @@ export function stopJudge(st: Stuck, f: StopFacts): {
       return { st: told, tell: { kind: st.freshOk ? "frozen-again" : "frozen-tried", cause: `${cause}, ${mins(f.now - st.freshAt)} minutes after his session was started fresh` } };
     // No run to name, or no pass id: no fresh start can be asked for.
     if (!f.run || !f.pass) return { st: told, tell: { kind: "frozen-nostart", cause: `${cause}, and there was no run of his session to start fresh` } };
-    // Frozen: his session starts fresh, nobody told.
-    return { st: { ...keep, raised: "frozen", at: f.now, told: false, life: f.life ?? f.alive ?? f.now, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
+    // Frozen: his session starts fresh, nobody told. A last sign of life past the bound already: the clock was set or the
+    // App didn't look, so the bound runs from here.
+    return { st: { ...keep, raised: "frozen", at: f.now, told: false, life: quiet > STOP_BOUND_S ? f.now : f.now - quiet, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
   }
   return { st: keep };
 }
 // An ask still open from before his session's current run started went to a session that is gone:
 // asked again, not judged, so a restart neither raises nor clears.
 export function askStale(h: Hourly, runAt: number | null): boolean {
-  return h.asked !== undefined && runAt !== null && runAt > h.asked && !(h.answered !== undefined && h.answered >= h.asked);
+  return h.asked !== undefined && runAt !== null && runAt >= h.asked && !(h.answered !== undefined && h.answered >= h.asked);
 }
 
 // -- starts of his session, and of the App's container -----------------------------------------------

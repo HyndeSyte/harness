@@ -6,7 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
 setDefaultTimeout(30_000);
-import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -242,27 +242,6 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("up to date");
     expect(r.puts().length).toBe(1);
   });
-  test("`current` is when the site last had everything: none before the first upload, renewed while nothing is left to send, never by a held tick", async () => {
-    const first = rig();
-    await first.tick();
-    expect(existsSync(join(first.e.feed, "current"))).toBe(false);
-    const r = await enabled(), cur = join(r.e.feed, "current");
-    const old = () => { utimesSync(cur, 1000, 1000); return statSync(cur).mtimeMs; };
-    expect(existsSync(cur)).toBe(true);                               // the upload
-    const was = old();
-    expect(await r.tick()).toBe("up to date");
-    expect(statSync(cur).mtimeMs).toBeGreaterThan(was);
-    old();
-    r.ctl({ counts: [20, 10, 2, 0, 8] });
-    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
-    r.advance(2 * C.MIN);
-    expect(await r.tick()).toBe("held: rows left out jumped");
-    await r.tick();
-    expect(statSync(cur).mtimeMs).toBe(was);
-    rmSync(cur);                                                      // an install from before this: the clock starts here
-    await r.tick();
-    expect(statSync(cur).mtimeMs).toBeGreaterThan(was);
-  }, 120_000);
   test("a jump, an empty list, or a policy change while it is prepared sends nothing", async () => {
     for (const [ctl, why] of [[{ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped"], [{ counts: [3, 3, 0, 0, 0] }, "held: the list is empty"]] as const) {
       const r = await enabled();
@@ -729,7 +708,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   mkdirSync(join(dir, "opt"));
   writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/down" ] && exit 22\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
   const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"),
-    NOTICE_BOOT: "0", NOTICE_FEED_STATUS: join(dir, "opt", "alert.sh") };
+    NOTICE_HOUR: "12", NOTICE_BOOT: "0", NOTICE_FEED_STATUS: join(dir, "opt", "alert.sh") };
   writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
   const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
   const sent = () => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
@@ -955,7 +934,7 @@ describe("round 2", () => {
     mkdirSync(join(dir, "opt"), { recursive: true });
     writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
-    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: "0" };
+    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: "0", NOTICE_HOUR: "12" };
   };
   const sent = (dir: string) => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
   const state = (dir: string, g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
@@ -994,72 +973,46 @@ describe("round 2", () => {
     Bun.spawnSync(["touch", fs]);
     n("tick");
     expect(state(dir, "surfacewd")).toBe("");
-    expect(sent(dir).at(-1)).toContain("keeps your site up to date again");
+    expect(sent(dir).at(-1)).toContain("Your site is up to date again");
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
   });
 
-  test("a feed that runs again with its uploads held isn't back; a lost mark counts as behind once uploads have begun", () => {
-    const dir = mkdtempSync(join(tmpdir(), "feed-held-"));
-    const env: Record<string, string | undefined> = { ...process.env, ...home(dir), NOTICE_BOOT: "0" };
-    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
-    mkdirSync(join(dir, "surface-feed"));
-    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
-    const at = (f: string, ago: string) => { writeFileSync(f, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, f]); };
-    at(fs, "20 minutes"); at(cur, "20 minutes");
-    n("tick");
-    expect(sent(dir).length).toBe(1);
-    at(fs, "1 minute");                                                // running again, its uploads held: not back, and no
-    n("tick");                                                         // second alarm once that is 2 hours
-    at(cur, "3 hours");
-    n("tick"); n("tick");
-    expect(sent(dir).length).toBe(1);
-    at(cur, "1 minute");
-    n("tick"); n("tick");
-    expect([sent(dir).length, state(dir, "surfacewd")]).toEqual([2, ""]);
-    rmSync(cur);                                                       // the mark can't be kept: behind once uploads have begun
-    writeFileSync(fs, "surface feed: held; last upload never\n");
-    n("tick");
-    expect(sent(dir).length).toBe(2);
-    writeFileSync(fs, "surface feed: held; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
-    n("tick"); n("tick");
-    expect(sent(dir).length).toBe(3);
-    expect(sent(dir).at(-1)).toContain("behind your list since a while ago:");
-  }, 30_000);
-  test("a feed that writes its status but leaves the site behind for 2 hours is told once, on his phone, and cleared once the site has everything", () => {
+  test("a feed that runs but leaves the site behind is told once, by day, after 2 hours, or a day when it waits on his OK; over once it is up to date", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-behind-"));
     const env: Record<string, string | undefined> = { ...process.env, ...home(dir) };
     const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
     mkdirSync(join(dir, "surface-feed"));
-    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
-    const at = (f: string, ago: string) => { writeFileSync(f, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, f]); };
-    at(fs, "1 minute");
-    n("tick");                                                         // before the first upload: nothing to be behind
-    at(cur, "110 minutes");
-    n("tick");
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current"), UP = "last upload 2026-11-20 15:00 (3 up, 1 left out)";
+    const says = (why: string, last = UP) => writeFileSync(fs, `surface feed: ${why}; key-list line x; ${last}\n`);
+    const seen = (ago: string) => { writeFileSync(cur, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, cur]); };
+    // Before the first upload there is nothing to be behind, however long it waits.
+    says("the key list doesn't list the feed's key alone", "last upload never"); seen("9 days");
+    n("tick"); n("tick");
+    says("up to date"); seen("5 hours"); n("tick");                     // seen up to date now, so the clock starts here
+    says("held: rows left out jumped"); n("tick");
+    seen("110 minutes"); n("tick");
     expect(sent(dir)).toEqual([]);
-    at(cur, "42 hours");
-    env.NOTICE_BOOT = String(Math.floor(Date.now() / 1000) - 600);     // the App was off meanwhile: the feed gets its time
-    n("tick");
+    // Waiting on his OK, which he was asked for: a day.
+    says("uploads are off until the owner enables the dry run"); seen("20 hours"); n("tick");
     expect(sent(dir)).toEqual([]);
-    env.NOTICE_BOOT = "0";
-    n("tell", "surface-off", "the upload failed (exit 1)");            // he heard this outage already
-    n("tick");
+    seen("42 hours");
+    env.NOTICE_BOOT = String(Math.floor(Date.now() / 1000) - 600); n("tick");   // the App was off meanwhile: the feed gets its time
+    env.NOTICE_BOOT = "0"; env.NOTICE_HOUR = "3"; n("tick");
+    expect(sent(dir)).toEqual([]);
+    env.NOTICE_HOUR = "9"; n("tick"); n("tick");
     expect(sent(dir).length).toBe(1);
-    n("clear", "surface");
-    n("tick"); n("tick");
+    expect(sent(dir)[0]).toMatch(/^\*\*Your site isn't being updated\*\* .*\(behind your list since \w+day at \d+:\d\d [AP]M\)/);
+    // The feed then stops too, and runs again with the site still behind: the same outage.
+    Bun.spawnSync(["touch", "-d", "20 minutes ago", fs]); n("tick");
+    says("held: rows left out jumped"); n("tick");
+    expect(sent(dir).length).toBe(1);
+    says("uploaded"); n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd"), sent(dir)[1]]).toEqual([2, "", "Your site is up to date again."]);
+    // While "Your site stopped updating" stands, he knows.
+    n("tell", "surface-off", "the upload failed (exit 1)");
+    says("the last try failed; it retries soon"); seen("5 hours"); n("tick");
     expect(sent(dir).length).toBe(3);
-    expect(sent(dir).at(-1)).toMatch(/^\*\*Your site isn't being updated\*\* Your site has been behind your list since \w+day at \d+:\d\d [AP]M:/);
-    at(fs, "20 minutes");                                              // the feed then stops too: the same outage
-    n("tick");
-    at(fs, "1 minute");
-    n("tick");                                                         // it runs again, the site still behind
-    expect(sent(dir).length).toBe(3);
-    at(cur, "1 minute");
-    n("tick"); n("tick");
-    expect([sent(dir).length, state(dir, "surfacewd")]).toEqual([4, ""]);
-    for (const k of ["surface-stopped", "surface-behind"])
-      expect(Bun.spawnSync(["bash", join(OPT, "notice.sh"), "dm", k, "x"], { env }).stdout.toString()).toEndWith("\npush\n");
-  });
+  }, 120_000);
 
   test("3: a blocked feed keeps its grace clock through another stop and a new reason; the alarm goes once", async () => {
     const r = rig();
