@@ -370,7 +370,7 @@ class Found:
     school: str = ""                      # who sent it, when it's school
     direct: bool = False                  # no tap
     cancelled: bool = False
-    was: str = ""                         # the old day
+    was: str = ""                         # the old day the email gives
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -551,12 +551,14 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         at = str(it.get("time") or "")
         at = at if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at) else ""
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
-        direct = bool(school) and it.get("sure") is True and m is not None and school_dates.shown(m, what, day, at, today)
+        moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
+        direct, was = school_dates.shown(m, what, day, at, today, moved, was) if m and school and it.get(
+            "sure") is True else (False, "")
         if not what or (not direct if off else non_event(what)) or not today <= day <= today + AHEAD:
             continue
-        out.append(Found(what, day, it["kind"], it.get("rescheduled") is True, at,
+        out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, str(it.get("was") or "")))
+                         school, direct, off, was))
     return [f for f in out if f.direct][:school_dates.MAX_ITEMS] + [f for f in out if not f.direct][:MAX_ITEMS]
 
 

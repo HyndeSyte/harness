@@ -1541,12 +1541,14 @@ next day. All of this has to hold, or the date keeps its card:
   mail service or a sending platform many people share is refused as a domain, so list the exact address there;
   the log says how many entries aren't used, never which. The first card covers the whole email, shows the
   address it was sent from and says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
-  a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* again.
+  a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* on a
+  card that says so and came after that *Undo*.
 - The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit, and
   the time as that day's own, in its own sentence: with AM or PM, as noon or midnight, or with neither when
-  school hours leave one reading (8:00 to 11:59 is morning, 12:00 to 3:59 afternoon, unless the sentence
-  speaks of an evening). Days that run together ("Dec 7-11", "Dec 7 and 8", "the week of Dec 7"), "every
-  Monday", "next Friday" and a date with no year more than 180 days off ask.
+  school hours leave one reading (8:00 to 11:59 is morning, 12:00 to 3:59 afternoon). With neither, it asks
+  when the event's name or the sentence has an evening, a night, a dinner or a PM in it. It's the only day the
+  sentence gives the event: "Dec 7-11", "Dec 7 and Dec 11", "opens Dec 7 and closes Dec 11" and "the week of
+  Dec 7" ask, and so do "every Monday", "next Friday" and a date with no year more than 180 days off.
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
@@ -1557,7 +1559,9 @@ next day. All of this has to hold, or the date keeps its card:
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. A later email from the same address, while it's trusted, that moves or cancels a date it
 added, by exactly the same name, day and time, takes the old one off and puts the new day on, only while the event is
-exactly as Harness wrote it; the line says so, and *Undo* puts it back. When the name, day or time isn't
+exactly as Harness wrote it; the line says so, and *Undo* puts it back. A move also needs the email to give the
+event's old day and its new one together ("The concert has moved from Dec 10 to Dec 15", "The Dec 10 concert is
+now Dec 15"); "The concert has moved to Dec 15" asks. When the name, day or time isn't
 exact, or two events fit, a card for each (at most three) asks if that's the one, and nothing changes until you tap. An event anyone has changed is left alone, and the
 line says that. A day with no school still isn't an event. If Family doesn't confirm a date within a day of
 tries, the line says not to count on it.

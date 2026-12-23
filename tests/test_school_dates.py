@@ -235,8 +235,8 @@ N = "2026-11-09"                                            # a Monday
     ("Concert Dec 10 at 6:30 PM. Picture day Dec 11 at 8:00 AM.", "2026-12-11", "18:30", False),
     ("Concert Dec 10 at 6:30 PM. Picture day Dec 11 at 8:00 AM.", "2026-12-11", "08:00", True),
     ("Concert Dec 10 at 6:30 PM Picture day Dec 11 at 8:00 AM", "2026-12-10", "08:00", False),
-    ("At 6 PM Dec 10 and at 8 AM Dec 11", "2026-12-11", "08:00", True),
-    ("At 6 PM Dec 10 and at 8 AM Dec 11", "2026-12-10", "08:00", False),
+    ("Play at 6 PM Dec 10 and photos at 8 AM Dec 11", "2026-12-11", "08:00", True),
+    ("Play at 6 PM Dec 10 and photos at 8 AM Dec 11", "2026-12-10", "08:00", False),
     # more days than one never land as one
     ("Book fair Dec 7-11 in the library", "2026-12-07", "", False), ("Dec 7-11: book fair", "2026-12-07", "", False),
     ("Book fair 12/7-12/11", "2026-12-11", "", False), ("Dec 21 - Jan 1: winter break", "2026-12-21", "", False),
@@ -244,9 +244,44 @@ N = "2026-11-09"                                            # a Monday
     ("Between Dec 7 and Dec 11", "2026-12-11", "", False), ("Dec 7 at 6 PM to Dec 8 at 9 AM", "2026-12-07", "18:00", False),
     ("Book fair the week of Dec 7", "2026-12-07", "", False), ("Movie night Dec 10 to Dec 12", "2026-12-10", "", False),
     ("moved to Dec 10 through Dec 12", "2026-12-10", "", False),
-    ("moved from Dec 10 to Dec 15 at 6:30 PM", "2026-12-15", "18:30", True)])
+    ("Book fair starts Dec 7 in the library and runs through Dec 11", "2026-12-07", "", False)])
 def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok):
     assert stated(text, date.fromisoformat(day), at, date(2026, 10, 21)) is ok
+
+
+@pytest.mark.parametrize("text, day, ok", [
+    ("The book fair has moved to the library and runs Dec 7 to Dec 11.", "2026-12-07", False),
+    ("The book fair has moved to the library and runs Dec 7 to Dec 11.", "2026-12-11", False),
+    ("The book fair, postponed last month, is Dec 7 to Dec 11.", "2026-12-07", False),
+    ("We changed the plan: the book fair is December 7 to December 9.", "2026-12-07", False),
+    ("Book fair rescheduled: December 7 until December 9.", "2026-12-07", False),
+    ("Book fair moved: December 7-9.", "2026-12-07", False), ("Book fair starts Dec 7 and ends Dec 11.", "2026-12-07", False),
+    ("The book fair is Dec 7 and Dec 11.", "2026-12-07", False), ("The book fair is Dec 7 or Dec 11.", "2026-12-11", False),
+    ("The Dec 7 book fair is now Dec 11.", "2026-12-11", False), ("The Dec 7 book fair is now Dec 11.", "2026-12-07", False),
+    ("The book fair moved from Dec 7 to Dec 11.", "2026-12-11", False), ("The book fair is now Dec 7.", "2026-12-07", False),
+    ("The book fair has moved to Dec 7.", "2026-12-07", False), ("We moved the book fair to Dec 7.", "2026-12-07", False),
+    ("Not Dec 7 but Dec 11 is the book fair.", "2026-12-07", False),
+    # plain ones, with a moving word or another thing's day beside them
+    ("The book fair has moved to the library and opens Dec 7.", "2026-12-07", True),
+    ("Postponed from last month, the book fair is Dec 7.", "2026-12-07", True),
+    ("The book fair is Dec 7 and the play is Dec 11.", "2026-12-07", True), ("The play is Dec 4, book fair Dec 7.", "2026-12-07", True),
+    ("Dec 4 play, Dec 7 book fair, Dec 11 photos.", "2026-12-07", True), ("Dec 7 book fair, Dec 11 photos.", "2026-12-07", True),
+    ("Forms are due Dec 4 for the Dec 7 book fair.", "2026-12-07", True),
+    ("The book fair is Dec 7 and the food drive runs through Dec 11.", "2026-12-07", True)])
+def test_a_day_that_isnt_the_things_only_one_asks(text, day, ok):
+    assert stated(text, date.fromisoformat(day), "", date(2026, 10, 21), "Book fair") is ok
+
+
+@pytest.mark.parametrize("what, text, at, ok", [
+    ("Dance night", "Dance night is Dec 10 at 8:00.", "08:00", False), ("Dance", "Dance night is Dec 10 at 8:00.", "08:00", False),
+    ("Family dinner", "It is Dec 10 at 11:30.", "11:30", False), ("Dance", "Dance is Dec 10 at 8:00, a fun evening.", "08:00", False),
+    ("Dance", "Tonight we remind you the dance is Dec 10 at 8:00.", "08:00", False), ("Play", "Play Dec 10 at 8:00, party 9 PM.", "08:00", False),
+    ("Movie nights", "Movie Dec 10 at 2:00.", "14:00", False), ("Dance night", "Dance night is Dec 10 at 8:00 PM.", "20:00", True),
+    ("Dance night", "Dance night is Dec 10 at 8:00 AM.", "08:00", True), ("Assembly", "Assembly is Dec 10 at 8:30.", "08:30", True),
+    ("Assembly", "Assembly is Dec 10 at 8:30. Movie night is Dec 11 at 7 PM.", "08:30", True),
+    ("Fair", "Fair is Dec 10, 9:00 to 1:00 PM.", "09:00", True)])
+def test_a_time_with_no_am_or_pm_asks_when_anything_there_is_of_an_evening(what, text, at, ok):
+    assert stated(text, date(2026, 12, 10), at, date(2026, 10, 21), what) is ok
 
 
 # -- the first email from a sender, and too many at once ------------------------------------------------------------
@@ -290,6 +325,41 @@ def test_a_listed_school_needs_no_first_tap_and_undo_puts_that_address_back_to_a
     get(s, "Pine School game", "Game Nov 13.", item("Game", "2026-11-13", school=False), frm=other)
     get(s, "Pine School walk", "Walk Nov 14.", item("Walk", "2026-11-14"), frm=other, proven=False)
     assert family(s) == ["20261112 On: Hat day"] and len(told(s)) == 2
+
+
+def undo_of(s, what):
+    row = s.ledger.db.execute("SELECT batch FROM mail_dates WHERE what=?", (what,)).fetchone()
+    said = s.md.on_choice("mail_dates_undo", row["batch"])
+    tick(s, minutes=2)
+    return said
+
+
+def test_a_card_that_isnt_about_trust_or_is_older_than_an_undo_never_gives_it_back(s):
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    get(s, "Second show", "A second winter concert is Thursday, December 10 at 8:00 PM.",
+        item("Winter concert", "2026-12-10", "20:00"))
+    text, buttons = told(s)[-1]
+    assert "at another time" in text and "straight on" not in text and buttons == ["Apply", "Leave it"]
+    undo_of(s, "Winter concert")
+    tap(s, "Apply")
+    assert family(s) == ["20261211T010000Z On: Winter concert"]
+    assert s.ledger.get_meta(school_dates.SENDER + OFFICE) == "ask"
+    told(s)
+    get(s, "Science fair", "The science fair is Nov 16.", item("Science fair", "2026-11-16"))
+    [(text, _)] = told(s)
+    assert "straight on" in text and len(family(s)) == 1
+    first = list(s.last)
+    s.ledger.set_meta(school_dates.SENDER + OFFICE, "1")                 # trusted by another card, then an Undo
+    get(s, "Art show", "The art show is Nov 9.", item("Art show", "2026-11-09"))
+    undo_of(s, "Art show")
+    s.last = first
+    tap(s, "Apply")                                                      # the trust card from before that Undo
+    assert "20261116 On: Science fair" in family(s) and s.ledger.get_meta(school_dates.SENDER + OFFICE) == "ask"
+    told(s)
+    get(s, "Hat day", "Hat day is Nov 12.", item("Hat day", "2026-11-12"))
+    told(s)
+    tap(s, "Apply")                                                      # one from after it
+    assert s.ledger.get_meta(school_dates.SENDER + OFFICE) == "1"
 
 
 def test_a_tap_on_another_family_card_lets_no_one_through(s):
@@ -384,7 +454,7 @@ def with_concert(s):
     told(s)
 
 
-MOVE = ("Concert moved", "The winter concert has moved to Tuesday, December 15 at 6:30 PM.",
+MOVE = ("Concert moved", "The winter concert has moved from Thursday, December 10 to Tuesday, December 15 at 6:30 PM.",
         item("Winter concert", "2026-12-15", "18:30", moved=True, was="2026-12-10"))
 OFF = ("Concert cancelled", "The winter concert on December 10 is cancelled.",
        item("Winter concert", "2026-12-10", cancelled=True))
@@ -407,6 +477,46 @@ def test_a_later_email_calls_it_off_and_undo_puts_it_back(s):
     assert text.startswith("<b>Off Family now") and buttons == ["Undo"]
     tap(s, "Undo")
     assert family(s) == PUT
+
+
+@pytest.mark.parametrize("text, was, moves", [
+    ("The winter concert has been rescheduled from Dec 10 to Dec 15.", "2026-12-10", True),
+    ("Due to snow, the winter concert has been postponed from Dec 10, to Tuesday, Dec 15 at 6:30 PM.", "2026-12-10", True),
+    ("The Dec 10 winter concert is now Dec 15.", "2026-12-10", True),
+    ("Please note that the winter concert on Dec 10 has been moved to Dec 15.", "2026-12-10", True),
+    ("The winter concert, Dec 10, is now on Dec 15.", "2026-12-10", True),
+    ("News. The winter concert was moved from 12/10 to 12/15.", "2026-12-10", True),
+    # the old day not given, not the model's, or not tied to this name
+    ("The winter concert has moved to Dec 15.", "2026-12-10", False), ("The winter concert is now Dec 15.", "", False),
+    ("The winter concert has moved from Dec 9 to Dec 15.", "2026-12-10", False),
+    ("The winter concert has moved from Friday, Dec 10 to Dec 15.", "2026-12-10", False),
+    ("The winter concert has moved from Dec 10 to Dec 15.", "soon", False),
+    ("The winter concert has moved from Dec 10 to Dec 15.", "", False),
+    ("The winter concert rehearsal has moved from Dec 10 to Dec 15.", "2026-12-10", False),
+    ("The rehearsal for the winter concert has moved from Dec 10 to Dec 15.", "2026-12-10", False),
+    ("The rehearsal for the Dec 10 winter concert is now Dec 15.", "2026-12-10", False),
+    ("The Grade 3 winter concert has moved from Dec 10 to Dec 15.", "2026-12-10", False),
+    ("The play was Dec 10. The winter concert is now Dec 15.", "2026-12-10", False),
+    ("The winter concert moved to the gym and runs from Dec 10 to Dec 15.", "2026-12-10", False),
+    ("The winter concert has moved from Dec 10 to Dec 15-17.", "2026-12-10", False),
+    ("The winter concert has moved from Dec 10 to Dec 15 and Dec 16.", "2026-12-10", False),
+    ("The winter concert has moved from Dec 10 to Dec 14. The winter concert party is Dec 15.", "2026-12-10", False)])
+def test_a_move_goes_on_only_when_the_email_gives_both_its_days(s, text, was, moves):
+    with_concert(s)
+    get(s, "Concert news", text, item("Winter concert", "2026-12-15", moved=True, was=was))
+    assert family(s) == (["20261215T233000Z On: Winter concert"] if moves else PUT)
+    [(_, buttons)] = told(s)
+    assert ("Undo" in buttons) is moves and buttons
+
+
+def test_the_models_old_day_never_picks_which_of_two_moves(s):
+    get(s, "Spirit days", "Spirit day is Nov 6. Another spirit day is Nov 13.", item("Spirit day", "2026-11-06"),
+        item("Spirit day", "2026-11-13"))
+    told(s)
+    get(s, "Change", "Spirit day has moved from Nov 6 to Nov 20.",
+        item("Spirit day", "2026-11-20", moved=True, was="2026-11-13"))
+    assert family(s) == ["20261106 On: Spirit day", "20261113 On: Spirit day"]
+    assert [b for _, b in told(s)] == [["Move it", "Leave it"]] * 2
 
 
 @pytest.mark.parametrize("later", [MOVE, OFF])
