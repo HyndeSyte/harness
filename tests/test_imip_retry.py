@@ -54,6 +54,8 @@ class Md(MailDates):
     def __init__(self, ledger, google):
         self.ledger, self.google, self.tz, self.chat_id = ledger, google, TZ, 7
         self.address = lambda: GMAIL
+        self.on = True
+        self.writes_on = lambda: self.on
 
 
 class Box:
@@ -121,3 +123,41 @@ def test_one_still_unknown_after_a_day_gives_one_line_and_stops(ledger, clock):
     clock.advance(days=1)
     md._apply_invites([])
     assert g.writes == [] and len(said(ledger)) == 1             # given up: never tried or said again
+
+
+def test_with_the_option_off_an_update_is_neither_written_nor_kept(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    md.on = False
+    md._apply_invites(read(md, invite_mail()))
+    assert g.writes == [] and said(ledger) == [] and md._invite_retries() == []
+    md.on = True
+    md._apply_invites([])
+    assert g.writes == []                                        # read while off: not written later either
+    md._apply_invites(read(md, invite_mail(mid="<m2@club.example.org>")))
+    assert len(g.writes) == 1                                    # on again, a new one goes
+
+
+def test_one_waiting_unsent_when_the_option_goes_off_is_dropped_quietly(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    g.silent = True
+    md._apply_invites(read(md, invite_mail()))                   # kept: his calendar gave no answer
+    g.silent, md.on = False, False
+    md._apply_invites([])
+    md.on = True
+    md._apply_invites([])
+    assert g.writes == [] and said(ledger) == [] and md._invite_retries() == []
+
+
+def test_one_half_done_when_the_option_goes_off_is_looked_at_and_never_written_again(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    g.change = lambda *a: g.writes.append("sent") or SimpleNamespace(kind="unknown", status=None)
+    md._apply_invites(read(md, invite_mail()))                   # sent once, no clear answer
+    assert g.writes == ["sent"] and md._invite_retries()[0]["sent"]["etag"]
+    md.on = False
+    md._apply_invites([])
+    assert g.writes == ["sent"] and md._invite_retries() == []
+    [line] = said(ledger)
+    assert "Your Gmail calendar shows" in line and "leaving it as it is" in line

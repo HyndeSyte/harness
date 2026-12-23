@@ -1154,8 +1154,9 @@ class MailDates:
 
     def _keep_invites(self, items: list, db) -> None:
         """Each new invitation update onto the list (INVITE_RETRY), in the step that saves the read's position, so a
-        stop after it loses nothing. Once each, and only from an email that wasn't taken already."""
-        if not items or not self._invites_usable():
+        stop after it loses nothing. Once each, and only from an email that wasn't taken already. None while the
+        mail_dates option is off: an update read then is never written."""
+        if not items or not self._invites_usable() or not self.writes_on():
             return
         waiting = self._invite_retries()
         have = {(p["key"], p["uid"]) for p in waiting}
@@ -1172,14 +1173,15 @@ class MailDates:
         Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
         So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
         it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
-        couldn't be done."""
+        couldn't be done. With the mail_dates option off nothing is written: one never sent is dropped with no line,
+        one already sent is only looked at, and he is told once what his calendar shows."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
         waiting = self._invite_retries()
         if not waiting or not self._invites_usable():
             return
-        now = self.ledger.now()
+        now, on = self.ledger.now(), self.writes_on()
         left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
             inv, late, first, outcome, words = None, True, False, "unknown", ""
@@ -1189,15 +1191,15 @@ class MailDates:
                 late = _late(now, since)
                 sent = p.get("sent", {})           # {}: kept by a release before this was saved
                 first = sent is None
-                if sent and late:
-                    sent = {"name": sent.get("name")}   # tried for its whole time: only looked at now
+                if sent and (late or not on):
+                    sent = {"name": sent.get("name")}   # tried for its whole time, or off: only looked at now
 
                 def mark(was: dict, p=p) -> None:
                     p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
                     with self.ledger.tx() as db:
                         self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
-                if applied.get(inv.uid, -1) > inv.sequence:
-                    outcome = "skipped"            # a newer one went: this one is no news
+                if applied.get(inv.uid, -1) > inv.sequence or (first and not on):
+                    outcome = "skipped"            # a newer one went, or the option is off: never written
                 elif open_.get(inv.uid, -1) > inv.sequence:
                     continue                       # a newer one may still land: this one waits for it
                 else:
