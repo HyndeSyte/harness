@@ -81,7 +81,8 @@
 
 # By age alone: a template, because no condition of Home Assistant's own compares a sensor's time
 # with now. 26 hours, because the nightly backup ends at a slightly different time each night. Only
-# a good automatic backup ends it: the sensor does not count a manual one.
+# a good automatic backup ends it: the sensor does not count a manual one. A time with no offset is
+# read as local time.
 - alias: "Notice: backups"
   use_blueprint:
     path: HyndeSyte/notice.yaml
@@ -92,16 +93,18 @@
         - condition: template
           value_template: >-
             {{ has_value('sensor.last_good_backup')
-               and as_datetime(states('sensor.last_good_backup')) < now() - timedelta(hours=26) }}
+               and (as_datetime(states('sensor.last_good_backup')) | as_local)
+                   < now() - timedelta(hours=26) }}
       over:
         - condition: template
           value_template: >-
             {{ has_value('sensor.last_good_backup')
-               and as_datetime(states('sensor.last_good_backup')) >= now() - timedelta(hours=26) }}
+               and (as_datetime(states('sensor.last_good_backup')) | as_local)
+                   >= now() - timedelta(hours=26) }}
       title: Backups
       message: >-
-        Backups are behind. The last good one was
-        {{ as_timestamp(states('sensor.last_good_backup')) | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
+        Backups are behind. The last good one was {{ as_timestamp(as_datetime(
+        states('sensor.last_good_backup')) | as_local) | timestamp_custom('%A, %b %-d, %-I:%M %p') }}.
         Open Settings, System, Backups, tap Backup now and choose Automatic backup.
       over_message: Backups are up to date again.
       from: "09:30:00"

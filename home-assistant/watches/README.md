@@ -20,12 +20,16 @@ went meanwhile is not told at all.
 Each message is sent once. Only if Home Assistant reports that push as failed, or stops in the
 middle of it, is it sent a second time at the next look, and never a third. So a push that arrived
 but was answered too late can come twice, and one is lost only if both tries fail or are cut off.
-The end is said even if the start may not have arrived. A phone that uses Home Assistant's local
-push channel may have a failure that is not reported at all: that message is not sent again.
+The end is said even if the start may not have arrived. An end is sent a second time only while
+it still holds: if the trouble is back by then, no end is sent and the trouble is told afresh, and
+with no reading it waits. A phone that uses Home Assistant's local push channel may have a failure
+that is not reported at all: that message is not sent again.
 
 The entity names here are made up, so put the house's own in: a name left as it is here silences
 its notice. Put them in a `names.json` beside the live copies; the tests then refuse a copy that
-still holds a made-up name. `sensor.line_check_a_packet_loss` and `_b_` are the "packet loss"
+still holds a made-up name or whose `names.json` leaves one out, both Ping sensors included. Run
+on a copy elsewhere (`WATCHES_DIR`), they fail if it has no `names.json`.
+`sensor.line_check_a_packet_loss` and `_b_` are the "packet loss"
 sensors of two Ping entries, for two public addresses run by two companies. Those sensors and
 each App's "Running" sensor (Home Assistant Supervisor, the App) are switched off until enabled.
 
@@ -45,6 +49,11 @@ What to know:
 - A bad line is over after two good hours in one piece, so one that comes and goes stays one message.
 - A full internet outage is neither bad nor good here: the outside check tells it, and it does
   not count as the end of a bad line. The outside check also tells when Home Assistant is down.
+- "Line is bad" stays on for 6 minutes after the loss stops being partial. So when a bad line
+  turns into a full outage, the line notice can still be told, and its one start and one retry
+  spent, in those 6 minutes, saying the line drops packets when it is in fact down. Only the
+  outside check tells a full outage.
+- The cloud drive is not watched by these notices.
 - "Running" is trusted: an App that runs but does nothing is for that App's own checks.
 - The disk, the backups and "blind" are told between 9:30 AM and 8 PM.
 

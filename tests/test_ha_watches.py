@@ -93,17 +93,56 @@ def test_every_notice_has_a_helper_of_its_own_that_is_watched():
     assert read - watched == {"binary_sensor.a_watch_is_blind"}
 
 
+def made_up_names():
+    """The names here that stand for the house's own: all but the helpers helpers.yaml makes."""
+    text = "".join((HERE / f"{f}.yaml").read_text("utf-8") for f in ("notices", "helpers"))
+    return {x for x in re.findall(r"\b(?:sensor|binary_sensor|notify)\.\w+", text)
+            if not re.search("line_is|watch_is_blind", x)}
+
+
+def name_faults(folder):
+    """What keeps the copy in folder from being a live one with the house's own names."""
+    made_up, names = made_up_names(), folder / "names.json"
+    if not names.exists():
+        return [] if folder.resolve() == HERE.resolve() else ["no names.json"]
+    mapped = json.loads(names.read_text("utf-8"))
+    live = json.dumps([load("notices", folder), load("helpers", folder)])
+    return ([f"not in names.json: {x}" for x in sorted(made_up - set(mapped))]
+            + [f"not a name here: {x}" for x in sorted(set(mapped) - made_up)]
+            + [f"left as it is: {x}" for x in sorted(made_up) if re.search(re.escape(x) + r"\b", live)]
+            + ([] if load("notice", folder) == load("notice", HERE) else ["notice.yaml differs"]))
+
+
 def test_a_live_copy_has_the_houses_own_names():
     """Made-up names in a live copy would silence a notice without a sound."""
-    text = "".join((HERE / f"{f}.yaml").read_text("utf-8") for f in ("notices", "helpers"))
-    house = {x for x in re.findall(r"\b(?:sensor|binary_sensor|notify)\.\w+", text)
-             if not re.search("line_check|line_is|watch_is_blind", x)}
-    assert len(house) == 6
-    if NAMES:
-        assert house == set(NAMES)
-        live = json.dumps([load("notices"), load("helpers")])
-        assert not [x for x in house if re.search(re.escape(x) + r"\b", live)]
-        assert load("notice") == load("notice", HERE)
+    assert len(made_up_names()) == 8
+    assert name_faults(DIR) == []
+
+
+def live_copy(folder, keep=(), names=True):
+    """A copy with every made-up name put in the house's own, but those in keep."""
+    folder.mkdir()
+    mapped = {x: x.replace(".", ".house_") for x in made_up_names()}
+    for f in ("notice", "notices", "helpers"):
+        text = (HERE / f"{f}.yaml").read_text("utf-8")
+        for old, new in mapped.items():
+            if old not in keep:
+                text = re.sub(re.escape(old) + r"\b", new, text)
+        (folder / f"{f}.yaml").write_text(text, "utf-8")
+    if names:
+        (folder / "names.json").write_text(json.dumps({x: y for x, y in mapped.items() if x not in keep}))
+    return folder
+
+
+def test_the_name_check_covers_both_ping_sensors(tmp_path):
+    assert name_faults(live_copy(tmp_path / "all")) == []
+    for ping in ("sensor.line_check_a_packet_loss", "sensor.line_check_b_packet_loss"):
+        faults = name_faults(live_copy(tmp_path / ping, keep=[ping]))
+        assert faults == [f"not in names.json: {ping}", f"left as it is: {ping}"]
+
+
+def test_a_copy_elsewhere_with_no_names_json_fails(tmp_path):
+    assert name_faults(live_copy(tmp_path / "copy", names=False)) == ["no names.json"]
 
 
 # -- the engine ------------------------------------------------------------------------------
@@ -468,18 +507,48 @@ def test_trouble_that_ends_after_one_failed_push_is_still_ended(play):
 
 
 @engine
-def test_trouble_again_during_a_failed_end_ends_first_and_starts_afresh(play):
+@pytest.mark.parametrize("phone_down", [False, True])
+def test_trouble_again_during_a_failed_end_is_told_afresh_with_no_end(play, phone_down):
+    """Never a false all-clear: no "running again" is sent while the App is stopped."""
     async def story(h):
         await steps(("app", CAIN, "off"), 60)(h)
         h.answers = ["failed"]
         h.app(CAIN, "on")
         while h.answers:
             await h.wait(0.5)
-        await steps(("set", PHONE, "unavailable"), ("app", CAIN, "off"), 60, ("set", PHONE, "unknown"), 60)(h)
+        if phone_down:
+            h.set(PHONE, "unavailable")
+        h.app(CAIN, "off")
+        await h.wait(60)
+        h.set(PHONE, "unknown")
+        await h.wait(60)
 
     house = play("15 10:00", story)
-    assert told(house) == [stopped("Cain"), back("Cain"), stopped("Cain")]
-    assert len(house.tries) == 4
+    assert told(house) == [stopped("Cain"), stopped("Cain")]
+    assert len(house.tries) == 3
+
+
+@engine
+@pytest.mark.parametrize("how", ["unavailable", "unknown", "gone"])
+def test_a_retried_end_waits_while_there_is_no_reading(play, how):
+    back_at = []
+
+    async def story(h):
+        await steps(("app", CAIN, "off"), 60)(h)
+        h.answers = ["failed"]
+        h.app(CAIN, "on")
+        while h.answers:
+            await h.wait(0.5)
+        h.gone(CAIN) if how == "gone" else h.set(CAIN, how)
+        await h.wait(40)
+        assert h.hass.states.get(TOLD[1]).state == "ending"
+        h.set(CAIN, "on")
+        back_at.append(h.now())
+        await h.wait(60)
+
+    house = play("15 10:00", story)
+    assert told(house) == [stopped("Cain"), back("Cain")] and len(house.tries) == 3
+    assert house.told[1][0] - back_at[0] >= timedelta(minutes=20)
 
 
 @engine
@@ -642,6 +711,21 @@ def test_an_old_backup(play, last, lands, messages):
     assert told(house) == [behind, "Backups are up to date again."][:len(messages)]
     for (t, _), want in zip(house.told, messages):
         assert timedelta(0) <= t - at(want) <= timedelta(minutes=5.1)
+
+
+@engine
+@pytest.mark.parametrize("last, messages", [("2026-12-14T05:20:00", 1), ("2026-12-15T05:20:00", 0)])
+def test_a_backup_time_with_no_offset_is_read_as_local(play, caplog, last, messages):
+    async def story(h):
+        h.set(GOOD, last)
+        await h.until("15 23:00")
+
+    house = play("15 07:00", story)
+    behind = ("Backups are behind. The last good one was Monday, Dec 14, 5:20 AM. "
+              "Open Settings, System, Backups, tap Backup now and choose Automatic backup.")
+    assert told(house) == [behind][:messages]
+    assert [(t.day, t.hour, t.minute) for t, _ in house.told] == [(15, 9, 30)][:messages]
+    assert "Error evaluating condition in 'Notice: backups'" not in caplog.text
 
 
 @engine
