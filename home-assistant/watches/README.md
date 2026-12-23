@@ -21,8 +21,9 @@ Each message is sent once. Only if Home Assistant reports that push as failed, o
 middle of it, is it sent a second time at the next look, and never a third. So a push that arrived
 but was answered too late can come twice, and one is lost only if both tries fail or are cut off.
 The end is said even if the start may not have arrived. An end is sent a second time only while
-it still holds: if the trouble is back by then, no end is sent and the trouble is told afresh, and
-with no reading it waits. A phone that uses Home Assistant's local push channel may have a failure
+it still holds: if the trouble is back by then, no end is sent and the trouble is told afresh. A
+pending end waits as long as there is no reading, or, for the line, until it has had its two good
+hours. "A watch is blind" is what tells a reading that has gone. A phone that uses Home Assistant's local push channel may have a failure
 that is not reported at all: that message is not sent again.
 
 The entity names here are made up, so put the house's own in: a name left as it is here silences
@@ -49,13 +50,14 @@ What to know:
 - A bad line is over after two good hours in one piece, so one that comes and goes stays one message.
 - A full internet outage is neither bad nor good here: the outside check tells it, and it does
   not count as the end of a bad line. The outside check also tells when Home Assistant is down.
-- "Line is bad" stays on for 6 minutes after the loss stops being partial. So when a bad line
-  turns into a full outage, the line notice can still be told, and its one start and one retry
-  spent, in those 6 minutes, saying the line drops packets when it is in fact down. Only the
-  outside check tells a full outage.
+- "Line is bad" stays on for 6 minutes after the loss stops being partial, but the line notice is
+  not told while either address reads 100% loss. So a full outage, when no push can go, spends
+  none of its tries, and a bad line that comes back after it is told then.
 - The cloud drive is not watched by these notices.
 - "Running" is trusted: an App that runs but does nothing is for that App's own checks.
 - The disk, the backups and "blind" are told between 9:30 AM and 8 PM.
+- A backup time with no offset is read as local time, as Home Assistant does from 2021.6.0 on (the
+  blueprint itself needs 2024.10.0). A value that does not read as a time is no reading.
 
 Tests: `tests/test_ha_watches.py`. Its first lines say how to run them. CI runs only the text
 checks, because it does not install Home Assistant.

@@ -440,6 +440,23 @@ def test_an_outage_is_not_the_end_of_a_bad_line(play, a, b):
     assert told(house) == [BAD, FINE] and minutes(house, "14:00")[1] >= 320
 
 
+@engine
+def test_a_bad_line_that_comes_back_after_a_full_outage_is_told(play):
+    """Both tries would fail in the outage; none is spent there, and the line is told when back."""
+    async def story(h):
+        h.loss(60, 60)
+        await h.wait(16.5)  # "Line is bad" holds 6 minutes into the outage: two looks
+        h.answers = ["failed"] * 2
+        h.loss(100, 100)
+        await h.wait(60)
+        h.answers = []
+        h.loss(60, 60)
+        await h.wait(30)
+
+    house = play("15 13:58", story)
+    assert told(house) == [BAD] and len(house.tries) == 1
+
+
 # -- the phone and the memory
 
 
@@ -714,17 +731,28 @@ def test_an_old_backup(play, last, lands, messages):
 
 
 @engine
-@pytest.mark.parametrize("last, messages", [("2026-12-14T05:20:00", 1), ("2026-12-15T05:20:00", 0)])
+@pytest.mark.parametrize("last, messages", [
+    ("2026-12-14T07:00:00", 1),  # older than 26 hours before the 9:30 look: behind
+    ("2026-12-14T11:00:00", 0),  # newer than 26 hours before any look till noon; as UTC, 6 AM: behind
+])
 def test_a_backup_time_with_no_offset_is_read_as_local(play, caplog, last, messages):
     async def story(h):
         h.set(GOOD, last)
-        await h.until("15 23:00")
+        await h.until("15 12:00")
 
     house = play("15 07:00", story)
-    behind = ("Backups are behind. The last good one was Monday, Dec 14, 5:20 AM. "
+    behind = ("Backups are behind. The last good one was Monday, Dec 14, 7:00 AM. "
               "Open Settings, System, Backups, tap Backup now and choose Automatic backup.")
     assert told(house) == [behind][:messages]
     assert [(t.day, t.hour, t.minute) for t, _ in house.told] == [(15, 9, 30)][:messages]
+    assert "Error evaluating condition in 'Notice: backups'" not in caplog.text
+
+
+@engine
+@pytest.mark.parametrize("value", ["last Tuesday", "2026-12-14T25:00:00"])
+def test_a_backup_time_that_does_not_read_is_no_reading(play, caplog, value):
+    house = play("15 07:00", steps(("set", GOOD, value), 300))
+    assert not house.tries
     assert "Error evaluating condition in 'Notice: backups'" not in caplog.text
 
 
@@ -766,6 +794,23 @@ def test_a_lost_reading_or_helper_is_told_once(play, what, how):
     house = play("15 10:00", story)
     assert told(house) == [BLIND, SEES]
     assert 70 <= minutes(house, "10:00")[0] <= 75.1
+
+
+@engine
+@pytest.mark.parametrize("how", ["unavailable", "gone"])
+def test_an_end_left_pending_with_no_reading_is_told_as_blind(play, how):
+    async def story(h):
+        await steps(("app", CAIN, "off"), 60)(h)
+        h.answers = ["failed"]
+        h.app(CAIN, "on")
+        while h.answers:
+            await h.wait(0.5)
+        h.gone(CAIN) if how == "gone" else h.set(CAIN, how)
+        await h.wait(70)
+        assert h.hass.states.get(TOLD[1]).state == "ending"
+        assert h.hass.states.get("binary_sensor.a_watch_is_blind").state == "on"
+
+    assert told(play("15 10:00", story)) == [stopped("Cain"), BLIND]
 
 
 @engine

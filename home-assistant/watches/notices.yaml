@@ -1,6 +1,8 @@
 # The notices: automations made from notice.yaml. Each has a dropdown helper of its own.
 
-# Two good hours, so that a line which comes and goes all day is one message and one end.
+# Two good hours, so that a line which comes and goes all day is one message and one end. Not while
+# either address reads 100% loss: in a full outage the push cannot go, and "Line is bad" stays on
+# for 6 minutes after, so both tries could be spent and a bad line coming back never told.
 - alias: "Notice: home internet"
   use_blueprint:
     path: HyndeSyte/notice.yaml
@@ -9,6 +11,7 @@
       told: input_select.told_line
       trouble:
         - {condition: state, entity_id: binary_sensor.line_is_bad, state: "on", for: "00:15:00"}
+        - {condition: numeric_state, entity_id: [sensor.line_check_a_packet_loss, sensor.line_check_b_packet_loss], below: 100}
       over:
         - {condition: state, entity_id: binary_sensor.line_is_good, state: "on", for: "02:00:00"}
       title: Home internet
@@ -82,7 +85,7 @@
 # By age alone: a template, because no condition of Home Assistant's own compares a sensor's time
 # with now. 26 hours, because the nightly backup ends at a slightly different time each night. Only
 # a good automatic backup ends it: the sensor does not count a manual one. A time with no offset is
-# read as local time.
+# read as local time; one that does not read as a time is no reading.
 - alias: "Notice: backups"
   use_blueprint:
     path: HyndeSyte/notice.yaml
@@ -92,15 +95,13 @@
       trouble:
         - condition: template
           value_template: >-
-            {{ has_value('sensor.last_good_backup')
-               and (as_datetime(states('sensor.last_good_backup')) | as_local)
-                   < now() - timedelta(hours=26) }}
+            {% set last = as_datetime(states('sensor.last_good_backup')) %}
+            {{ last is not none and (last | as_local) < now() - timedelta(hours=26) }}
       over:
         - condition: template
           value_template: >-
-            {{ has_value('sensor.last_good_backup')
-               and (as_datetime(states('sensor.last_good_backup')) | as_local)
-                   >= now() - timedelta(hours=26) }}
+            {% set last = as_datetime(states('sensor.last_good_backup')) %}
+            {{ last is not none and (last | as_local) >= now() - timedelta(hours=26) }}
       title: Backups
       message: >-
         Backups are behind. The last good one was {{ as_timestamp(as_datetime(
