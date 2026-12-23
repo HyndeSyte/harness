@@ -2165,7 +2165,7 @@ export class Link {
     this.holds = h === "none" ? null : h;
     if (h === "none") return;
     const st = this.stopped(), s = this.d.load(), was = s.keeperHolds ?? {}, now: typeof was = {};
-    if (st.stopped && st.at !== null && !h.stopped) await tellStop(d, false);
+    if (st.stopped && st.at !== null && !h.stopped) await tellStop(d, false, () => this.stopped().stopped);
     for (const slot of ["running", ...Object.keys(h.paused)]) {
       const shown = slot === "running" && st.stopped ? "" : shows(h, slot);
       if (shown) now[slot] = was[slot]?.shown === shown ? was[slot] : { shown, at: this.d.now() };
@@ -2236,7 +2236,7 @@ export class Link {
   private async keeperToggle(it: any, stop: boolean): Promise<void> {
     const d = this.d.installs;
     if (!d || (!stop && (it.site || this.stopped().stopped))) return;
-    const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
+    const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site, () => this.stopped().stopped)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
     if (r.ok) return;
     this.log(`Keeper didn't take his ${stop ? "Stop" : "Turn back on"}: ${r.why}`);
     if (!stop && this.holds?.alone) await this.ephemeral(it, `Keeper still keeps your Stop for installs without your tap: ${r.why}.`);

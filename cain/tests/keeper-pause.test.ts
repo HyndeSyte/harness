@@ -109,6 +109,7 @@ test("Stop and Turn back on reach Keeper; one it missed is told, or asked for, l
   b.f.down = true; await b.r.tap(c, STOP); const n = b.f.signed.length; b.f.down = false; await b.look(); expect(stop()).toBe("stopped"); expect(b.f.signed.length).toBe(n);
   b.f.down = true; await on(); expect(b.said()).toContain("Keeper still keeps your Stop"); b.f.down = false; await b.look();
   expect(await b.press(b.cards()[0], "k:hold:running")).toBe("keeper told"); expect(stop()).toBe("running");
+  b.f.before = on; await b.r.tap(c, STOP); expect([b.r.stop.stopped, stop()]).toEqual([false, "running"]);
 });
 test("Keeper down, slow, older or not confirmed: one line in time, and a retry is safe", async () => {
   const b = await bad(), [id] = b.cards(); expect(2 * 4 * CALL_MS).toBeLessThan(MIN);

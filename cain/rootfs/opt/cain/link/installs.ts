@@ -69,11 +69,11 @@ export async function loosen(d: KeeperTalk, slot: string, shown: string | null, 
   const h = await readHolds(d);   // Keeper may have taken it
   return h && h !== "none" && (slot === "running" ? !h.stopped : h.paused[slot] === null) ? { ok: true, why: "" } : no(NO_ANSWER);
 }
-// Signed (his tap), a Stop also spends a word of his still on its way; else, or not taken, it is told plainly.
-export async function tellStop(d: KeeperTalk, tap: boolean): Promise<boolean> {
+// Signed (his tap), a Stop also spends a word of his still on its way; else, or not taken, it is told plainly. Not once he has turned things back on.
+export async function tellStop(d: KeeperTalk, tap: boolean, still: () => boolean): Promise<boolean> {
   const c = tap && !cannot(d) ? await challenge(d, "running") : "";
-  if (typeof c !== "string" && (await d.call("/installs", word(d, { say: "stop", ...c }), CALL_MS))?.status === 200) return true;
-  return (await d.call("/installs", { do: "stop" }, CALL_MS))?.status === 200;
+  if (typeof c !== "string" && still() && (await d.call("/installs", word(d, { say: "stop", ...c }), CALL_MS))?.status === 200) return true;
+  return !still() || (await d.call("/installs", { do: "stop" }, CALL_MS))?.status === 200;
 }
 // The head of his Ship card, for each watched App its question (its first line, the link's own) names. why "": told; lost: Keeper refused it.
 // enroll: as last read, to sign at the tap with Keeper down. keep: the one word sent again for that version, or none.
