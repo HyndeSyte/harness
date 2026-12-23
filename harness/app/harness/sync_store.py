@@ -128,6 +128,8 @@ class HealthRow:
     due: str
     told_at: str | None
     cleared_at: str | None
+    told_by: str = "sync"
+    told_outbox: int | None = None
 
 
 def _owned(r) -> OwnedRow:
@@ -155,7 +157,8 @@ def _journal(r) -> JournalRow:
 
 def _health(r) -> HealthRow:
     return HealthRow(key=r["key"], kind=r["kind"], detail=r["detail"], first_at=r["first_at"], due=r["due"],
-                     told_at=r["told_at"], cleared_at=r["cleared_at"])
+                     told_at=r["told_at"], cleared_at=r["cleared_at"], told_by=r["told_by"],
+                     told_outbox=r["told_outbox"])
 
 
 class SyncStore:
@@ -349,9 +352,11 @@ class SyncStore:
         """Open, past due, and not told yet."""
         return [h for h in self.open_health() if h.told_at is None and datetime.fromisoformat(h.due) <= now]
 
-    def told(self, key: str, db=None) -> None:
+    def told(self, key: str, db=None, *, by: str = "sync", outbox: int | None = None) -> None:
+        """Told: by the sync's own line (its outbox row), by the input watch, or said nowhere ("quiet")."""
         with self._w(db) as conn:
-            conn.execute("UPDATE sync_health SET told_at=? WHERE key=?", (self._now(), key))
+            conn.execute("UPDATE sync_health SET told_at=?, told_by=?, told_outbox=? WHERE key=?",
+                         (self._now(), by, outbox, key))
 
     def cleared_told(self) -> list[HealthRow]:
         """Told while open, cleared since: each owes him one line saying so."""

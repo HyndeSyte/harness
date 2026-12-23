@@ -43,7 +43,8 @@ from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
-from .sync_engine import QUIET
+from .sync_engine import ABOUT
+from .sync_model import night
 from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
@@ -177,6 +178,7 @@ class Controller:
         self.family = family               # Family pushes from Home Assistant, or None
         self.mirror = mirror               # MirrorShadow (computes, never writes), or None
         self.outbox = Outbox(ledger, api, sleep=sleep, tz=base_config.timezone)
+        self.outbox.stands = self._still_so
         self.config: Config | None = None
         self.runner: Runner | None = None
         self.canary: daily.Canary | None = None
@@ -348,12 +350,30 @@ class Controller:
         else:
             self.notes.pop("family_add", None)
 
-    def sync_notice(self, text: str, kind: str = "notice") -> None:
-        """One line from the one sync (a calendar stuck past its deadline, or working again), to him."""
+    def sync_notice(self, text: str, kind: str = "notice", db=None) -> int | None:
+        """One line from the one sync (a calendar stuck past its deadline, or working again), to him: in the
+        caller's transaction when it passes one, so the line and the record that he was told are one write. Returns
+        its outbox id, or None when nothing was queued."""
         if self.config is None or not text:
-            return
+            return None
+        if db is not None:
+            return self.ledger.enqueue(chat_id=self.config.owner_user_id, kind=kind, db=db, text=render.fit(text))
         with self.ledger.tx() as db:
-            self.ledger.enqueue(chat_id=self.config.owner_user_id, kind=kind, db=db, text=render.fit(text))
+            return self.ledger.enqueue(chat_id=self.config.owner_user_id, kind=kind, db=db, text=render.fit(text))
+
+    def _still_so(self, row, db) -> bool:
+        """As a "sync" line goes (Outbox._sync_now): whether what it says is still so. The missing digest is about its
+        own day; the sync's lines are the sync's to judge. A line with no record of what it's about always is."""
+        got = db.execute("SELECT value FROM meta WHERE key=?", (f"{ABOUT}{row['id']}",)).fetchone()
+        try:
+            about = json.loads(got[0]) if got else None
+        except ValueError:
+            about = None
+        if not isinstance(about, dict):
+            return True
+        if "digest" in about:
+            return self.config is None or about["digest"] == daily.local_date(self.ledger.now(), self.config.timezone)
+        return self.sync is None or self.sync.stands(about, row["id"], db)
 
     def _budget_ok(self, provider: str) -> bool:
         budget = self.base_config.monthly_budget_usd.get(provider)
@@ -4025,12 +4045,14 @@ class Controller:
             except Exception as e:             # noqa: BLE001
                 log.exception("the morning message couldn't be written: %s", type(e).__name__)
                 self._digest_tries = (tries + 1, now + DIGEST_AGAIN)
-                # Before 7 AM it is only tried on.
-                if tries + 1 >= DIGEST_TRIES and now.astimezone(ZoneInfo(cfg.timezone)).time() >= QUIET[1]:
+                # Before 7 AM, and after 10 PM, it is only tried on.
+                if tries + 1 >= DIGEST_TRIES and not night(now.astimezone(ZoneInfo(cfg.timezone)).time()):
+                    today = daily.local_date(now, cfg.timezone)
                     with self.ledger.tx() as db:
-                        self.ledger.set_meta("digest_date", daily.local_date(now, cfg.timezone), db)
+                        self.ledger.set_meta("digest_date", today, db)
                         if self._proactive_ok():
-                            self.ledger.enqueue(chat_id=cfg.owner_user_id, kind="sync", db=db, text=NO_DIGEST)
+                            oid = self.ledger.enqueue(chat_id=cfg.owner_user_id, kind="sync", db=db, text=NO_DIGEST)
+                            self.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"digest": today}), db)
                     self._digest_tries = (0, None)
                 return
             self._digest_tries = (0, None)

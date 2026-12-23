@@ -695,7 +695,11 @@ class Ledger:
             # 0.29.0: a random token minted with each outbox row as it is queued, the key of its send in the outward
             # record (outward.py, Outbox._mark): a rewound ledger queuing the same row again matches its line, and a
             # new row, even one given the same row id, never does. A row from before has none and isn't recorded.
-            "outbox": (("token", "TEXT NOT NULL DEFAULT ''"),)}
+            "outbox": (("token", "TEXT NOT NULL DEFAULT ''"),),
+            # 0.29.4: who told him of a sync health item ("sync": its own line, "watch": the input watch's,
+            # "quiet": nothing to say) and the outbox row of the sync's own line, so a line still waiting is taken
+            # back when its problem clears first, and "working again" follows only a line of its own.
+            "sync_health": (("told_by", "TEXT NOT NULL DEFAULT 'sync'"), ("told_outbox", "INTEGER"))}
         with self.tx() as db:              # all or nothing: a stop halfway leaves the file as it was
             unread = "reads" not in {r[1] for r in db.execute("PRAGMA table_info(meaning_receipts)")}
             unseen = "seen" not in {r[1] for r in db.execute("PRAGMA table_info(family_gmail)")}

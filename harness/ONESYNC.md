@@ -323,8 +323,12 @@ Rules:
   - a write unconfirmed
   - an adoption conflict
 
-  Past its due time he gets one line, and one line when it clears, straight out as an input that
-  stopped is (kind "sync"), and in the morning when it's night. No cards.
+  Past its due time he gets one line, straight out as an input that stopped is (kind "sync"), and
+  one "working again" once every problem a line of its own told him of is over. Never between 10 PM
+  and 7 AM, a retry included: the outbox holds it until 7 and sends it only if it is still so. An
+  outage the input watch told him of is the watch's; the sync tells it once the watch's input is back
+  and the calendar still can't be read. A calendar's failed writes that began within an outage of
+  that calendar he was told of follow from it and aren't told; any other failure is. No cards.
 - **Status:** `status_line()` for the Ingress page, and a `/health` field.
 
 ## Options (`config.yaml`)

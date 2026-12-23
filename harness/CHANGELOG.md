@@ -2,7 +2,8 @@
 
 ## 0.29.4
 
-- **When keeping your calendars in step stops, you hear it yourself.** One message when it stops and one when it works again, straight to you instead of through Cain, and never at night: a problem still there in the morning is told at 7:00.
+- **When keeping your calendars in step stops, you hear it yourself.** One message when it stops and one when everything it told you of works again, straight to you instead of through Cain, and never at night, a retry included: a problem still there in the morning is told at 7:00, and one over by then isn't told at all. A problem with its own cause is told even while you already know of an outage, and an outage you heard of as a lost connection is told again if the connection comes back and the calendar still can't be read.
+- **Harness says it is starting until its work has gone through once**, not fine as soon as it turns over.
 - **Harness no longer says it's fine while nothing gets done.** If it fails at its work again and again, a full disk included, you get the message you'd get if it had stopped.
 - **The morning calendar digest isn't lost to one failure.** Harness tries again every five minutes, and says so if there won't be one.
 - **A calendar that suddenly reads as empty clears nothing.** Harness asks for some of its events one by one, twice, a few minutes apart. If you really emptied it, the blocks made from it still come off.

@@ -302,6 +302,7 @@ def test_the_heartbeat_and_clock_check_run_while_fenced_and_say_so(m, clock):
     m.c.handovers.fenced = m.c.FENCED
     try:
         m.c.tick()
+        m.c.handovers.passed(0)                         # as main() records a pass that went through
         health = m.c.handovers.health()
         assert health["status"] == "ok" and health["fenced"] is True          # the loop's own beat, marked fenced
         mig = m.c.status_box["migration"]

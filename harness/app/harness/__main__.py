@@ -183,7 +183,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         work_fn=lambda: sync_engine.work_from_options(data_dir),
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build,
-        alert=lambda text: controller.sync_notice(text, "sync"))
+        alert=lambda text, db=None: controller.sync_notice(text, "sync", db))
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,

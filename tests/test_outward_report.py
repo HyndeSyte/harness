@@ -192,6 +192,7 @@ def test_the_report_names_the_build_and_counts_with_no_key(ledger, tmp_path):
         inbox.reporter.read(ledger)
         inbox.reporter.record.note("k", "unknown", "google")
         inbox.beat()
+        inbox.passed(0)                                 # a pass went through
         got = json.loads(urllib.request.urlopen(url, timeout=5).read())
         inv = got["invariants"]
         assert got["status"] == "ok" and (inv["outbox_queued"], inv["outbox_dead"]) == (1, 1)

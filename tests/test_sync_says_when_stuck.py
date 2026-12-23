@@ -169,7 +169,7 @@ def test_a_health_line_goes_straight_out_and_other_lines_through_cain(on):
 def test_a_fault_at_night_is_told_once_in_the_morning_and_one_over_by_then_never(w, monkeypatch):
     classify(w, monkeypatch, {})
     direct = []
-    w.e.alert = direct.append
+    w.e.alert = lambda text, db=None: direct.append(text)
     activate(w)
     tick(w, 3600, 34)                                   # past the first day, to 10 PM and on
     assert w.e._night(w.clock())
@@ -192,7 +192,7 @@ def test_a_fault_at_night_is_told_once_in_the_morning_and_one_over_by_then_never
 def test_a_told_fault_that_comes_and_goes_in_the_night_is_said_to_be_over_once(w, monkeypatch, ends):
     classify(w, monkeypatch, {})
     direct = []
-    w.e.alert = direct.append
+    w.e.alert = lambda text, db=None: direct.append(text)
     activate(w)
     tick(w, 3600, 32)
     w.ic.down = True
@@ -221,7 +221,7 @@ def test_one_outage_is_told_by_the_sync_or_the_input_watch_never_both(w, monkeyp
     assert len(w.told) == 2 and w.e.said(FAMILY)        # the sync's own; the watch leaves it out from here
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     tick(w, 60, 90)
-    assert len(w.told) == 2 and store(w).health("write|any") is not None     # its failed writes aren't another
+    assert len(w.told) == 2 and store(w).health("write|family") is not None  # its failed writes aren't another
     w.ic.down = False
     tick(w, 60, 5)
     assert w.told[2:] == [BACK] and not w.e.said(FAMILY)
@@ -231,7 +231,7 @@ def test_one_outage_is_told_by_the_sync_or_the_input_watch_never_both(w, monkeyp
     assert len(w.told) == 3
     w.ic.down = False
     tick(w, 60, 5)
-    assert w.told[3:] == [BACK]
+    assert len(w.told) == 3 and store(w).open_health() == []     # the watch says its own "working again"
 
 
 def test_the_input_watch_leaves_out_what_the_sync_told(ledger, clock):
@@ -293,7 +293,7 @@ def test_a_switch_over_that_is_held_is_told_once_and_once_when_it_is_on(w, monke
 def test_a_held_switch_over_that_goes_on_at_night_is_said_through_cain(w, monkeypatch):
     classify(w, monkeypatch, {})
     direct = []
-    w.e.alert = direct.append
+    w.e.alert = lambda text, db=None: direct.append(text)
     for n in range(21):
         old_copy(w, n + 10, "Dane - Doctor", at(TOMORROW, 8) + timedelta(days=n), at(TOMORROW, 9) + timedelta(days=n))
     proof_passed(w)
@@ -473,3 +473,215 @@ def test_a_normal_day_says_nothing(w, monkeypatch):
     tick(w, 60, 5)
     assert len(copies(w.ic)) == 2 and w.told == [ON_LINE]
     assert store(w).open_health() == []
+
+
+# -- round 1 of #365's review ----------------------------------------------------------------------------------
+
+def raised(w, key, kind, detail, *, after=0):
+    """A health item first seen `after` minutes on, due at once."""
+    w.clock.advance(minutes=after)
+    store(w).raise_health(Issue(key, kind, detail, w.clock()))
+
+
+def lines(w, direct):
+    w.e._health_lines(w.clock())
+    return direct
+
+
+def test_a_failure_of_its_own_is_told_beside_an_outage_he_knows_of(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = lambda text, db=None: direct.append(text)
+    activate(w)
+    raised(w, "write|family", "write", "Family writes failing from before.")
+    raised(w, f"read|{FAMILY}", "read", "Family down.", after=5)
+    raised(w, "write|family", "write", "Family writes failing from before.", after=5)    # keeps its first time
+    raised(w, "write|personal", "write", "Gmail writes failing.")
+    raised(w, "cycle|any", "write", "Calendar sync stopped working; it keeps trying.")
+    assert sorted(lines(w, direct)) == ["Calendar sync stopped working; it keeps trying.", "Family down.",
+                                        "Family writes failing from before.", "Gmail writes failing."]
+    store(w).forget_health("write|family")
+    raised(w, "write|family", "write", "Family writes failing with it.", after=1)
+    assert lines(w, direct)[4:] == [] and store(w).health("write|family").told_at is None
+    store(w).clear_health("write|family")                         # over with the outage: never said
+    assert store(w).health("write|family") is None
+
+
+def test_an_outage_the_input_watch_told_is_the_syncs_to_tell_once_the_watch_is_over(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = lambda text, db=None: direct.append(text)
+    activate(w)
+    watch = {"down": True}
+    w.e.known = lambda cal: cal == FAMILY and watch["down"]
+    raised(w, f"read|{FAMILY}", "read", "Family down.")
+    assert lines(w, direct) == [] and not w.e.said(FAMILY)        # the watch's to say
+    assert lines(w, direct) == []
+    watch["down"] = False                                         # its input is back; the sync's read is not
+    assert lines(w, direct) == ["Family down."] and w.e.said(FAMILY)
+    assert lines(w, direct) == ["Family down."]
+
+
+def test_working_again_comes_once_when_all_it_told_is_over_and_never_for_the_watchs(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    direct = []
+    w.e.alert = lambda text, db=None: direct.append(text)
+    activate(w)
+    w.e.known = lambda cal: cal == PERSONAL
+    raised(w, f"read|{PERSONAL}", "read", "Gmail down.")          # the watch's
+    raised(w, f"read|{FAMILY}", "read", "Family down.")
+    raised(w, "cycle|any", "write", "Stopped.")
+    assert sorted(lines(w, direct)) == ["Family down.", "Stopped."]
+    store(w).clear_health(f"read|{PERSONAL}")
+    store(w).clear_health(f"read|{FAMILY}")
+    assert lines(w, direct)[2:] == []                             # the cycle still fails
+    assert store(w).health(f"read|{PERSONAL}") is None
+    store(w).clear_health("cycle|any")
+    assert lines(w, direct)[2:] == [BACK]
+    assert lines(w, direct)[2:] == [BACK] and store(w).open_health() == [] and store(w).cleared_told() == []
+
+
+def wired(w):
+    """The sync's own lines queued on its records as the app queues them, through an outbox with the app's check."""
+    from fakes import FakeBot
+    from harness.controller import Controller
+    from harness.outbox import Outbox
+    from types import SimpleNamespace
+    bot = FakeBot()
+    ob = Outbox(w.ledger, bot, sleep=lambda s: None, tz="America/Chicago")
+    w.e.alert = lambda text, db=None: w.ledger.enqueue(chat_id=OWNER, kind="sync", text=text, db=db)
+    app = SimpleNamespace(config=None, sync=w.e, ledger=w.ledger)
+    ob.stands = lambda row, db: Controller._still_so(app, row, db)
+    return ob, bot
+
+
+def sent(bot):
+    return [s[1] for s in bot.sent]
+
+
+def to(w, hour, minute=0):
+    tz = ZoneInfo("America/Chicago")
+    while (w.clock().astimezone(tz).hour, w.clock().astimezone(tz).minute) != (hour, minute):
+        w.clock.advance(minutes=1)
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_a_line_whose_send_fails_before_ten_waits_for_seven_and_only_if_still_so(w, monkeypatch, over):
+    from fakes import chat_error
+    classify(w, monkeypatch, {})
+    activate(w)
+    ob, bot = wired(w)
+    to(w, 21, 58)
+    raised(w, f"read|{FAMILY}", "read", "Family down.")
+    w.e._health_lines(w.clock())
+    bot.fail_sends = [chat_error(503, "down")]
+    assert ob.flush() == 0                                        # retried in a few seconds: by then it's night
+    for _ in range(9 * 6):
+        w.clock.advance(minutes=10)
+        assert ob.flush() == 0 and sent(bot) == []
+        if over:
+            store(w).clear_health(f"read|{FAMILY}")
+    to(w, 7, 0)
+    w.e._health_lines(w.clock())
+    ob.flush()
+    assert [t.split("\n")[-1] for t in sent(bot)] == ([] if over else ["Family down."])     # marked delayed
+    w.clock.advance(minutes=10)
+    store(w).clear_health(f"read|{FAMILY}")
+    w.e._health_lines(w.clock())
+    ob.flush()
+    assert [t.split("\n")[-1] for t in sent(bot)] == ([] if over else ["Family down.", BACK]) and store(w).cleared_told() == []
+
+
+def test_a_line_left_queued_overnight_goes_nowhere_once_over_even_before_the_sync_looks(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    ob, bot = wired(w)
+    to(w, 21, 59)
+    raised(w, f"read|{FAMILY}", "read", "Family down.")
+    w.e._health_lines(w.clock())
+    to(w, 22, 1)
+    assert ob.flush() == 0
+    store(w).clear_health(f"read|{FAMILY}")
+    to(w, 7, 0)
+    assert ob.flush() == 0 and sent(bot) == [] and store(w).health(f"read|{FAMILY}") is None
+    w.e._health_lines(w.clock())
+    ob.flush()
+    assert sent(bot) == []
+
+
+def test_a_missing_digest_is_never_said_at_night(on, monkeypatch):
+    monkeypatch.setattr(on.c, "_compose_digest", lambda paused: 1 / 0)
+    on.c.config = replace(on.c.config, digest_time="21:55")
+    tz = ZoneInfo(on.c.config.timezone)
+    while (on.clock().astimezone(tz).hour, on.clock().astimezone(tz).minute) < (21, 55):
+        on.clock.advance(minutes=5)
+    on.ledger.set_meta("digest_date", "")
+    for _ in range(12):
+        on.tick()
+        on.clock.advance(minutes=6)
+    assert digests(on) == [] and on.bot.sent == []
+
+
+def test_a_missing_digest_line_left_over_to_the_next_day_goes_nowhere(on):
+    on.c.config = replace(on.c.config, digest_time="21:00")
+    tz = ZoneInfo(on.c.config.timezone)
+    while on.clock().astimezone(tz).hour != 21:
+        on.clock.advance(minutes=20)
+    from harness.sync_engine import ABOUT
+    with on.ledger.tx() as db:
+        oid = on.ledger.enqueue(chat_id=OWNER, kind="sync", text=NO_DIGEST, db=db)
+        on.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"digest": daily.local_date(on.clock(), "America/New_York")}),
+                           db)
+        db.execute("UPDATE outbox SET not_before=? WHERE id=?",
+                   ((on.clock() + timedelta(hours=2)).isoformat(), oid))  # a retry, after 10 PM
+    on.clock.advance(hours=2)
+    on.c.outbox.flush()
+    while on.clock().astimezone(tz).hour != 7:
+        on.clock.advance(minutes=20)
+    on.c.outbox.flush()
+    assert on.ledger.outbox_row(oid)["state"] == "dead" and on.bot.sent == []
+
+
+def test_health_says_starting_until_a_pass_goes_through(monkeypatch):
+    boom = RuntimeError("boom")
+    seen = run_main(monkeypatch, [boom, boom, None, boom])
+    assert [h["status"] for h in seen] == ["starting", "starting", "ok", "ok"]
+    inbox = handover.Inbox.for_tests(lambda: "t")
+    inbox.beat()
+    inbox.passed(1)
+    assert inbox.health()["status"] == "starting"
+    inbox.passed(0)
+    assert inbox.health()["status"] == "ok"
+
+
+def test_a_line_and_its_told_mark_are_one_write(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    activate(w)
+    wired(w)
+    raised(w, f"read|{FAMILY}", "read", "Family down.")
+    real = store(w).told
+
+    def crash(*a, **k):
+        real(*a, **k)
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(store(w), "told", crash)
+    with pytest.raises(RuntimeError):
+        w.e._health_lines(w.clock())
+    monkeypatch.setattr(store(w), "told", real)
+    assert w.ledger.db.execute("SELECT COUNT(*) FROM outbox WHERE kind='sync'").fetchone()[0] == 0
+    w.e._health_lines(w.clock())
+    w.e._health_lines(w.clock())
+    texts = [r[0] for r in w.ledger.db.execute("SELECT text FROM outbox WHERE kind='sync'")]
+    assert texts == ["Family down."]
+    w.ledger.db.execute("UPDATE outbox SET state='sent' WHERE kind='sync'")      # it went
+    store(w).clear_health(f"read|{FAMILY}")
+
+    def crash_forget(*a, **k):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(store(w), "forget_health", crash_forget)
+    with pytest.raises(RuntimeError):
+        w.e._health_lines(w.clock())
+    monkeypatch.undo()
+    w.e._health_lines(w.clock())
+    texts = [r[0] for r in w.ledger.db.execute("SELECT text FROM outbox WHERE kind='sync'")]
+    assert texts == ["Family down.", BACK]

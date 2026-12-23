@@ -357,6 +357,8 @@ def test_health_needs_the_key_and_says_whether_the_loop_turns(monkeypatch):
         code, body = get(port, "/health", handover.key_for(TOKEN))
         assert code == 200 and body["status"] == "starting"     # the loop hasn't turned yet
         inbox.beat()
+        assert get(port, "/health", handover.key_for(TOKEN))[1]["status"] == "starting"   # no pass through yet
+        inbox.passed(0)
         assert get(port, "/health", handover.key_for(TOKEN))[1]["status"] == "ok"
         inbox.beat()
         inbox.beat_at -= handover.STUCK_S + 1
@@ -370,6 +372,7 @@ def test_health_needs_the_key_and_says_whether_the_loop_turns(monkeypatch):
 def test_the_controller_loop_beats(rig):
     rig.c.handovers.beat_at = 0
     rig.c.tick()
+    rig.c.handovers.passed(0)                           # as main() records a pass that went through
     assert rig.c.handovers.health()["status"] == "ok"
 
 
@@ -549,6 +552,8 @@ def test_the_stuck_clock_starts_at_the_first_turn():
     inbox = handover.Inbox.for_tests(lambda: TOKEN)
     assert inbox.health()["status"] == "starting"
     inbox.beat()
+    assert inbox.health()["status"] == "starting"       # a turn, but no pass through yet
+    inbox.passed(0)
     assert inbox.health()["status"] == "ok"
 
 
