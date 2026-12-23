@@ -1094,15 +1094,25 @@ use this yet.
   failed one in the state, the mark and the file, so a torn line is cleared there and `journal_ok` comes back only once the
   file holds them all. An append always starts on a line of its own, so a torn line never swallows the next.
 - **The bindings are verified or not used.** `hold-heads` is made empty at Keeper's first start on this disk (with
-  `drill-spent/hold-init`), never made again after that, and read again whenever its size, time or file changes. Missing,
-  with a line not whole, not read, a binding gone, an append or sync that fails, or with `hold-init` missing while the state
-  or the mark shows a hold, it pages you once (saved at once, so a restart neither repeats nor loses it) and shows as
-  `heads_ok` and `heads_error`: no head is named until a start reads it whole and has added each failed version's bound head,
-  no head counts as `not failed`, and a version that fails is held by every head Keeper still knows for it, never by an empty
-  one taken as "none named". A failed append to `hold-failed` also stops new names until a start. One torn last line (a power
-  cut during an append) is cut at the start (a temporary file, then a rename); a torn line before others stays a fault. The
-  file is only appended, so only a hand repair at the device clears any other fault. A head counts as `not failed` only if it
-  is the one bound to that version; any other is `not named`, and `why` says so.
+  `drill-spent/hold-init`), and never made again after that: an append opens it without creating it. Every read needs both
+  files, and it is read again whenever its size, time or file changes. Each name Keeper takes records a checkpoint, the
+  number of binding lines and a digest of them, in the state and in the mark; a file with fewer lines than that, or whose
+  first lines no longer match it, is a fault no start clears, however well the shorter file reads. Missing, with a line not
+  whole, not read, short of the checkpoint, an append or sync that fails, or with `hold-init` missing (checked at every read,
+  not only at a start), it pages you once (saved with the call or start that found it, so a restart neither repeats nor loses
+  it) and shows as `heads_ok` and `heads_error`: no head is named until a start reads it whole and has added each failed
+  version's bound head, no head counts as `not failed`, and a version that fails is held by every head Keeper still knows for
+  it, never by an empty one taken as "none named". A failed append to `hold-failed` also stops new names until a start. One
+  torn last line (a power cut during an append) is cut at the start (a temporary file, then a rename) only when it lies past
+  the checkpoint and the mark was read; a damaged line Keeper had taken, a torn line before others, or a start with no mark
+  keeps the file as it is, pages, and names stay refused. A head counts as `not failed` only if it is the one bound to that
+  version; any other is `not named`, and `why` says so.
+- **If `hold-init` is missing** on a disk that ran 0.4.0 (a restore onto an empty `drill-spent`, or a first start that wrote
+  `hold-heads` but not `hold-init`), the page says so. Your way back: confirm the Ship key again at the device (key-code,
+  then key-confirm). That writes `hold-init` and takes `hold-heads` as it is now as the new checkpoint. Every failed version
+  stays held; a binding lost with the disk is gone, though a version still in the list of names keeps its head there.
+- **One save for each call.** Inside a tap, a Stop or a start, a fault found or a mark written is saved by that call's own
+  save, so a call refused for a save that failed leaves nothing of it on disk.
 - **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
 - **Stricter or looser.** Cain's App token can stop, switch off or pause. Looser takes a word the link's Ship key signs for
   your tap, with a challenge from Keeper that works once, for 10 minutes. Every Stop, switch off, pause or bad install voids

@@ -303,7 +303,7 @@ test("bindings missing, not whole or not read: paged once and shown, no name tak
 test("a line torn by a crash doesn't swallow the next one, in either list", () => {
   const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), m = holdMark(dir), f = { app: H, version: "0.29.2", head: head(1) };
   m.init(); writeFileSync(`${dir}/hold-failed`, '{"app":'); writeFileSync(`${dir}/hold-heads`, '{"app":');
-  m.fail(f); m.bind(f); expect(m.failed()).toEqual([null, f]); expect(m.heads()).toEqual([null, f]);
+  m.fail(f); m.bind(f); expect(m.failed()).toEqual([null, f]); expect(m.heads()).toBe(`{"app":\n${JSON.stringify(f)}\n`);
 });
 
 // Round 4 of its review.
@@ -323,7 +323,7 @@ test("1: the bindings are read again when their file changes; after setup a miss
 test("2: every byte is written, however short each write; a failed append refuses names until a start", async () => {
   const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), f = { app: H, version: "0.29.2", head: head(1) }; let calls = 0;
   const m = holdMark(dir, (fd, b, o) => { calls++; return writeSync(fd, b, o, Math.min(3, b.length - o)); });
-  m.init(); m.bind(f); m.fail(f); expect(m.heads()).toEqual([f]); expect(m.failed()).toEqual([f]); expect(calls).toBeGreaterThan(20);
+  m.init(); m.bind(f); m.fail(f); expect(m.heads()).toBe(`${JSON.stringify(f)}\n`); expect(m.failed()).toEqual([f]); expect(calls).toBeGreaterThan(20);
   expect(() => holdMark(dir, () => 0).bind(f)).toThrow("nothing written");
   for (const list of ["bind", "fail"] as const) {
     const r = await fine(), file = r.k.hold.file!, was = file[list]!; file[list] = ENOSPC;
@@ -358,7 +358,8 @@ test("6: a hold with its first-start marker gone is a fault, never a first start
   }
   const r = rig(), disk = JSON.parse(r.f.disk); delete disk.hold; r.f.disk = JSON.stringify(disk);
   for (const g of ["hold-init", "hold-heads", "hold-mark"]) rmSync(`${r.dir}/${g}`); symlinkSync(`${r.dir}/nowhere/x`, `${r.dir}/hold-init`); r.boot();
-  expect((await r.view()).heads_error).toStartWith("its first start isn't recorded"); expect(paged(r as any, "hold heads")).toBe(1);
+  expect((await r.view()).heads_ok).toBe(false); expect(paged(r as any, "hold heads")).toBe(1);
+  expect(r.k.st.queue.find((q) => q.kind === "hold heads")!.body).toContain("its first start isn't recorded");
 });
 test("7: an App's record that isn't an object is held, and the watch and a pause still work", async () => {
   for (const bad of [5, "x", []]) {
@@ -383,4 +384,51 @@ test("10: a fault's page is saved at once: a restart neither loses nor repeats i
   let r = await fine(); const file = r.k.hold.file!, bind = file.bind!; file.bind = ENOSPC;
   expect(await nameIt(r, "0.30.0", 100)).toBe(503); file.bind = bind; r.boot(); r.boot(); expect(paged(r, "hold heads")).toBe(1);
   r = await fine(); r.k.hold.file!.write = ENOSPC; r.k.hold.keyed(); r.boot(); r.boot(); expect(paged(r, "hold mark")).toBe(1);
+});
+
+// Review round 5: the bindings acknowledged are checkpointed, and nothing short of them is taken.
+const two = async () => { const r = await fine(); for (const n of [0, 1]) expect(await nameIt(r, `0.30.${n}`, 100 + n)).toBe(200); return r; };
+test("checkpoint: a truncation at a line boundary, while Keeper is down or running, is a fault no start clears", async () => {
+  for (const down of [true, false]) {
+    const r = await two(), file = `${r.dir}/hold-heads`, first = readFileSync(file, "utf8").split("\n")[0] + "\n";
+    if (down) { writeFileSync(file, first); r.boot(); } else { writeFileSync(file, first); expect((await r.view()).heads_ok).toBe(false); }
+    for (let i = 0; i < 2; i++) { r.boot(); expect(await r.view()).toMatchObject({ heads_ok: false, heads_error: "not the 2 line(s) acknowledged" }); }
+    expect(await nameIt(r, "0.30.2", 102)).toBe(503); expect(paged(r, "hold heads")).toBe(1);
+    expect(r.k.hold.file!.read().next.cp).toEqual(r.k.st.hold!.cp); expect(r.k.st.hold!.cp!.n).toBe(2);   // in the mark and the state
+  }
+});
+test("checkpoint: hold-init deleted while Keeper runs is a fault at once; hold-heads is never made by an append", async () => {
+  const r = await fine(); rmSync(`${r.dir}/hold-init`);
+  expect(await r.view()).toMatchObject({ heads_ok: false, heads_error: "hold-init is missing" }); expect(paged(r, "hold heads")).toBe(1);
+  rmSync(`${r.dir}/hold-heads`); expect(await nameIt(r, "0.30.0", 100)).toBe(503); expect(existsSync(`${r.dir}/hold-heads`)).toBe(false);
+  expect(r.k.st.queue.find((q) => q.kind === "hold heads")!.body).toContain("confirm the Ship key again at the device");
+});
+test("checkpoint: a damaged last line that was acknowledged is kept and refused, never cut", async () => {
+  const r = await two(), file = `${r.dir}/hold-heads`, torn = readFileSync(file, "utf8").slice(0, -5); writeFileSync(file, torn); r.boot();
+  expect(readFileSync(file, "utf8")).toBe(torn); expect((await r.view()).heads_ok).toBe(false); expect(await nameIt(r, "0.30.2", 102)).toBe(503);
+  rmSync(`${r.dir}/hold-mark`); writeFileSync(file, `${torn}5"}\n{"app":`); r.boot(); expect(readFileSync(file, "utf8")).toEndWith('{"app":');   // no mark: the boundary isn't known
+});
+test("checkpoint: his key-confirm is the way back when hold-init is missing; every failed version stays held", async () => {
+  for (const empty of [true, false]) {
+    const r = await two(); await r.install("0.29.2", null);
+    for (const f of empty ? ["hold-init", "hold-heads", "hold-mark", "hold-failed"] : ["hold-init"]) rmSync(`${r.dir}/${f}`);
+    r.boot(); expect(await r.view()).toMatchObject({ heads_ok: false, heads_error: "hold-init is missing" }); expect(await nameIt(r, "0.30.5", 105)).not.toBe(200);
+    r.confirm(); expect(existsSync(`${r.dir}/hold-init`)).toBe(true); expect((await r.view()).heads_ok).toBe(true);
+    expect(r.k.st.hold!.cp!.n).toBe(empty ? 0 : 2); expect(await nameIt(r, "0.30.5", 105)).toBe(200); r.boot();
+    expect((await r.view("0.29.2", head(7))).offered).toBe("failed"); expect((await r.view()).heads_ok).toBe(true);
+    expect(await nameIt(r, "0.30.1", 109)).toBe(409);   // still in the list of names
+  }
+});
+test("checkpoint: a crash between the writes keeps a latched fault, not paged again", async () => {
+  const r = await fine(), file = `${r.dir}/hold-heads`; expect(await nameIt(r, "0.30.0", 100)).toBe(200);
+  writeFileSync(file, `{"app":\n${readFileSync(file, "utf8")}`); expect((await r.view()).heads_ok).toBe(false);
+  const s = r.k.st.hold!, next = { ...structuredClone(s), mark: "f".repeat(16) }; delete next.headsErr; r.k.hold.file!.write({ was: s.mark, next });
+  r.boot(); expect(r.k.st.hold!.mark).toBe("f".repeat(16)); expect((await r.view()).heads_ok).toBe(false); expect(paged(r, "hold heads")).toBe(1);
+});
+test("checkpoint: inside a tap or a start a fault or mark is saved by the outer save only", async () => {
+  const r = await fine(), file = r.k.hold.file!, write = file.write; file.write = ENOSPC; await r.tell("stop"); file.write = write;
+  const save = r.k.save.bind(r.k); let n = 0; r.k.save = () => ++n === 1 && save();
+  expect(await r.tell("pause", { app: H })).toBe(200); expect(n).toBe(1); r.k.save = save;   // the mark's error cleared, in one write
+  n = r.f.writes; r.boot(); const one = r.f.writes - n; n = r.f.writes; rmSync(`${r.dir}/hold-init`); r.boot(); expect(r.f.writes - n).toBe(one); expect(paged(r, "hold heads")).toBe(1);
+  r.k.save = () => false; expect(await nameIt(r, "0.30.0", 100)).toBe(503); expect(n = r.f.writes).toBe(r.f.writes);
 });

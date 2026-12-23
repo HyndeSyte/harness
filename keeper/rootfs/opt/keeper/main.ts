@@ -435,28 +435,23 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
-// (0.4.0) hold.ts's mark and the lists beside it (DOCS.md). A line not whole reads as null.
+// (0.4.0) hold.ts's mark and the lists beside it (DOCS.md). A line not whole reads as null. hold-heads is made only by init.
 export function holdMark(dir = DRILL_SPENT_PATH, write?: (fd: number, b: Buffer, o: number) => number) {
   const path = join(dir, "hold-mark"), tmp = `${path}.tmp`, failed = join(dir, "hold-failed"), heads = join(dir, "hold-heads"), init = join(dir, "hold-init");
-  const lines = (file: string, need = false): unknown[] => {
-    let text = ""; try { text = readFileSync(file, "utf8"); } catch (e: any) { if (need || e?.code !== "ENOENT") throw e; }
-    return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return [null]; } });
-  };
   const append = (file: string, v?: unknown, make = true): void => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const fd = openSync(file, FS.O_RDWR | FS.O_APPEND | (make ? FS.O_CREAT : 0), 0o600), n = fstatSync(fd).size, b = Buffer.alloc(1);
     try { if (n) readSync(fd, b, 0, 1, n - 1); if (v) writeAll(fd, Buffer.from(`${n && b[0] !== 10 ? "\n" : ""}${JSON.stringify(v)}\n`), write); fsyncSync(fd); } finally { closeSync(fd); }
   };
+  const whole = (file: string, t: string): void => { rmSync(`${file}.tmp`, { force: true }); writeWhole(file, t, undefined, `${file}.tmp`); };
   return { read: (): any => readJson(path), write: (v: unknown): void => {
     try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
-  }, failed: () => lines(failed), fail: (f: unknown) => append(failed, f), heads: () => lines(heads, existsSync(init)), bind: (f: unknown) => append(heads, f, !existsSync(init)),
-  stamp: (): string => { if (!existsSync(init) && !existsSync(heads)) return ""; const s = statSync(heads); return `${s.ino} ${s.size} ${s.mtimeMs}`; },
-  mend: (): boolean => {   // one torn last line is cut
-    const l = readFileSync(heads, "utf8").split("\n"), last = l.pop(), ok = (x: string) => { try { return !x || !!JSON.parse(x); } catch { return false; } };
-    if (!last || ok(last) || !l.every(ok)) return false;
-    rmSync(`${heads}.tmp`, { force: true }); writeWhole(heads, l.filter(Boolean).map((x) => `${x}\n`).join(""), undefined, `${heads}.tmp`); return true;
-  },
-  put: (l: unknown[]): void => { rmSync(`${failed}.tmp`, { force: true }); writeWhole(failed, l.map((f) => `${JSON.stringify(f)}\n`).join(""), undefined, `${failed}.tmp`); },
+  }, failed: (): unknown[] => {
+    let text = ""; try { text = readFileSync(failed, "utf8"); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return [null]; } });
+  }, fail: (f: unknown) => append(failed, f), heads: () => readFileSync(heads, "utf8"), bind: (f: unknown) => append(heads, f, false),
+  stamp: (): string => { const s = statSync(heads); return `${s.ino} ${s.size} ${s.mtimeMs}`; }, mend: (t: string) => whole(heads, t),
+  put: (l: unknown[]): void => whole(failed, l.map((f) => `${JSON.stringify(f)}\n`).join("")),
   inited: (): boolean => existsSync(init), init: (): void => { append(heads); append(init, { at: Date.now() }); } };
 }
 async function serve(): Promise<void> {
