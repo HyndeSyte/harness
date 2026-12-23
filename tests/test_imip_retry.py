@@ -39,7 +39,7 @@ class Google:
         return True
 
     def by_ical_uid(self, address, ical_uid):
-        return None if self.silent else [self.event]
+        return None if self.silent else [self.event] if ical_uid == UID else []
 
     def change(self, address, uid, fields, etag):
         self.writes.append(fields)
@@ -66,10 +66,10 @@ class Box:
         return self.raw
 
 
-def read(md, raw):
-    """What one read of the mail hands _apply_invites, through _invites_in."""
+def read(md, raw, message_id="<m1@club.example.org>"):
+    """What one read of the mail hands _apply_invites, through _invites_in (message_id: the mailbox's own)."""
     r = SimpleNamespace(invites=[])
-    md._invites_in(Box(raw), SimpleNamespace(message_id="<m1@club.example.org>", uid=1), r)
+    md._invites_in(Box(raw), SimpleNamespace(message_id=message_id, uid=1), r)
     return r.invites
 
 
@@ -222,5 +222,118 @@ def test_one_kept_by_an_earlier_version_is_never_written(ledger):
     md._apply_invites([])
     assert g.writes == [] and md._invite_retries() == []
     assert why(ledger) == ["kept by an earlier version"]
-    [line] = said(ledger)                                        # the one it had sent: looked at, and said
+    shown, told = said(ledger)                   # the one it had sent (newer, first): looked at, and said; the other told
+    assert "Your Gmail calendar shows" in shown and "wasn't applied" in told
+
+
+def test_one_old_and_never_sent_on_its_own_is_told_once_and_never_written(ledger):
+    import json
+    from harness.mail_dates import INVITE_RETRY
+    g = Google()
+    md = Md(ledger, g)
+    g.silent = True
+    md._apply_invites(read(md, invite_mail()))
+    [kept] = md._invite_retries()
+    del kept["proof"]                                            # as the earlier version kept it: never sent
+    assert kept["sent"] is None
+    ledger.set_meta(INVITE_RETRY, json.dumps([kept]))
+    g.silent = False
+    md._apply_invites([])
+    assert g.writes == [] and md._invite_retries() == []
+    [line] = said(ledger)
+    assert "Practice" in line and ORG in line and "wasn't applied" in line and "—" not in line
+    md._apply_invites([])
+    md._apply_invites(read(md, invite_mail()))                   # the same email again: taken already
+    assert g.writes == [] and len(said(ledger)) == 1
+
+
+def test_off_saves_a_sent_one_as_looked_at_before_any_lookup(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    g.change = lambda *a: g.writes.append("sent") or SimpleNamespace(kind="unknown", status=None)
+    md._apply_invites(read(md, invite_mail()))                   # sent once, no clear answer
+    md.on, g.silent = False, True
+    md._apply_invites([])                                        # off, and his calendar doesn't answer
+    [kept] = md._invite_retries()
+    assert "etag" not in kept["sent"] and said(ledger) == []     # saved as only to be looked at
+    md.on, g.silent = True, False
+    g.change = lambda *a: g.writes.append("again") or SimpleNamespace(kind="ok")
+    md._apply_invites([])
+    assert g.writes == ["sent"] and md._invite_retries() == []   # on again: never written again
+    [line] = said(ledger)
     assert "Your Gmail calendar shows" in line
+
+
+def unreadable(n):
+    """A genuine update whose headers hold a lone LF: not read at all."""
+    return invite_mail(mid=f"<u{n}@club.example.org>").replace(b"Subject: Updated", b"Subject: Updated\n x", 1)
+
+
+def trailing_comment(n):
+    """A genuine update whose From ends in a comment: a form not read."""
+    return invite_mail(mid=f"<c{n}@club.example.org>").replace(f"From: Coach <{ORG}>".encode(),
+                                                                 f"From: Coach <{ORG}> (Club)".encode())
+
+
+def test_three_updates_with_unreadable_headers_give_one_line_and_write_nothing(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    for n in (1, 2, 3, 4):
+        md._apply_invites(read(md, unreadable(n), message_id=f"<u{n}@club.example.org>"))
+        md._apply_invites(read(md, unreadable(n), message_id=f"<u{n}@club.example.org>"))   # read again: once
+    assert g.writes == [] and why(ledger) == [imip.UNREAD] * 4
+    [line] = said(ledger)
+    assert "aren't being applied" in line
+
+
+def test_three_updates_from_a_from_line_with_a_comment_give_one_line_and_write_nothing(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    assert imip.sender(trailing_comment(1))[::2] == ("", None)
+    for n in (1, 2, 3, 4):
+        md._apply_invites(read(md, trailing_comment(n)))
+    assert g.writes == [] and why(ledger) == [imip.UNREAD] * 4
+    [line] = said(ledger)
+    assert "aren't being applied" in line
+
+
+def many(n, uids=("a", "b", "c")):
+    """One email, refused as odd (no verdict), carrying an update for each of several events."""
+    events = "".join(f"BEGIN:VEVENT\r\nUID:{u}-{UID}\r\nSEQUENCE:3\r\nORGANIZER:mailto:{ORG}\r\n"
+                     "DTSTART:20261215T170000Z\r\nDTEND:20261215T180000Z\r\nSUMMARY:Practice\r\nEND:VEVENT\r\n"
+                     for u in uids)
+    return invite_mail(results=(), mid=f"<k{n}@club.example.org>").split(b"BEGIN:VEVENT")[0] \
+        + events.encode() + b"END:VCALENDAR\r\n"
+
+
+def test_the_warning_counts_emails_not_the_events_in_them(ledger):
+    md = Md(ledger, Google())
+    md._apply_invites(read(md, many(1)))
+    md._apply_invites(read(md, many(2)))
+    assert why(ledger) == [imip.ODD] * 6 and said(ledger) == []  # six refused, from two emails
+    md._apply_invites(read(md, many(3)))
+    assert len(said(ledger)) == 1
+
+
+def test_only_an_applied_update_from_a_verified_organizer_rearms_the_warning(ledger):
+    g = Google()
+    md = Md(ledger, g)
+    elsewhere = invite_mail(mid="<x1@club.example.org>").replace(f"UID:{UID}".encode(), b"UID:other@club.example.org")
+
+    def odd(n):
+        md._apply_invites(read(md, invite_mail(results=(), mid=f"<o{n}@club.example.org>")))
+
+    odd(1), odd(2)
+    md._apply_invites(read(md, elsewhere))                       # proven, but no event of his: nothing applied
+    assert said(ledger) == [] and g.writes == []
+    odd(3)
+    assert len(said(ledger)) == 1                                # the count went on through it
+    md._apply_invites(read(md, elsewhere.replace(b"<x1@", b"<x2@")))
+    odd(4), odd(5), odd(6)
+    assert len(said(ledger)) == 1                                # not re-armed by it either
+    md._apply_invites(read(md, invite_mail(mid="<g1@club.example.org>")))
+    assert len(g.writes) == 1 and len(said(ledger)) == 2         # applied: re-armed
+    odd(7), odd(8)
+    assert len(said(ledger)) == 2
+    odd(9)
+    assert len(said(ledger)) == 3

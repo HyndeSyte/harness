@@ -284,3 +284,39 @@ def test_headers_with_a_line_break_that_is_not_cr_lf_are_not_read_at_all():
             assert imip.invites(raw, TZ) == [], name                      # the event part: the same reading
     body = good.replace(b"SUMMARY:Practice", b"SUMMARY:Practice\x0b\rtwo")   # the rule is for the headers only
     assert imip.sender(body)[2] is True and len(imip.invites(body, TZ)) == 1
+
+
+def test_a_second_gmail_verdict_anywhere_in_this_delivery_is_refused():
+    good = "Authentication-Results: mx.google.com; " + PASS + "\r\n"
+    fail = "Authentication-Results: mx.google.com; dmarc=fail header.from=club.example.org\r\n"
+    for name, above in {
+        "after an X-Mailer": DELIVERY + good + "X-Mailer: Example 1.0\r\n" + fail,
+        "after several ordinary headers": DELIVERY + good + "DKIM-Signature: v=1; d=club.example.org\r\n"
+                                          "X-Mailer: Example 1.0\r\nDate: Tue, 15 Dec 2026 09:00:00 -0800\r\n" + fail,
+        "after a lookalike of the earlier hop's line": DELIVERY + good + "Received-Fake: x\r\n" + fail,
+        "a failing one above, a passing one after an X-Mailer": DELIVERY + fail + "X-Mailer: Example 1.0\r\n" + good,
+    }.items():
+        outcome, _line, google, authenticated = run(mail(above=above))
+        assert authenticated is None, name
+        assert outcome == "skipped" and google.writes == [], name
+    below = DELIVERY + good + "X-Mailer: Example 1.0\r\nReceived: from a.example by b.example; Tue, 15 Dec 2026\r\n"
+    assert run(mail(above=below + fail))[3] is True              # past the earlier hop's line: not read
+
+
+def test_delivery_header_names_are_matched_whole():
+    good = "Authentication-Results: mx.google.com; " + PASS + "\r\n"
+    for lookalike in ("Received-Fake", "X-Received-By", "Delivered-To-Also", "ARC-Seal-X", "ARC-Note",
+                      "X-Google-Anything", "X-Gm-Anything", "Return-Path-X", "XReceived"):
+        outcome, _line, google, authenticated = run(mail(above=DELIVERY + f"{lookalike}: x\r\n" + good))
+        assert authenticated is None, lookalike
+        assert outcome == "skipped" and google.writes == [], lookalike
+    assert run(mail(above=DELIVERY + good))[3] is True
+
+
+def test_a_from_line_with_a_comment_is_refused_as_unread():
+    raw = mail(["mx.google.com; " + PASS], above=DELIVERY, from_line=f"Coach <{ORG}> (Club)")
+    assert imip.sender(raw)[::2] == ("", None)
+    [inv] = imip.invites(raw, TZ)
+    assert imip.refusal(inv, "", None) == imip.UNREAD
+    outcome, _line, google, _authenticated = run(raw)
+    assert outcome == "skipped" and google.writes == [] and google.lookups == 0
