@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.7
+
+- When a laptop session goes quiet for most of a day while it still holds something on your list, Cain's bot tells you once, by name, so the work isn't left half done. A laptop that is off or away with nothing held is never named.
+- It never comes between 10 PM and 7 AM: it waits for the morning. If you were told and the work moves again or is done, one quiet line says so.
+
 ## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.

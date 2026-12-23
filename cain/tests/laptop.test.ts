@@ -12,7 +12,7 @@ import { A, hrs, rig as recordRig } from "./rig";
 const H = 3_600_000, T0 = Date.parse("2026-12-15T15:00:00Z");   // 10:00 AM in New York; every time below is hours after it
 const ms = (h: number) => T0 + h * H, iso = (h: number) => new Date(ms(h)).toISOString();
 const line = (id: string, title: string) => `| ${id} | dock | app | ${title} | Being built. |  | It shows on his site. | cain |  |  |\n`;
-const SITE = `| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|---|---|---|---|---|---|---|---|---|---|\n${line("P7", "Clearer lamp cards")}${line("P8", "Porch light timer")}`;
+const SITE = `| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|---|---|---|---|---|---|---|---|---|---|\n${line("P7", "Clearer lamp cards")}${line("P8", "Porch light timer")}${line("P9", "A hidden thing #private")}`;
 const LAMP = "**Work on your laptop went quiet:** Clearer lamp cards (no word since Dec 15, 10:00 AM). If it stopped partway, ask Cain to take it over.";
 const LAMP_BACK = "**Laptop work is moving again, or done:** Clearer lamp cards.|quiet";
 
@@ -53,13 +53,14 @@ test("quiet at night: kept, and told at 7, also once the keeper has given it bac
   expect(passes(45.1, 60)).toHaveLength(1);
 });
 test("over before it was told: nothing is said, not even an all clear", () => {
-  for (const over of ["renewed", "taken", "done", "released"]) {
+  for (const over of ["renewed", "taken", "done", "released", "row gone"]) {
     const { w, hold, passes } = world();
     hold("P7", 13.5); passes(36.5, 37);
-    if (over === "renewed") hold("P7", 37); else if (over === "taken") hold("P7", 37, "cain"); else delete w.holds.P7;
-    if (over === "done") { w.open = ["P8"]; w.done = ["P7"]; }
+    if (over === "renewed") hold("P7", 37); else if (over === "taken") hold("P7", 37, "cain"); else if (over === "released") delete w.holds.P7;
+    if (over === "done" || over === "row gone") w.open = ["P8"];
+    if (over === "done") w.done = ["P7"];
     expect(passes(37, 46)).toEqual([]);
-    expect(w.kept).toBe("{}");
+    if (over !== "row gone") expect(w.kept).toBe("{}");
   }
 });
 test("told, then let go in the night: the quiet line waits for 7", () => {
@@ -75,6 +76,7 @@ test("no false alarm: nothing held, only done items, Cain's own holds, or the ke
   expect(passes(0, 100)).toEqual([]);
   hold("P50", 0); hold("P7", 0, "cain");
   expect(passes(23, 30)).toEqual([]);
+  expect(w.kept).toBeNull();
   hold("P7", 0); w.downtime = [[iso(1), iso(11)]];
   expect(passes(23, 32.9)).toEqual([]);
   expect(passes(33, 35)).toHaveLength(1);
@@ -97,29 +99,32 @@ test("a send that failed goes again; one that may have gone goes once more; with
   hold("P7", 0); w.disk = false;
   expect(() => pass(23)).toThrow();
   expect(w.sent).toEqual([]);
-  w.disk = true; w.rc = 1; pass(23.1); pass(23.2);
+  w.disk = true; w.rc = 1; pass(23.1); w.disk = false;
+  expect(() => pass(23.2)).toThrow();
+  w.disk = true; pass(23.2);
   expect(w.sent).toHaveLength(2);
   w.rc = 28;
   expect(passes(23.3, 30)).toHaveLength(4);
 });
 test("several at once are one line that fits, the rest at the next pass; an unnamed one never shows the list's text", () => {
   const { w, hold, pass } = world();
-  w.open = ["P7", "P8", ...Array.from({ length: 12 }, (_, i) => `P${20 + i}`)];
+  w.open = ["P7", "P8", "P9", ...Array.from({ length: 12 }, (_, i) => `P${20 + i}`)];
   for (const id of w.open) hold(id, 0);
   for (let i = 0; i < 8; i++) pass(23 + i / 12);
   expect(w.sent.every((s) => Buffer.byteLength(s) <= 400 && s.endsWith("take it over."))).toBe(true);
-  expect(w.sent.join().match(/no word since/g)).toHaveLength(14);
+  expect(w.sent.join().match(/no word since/g)).toHaveLength(15);
   expect(w.sent.join()).toContain("something on your open list (");
-  expect(w.sent.join()).not.toMatch(/secret|P\d/);
+  expect(w.sent.join()).not.toMatch(/secret|private|P\d/);
 });
 test("a week after it was told it is forgotten, and a bad note tells it at most once more", () => {
   const { w, hold, pass, passes } = world();
   hold("P7", 0); pass(23); delete w.holds.P7;
   pass(23 + 24 * 7 + 1);
   expect(w.kept).toBe("{}");
-  hold("P7", 240); passes(263, 263.5);
+  hold("P7", 240); pass(263); w.downtime = [[iso(263.1), iso(463)]]; passes(463, 463.4);   // the App off for over a week
   w.kept = '{"P7":[],"P8":{"since":"x"}}';
-  expect(passes(263.5, 264)).toHaveLength(3);
+  expect(w.sent).toHaveLength(2);
+  expect(passes(463.4, 463.9)).toHaveLength(3);
 });
 test("with the real keeper and real files, over a restart: one push, then the keeper ends the hold", () => {
   const r = recordRig(), dir = mkdtempSync(join(tmpdir(), "laptop-")), said: string[][] = [];

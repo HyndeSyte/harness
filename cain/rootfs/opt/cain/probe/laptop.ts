@@ -46,7 +46,7 @@ export function laptopPass(d: LaptopDeps): void {
   let st: any = null;
   try { st = JSON.parse(d.holds() ?? ""); } catch { return; }
   const holds = parseHolds(JSON.stringify(st?.holds ?? null));
-  if (!holds || !open.size || !(now - Date.parse(st.alive) < FRESH_MS)) return;
+  if (!holds || !(now - Date.parse(st.alive) < FRESH_MS)) return;
   const idle = (since: number) => idleMs({ renewed: new Date(since).toISOString() } as Hold, new Date(now), Array.isArray(st.downtime) ? st.downtime : []);
   const kept = entries(d.kept()), before = JSON.stringify(kept), save = () => d.keep(JSON.stringify(kept));
 
