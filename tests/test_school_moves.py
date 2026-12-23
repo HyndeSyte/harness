@@ -219,13 +219,11 @@ def test_an_event_changed_after_the_card_is_left_alone(h):
     assert h.family() == [ON] and "It changed on Family since the card" in h.new()[-1][0]
 
 
-def test_a_new_day_already_there_takes_only_the_old_one_off(h):
+def test_one_by_that_name_on_the_new_day_already_leaves_both(h):
     h.puts(concert())
     seed(h, "Winter concert", "20261215")
     h.mail("Concert", *MOVED)
-    assert "on Family already" in h.new()[0][0]
-    h.tap("Move it")
-    assert h.family() == ["20261215T233000Z Winter concert"]
+    assert "I haven't changed Family" in h.new()[0][0]
 
 
 def test_a_date_that_went_on_from_its_card_moves_and_moves_again(h):
@@ -267,25 +265,20 @@ def test_a_listed_schools_mail_is_read_whatever_its_subject_and_name(h):
     assert len(h.new()) == 1
 
 
-def test_calendars_that_cant_be_read_wait_and_a_tap_says_so_in_the_end(h):
+def test_calendars_that_cant_be_read_wait_at_the_card_and_at_the_tap(h):
     h.puts(concert())
-    h.icloud.down = True
-    h.mail("Concert", *OFF)
-    assert h.new() == []
-    h.icloud.down = False
-    h.tick()
-    assert h.new()[0][1] == ["Take it off", "Leave it"]
-    h.icloud.down = True
-    h.m.tap("Take it off")
-    h.tick(minutes=40)
-    assert "I couldn't read Family" in " ".join(t for t, _ in h.new())
-    h.icloud.down = False
-    h.tick()
-    assert h.family() == [ON]
+    for step in (lambda: h.mail("Concert", *OFF), lambda: h.m.tap("Take it off")):
+        h.icloud.down = True
+        step()
+        h.tick()
+        h.icloud.down = False
+        assert h.family() == [ON]
+        h.tick()
+    assert h.family() == []
 
 
 @pytest.mark.parametrize("text, ok", [
-    ("The winter concert has been postponed. It will now be Dec 17.", 2), ("Due to snow, our winter concert is cancelled.", 1),
+    ("The winter concert has been postponed. It will now be Dec 17.", 1), ("Due to snow, our winter concert is cancelled.", 1),
     ("Winter concert | was Dec 10 | now Dec 15", 1), ("We have moved the winter concert to Dec 15.", 1),
     ("The new date for the winter concert is Dec 15.", 0), ("Winter concert CANCELLED", 1),
     ("Unfortunately we must cancel the winter concert.", 1), ("The winter concert will not take place on Dec 10.", 1),
@@ -294,4 +287,4 @@ def test_calendars_that_cant_be_read_wait_and_a_tap_says_so_in_the_end(h):
     ("The winter concert and the gala are cancelled.", 0), ("The winter concert is not cancelled.", 0),
     ("The winter concert has been moved to Dec 15 through Dec 17.", 0)])
 def test_the_words_that_tell_a_change_of_this_very_thing(text, ok):
-    assert len(says(text, "Winter concert")) == ok
+    assert bool(says(text, "Winter concert")) == ok

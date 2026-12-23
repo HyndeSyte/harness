@@ -562,7 +562,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.change(m, what, day, it, today) if change else ""))
+                         school, direct, off, change, school_dates.change(m, what, day, it) if change else ""))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 
