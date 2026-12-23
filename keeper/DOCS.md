@@ -2,7 +2,7 @@
 
 **No install is put back by itself today:** the rollback runs only for an install registered with Keeper beforehand, and
 no Ship run registers one (RELEASING.md, step 4). For Harness Keeper watches and tells (0.3.0, "A new Harness
-version that doesn't work", below), once you set it up, and from 0.4.0 puts back a version that never answered, once
+version that doesn't work", below), once you set it up, and from 0.4.0 puts back a version that never ran, once
 Cain's link asks for the backup ("The undo", below).
 
 Keeper checks every registered install of a watched App for 15 minutes, and if the install is bad it puts the
@@ -1065,7 +1065,7 @@ messages still owed to the old check are dropped.
   minutes): no answer, an answer that can't be read, another version answering, or a status that isn't `ok` (`starting`
   and `stuck` among them). One that keeps coming and going is told from 30 minutes, once 10 of the last 31 reads failed,
   whether or not the latest read failed.
-- **What you get:** one message saying the version and what Keeper saw, and one when it has worked again for 15 minutes,
+- **What you get:** one message saying the version and what Keeper saw (from 0.4.0 followed by the undo's line, below), and one when it has worked again for 15 minutes,
   that version or another. A second bad version meanwhile adds no message. If Healthchecks can't be reached the messages
   wait in Keeper's state, in order, and are tried again at each poll until taken, through restarts and newer installs,
   and even once Harness has come good. A ping not answered within 20 seconds is cancelled and tried again.
@@ -1083,61 +1083,67 @@ messages still owed to the old check are dropped.
 For Harness only, and only while the install watch above is running. Nothing here is on until Cain's link asks (a
 Cain update).
 
+**Only a version that never ran is put back.** That means both: Home Assistant never showed the new version `started` at
+any poll since the install (it is in `error`, or still in `startup`, a crash loop included when no poll caught it
+started), and it never answered Keeper's report read once since the install, in any way. If Home Assistant ever showed
+it started, or it ever answered, Keeper tells you and never restores: a version that ran may have sent messages or
+synced the calendar, and a restore would wipe that and make the old version do it again.
+
 - **The backup.** As a Ship run starts, Cain's link asks `POST /snapshot?app=0fcc2575_harness&run=<the run's id>`
-  (letters, digits, `.`, `:`, `_`, `-`, up to 80) with Cain's token; any other caller or App, or no run, is refused. Keeper answers at once: `pending` (ask again), `ok`, or `refused` with the reason. It
-  makes a backup of Harness alone, named `keeper-undo-<version>-<8 hex>`, protected with a new key kept in its root-only
-  key store. It refuses unless the watch polled within 5 minutes, the installed version is one the watch isn't watching
-  and has no trouble open on, Harness says `ok` right now, no backup, restore, install, update, rebuild, repair, restart,
-  reboot or shutdown job (and no job on Harness) is running in Home Assistant, and 1 GB is free. The backup is read
-  back: that App alone, that version, protected, not empty, and Harness must answer again as that version and build
-  (a Harness still restarting after the backup means a refusal; the link may ask again). An ask of the same run repeated
-  within 10 minutes makes no second backup; a new run, or an ask after that, disarms the backup before at once, and only
-  a new backup that passed every check is armed: a failed one leaves none. Each Supervisor call has a deadline. A backup
-  Home Assistant refused (HTTP 4xx) is forgotten with its key at once; one with no clear answer is looked for in the
-  backups list at Keeper's start and every 10 minutes, deleted when found, and let go an hour after it was asked for.
-  Keeper keeps its newest two and deletes only older ones it made, found again by the name it gave them and the slug
-  Home Assistant answered. A refusal or no answer from Keeper holds no install: that install just has no undo. An
-  install asked for while the backup is still being made can be refused or held by Home Assistant itself, which
-  runs one such job at a time; the link's wait for the backup (a Cain update) is what keeps the two apart.
-- **The restore.** At the watch's bad verdict Keeper asks Home Assistant once to restore that backup (Harness alone)
-  when all of this holds, and otherwise only tells you, with the reason in the message: the backup was made in this run
-  of Keeper, at most 5 minutes before the watch first saw the next install, and is at most 60 minutes old now; the
-  verdict is on that install, and no other version was installed since it (the backup is bound to the first version
-  after it); nothing but the backed up version and build gave any answer since, whatever it said (`starting` may be a long start-up) and whether
-  Keeper could read it or not (a newer report, an HTTP error), also while Home Assistant gave none; nothing answers
-  at the verdict, the backed up version included, nor at a last read before the ask; no version was
-  judged working since the backup; the watch missed no time (no restart of Keeper, no
-  gap over 5 minutes between polls Home Assistant answered); the backup still reads whole and its key is there; none
-  of the jobs above is running; 1 GB is free; Home Assistant shows the bad version started or in error (stopped is
-  someone's choice, and is only told); no restore was ever asked for that bad version (the list of versions is never
-  trimmed); and the message and Keeper's record of the ask are on disk first. Right before the ask Keeper reads again
-  what is installed, its state and the job list, and tells only if anything changed.
-- **Lost or repeated messages.** A restore puts Harness's outbox and records back as they were at the backup. So Keeper
-  also tells only, and puts nothing back, when Harness's report at the backup showed anything waiting to go out
-  (`outbox_queued`, `handover_queue` or `outward_unsettled` not 0), when any of those or `outbox_dead` or
-  `record_errors` moved in a report of the backed up version after the backup, or when any of them can't be read.
-  Plainly: Harness's report has no count of what it sent, and its outbox counts are read once a minute, so a message
-  queued and sent between two reads, or anything the new version did before it was put back, is not seen. A restore
-  can still lose what Harness wrote since the backup and repeat a message or calendar change made since it. Times are measured on a steady clock, so a change of the device's
-  clock moves nothing.
+  (letters, digits, `.`, `:`, `_`, `-`, up to 80) with Cain's token; any other caller or App, or no run, is refused.
+  Keeper answers at once: `pending` (ask again), `ok`, or `refused` with the reason. It makes a backup of Harness alone,
+  named `keeper-undo-<version>-<8 hex>`, protected with a new key kept in its root-only key store. It refuses unless the
+  watch polled within 5 minutes, the installed version is one the watch isn't watching and has no trouble open on,
+  Harness says `ok` right now with nothing waiting to go out (`outbox_queued`, `handover_queue` and `outward_unsettled`
+  0, and all five outward counts readable), no backup, restore, install, update, rebuild, repair, restart, reboot or
+  shutdown job (and no job on Harness) is running in Home Assistant, and 1 GB is free. The backup is read back: that
+  App alone, that version, protected, not empty, and Harness must answer again as that version and build with the same
+  counts.
+- **One run at a time.** The same run asking again gets `pending` while its backup is made and `ok` while it is armed
+  (within 10 minutes, or at any time once the install was seen); it never disarms it. An ask of another run, or of the
+  same run after 10 minutes with no install, disarms the backup armed at once; one that comes while a backup is being
+  made, or while older backups are being cleaned up after it, is refused, voids the armed backup, and the backup being
+  made is never armed (a generation is checked right before arming). Only a new backup that passed every check is armed.
+- **Clean-up.** Each Supervisor call has a deadline. A backup Home Assistant refused (HTTP 4xx, so nothing was made) is
+  forgotten with its key at once; one with no clear answer is looked for in the backups list at Keeper's start and
+  every 10 minutes, deleted when found, and let go with its key an hour after this run of Keeper first knew it,
+  measured on the steady clock. Keeper keeps its newest two and deletes only older ones it made, found again by the
+  name it gave them and the slug Home Assistant answered. A refusal or no answer from Keeper holds no install: that
+  install just has no undo. An install asked for while the backup is still being made can be refused or held by Home
+  Assistant itself, which runs one such job at a time; the link's wait for the backup (a Cain update) keeps them apart.
+- **When the undo runs.** At the watch's bad verdict the first message goes out as before, saying Keeper will add a line
+  on whether it put the version before back. Only once Healthchecks has taken that message does the undo start, apart
+  from the poll (one at a time per App, the watch's polls go on meanwhile), with one deadline of 5 minutes for all its
+  checks: past it nothing is asked and the line says so. Its line is the second message on the check, which is already
+  down, so Healthchecks shows it but doesn't alert your phone again.
+- **The restore.** Keeper asks Home Assistant once to restore that backup (Harness alone) when all of this holds, and
+  otherwise only tells you, with the reason: the backup was made in this run of Keeper, at most 5 minutes before the
+  watch first saw the next install, and is at most 60 minutes old; the verdict is on that install, and no other version
+  was installed since; the version never ran (above); the backed up version, while it still ran after the backup,
+  answered only as itself and its build, with the same outward counts, readable (a message sent or a change made
+  between the backup and the install would otherwise be lost or repeated); nothing answers at the verdict nor at a last
+  read before the ask; no version was judged working since the backup; the watch missed no time (no restart of Keeper,
+  no gap over 5 minutes between polls Home Assistant answered); Home Assistant shows the bad version in `error` or
+  `startup` (stopped is someone's choice, and is only told); no restore was ever asked for that bad version (the list
+  is never trimmed). In order: the free space first (1 GB), then the backup read back whole with its key, its age, the
+  last report read, then the job list and what is installed and its state; then Keeper's record of the ask is saved,
+  and right after that the job list, the version installed and its state are read again, with no other wait between
+  that read and the ask: any change, and Keeper takes its record back and only tells. The line saying it asks is on
+  disk before the ask.
 - **What a restore means.** Home Assistant replaces the App's image, its options and its whole data folder with the
-  backup's. What Harness wrote after the backup is lost, an option changed since goes back, and a message or calendar
-  change made in between may be made again. The message says what is lost and how old the backup is. Home Assistant
-  itself restores only on a healthy system, and rebuilding an image it no longer holds needs the internet; when it
-  refuses, the message says so.
+  backup's. What Harness wrote after the backup is lost, and an option changed since goes back. The line says what is
+  lost and how old the backup is. Home Assistant itself restores only on a healthy system, and rebuilding an image it no
+  longer holds needs the internet; when it refuses, or gives no clear answer, a further line says so.
 - **After it.** The version put back is watched like any install and must report the build id kept with the backup.
   Working for 15 minutes: "working again", saying Keeper asked for it. Not working, another build, or the bad version
-  still installed 15 minutes after the ask: one line, "The undo didn't work", on the Harness check, and nothing more;
-  that version on another build is then not called working until some version is judged working (the next install);
-  another install after the ask gets one line saying so. That
-  check is already down, so Healthchecks sends no second alert for it: no "working again" means it still isn't. A
-  refusal by Home Assistant is said in the first message, and so is a restore call with no clear answer (Keeper keeps
-  its record of the ask and goes on watching). Keeper restarted at any point never asks again. A failed undo ends at
-  the next install of any version.
-- **Not covered:** a version that answered at all, then failed or stayed `starting` (told only); a working version
-  that takes over 5 seconds to answer every read, or moved its report to another port (it looks silent); Cain and Keeper themselves; a fault the watch
-  can't see. A new version you stop by hand in its first 15 minutes counts as not working, as it did for the message
-  before, and is only told.
+  still installed 15 minutes after the ask: one line, "The undo didn't work", and nothing more. Once that line is told,
+  that version is judged like any other again, so a rebuild of it under the same version number can be called working;
+  the versions a restore was asked for stay remembered for good. Another install after the ask gets one line saying
+  so. Keeper restarted at any point never asks again. A failed undo ends at the next install of any version.
+- **Not covered:** a version that ran at all, or answered at all, then failed (told only); a working version that takes
+  over 5 seconds to answer every read, or moved its report to another port, and that no poll caught started (it looks
+  like one that never ran); Cain and Keeper themselves; a fault the watch can't see. A new version you stop by hand in
+  its first 15 minutes counts as not working, as it did for the message before, and is only told.
 
 ## Its service
 

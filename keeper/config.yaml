@@ -10,7 +10,7 @@ slug: keeper
 description: >-
   Covers only the first 15 minutes after each App install: tells you on your phone when a
   new version of Harness does not come up working, once you give it an alert check. It
-  puts back a new Harness version that never answered, once, from a backup made before it.
+  puts back a new Harness version that never ran, once, from a backup made before it.
 arch:
   - aarch64
   - amd64
