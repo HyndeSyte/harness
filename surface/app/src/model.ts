@@ -2,7 +2,7 @@
 // items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
-import type { Board, Item, Reason } from "./snapshot";
+import type { Board, Item, Overdue, Reason } from "./snapshot";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -194,6 +194,7 @@ export function stateLine(b: Board, now?: Date): string {
   const parked = parkedCount(b);
   const unwritten = b.unwritten;
   const fixes = fixesTotal(b) > 0;
+  const late = overdueOf(b)?.count ?? 0;
   const at = now ? motionAsOf(b, now) : null;
   const dated = (line: string) => (at ? `${line.slice(0, -1)}, ${at}.` : line);
   const unsure = unknown ? uncheckedLine(unknown) : null;
@@ -209,10 +210,13 @@ export function stateLine(b: Board, now?: Date): string {
           : unwritten
             ? `${cap(countWord(unwritten))} ${unwritten === 1 ? "is" : "are"} being written up.`
             : null;
-  const rest = (whole: string) => idle ?? unsure ?? known(whole);
+  // Nothing is in hand, and nothing is all clear, while a promise is past its date: that is said instead. With a
+  // count this update couldn't make, the words don't vouch for more than they know.
+  const broken = late ? `${cap(countWord(late))} ${late === 1 ? "promise is" : "promises are"} overdue.` : null;
+  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? whole) ?? broken;
   if (you === 0) {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
-    return dated(tail ? `Nothing needs you. ${tail}` : "All clear. Nothing is open.");
+    return dated(tail ? `Nothing needs you. ${tail}` : overdueKnown(b) && !overdueOf(b) ? "Nothing is open." : "All clear. Nothing is open.");
   }
   // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
   // review: it was dropped when nothing was known to stand still).
@@ -269,6 +273,45 @@ export function motionSummary(b: Board, now?: Date): { title: string; line: stri
           : dated("More on the way");
   return { title, line: parts.join(" ") };
 }
+
+// The overdue promises (snapshot.ts, Board.overdue): the record's own count, or null when this update can't say:
+// none in it, one the record couldn't work out, or an update with no readable time. Only a real zero is a zero.
+export const overdueOf = (b: Board): Overdue | null => (Number.isFinite(instant(b.madeAt)) ? (b.overdue ?? null) : null);
+// Whether this update speaks of overdue promises at all: one from before the count did (version 7 and older, or
+// saved from then) doesn't, and then Home says nothing about them rather than that it can't tell.
+export const overdueKnown = (b: Board) => b.overdue !== undefined;
+const daysLate = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+// Home's one count, and the Overdue screen's line: "3 overdue promises"; with an old snapshot, when it was true.
+export function overdueLine(b: Board, now: Date): string {
+  const o = overdueOf(b);
+  if (!o) return "Can't tell what's overdue right now.";
+  const at = motionAsOf(b, now);
+  return `${o.count || "No"} overdue promise${o.count === 1 ? "" : "s"}${at ? ` ${at}` : ""}${o.count ? "" : "."}`;
+}
+const oldest = (days: number[]) => daysLate(Math.max(...days));
+// How late the oldest is, with the time it was true of an old snapshot, as the count has: null with none.
+export function overdueOldest(b: Board, now: Date): string | null {
+  const o = overdueOf(b);
+  if (!o?.count) return null;
+  const at = motionAsOf(b, now);
+  return `${o.count === 1 ? "It" : "The oldest"} ${at ? "was" : "is"} ${oldest(o.list.map((e) => e.days))} late${at ? ` ${at}` : ""}.`;
+}
+// The items those promises are on, the latest first, each once with its own line ("5 days late", "2 promises
+// late, the oldest by 5 days"), dated like the count, and how many promises are on something this snapshot doesn't show.
+export function overdueRows(b: Board, now: Date): { rows: { item: Item; note: string }[]; elsewhere: number } {
+  const days = new Map<string, number[]>();
+  const o = overdueOf(b);
+  const at = motionAsOf(b, now);
+  const when = at ? ` ${at}` : "";
+  for (const e of o?.list ?? []) if (e.item) days.set(e.item, [...(days.get(e.item) ?? []), e.days]);
+  const rows = b.items
+    .filter((i) => days.has(i.id))
+    .map((item) => ({ item, late: days.get(item.id)! }))
+    .sort((x, y) => Math.max(...y.late) - Math.max(...x.late))
+    .map(({ item, late }) => ({ item, note: (late.length === 1 ? `${oldest(late)} late` : `${late.length} promises late, the oldest by ${oldest(late)}`) + when }));
+  return { rows, elsewhere: (o?.list ?? []).filter((e) => !e.item).length };
+}
+export const elsewhereLine = (n: number, more: boolean) => `${n}${more ? " more" : ""} ${n === 1 ? "is on something" : "are on things"} not shown here.`;
 
 // Rows still being written up, counted in words; "more" whenever other items of the board are listed above
 // the line (every item that isn't his move is, on In motion and in the row's counts).

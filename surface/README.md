@@ -549,6 +549,20 @@ without one of those devices' box keys, so no word filter runs on it.
 - **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
   after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
 
+### Overdue and put off (version 8)
+
+Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when it can't be told.
+
+- **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
+  snapshot's, or null) and how many days late. Home says it in one row that opens Overdue
+  (`app/src/app/overdue.tsx`), and the line at the top never says all is clear, or in hand, above it. "No overdue
+  promises" is only ever a counted zero; null, or anything malformed, says it can't tell; a snapshot from before
+  version 8 shows no row at all. An old snapshot dates the count and the lateness.
+- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
+- **Deploying.** As version 7: the site first, then the Worker, then the App. **Nothing sends version 8 yet.** What
+  does must wait until the Worker's `x-surface-reads` names 8. At one record revision versions 7 and 8 stand side by
+  side in the Worker's order, so an App put back to version 7 still uploads.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
