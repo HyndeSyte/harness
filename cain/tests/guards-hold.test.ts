@@ -1,4 +1,4 @@
-// Guards that hold by code (Cain 0.35.5): where the programs that feed or run a check start, which Gmail
+// Guards that hold by code: where the programs that feed or run a check start, which Gmail
 // tools his session may call, and alarms that still go out when a write or a retry list falls short.
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
