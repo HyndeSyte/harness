@@ -59,7 +59,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
+from . import (caldav, choices, commands, effects, event_text, family_copy, family_rules, google_cal, ical, ics_edit,
                net, provenance, render, school_rule, scrub)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
@@ -1680,8 +1680,11 @@ class CalendarChange:
         elif not self.on():
             words, state, why = ("Changing calendar events is off, so nothing changed. It's the "
                                  "calendar_changes option in Harness's settings."), "no_action", "off"
-        elif any(c["op"] in ("add", "add_series") and (render.has_link(c["title"]) or render.has_link(c["location"]))
-                 for c in params["changes"]):
+        elif any(c["op"] in event_text.OPS and render.has_link(c.get("notes", "")) for c in params["changes"]):
+            words, state, why = ("Nothing changed: the notes have a link or web address in them, and I don't put "
+                                 "those on a calendar."), "no_action", "link"
+        elif any((c["op"] in ("add", "add_series") and render.has_link(c["title"]))
+                 or (c["op"] in event_text.OPS and render.has_link(c["location"])) for c in params["changes"]):
             words, state, why = ("Nothing changed: the title or location has a link or web address in "
                                  "it, and I don't put those on a calendar."), "no_action", "link"
         else:
@@ -1886,6 +1889,7 @@ class CalendarChange:
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
         was = next((part.length[0] for part in parts if part.length), None)
         tail = "" if past else self._series_rest(parts, sorted(set(asked or ()) | set(days)))
+        where = event_text.words(event_text.unsaid(c), len(cals) > 1) + where
         line = _set_words(str(c.get("op", "")), name, c, dates_words(days, self._today()), where, self.tz, past,
                           was=was, tail=tail, every=days)
         already = [part for part in parts if part.already]
@@ -5229,9 +5233,9 @@ class CalendarChange:
                     raise Stopped("as_asked")
                 if kind == "ok" and ev and not gone:
                     start, end = self._gmail_when(ev.get("start")), self._gmail_when(ev.get("end"))
-                    if want["kind"] == "starts" and start is not None and end is not None \
+                    if want["kind"] != "gone" and start is not None and end is not None \
                             and exact_title(ev.get("summary", "")) == exact_title(title) \
-                            and _same_start(start, _when(want["start"])) and _same_start(end, _when(want["end"])) \
+                            and self._gmail_shows(want, ev) \
                             and bool(ev.get("recurringEventId") or ev.get("recurrence")) == bool(want.get("recurring")):
                         raise Stopped("as_asked")
                     unchanged(ev.get("etag") or "", lambda b: self._gmail_print(ev))
@@ -7417,6 +7421,7 @@ class CalendarChange:
         if hit.repeats and hit.first != days[0]:
             raise Refuse(f"that day of {hit.title} starts on {_day_words(hit.first)}. Name that day")
         start, end, _ = self._new_times(c)
+        want = event_text.missing(event_text.asked(c), *self._texts_of(hit))
         if _same_start(hit.start, start) and hit.end is not None and _same_start(hit.end, end) \
                 and all(_same_start(x.start, start) for x in hit.copies):
             # Already at that time (0.24.0, fourth round): the current time is checked again at the
@@ -7425,18 +7430,23 @@ class CalendarChange:
             name = self._name(c["title"], hit)
             words = (f"Already at that time, nothing moved: \u201c{_safe(hit.title)}\u201d, "
                      f"{self._when_words(start, end)}{self._where(hit, bool(hit.copies))}")
+            if want:                         # only a real move writes them
+                words += f". {event_text.said(want).capitalize()} you gave {'are' if len(want) > 1 else 'is'}n't on it"
+            elif event_text.asked(c):
+                words += f", and it already has {event_text.said(event_text.asked(c))}"
             return [Part(words, words, [], name=name, already=words, bound=self._bound_of(hit, "move"))], []
         if hit.calendar == "gmail":
-            steps = [self._gmail_move(hit, start, end)] + [self._copy_move(x, start, end) for x in hit.copies]
+            steps = [self._gmail_move(hit, start, end, want)] + [self._copy_move(x, start, end) for x in hit.copies]
             if hit.block and hit.block != "ours":
                 # A block he moves is his now (family_gmail.py would say so a read later); Undo
                 # hands it back to its sync, so it follows school again.
                 steps[0].rows = [{"table": "family_gmail", "key": hit.block, "set": {"state": "hands_off"},
                                   "was": {"state": "live", "missing": 0}}]
         else:
-            steps = [self._family_move(hit, start, end)]
+            steps = [self._family_move(hit, start, end, want)]
         name = self._name(c["title"], hit)
-        will, done = self._move_words(name, hit, start, end, self._where(hit, bool(hit.copies)))
+        will, done = self._move_words(name, hit, start, end, event_text.words(want, bool(hit.copies))
+                                      + self._where(hit, bool(hit.copies)))
         targets = frozenset((f.calendar, f.series, f.instance) for f in [hit, *hit.copies])
         # Bound to the event the read found, by calendar and id, as a removal is (0.24.0, third
         # round), and read back at its new time before Done.
@@ -7444,7 +7454,7 @@ class CalendarChange:
         expect = [{"kind": "moved", "calendar": b["calendar"], "series": b["series"], "instance": b["instance"],
                    "title": b["title"], "start": _text(start), "end": _text(end), "was": b["start"]}
                   for b in bound]
-        part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end))), name=name,
+        part = Part(will, done, steps, (targets, ("move", _moment(start), _moment(end), *want.items())), name=name,
                     bound=bound, expect=expect)
         part.exception = self._exception_of(hit)
         part.found = hit
@@ -7454,6 +7464,13 @@ class CalendarChange:
                 and end - start != hit.end - hit.start:
             part.length = (hit.end - hit.start, end - start, end, name)
         return [part], []
+
+    def _texts_of(self, f: Found) -> tuple[str, str]:
+        """An event's place and notes, as the read that found it has them."""
+        if isinstance(f.raw, dict):
+            return f.raw.get("location") or "", f.raw.get("description") or ""
+        data = getattr(f.raw, "data", "") or ""
+        return ics_edit.texts(data, f.instance, self.tz) if data else ("", "")
 
     def _exception_of(self, f: Found) -> str:
         """Round 1: "moved" or "edited" when this day of a series was already changed on its own before (an
@@ -8127,6 +8144,9 @@ class CalendarChange:
                 words = (f"Already there, nothing added: \u201c{_safe(same.title)}\u201d, "
                          f"{self._when_words(same.start, same.end) if same.end is not None else _day_words(same.first)}, "
                          f"is on your {cal} calendar" + ("" if self.taps_off else ". Add anyway adds a second one"))
+                left = event_text.missing(event_text.asked(c), *self._texts_of(same)) if same.raw else {}
+                if left:
+                    words += f". {event_text.said(left).capitalize()} you gave {'are' if len(left) > 1 else 'is'}n't on it"
                 return Part(words, words, [], name=_safe(c["title"]), already=words, change=dict(c),
                             created=self._created_of(same), found_id=same.series)
             if like is not None:
@@ -8148,7 +8168,7 @@ class CalendarChange:
                  "smoke_nonce": getattr(self, "_smoke_nonce", "")}
         step = (self._family_add if c["calendar"] == "family" else self._gmail_add)(c, key)
         text = f"{_safe(c['title'])}{self._new_words(c, start, end)}"
-        where = " (Family)" if c["calendar"] == "family" else " (Gmail)"
+        where = event_text.words(event_text.unsaid(c)) + (" (Family)" if c["calendar"] == "family" else " (Gmail)")
         c, written = orig, c
         expect = [{"kind": "there", "calendar": c["calendar"], "id": uid, "title": written["title"],
                    "start": _text(start), "end": _text(end), "repeats": bool(rule)}]
@@ -8488,6 +8508,9 @@ class CalendarChange:
         ended (by its own rule, not only the next 400 days of it), the occurrence it moved at its
         new time, the new event there. Kept as data, so a read after a restart can ask it too."""
         kind = check["kind"]
+        if check.get("holds") and event_text.missing(check["holds"], *ics_edit.texts(
+                body, check.get("instance", ""), self.tz)):
+            return False
         if kind == "days_off":
             days = [date.fromisoformat(d) for d in check["days"]]
             start, end = self._bounds(days, timedelta(days=1))
@@ -8699,20 +8722,24 @@ class CalendarChange:
                     [("family", f.series, "*", f.title, day)], what="Family",
                     spec={"fn": "family_end", "found": [_found_json(f)], "day": day.isoformat()})
 
-    def _family_move(self, f: Found, start, end) -> Step:
+    def _family_move(self, f: Found, start, end, want: dict | None = None) -> Step:
         href = f.raw.href
         check = {"kind": "starts", "start": _text(start), "end": _text(end), "instance": f.instance,
-                 "uid": f.series}
+                 "uid": f.series, **({"holds": want} if want else {})}
 
         def run() -> dict:
             read = self._family_fetch(href)
             now = self.ledger.now()
-            return self._family_write(read, lambda body: ics_edit.move_day(body, f.instance, start, end, self.tz, now)
-                                      if f.instance else ics_edit.move_one(body, start, end, self.tz, now),
-                                      check, f.title)
+
+            def edit(body: str) -> str:
+                body = ics_edit.move_day(body, f.instance, start, end, self.tz, now) if f.instance \
+                    else ics_edit.move_one(body, start, end, self.tz, now)
+                return ics_edit.with_texts(body, f.instance, want, self.tz, now) if want else body
+            return self._family_write(read, edit, check, f.title)
         return Step(f"Family: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}.",
                     run, what="Family",
-                    spec={"fn": "family_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end)})
+                    spec={"fn": "family_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end),
+                          "want": want or {}})
 
     def _copy_move(self, f: Found, start, end) -> Step:
         """Harness's copy of a Gmail event, moved with it in the same change (Nov 11: copies follow),
@@ -8768,7 +8795,8 @@ class CalendarChange:
         start, end, rule = self._new_times(c)
         uid = self._uid(key, "hm-")
         href = self.client.href_for(uid)
-        ics = ics_edit.build(uid, c["title"], start, end, c["location"], rule, self.tz, self.ledger.now())
+        ics = ics_edit.build(uid, c["title"], start, end, c["location"], rule, self.tz, self.ledger.now(),
+                             event_text.asked(c).get("notes", ""))
         if c.get("smoke") and re.fullmatch(r"[0-9a-f]{1,32}", str(c["smoke"])):
             ics = ics.replace("END:VEVENT", f"X-HARNESS-SMOKE:{c['smoke']}\r\nEND:VEVENT", 1)
             if re.fullmatch(r"[0-9a-f]{1,32}", str(c.get("smoke_nonce") or "")):
@@ -8778,7 +8806,7 @@ class CalendarChange:
             # A fixed address, written only where nothing is (If-None-Match), so a second try can
             # never make a second event.
             entry = {"cal": "family", "how": "delete", "href": href, "after": ics, "sent": ics, "etag": "",
-                     "check": {"kind": "there"}}
+                     "check": {"kind": "there", "holds": event_text.asked(c)}}
             self._attempt(entry)
             out = self._bounded("family", self.client.put_new, href, ics)
             if out.kind in ("exists", "changed") and c.get("anyway"):
@@ -8791,7 +8819,7 @@ class CalendarChange:
                 raise Stopped("unknown", back.status, undo=entry)
             entry["etag"] = back.etag or entry["etag"]
             entry["after"] = body or ics
-            if not ical.parse_calendar(body)[1]:
+            if not self._family_shows(entry["check"], body):
                 raise Stopped("unknown", undo=entry)
             return entry
         return Step(f"Family: {_safe(c['title'])} added{self._new_words(c, start, end)}.", run, what="Family",
@@ -8800,6 +8828,8 @@ class CalendarChange:
     # -- Gmail ---------------------------------------------------------------------------------
     def _gmail_shows(self, check: dict, event: dict) -> bool:
         kind = check["kind"]
+        if event_text.missing(check.get("holds") or {}, event.get("location") or "", event.get("description") or ""):
+            return False
         if kind == "starts":                                # a move: its new start and end, not cancelled
             return event.get("status") != "cancelled" \
                 and _same_start(self._gmail_when(event.get("start")), _when(check["start"])) \
@@ -9030,33 +9060,38 @@ class CalendarChange:
             return {"dateTime": when.isoformat(), "timeZone": self.tz, "date": None}
         return {"date": when.isoformat(), "dateTime": None, "timeZone": None}
 
-    def _gmail_move(self, f: Found, start, end) -> Step:
+    def _gmail_move(self, f: Found, start, end, want: dict | None = None) -> Step:
         e = f.raw
         fields = {"start": self._gmail_side(start), "end": self._gmail_side(end)}
         unset = {"date": None, "dateTime": None, "timeZone": None}    # a time and a date can't both stand
         old = {"start": {**unset, **(e.get("start") or {})}, "end": {**unset, **(e.get("end") or {})}}
+        check = {"kind": "starts", "start": _text(start), "end": _text(end),
+                 **({"holds": want} if want else {})}
 
         def run() -> dict:
             address = self._gmail_address()
             now = self._gmail_fresh(address, e)
             self._instance_only(f, now)
-            entry = {"cal": "gmail", "how": "change", "id": e["id"], "fields": old, "wrote": fields,
-                     "was": now.get("etag"), "check": {"kind": "starts", "start": _text(start), "end": _text(end)}}
+            text = event_text.fields(want or {}, now)      # beside what the event holds as read just now
+            before = {k: now.get(k) or "" for k in text}
+            wrote = {**fields, **text}
+            entry = {"cal": "gmail", "how": "change", "id": e["id"], "fields": {**old, **before}, "wrote": wrote,
+                     "was": now.get("etag"), "check": check}
             guard = self._gmail_guard(now)         # stale since the card: nothing is sent (eighth round)
             if not guard:
                 entry["snap"] = _gmail_fields(now)  # twelfth round: for the lost-update compare (_check_lost)
             self._attempt(entry)
-            out = self._bounded("gmail", self.google.change, address, e["id"], fields, guard)
+            out = self._bounded("gmail", self.google.change, address, e["id"], wrote, guard)
             self._sent("gmail", "move", guard, out)
             if out.kind == "changed":
-                self._fenced("gmail", e["id"], {"kind": "starts", "start": _text(start), "end": _text(end),
-                                                "recurring": bool(e.get("recurringEventId") or e.get("recurrence"))},
-                             f.title, sent=guard or "")
+                check["recurring"] = bool(e.get("recurringEventId") or e.get("recurrence"))
+                self._fenced("gmail", e["id"], check, f.title, sent=guard or "")
             self._gmail_send(out, entry)
             return self._gmail_reread(address, e["id"], entry)
         return Step(f"Gmail: {_safe(f.title)} on {_day_words(f.first)} moved to {self._when_words(start, end)}.",
                     run, what="Gmail",
-                    spec={"fn": "gmail_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end)})
+                    spec={"fn": "gmail_move", "found": [_found_json(f)], "start": _text(start), "end": _text(end),
+                          "want": want or {}})
 
     def _gmail_add(self, c: dict, key: str) -> Step:
         start, end, rule = self._new_times(c)
@@ -9067,6 +9102,8 @@ class CalendarChange:
                        "guestsCanInviteOthers": False}
         if c["location"]:
             event["location"] = c["location"]
+        if event_text.asked(c).get("notes"):
+            event["description"] = event_text.asked(c)["notes"]
         if rule:
             event["recurrence"] = ["RRULE:" + rule]
         if c.get("smoke"):
@@ -9081,8 +9118,9 @@ class CalendarChange:
             address = self._gmail_address()
             wrote = {"summary": event["summary"], "start": event["start"], "end": event["end"],
                      "location": event.get("location", ""), "recurrence": event.get("recurrence", []),
-                     "description": "", "attendees": [], "attachments": []}
-            entry = {"cal": "gmail", "how": "drop", "id": uid, "wrote": wrote, "check": {"kind": "there"}}
+                     "description": event.get("description", ""), "attendees": [], "attachments": []}
+            entry = {"cal": "gmail", "how": "drop", "id": uid, "wrote": wrote,
+                     "check": {"kind": "there", "holds": event_text.asked(c)}}
             self._attempt(entry)
             out = self._bounded("gmail", self.google.insert, address, event)
             if out.kind == "exists" and c.get("anyway"):
@@ -9436,7 +9474,7 @@ class CalendarChange:
         elif fn == "family_end":
             step = self._family_end(found[0], date.fromisoformat(spec["day"]))
         elif fn == "family_move":
-            step = self._family_move(found[0], _when(spec["start"]), _when(spec["end"]))
+            step = self._family_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"))
         elif fn == "family_add":
             step = self._family_add(spec["c"], spec["key"])
         elif fn == "gmail_remove":
@@ -9444,7 +9482,7 @@ class CalendarChange:
         elif fn == "gmail_end":
             step = self._gmail_end(found[0], date.fromisoformat(spec["day"]))
         elif fn == "gmail_move":
-            step = self._gmail_move(found[0], _when(spec["start"]), _when(spec["end"]))
+            step = self._gmail_move(found[0], _when(spec["start"]), _when(spec["end"]), spec.get("want"))
         elif fn == "gmail_add":
             step = self._gmail_add(spec["c"], spec["key"])
         elif fn == "rule":
@@ -10644,7 +10682,7 @@ def _offer_key(c: dict) -> str:
     """One change, however its title is spaced or cased (runner._change_key's twin), as a string."""
     return json.dumps([c.get("op"), c.get("calendar"), " ".join(str(c.get("title", "")).casefold().split()),
                        c.get("dates", ""), c.get("start", ""), c.get("end", ""), c.get("days", ""),
-                       c.get("until", "")])
+                       c.get("until", ""), *event_text.move_key(c)])
 
 
 def _moment(when) -> str:

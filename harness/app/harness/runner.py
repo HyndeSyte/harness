@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema
+from . import approvals, choices, commands, effects, event_text, policy, prompts, provenance, render, rules, schema
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, EngineError, EngineResult, call_with_retries
@@ -64,7 +64,8 @@ def _maybe_addresses(old: dict, new: dict) -> bool:
 def _change_key(c: dict) -> tuple:
     """One change, however the model spaced or cased its title."""
     return (c.get("op"), c.get("calendar"), " ".join(str(c.get("title", "")).casefold().split()),
-            c.get("dates", ""), c.get("start", ""), c.get("end", ""), c.get("days", ""), c.get("until", ""))
+            c.get("dates", ""), c.get("start", ""), c.get("end", ""), c.get("days", ""), c.get("until", ""),
+            *event_text.move_key(c))
 
 log = logging.getLogger("harness.runner")
 

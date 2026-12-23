@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import ical
+from . import event_text, ical
 from .scrub import OwnerRefusal
 
 _FOLD = 75
@@ -349,6 +349,47 @@ def move_day(ics: str, key: str, start: datetime, end: datetime, tz: str, now: d
     return _join(lines)
 
 
+# -- its place and notes ------------------------------------------------------------------
+def _block_of(lines: list[str], key: str, default: ZoneInfo) -> tuple[int, int] | None:
+    """The event, or one day of its series: that day's own block, else the series's."""
+    own = (at for at in _blocks(lines) if key and _override_key(lines, at, default) == key)
+    return next(own, None) or _master(lines)
+
+
+def _value(lines: list[str], at: tuple[int, int] | None, name: str) -> str:
+    i = _find(lines, at, name) if at is not None else None
+    return ical.unescape(_prop(lines[i]).value) if i is not None else ""
+
+
+def texts(ics: str, key: str, tz: str) -> tuple[str, str]:
+    """(its place, its notes)."""
+    lines = _unfold(ics)
+    at = _block_of(lines, key, ZoneInfo(tz))
+    return _value(lines, at, "LOCATION"), _value(lines, at, "DESCRIPTION")
+
+
+def with_texts(ics: str, key: str, want: dict, tz: str, now: datetime) -> str:
+    """The event holding these too (event_text.asked). The map pin a phone kept for an old place goes with it."""
+    lines, default = _check(ics), ZoneInfo(tz)
+    left = event_text.missing(want, *texts(ics, key, tz))
+    new = {"LOCATION": left.get("location"), "DESCRIPTION": left.get("notes")}
+    if new["LOCATION"]:
+        new["X-APPLE-STRUCTURED-LOCATION"] = ""
+    for name, text in new.items():
+        if text is None:
+            continue
+        at = _block_of(lines, key, default)
+        if name == "DESCRIPTION":
+            text = event_text.joined(_value(lines, at, name), text)
+        i = _find(lines, at, name)
+        if i is not None:
+            del lines[i]
+        if text:
+            lines.insert(at[0] + 1, f"{name}:{_esc(text)}")
+    _touch(lines, _block_of(lines, key, default), now)
+    return _join(lines)
+
+
 # -- something new ------------------------------------------------------------------------
 
 def _esc(text: str) -> str:
@@ -410,7 +451,7 @@ def vtimezone(tz: str, year: int) -> list[str]:
 
 
 def build(uid: str, title: str, start: datetime | date, end: datetime | date, location: str,
-          rule: str, tz: str, now: datetime) -> str:
+          rule: str, tz: str, now: datetime, notes: str = "") -> str:
     """An ordinary event, as a person would have made it: it carries no mark of ours, so Family's
     rules treat it as they treat anything else on the calendar. A series keeps its clock time
     through a clock change, so it's written in his zone."""
@@ -432,4 +473,6 @@ def build(uid: str, title: str, start: datetime | date, end: datetime | date, lo
     event.append(f"SUMMARY:{_esc(title)}")
     if location:
         event.append(f"LOCATION:{_esc(location)}")
+    if notes:
+        event.append(f"DESCRIPTION:{_esc(notes)}")
     return _join(head + event + ["END:VEVENT", "END:VCALENDAR"])
