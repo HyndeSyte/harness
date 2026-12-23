@@ -885,6 +885,7 @@ def failure(e: BaseException) -> str:
 
 INVITE_RETRY = "imip_retry"                # invitation updates not settled yet, tried again each read
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
+ODD_META = "imip_odd"                      # {"seen": {seen key: when}, "told": bool}: _odd's count of odd refusals
 
 
 def _when(text):
@@ -903,6 +904,11 @@ def _late(now: datetime, since) -> bool:
         return not isinstance(since, datetime) or now - since >= RETRY_FOR
     except TypeError:
         return True
+
+
+def _sent_etag(p: dict) -> bool:
+    """Whether a kept update was sent once and may still be written again to that very event (imip.apply)."""
+    return isinstance(p.get("sent"), dict) and bool(p["sent"].get("etag"))
 
 
 def _newest_first(p: dict) -> int:
@@ -1162,25 +1168,35 @@ class MailDates:
                 return
             frm, mid, authenticated = imip.sender(raw)
             got = imip.invites(raw, self.tz)
+            odd = imip.unreadable(raw)
         except (OSError, imaplib.IMAP4.error, EOFError):
             raise
         except Exception as e:
             log.info("an invitation in his mail couldn't be read: %s", type(e).__name__)
             return
         key = imip.seen_key(mid or m.message_id, raw)
-        r.invites += [(key, frm, inv, authenticated) for inv in got]
+        r.invites += [(key, frm, inv, authenticated) for inv in got] or ([(key, "", None, None)] if odd else [])
 
     def _invites_usable(self) -> bool:
         return bool(self.address()) and self.google.configured() and hasattr(self.google, "by_ical_uid")
 
     def _keep_invites(self, items: list, db) -> None:
         """Each new invitation update onto the list (INVITE_RETRY), in the step that saves the read's position, so a
-        stop after it loses nothing. Once each, and only from an email that wasn't taken already."""
+        stop after it loses nothing. Once each, and only from an email that wasn't taken already. An email with a
+        calendar part whose headers can't be read (no invite: imip.unreadable) is refused here as imip.UNREAD, taken,
+        and counted as odd (_odd); never kept, never written."""
         if not items or not self._invites_usable() or not self.writes_on():   # off: none kept
             return
         waiting = self._invite_retries()
         have = {(p["key"], p["uid"]) for p in waiting}
+        now = self.ledger.now()
         for key, frm, inv, authenticated in items:
+            if inv is None:
+                if self.ledger.get_meta(key) is None:
+                    self.ledger.set_meta(key, iso(now), db)
+                    self.ledger.event("imip_skipped", {"method": "", "why": imip.UNREAD}, db=db)
+                    self._say(self._odd(key, now, db), db)
+                continue
             if (key, inv.uid) not in have and self.ledger.get_meta(key) is None:
                 have.add((key, inv.uid))
                 waiting.append({**_invite_record(key, frm, inv, authenticated, self.ledger.now()), "proof": 1})
@@ -1193,8 +1209,9 @@ class MailDates:
         Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
         So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
         it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
-        couldn't be done. With mail_dates off, or for one kept before 0.29.4 (old), nothing is written: one never
-        sent is dropped, one already sent is only looked at."""
+        couldn't be done. With mail_dates off, or for one kept before 0.29.4 (old), nothing is written. One already
+        sent is saved as only to be looked at (no etag) before any lookup, so turning the option on again can't write
+        it; one never sent is dropped when off, and when old he is told once that it wasn't applied."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
@@ -1202,6 +1219,13 @@ class MailDates:
         if not waiting or not self._invites_usable():
             return
         now, on = self.ledger.now(), self.writes_on()
+        looked = [p for p in waiting
+                  if _sent_etag(p) and (not on or "proof" not in p or _late(now, _when(p.get("since"))))]
+        if looked:                             # off, old or late: only looked at from now on, saved before any lookup
+            for p in looked:
+                p["sent"] = {"name": p["sent"].get("name"), "looked": True}
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
         left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
             inv, late, first, outcome, words, why, proof = None, True, False, "unknown", "", "", None
@@ -1218,17 +1242,20 @@ class MailDates:
                     p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
                     with self.ledger.tx() as db:
                         self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
-                if applied.get(inv.uid, -1) > inv.sequence or (first and (old or not on)):
-                    outcome = "skipped"            # a newer one went, or old, or off: never written
-                    why = "kept by an earlier version" if old else ""
+                if first and old:
+                    outcome, why = "skipped", "kept by an earlier version"   # never written: he is told it wasn't
+                    words = (f"An update to “{inv.summary or 'an event'}” from its organizer ({p['from']}) was waiting "
+                             "when Harness was updated, and wasn't applied to your Gmail calendar. It's left as it is.")
+                elif applied.get(inv.uid, -1) > inv.sequence or (first and not on):
+                    outcome = "skipped"            # a newer one went, or off: never written
                 elif open_.get(inv.uid, -1) > inv.sequence:
                     continue                       # a newer one may still land: this one waits for it
                 else:
                     proof = None if old else p.get("authenticated")   # an old one's isn't relied on
                     outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
                                                 old or proof, sent=sent, mark=mark)
-                    if outcome == "skipped" and not old and proof is not True:
-                        why = imip.ODD if proof is None else imip.UNPROVEN
+                    if outcome == "skipped" and not old:
+                        why = imip.refusal(inv, p["from"], proof)
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
@@ -1254,25 +1281,33 @@ class MailDates:
                     self.ledger.set_meta(p["key"], iso(now), db)
                 self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else "",
                                                       **({"why": why} if why else {})}, db=db)
-                if why == imip.ODD or proof is True:
-                    words = self._odd(why, now, db) or words
-                if words and self.chat_id is not None:
-                    self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
-                        "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
+                if why in (imip.ODD, imip.UNREAD):
+                    words = self._odd(p.get("key"), now, db) or words
+                elif outcome in ("done", "gone") and not old and proof is True:
+                    self.ledger.set_meta(ODD_META, "", db)   # a verified organizer's update went: the warning re-arms
+                self._say(words, db)
 
-    def _odd(self, why: str, now: datetime, db) -> str:
-        """The third update refused as imip.ODD in 30 days, none proven between, gives one line for him; no more
-        until one is proven. So a check that no longer reads can't stop every update unseen."""
-        kept = (self.ledger.get_meta("imip_odd") or "").split()
-        if not why:
-            kept = []
-        elif kept != ["told"]:
-            kept = [t for t in kept if (_when(t) or now) > now - timedelta(days=30)] + [iso(now)]
-            if len(kept) >= 3:
-                self.ledger.set_meta("imip_odd", "told", db)
-                return "Updates like this one aren't being applied to your calendar right now. It's being looked at."
-        self.ledger.set_meta("imip_odd", " ".join(kept), db)
-        return ""
+    def _say(self, words: str, db) -> None:
+        if words and self.chat_id is not None:
+            self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
+                "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
+
+    def _odd(self, key, now: datetime, db) -> str:
+        """The third distinct email refused as odd (imip.ODD or imip.UNREAD) in 30 days gives one line for him, counted
+        by its seen key, so one email with several events counts once. No more until the warning re-arms: only an
+        update from an event's verified organizer, applied (_apply_invites), clears it. So a check that no longer
+        reads can't stop every update unseen."""
+        try:
+            kept = json.loads(self.ledger.get_meta(ODD_META) or "{}")
+            seen, told = dict(kept.get("seen") or {}), bool(kept.get("told"))
+        except (ValueError, TypeError, AttributeError):
+            seen, told = {}, False
+        seen = {k: t for k, t in seen.items() if (_when(t) or now) > now - timedelta(days=30)}
+        seen[str(key)] = seen.get(str(key)) or iso(now)
+        say = not told and len(seen) >= 3
+        self.ledger.set_meta(ODD_META, json.dumps({"seen": seen, "told": told or say}), db)
+        return "Updates like this one aren't being applied to your calendar right now. It's being looked at." \
+            if say else ""
 
     def _invite_retries(self) -> list[dict]:
         """The invitation updates kept for another try (INVITE_RETRY); [] when there are none or they don't read."""
