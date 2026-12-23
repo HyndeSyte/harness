@@ -26,6 +26,8 @@ import { rig as linkRig } from "./link-rig";
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 // The tests' own user: the App writes the enabled file as root's (link/feedtap.ts).
 const ME = { uid: process.getuid!(), gid: process.getgid!() };
+// Round 3, point 1: root's pending file, `<the run's token> <dry run id>`; the card carries the token.
+const pendOf = (feed: string) => readFileSync(join(feed, "pending"), "utf8").trim().split(" ");
 const sh = (cwd: string, ...a: string[]) => {
   const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", cwd, ...a], { stdout: "pipe", stderr: "pipe" });
   if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`);
@@ -2546,7 +2548,8 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     const r = await rotated();
     r.card.answer = "posted";
     expect(await r.tick()).toBe("dry run sent");
-    const id = readFileSync(join(r.e.feed, "pending"), "utf8").trim();
+    const [id, dry] = pendOf(r.e.feed);
+    expect(st(r).dry[dry].g).toBe(id);
     expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }]);
     expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
     expect(st(r).card).toBe(id);
@@ -2578,9 +2581,10 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     expect(st(r).card).toBeUndefined();
     r.card.answer = "posted";
     expect(await r.tick()).toBe(WAITS);
-    expect(r.card.asked.at(-1)).toEqual({ id, n: [10, 1, 1, 8, 0, 0] });
-    expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${id}\n`);
-    expect(st(r).card).toBe(id);
+    const g = st(r).dry[id].g;
+    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 1, 8, 0, 0] });
+    expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${g} ${id}\n`);
+    expect(st(r).card).toBe(g);
     expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
   });
   test("a tap for a dry run whose filter has since changed uploads nothing: a new dry run and a new card follow", async () => {
@@ -2594,7 +2598,7 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     expect(await r.tick()).toBe("dry run sent");
     expect(r.puts().length).toBe(0);
     expect(st(r).card).not.toBe(id);
-    expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(st(r).card);
+    expect(pendOf(r.e.feed)[0]).toBe(st(r).card);
   });
   test("0.35.7: rows with no line yet never count as a jump, under his fresh approval; rows newly held for a private term do", async () => {
     const r = await rotated();
@@ -2694,7 +2698,7 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     r.card.answer = "posted";
     expect(await r.tick()).toBe("dry run sent");
     const a = st(r).card;
-    expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(a);
+    expect(pendOf(r.e.feed)[0]).toBe(a);
     // A new filter, and nothing can run yet (the link's records unreadable).
     writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
     writeFileSync(r.e.link, "not json");
@@ -2753,27 +2757,44 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     expect(await r.tick()).toBe("dry run sent");
     const asked = r.card.asked.at(-1) as { id: string; n: number[] };
     const L = linkRig({ extra: { enableFeed: (id: string) => feedEnable(r.e.feed, id, ME) } });
-    const out = await L.link.feedCard(asked.id, asked.n);
+    const out = await L.link.feedCard(asked.id, asked.n), dry = pendOf(r.e.feed)[1];
     expect(await L.tap(L.msg(out.message!), `k:feed-on:${asked.id}`)).toBe("feed on");
     const f = statSync(join(r.e.feed, "enabled"));
-    expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${asked.id}\n`]);
+    expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${dry}\n`]);
     expect(await r.tick()).toBe("uploaded");
   });
-  test("round 2, point 1: filter A passes, B fails, back to A: A's old run is not asked for again, a fresh dry run is", async () => {
+  test("round 2, point 1, and round 3, point 1: filter A passes, B fails, back to A: a fresh dry run with a token of its own; A's old card is refused, the new one's tap uploads", async () => {
     const r = await rotated();
     r.card.answer = "posted";
     expect(await r.tick()).toBe("dry run sent");
-    const a = st(r).card, f = join(r.e.policy, "exporter.json"), A = readFileSync(f);
+    const [g1, a] = pendOf(r.e.feed), f = join(r.e.policy, "exporter.json"), A = readFileSync(f);
+    // The old card stays open at the link: the link is down when the failed run retires it.
+    const L = linkRig({ extra: { enableFeed: (id: string) => feedEnable(r.e.feed, id, ME) } });
+    const old = await L.link.feedCard(g1, (r.card.asked.at(-1) as { n: number[] }).n);
     writeFileSync(f, '{"names": []}\n');
     r.ctl({ check: 1, words: "filter B" });
+    r.card.answer = null;
     expect(await r.tick()).toBe("dry run sent");
     expect(Object.keys(st(r).dry).length).toBe(2);
     const failed = Math.max(...Object.values(st(r).dry).map((x: any) => x.at));
     writeFileSync(f, A);
     r.ctl({});
+    r.card.answer = "posted";
     expect(await r.tick()).toBe("dry run sent");
-    expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(a);
+    const [g2, a2] = pendOf(r.e.feed);
+    expect([a2, st(r).card, st(r).dry[a].g]).toEqual([a, g2, g2]);
+    expect(g2).not.toBe(g1);
     expect(st(r).dry[a].at).toBeGreaterThan(failed);
+    // The same report, so the same dry run id: the old card's token is refused all the same, and writes nothing.
+    expect(await L.tap(L.msg(old.message!), `k:feed-on:${g1}`)).toBe(`dead: ${FEED_STALE}`);
+    expect(feedEnable(r.e.feed, g1, ME)).toEqual({ ok: false, why: FEED_STALE });
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(0);
+    const fresh = await L.link.feedCard(g2, (r.card.asked.at(-1) as { n: number[] }).n);
+    expect(await L.tap(L.msg(fresh.message!), `k:feed-on:${g2}`)).toBe("feed on");
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a}\n`);
+    expect(await r.tick()).toBe("uploaded");
   });
   test("round 2, point 2: a count saved while the rows on his site were unknown can't hide newly private rows once they are known", async () => {
     const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
@@ -2791,6 +2812,34 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     r.commit("state/PENDING.md", pending(80, " again"));
     expect(await r.tick()).toBe("held: rows left out jumped");
     expect(r.puts().length).toBe(2);
+  });
+  test("round 3, point 2: a dry run made while the rows on his site are unknown saves no row with no line as slack: rows that turn private before his tap stop the first upload", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    put(r, (s) => { delete s.last.upRows; });
+    rmSync(join(r.e.feed, "left-out.txt"));
+    r.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r.commit("state/PENDING.md", pending(80));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    const id = r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2];
+    expect(st(r).dry[id].left).toBe(5);
+    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
+    // Before his tap is used: 30 rows that were up turn private, and the 30 with no line get theirs and go up.
+    r.ctl({ counts: [80, 35, 0, 0, 45], held: pr(1, 35), up: pr(36, 80) });
+    r.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(1);
+    // Up in his approved dry run, then left with no line: still counted, so they can't hide there either.
+    const r2 = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    put(r2, (s) => { delete s.last.upRows; });
+    rmSync(join(r2.e.feed, "left-out.txt"));
+    r2.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r2.commit("state/PENDING.md", pending(80));
+    expect(await r2.tick()).toBe("held: rows left out jumped");
+    writeFileSync(join(r2.e.feed, "enabled"), r2.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+    r2.ctl({ counts: [80, 5, 0, 60, 15], held: pr(1, 5), up: pr(36, 50), unwritten: 60 });
+    r2.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r2.tick()).toBe("held: rows left out jumped");
+    expect(r2.puts().length).toBe(1);
   });
   test("round 2, point 3: rows that were up and lost their lines count as left out even when the check holds them", async () => {
     const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);

@@ -425,7 +425,12 @@ variables that script reads.
    stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
    newest filter run can be turned on: when the filter changes, or a newer dry run fails under any filter (a fresh dry
    run follows when the filter goes back), the feed takes the pending
-   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. His
+   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. Each
+   dry run's card carries a token of its own, new at each run, named with the dry run's id in the pending file: a card
+   from an earlier run of the same filter, the same report again, turns nothing on (0.35.8). While the App can't tell
+   which rows are on your site, a dry run's count of rows left out leaves out every row with no line yet, and the
+   upload after your tap counts a row that was up in that dry run and has lost its line, so rows that turn private
+   before your tap still stop it. His
    tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
    checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
    goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an

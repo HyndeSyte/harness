@@ -16,7 +16,8 @@ const ME = { uid: process.getuid!(), gid: process.getgid!() };
 function feedRig() {
   const dir = mkdtempSync(join(tmpdir(), "feed-card-"));
   const r = rig({ extra: { enableFeed: (id: string) => feedEnable(dir, id, ME) } });
-  const pending = (id: string) => writeFileSync(join(dir, "pending"), `${id}\n`);
+  // Round 3, point 1: the feed's pending file names the run's token (the card's) and its dry run id.
+  const pending = (id: string, dry = id) => writeFileSync(join(dir, "pending"), `${id} ${dry}\n`);
   const enabled = () => (existsSync(join(dir, "enabled")) ? readFileSync(join(dir, "enabled"), "utf8") : null);
   return { r, dir, pending, enabled };
 }
@@ -57,7 +58,7 @@ describe("the site feed's dry run card", () => {
       const { r, dir, pending, enabled } = feedRig();
       const out = await r.link.feedCard(A, N);
       if (how === "another") pending(B);
-      if (how === "link") { writeFileSync(join(dir, "elsewhere"), `${A}\n`); try { symlinkSync(join(dir, "elsewhere"), join(dir, "pending")); } catch { continue; } }
+      if (how === "link") { writeFileSync(join(dir, "elsewhere"), `${A} ${A}\n`); try { symlinkSync(join(dir, "elsewhere"), join(dir, "pending")); } catch { continue; } }
       expect(await r.tap(r.msg(out.message!), `k:feed-on:${A}`)).toBe(`dead: ${FEED_STALE}`);
       expect(enabled()).toBeNull();
       expect(r.buttons(out.message!)).toEqual([]);
@@ -189,7 +190,7 @@ describe("the site feed's dry run card", () => {
   });
   test("point 7: a link not running as root keeps his tap: the enabled file is its own user's, 0644", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-card-"));
-    writeFileSync(join(dir, "pending"), `${A}\n`);
+    writeFileSync(join(dir, "pending"), `${A} ${A}\n`);
     expect(feedEnable(dir, A)).toEqual({ ok: true, why: "" });
     const f = statSync(join(dir, "enabled"));
     expect([f.uid, f.mode & 0o7777]).toEqual([process.getuid!(), 0o644]);
