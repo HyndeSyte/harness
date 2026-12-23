@@ -5,7 +5,7 @@
 - Cain's Gmail connection can now only read mail and write a new draft. Filing, labels, trash, spam and editing or deleting a draft are switched off for his session, as sending already was.
 - The record keeper no longer takes requests sent as "your page" or notes for Cain, and relays none. Nothing has sent one in two months: your site reaches Cain through its own signed messages, and that is unchanged.
 - Two programs that feed Cain's checks (his status line and the start's check of his user) now start in the App's own folder with a clean environment.
-- Alarms hold up better: a missed alarm about answers from your site is retried, the session check still raises its alarm when the disk is full, and the record keeper gives up on a stuck download after two minutes and tries again.
+- Alarms hold up better: a missed alarm about answers from your site is retried. With the disk full, the session check still raises its alarm once and stops its outside heartbeat, so the outside check tells you too. The record keeper ends a stuck git call after two minutes (twenty for the first full download) and tries again.
 
 ## 0.35.4
 

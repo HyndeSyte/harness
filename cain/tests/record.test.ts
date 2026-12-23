@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRequest, plan, hygiene, frontMatter, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { cycle, nightly, blobSha, GIT_TIMEOUT_MS, type Config } from "../rootfs/opt/cain/record/main.ts";
+import { cycle, nightly, blobSha, CLONE_TIMEOUT_MS, GIT_TIMEOUT_MS, type Config } from "../rootfs/opt/cain/record/main.ts";
 
 const note = (id: string, extra = "") => `---\nid: ${id}\ntitle: Soil profile\nsources: [notion:Knowledge]\n${extra}---\n\nBody\n`;
 const fakeTree = (files: Record<string, string>): Tree => ({
@@ -159,15 +159,30 @@ describe("record keeper, end to end", () => {
 
   test("a git call that gives no answer is ended at its limit, and the round stops with nothing let go", () => {
     expect(GIT_TIMEOUT_MS).toBe(120_000);
+    expect(CLONE_TIMEOUT_MS).toBe(20 * 60_000);
     queue("1.json", { id: "req-001", from: "cain", kind: "change", summary: "Add gate repair", ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] });
-    const said: string[] = [], was = console.log;
-    console.log = (m: string) => { said.push(String(m)); };
-    let r;
-    try { r = cycle({ ...cfg, gitTimeoutMs: 1 }); } finally { console.log = was; }
-    expect(r).toEqual({ applied: 0, ok: false });
-    expect(said.join("\n")).toMatch(/git clone: no answer in 0 seconds, so it was ended/);
+    const round = (c: Config) => {
+      const said: string[] = [], was = console.log;
+      console.log = (m: string) => { said.push(String(m)); };
+      try { return { r: cycle(c), said: said.join("\n") }; } finally { console.log = was; }
+    };
+    // The first download has its own limit: ended there, it leaves no copy, half or whole.
+    const first = round({ ...cfg, cloneTimeoutMs: 1 });
+    expect(first.r).toEqual({ applied: 0, ok: false });
+    expect(first.said).toMatch(/git clone: no answer in 0 seconds, so it was ended/);
+    expect(existsSync(cfg.dir)).toBe(false);
+    // The short limit of every other call doesn't cut the download: it finishes, and the next call is the one ended.
+    const second = round({ ...cfg, gitTimeoutMs: 1 });
+    expect(second.r).toEqual({ applied: 0, ok: false });
+    expect(second.said).toMatch(/git fetch: no answer in 0 seconds, so it was ended/);
+    expect(existsSync(join(cfg.dir, ".git"))).toBe(true);
     expect(readdirSync(cfg.queue)).toEqual(["1.json"]);
-  });
+    // Whatever an ended download left beside the copy's place is cleared, and the round goes through.
+    rmSync(cfg.dir, { recursive: true, force: true });
+    mkdirSync(join(`${cfg.dir}.part`, ".git"), { recursive: true });
+    expect(round(cfg).r).toEqual({ applied: 1, ok: true });
+    expect(existsSync(`${cfg.dir}.part`)).toBe(false);
+  }, 60_000);
 
   test("no note in inbox/ reaches Cain; nothing in inbox/ speaks for Cain; no id twice", () => {
     mkdirSync(join(seed, "inbox"), { recursive: true });

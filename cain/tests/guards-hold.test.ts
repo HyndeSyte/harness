@@ -25,16 +25,20 @@ describe("the status line starts in the App's own folder, with nothing of his se
   test("a fixed folder, an empty environment, full paths", () => {
     expect(command).toBe("cd /opt/cain && exec /usr/bin/env -i HOME=/nonexistent /usr/local/bin/bun /opt/cain/statusline.ts");
   });
-  test("run from a folder of his, only the App's files shape it, and no variable of the session reaches it", () => {
+  test("run from a folder of his, only the App's files shape it, no variable of the session reaches it, and it keeps the week's reading", () => {
     const { dir, mark } = hisFolder();
-    const home = tmp();
-    const here = command.replace("/usr/local/bin/bun", JSON.stringify(process.execPath.replaceAll("\\", "/"))).replace("/usr/bin/env", "env").replaceAll("/opt/cain", OPT);
-    const input = JSON.stringify({ rate_limits: { seven_day: { used_percentage: 12, resets_at: Math.floor(Date.now() / 1000) + 86_400 } } });
+    const home = tmp(), other = tmp();
+    // The image's paths pointed at this checkout, and the tests-only variables that move the reading's file set in
+    // the command itself: the ones in the caller's environment name another folder and must not arrive.
+    const here = command.replace("/usr/local/bin/bun", JSON.stringify(process.execPath.replaceAll("\\", "/"))).replace("/usr/bin/env", "env").replaceAll("/opt/cain", OPT)
+      .replace("HOME=/nonexistent", `HOME=/nonexistent CAIN_TEST_MODE=1 CAIN_HOME=${home}`);
+    const input = JSON.stringify({ model: { id: "x" }, rate_limits: { seven_day: { used_percentage: 12, resets_at: Math.floor(Date.now() / 1000) + 86_400 } } });
     const p = Bun.spawnSync(["sh", "-c", here], { cwd: dir, stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
-      env: { ...process.env, CAIN_TEST_MODE: "1", CAIN_HOME: home } });
-    expect(p.stdout.toString()).toStartWith("Cain");
+      env: { ...process.env, CAIN_TEST_MODE: "1", CAIN_HOME: other } });
+    expect(p.stdout.toString()).toBe("Cain, week 12% used");
+    expect(JSON.parse(readFileSync(`${home}/plan-usage.json`, "utf8")).used_percentage).toBe(12);
+    expect(existsSync(`${other}/plan-usage.json`)).toBe(false);
     expect(existsSync(mark)).toBe(false);
-    expect(existsSync(`${home}/plan-usage.json`)).toBe(false);   // the tests-only variables didn't reach it
   });
 });
 
@@ -89,18 +93,57 @@ describe("alarms still go out", () => {
     expect(groups.filter((g) => !retried.has(g))).toEqual([]);
   });
 
-  test.skipIf(!posix)("a pass whose own records can't be written still decides and tells its alarm", async () => {
-    const dir = tmp(), now = Math.floor(Date.UTC(2026, 10, 20, 15, 0) / 1000);
-    writeFileSync(join(dir, "delivered"), `${now - 600}\n`);
-    writeFileSync(join(dir, "gw"), `connected ${now - 20}\n`);
-    const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
-    const notices: string[][] = [], refused: string[] = [];
-    const d: PassDeps = { p, now, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => false, screen: () => "signin",
-      ping: async () => true, notice: (...a) => { notices.push(a); return 0; },
-      faults: { write: (f) => { if ([p.hourly, p.passes, p.alive, p.alarmed].includes(f)) { refused.push(f); throw new Error("ENOSPC: no space left on device"); } } } };
-    const pass = await runPass(d);
-    expect(pass.status).toBe("signin");
-    expect(notices).toEqual([["tell", "needs-signin", ""]]);
-    expect(refused).toEqual([p.hourly, p.passes, p.alive, p.alarmed]);
+  // The probe's folders are checked by Linux owners and modes, so these run there.
+  describe.skipIf(!posix)("a pass whose own records can't be written (no room on the disk)", () => {
+    const T = Math.floor(Date.UTC(2026, 10, 20, 15, 0) / 1000);
+    function rig(over: Partial<PassDeps> = {}) {
+      const dir = tmp();
+      const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
+      const notices: string[][] = [], pings: number[] = [], refused: string[] = [];
+      const full = { on: true }, at = { now: T };
+      const world = (now: number) => {
+        writeFileSync(join(dir, "delivered"), `${now - 600}\n`);
+        writeFileSync(join(dir, "gw"), `connected ${now - 20}\n`);
+        if (existsSync(join(dir, "run", "ask"))) writeFileSync(join(dir, "run", "answered"), `${now}\n`);
+      };
+      const d: PassDeps = { p, now: T, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => "other",
+        ping: async () => { pings.push(at.now); return true; }, notice: (...a) => { notices.push(a); return 1; },
+        faults: { write: (f) => { if (full.on && [p.hourly, p.passes, p.alive, p.alarmed].includes(f)) { refused.push(f); throw new Error("ENOSPC: no space left on device"); } } }, ...over };
+      const run = async (now: number, o: Partial<PassDeps> = {}) => { world(now); at.now = now; return runPass({ ...d, ...o, now }); };
+      return { p, notices, pings, refused, full, run };
+    }
+
+    test("it still decides and tells its alarm, once, and sends no outside heartbeat", async () => {
+      const w = rig({ screen: () => "signin", tmux: () => false });
+      expect((await w.run(T)).status).toBe("signin");
+      const told = () => w.notices.filter((n) => n[1] === "needs-signin");
+      expect(told()).toEqual([["tell", "needs-signin", ""]]);
+      expect(w.refused).toEqual([w.p.hourly, w.p.passes, w.p.alive, w.p.alarmed]);
+      // The mark that it was told couldn't be kept on the disk: the next passes don't tell it again.
+      await w.run(T + 300); await w.run(T + 600);
+      expect(told().length).toBe(1);
+      expect(w.pings).toEqual([]);
+    });
+
+    test("a healthy pass sends no heartbeat while its records can't be kept, and sends it again once they can", async () => {
+      const w = rig();
+      expect((await w.run(T)).ok).toBe(true);
+      expect(w.pings).toEqual([]);
+      w.full.on = false;
+      expect((await w.run(T + 300)).ok).toBe(true);
+      expect(w.pings).toEqual([T + 300]);
+    });
+
+    test("one failed pass raises no alarm on the strength of an older saved one", async () => {
+      const w = rig();
+      w.full.on = false;
+      expect((await w.run(T, { plugin: () => false })).ok).toBe(false);     // saved: a failed pass
+      w.full.on = true;
+      expect((await w.run(T + 300)).ok).toBe(true);                         // a good pass, not saved
+      expect((await w.run(T + 600, { plugin: () => false })).ok).toBe(false);
+      expect(w.notices.filter((n) => n[1] === "probe")).toEqual([]);
+      expect((await w.run(T + 900, { plugin: () => false })).ok).toBe(false);   // the second in a row
+      expect(w.notices.filter((n) => n[1] === "probe").length).toBe(1);
+    });
   });
 });

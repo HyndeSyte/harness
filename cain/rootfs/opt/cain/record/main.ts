@@ -26,12 +26,14 @@ export type Config = {
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
   stallKey?: string;   // the stall check's key (core.ts stallMark); default /data/record-stall.key, root's 0600
   gitTimeoutMs?: number;   // how long one git call may take; default GIT_TIMEOUT_MS
+  cloneTimeoutMs?: number;   // how long the first download may take; default CLONE_TIMEOUT_MS
 };
 
 const MAX_RAW = 1_000_000;
 const MAX_NOTE = 2_000;
 const DOWN_AFTER_MS = 5 * 60_000;   // this long between good rounds counts as keeper downtime
 export const GIT_TIMEOUT_MS = 120_000;   // a git call with no answer by then is ended, and the round tried again
+export const CLONE_TIMEOUT_MS = 20 * 60_000;   // the first download of the whole record has its own, longer limit
 const KEEPER = "Cain's record keeper";   // the name on the keeper's own commits
 const log = (m: string) => console.log(`[record] ${m}`);
 
@@ -42,7 +44,7 @@ export function blobSha(content: string): string {
 
 class GitError extends Error {}
 
-function git(cfg: Config, args: string[], cwd = cfg.dir): string {
+function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS): string {
   const env: Record<string, string> = { ...process.env as any, GIT_TERMINAL_PROMPT: "0" };
   if (cfg.token) {
     // Rewritten every time, so nothing planted there is ever used, and kept in root's own
@@ -59,8 +61,8 @@ function git(cfg: Config, args: string[], cwd = cfg.dir): string {
   // checked out as plain files, and no hooks from the copy's own config.
   const p = Bun.spawnSync(["git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
     "-c", `user.name=${KEEPER}`, "-c", "user.email=HyndeSyte@users.noreply.github.com", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS });
-  if (p.exitedDueToTimeout) throw new GitError(`git ${args[0]}: no answer in ${Math.round((cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS) / 1000)} seconds, so it was ended`);
+    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: limit });
+  if (p.exitedDueToTimeout) throw new GitError(`git ${args[0]}: no answer in ${Math.round(limit / 1000)} seconds, so it was ended`);
   let out = (p.stdout.toString() + p.stderr.toString()).trim();
   if (cfg.token) out = out.split(cfg.token).join("<token>");
   if (p.exitCode !== 0) throw new GitError(`git ${args[0]}: ${out.split("\n")[0]}`);
@@ -70,7 +72,13 @@ function git(cfg: Config, args: string[], cwd = cfg.dir): string {
 function sync(cfg: Config) {
   if (!existsSync(join(cfg.dir, ".git"))) {
     mkdirSync(dirname(cfg.dir), { recursive: true });
-    git(cfg, ["clone", "--quiet", "-c", "core.symlinks=false", "-c", "core.autocrlf=false", cfg.remote, cfg.dir], dirname(cfg.dir));
+    // Downloaded beside the copy's place and moved in only when whole, so a download that was ended leaves
+    // nothing the next round would take for the copy: it starts again from nothing.
+    const part = `${cfg.dir}.part`;
+    rmSync(part, { recursive: true, force: true });
+    git(cfg, ["clone", "--quiet", "-c", "core.symlinks=false", "-c", "core.autocrlf=false", cfg.remote, part], dirname(cfg.dir), cfg.cloneTimeoutMs ?? CLONE_TIMEOUT_MS);
+    rmSync(cfg.dir, { recursive: true, force: true });
+    renameSync(part, cfg.dir);
   }
   rmSync(join(cfg.dir, ".git", "index.lock"), { force: true });   // left by a restart mid-commit
   git(cfg, ["fetch", "--quiet", "origin", cfg.branch]);
