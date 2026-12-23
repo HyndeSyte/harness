@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localTime } from "../rootfs/opt/cain/probe/core";
-import { lateJobs, readKept } from "../rootfs/opt/cain/probe/late";
+import { lateJobs } from "../rootfs/opt/cain/probe/late";
 import { checkLate, eachCheck, paths } from "../rootfs/opt/cain/probe/main";
 
 const TZ = "America/New_York", MIN = 60_000, H = 60 * MIN;
@@ -16,16 +16,17 @@ function rig() {
   const root = mkdtempSync(join(tmpdir(), "late-")), dir = join(root, "jobs"), kept = join(root, "late.json");
   mkdirSync(dir);
   const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; vanish?: string } = {};
+  let once = { mended: false };
   const stamp = (name: string, t: number) => utimesSync(join(dir, name), t / 1000, t / 1000);
-  return { dir, kept, cain, owner, how, stamp,
+  return { dir, kept, cain, owner, how, stamp, restart: () => { once = { mended: false }; },
     job: (name: string, t: number, line = "build | a title") => { writeFileSync(join(dir, name), line); stamp(name, t); },
     end: (name: string) => rmSync(join(dir, name)),
     // Passes every 5 minutes from one moment to another, both included; how many lines each heard in them.
     run: (from: number, to = from) => {
       const was = [cain.length, owner.length];
       for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped,
-        kept: () => { if (how.vanish) rmSync(join(dir, how.vanish)); return readKept(kept); },
-        keep: (j) => { if (how.keep === false) throw new Error("full"); writeFileSync(kept, JSON.stringify(j)); },
+        get file() { if (how.vanish) rmSync(join(dir, how.vanish), { force: true }); return kept; }, once,
+        write: (f, j) => { if (how.keep === false) throw new Error("full"); writeFileSync(f, j); },
         relay: (t) => { cain.push(t); if (how.relay === false) throw new Error("full"); },
         say: (l) => { owner.push(l); return how.rc ?? 0; } });
       return [cain.length - was[0], owner.length - was[1]];
@@ -108,7 +109,8 @@ test("a line that didn't reach the owner is tried until it does; one that may ha
   let t = T + 6 * H;
   for (r.how.rc of [1, 126, 127]) { expect(r.run(t, t + 5 * MIN)).toEqual([0, 2]); t += 10 * MIN; }   // not run at all: it didn't go
   r.how.rc = 28;
-  expect(r.run(T + 7 * H, T + 9 * H)).toEqual([0, 2]);
+  expect(r.run(T + 7 * H, T + 9 * H)).toEqual([2, 2]);
+  expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this isn't done: ");
 });
 
 test("the owner gets one line an hour at most: what is owed meanwhile joins the next", () => {
@@ -142,18 +144,60 @@ test("a pass with the clock behind, or with no jobs folder, forgets nothing and 
   expect(r.run(T + 6 * H)).toEqual([1, 1]);
 });
 
-test("what was kept, when it can't be read or isn't as it was written, is left as it is and nobody is told again", () => {
+test("a job first seen while the clock was behind takes its file's own time once the clock is right", () => {
   const r = rig();
-  r.job("cse_b", T);
-  const job = (j: string) => `{"jobs":{"cse_b":${j}}}`;
-  for (const junk of ["", "{", "null", "[]", '{"cse_b":{"start":5}}', '{"jobs":[]}', '{"jobs":{},"said":"x"}', job("null"), job('{"start":"x"}'), job('{"start":5,"cain":true}'), job('{"start":5,"owner":7}')]) {
-    writeFileSync(r.kept, junk);
-    expect(() => r.run(T + 9 * H)).toThrow();
-    expect(readFileSync(r.kept, "utf8")).toBe(junk);
+  r.job("cse_b", T); r.run(T - 700 * H);
+  expect(r.run(T + 15 * MIN, T + 235 * MIN)).toEqual([0, 0]);
+  r.job("cse_b", T + 235 * MIN);   // from here on it is kept, whatever is written
+  expect(r.run(T + 4 * H)).toEqual([1, 0]);
+  expect(r.cain[0]).toContain("cse_b (build, started at 9:05 AM)");
+});
+
+const SET_ASIDE = "The App couldn't read its note", STUCK = "The App can't read or replace its note";
+const job = (j: string) => `{"jobs":{"cse_b":${j}}}`;
+for (const junk of [null, "", "{", "null", "[]", '{"cse_b":{"start":5}}', '{"jobs":[]}', '{"jobs":{},"said":"x"}', job("null"), job('{"start":"x"}'), job('{"start":5,"cain":true}'), job('{"start":5,"owner":7}')]) {
+  test(`what was kept is ${junk === null ? "a folder" : JSON.stringify(junk)}: set aside and started anew, Cain told in one line, the owner one line 2 hours on`, () => {
+    const r = rig();
+    r.job("cse_b", T); r.job("cse_c", T); r.job("cse_new", T + 8 * H);
+    if (junk === null) mkdirSync(r.kept); else writeFileSync(r.kept, junk);
+    expect(r.run(T + 9 * H, T + 655 * MIN)).toEqual([1, 0]);
+    expect(r.cain[0]).toStartWith(SET_ASIDE);
+    expect(r.cain[0].match(/cse_\w*/g)).toEqual(["cse_b", "cse_c"]);
+    if (junk !== null) expect(readFileSync(`${r.kept}.bad`, "utf8")).toBe(junk);
+    r.restart();
+    expect(r.run(T + 11 * H, T + 715 * MIN)).toEqual([1, 1]);
+    expect(r.owner[0]).toStartWith("2 builds still aren't done");
+  });
+}
+
+test("with no job late, Cain still hears that what was kept was set aside", () => {
+  const r = rig();
+  writeFileSync(r.kept, "{");
+  expect(r.run(T, T + H)).toEqual([1, 0]);
+  expect(r.cain[0]).toStartWith(SET_ASIDE);
+});
+
+test("a second bad file in one process is left as it is, and nobody is told anything", () => {
+  const r = rig();
+  r.job("cse_b", T); writeFileSync(r.kept, "{");
+  expect(r.run(T)).toEqual([1, 0]);
+  writeFileSync(r.kept, "[");
+  for (let i = 0; i < 3; i++) expect(() => r.run(T + 9 * H)).toThrow();
+  expect([r.cain.length, r.owner.length, readFileSync(r.kept, "utf8"), readFileSync(`${r.kept}.bad`, "utf8")]).toEqual([1, 0, "[", "{"]);
+});
+
+test("when it can't be set aside, or a new one can't be written, Cain hears that once", () => {
+  for (const rename of [true, false]) {
+    const r = rig();
+    r.job("cse_b", T); writeFileSync(r.kept, "{");
+    if (rename) mkdirSync(join(`${r.kept}.bad`, "x"), { recursive: true }); else r.how.keep = false;
+    for (let i = 0; i < 3; i++) expect(() => r.run(T + 9 * H)).toThrow();
+    expect([r.cain.length, r.owner.length]).toEqual([1, 0]);
+    expect(r.cain[0]).toStartWith(STUCK);
+    if (rename) continue;
+    r.how.keep = true;   // the file is away already: the next pass that can write goes on by itself
+    expect(r.run(T + 9 * H)).toEqual([1, 0]);
   }
-  rmSync(r.kept); mkdirSync(r.kept);   // there, but not readable
-  expect(() => readKept(r.kept)).toThrow();
-  expect([r.cain, r.owner]).toEqual([[], []]);
 });
 
 test("odd files neither throw nor hide the others, and one that goes as it is looked at is over", () => {
@@ -186,7 +230,7 @@ test("the loop runs both checks after each pass, in one round", () => {
   expect(at.every((x, i) => x > (at[i - 1] ?? 0))).toBe(true);
 });
 
-test.skipIf(process.platform === "win32")("Cain is stopped, for the owner's line, in the App's stopped mode or while the pass before found him held", () => {
+test.skipIf(process.platform === "win32")("the probe's own check: when Cain counts as stopped, and one bad file set aside a process", () => {
   const root = mkdtempSync(join(tmpdir(), "late-held-")), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), JOBS_DIR: join(root, "jobs"), RELAY_QUEUE: join(root, "queue") });
   mkdirSync(p.jobs); mkdirSync(p.dir, { mode: 0o700 }); writeFileSync(join(p.jobs, "cse_x"), "build | x");
   const line = (mode: string, hourly: object) => {
@@ -196,6 +240,9 @@ test.skipIf(process.platform === "win32")("Cain is stopped, for the owner's line
     return [said.length, said[0].includes("Cain is stopped right now")];
   };
   expect([line("own", {}), line("own", { heldAt: 5 }), line("none", {})]).toEqual([[1, false], [1, true], [1, true]]);
+  const bad = () => { writeFileSync(p.late, "{"); checkLate(p, T, TZ, "own", () => 0); };
+  bad();   // set aside
+  expect(bad).toThrow();   // the same process again
 });
 
 // The probe itself, as the run script starts it, twice over the same folders (Windows has no Linux folder modes).
@@ -213,7 +260,7 @@ test.skipIf(process.platform === "win32")("the probe's loop tells Cain once, its
   expect([lines(queue), lines(passes)]).toEqual([1, 1]);
   await loop(() => lines(passes) > 1);
   expect([lines(queue), lines(passes)]).toEqual([1, 2]);
-  writeFileSync(join(root, "probe", "late.json"), "{");   // the check fails: nothing is told, the pass is still kept
-  await loop(() => lines(passes) > 2);
-  expect([lines(queue), lines(passes), readFileSync(join(root, "probe", "late.json"), "utf8")]).toEqual([1, 3, "{"]);
+  writeFileSync(join(root, "probe", "late.json"), "{");   // set aside, and Cain told; the pass is kept as ever
+  await loop(() => lines(queue) > 1);
+  expect([lines(queue), lines(passes), readFileSync(join(root, "probe", "late.json.bad"), "utf8")]).toEqual([2, 3, "{"]);
 }, 60_000);

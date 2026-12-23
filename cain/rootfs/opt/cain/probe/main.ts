@@ -70,7 +70,7 @@ import type { SigninState } from "../c1/signin-facts";
 import { HEAL_PASS_S } from "./core";
 import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
-import { lateJobs, readKept } from "./late";
+import { lateJobs } from "./late";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -1205,11 +1205,12 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
   } catch { return false; }
 }
 
+const LATE_ONCE = { mended: false };
 // stopped: as the pass just before found it (heldAt), or the App's own stopped mode.
 export function checkLate(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"]): void {
   checkFolder(p.dir);
   lateJobs({ now, tz, dir: p.jobs, stopped: mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined,
-    kept: () => readKept(p.late), keep: (k) => writeWhole(p.late, JSON.stringify(k)),
+    file: p.late, write: writeWhole, once: LATE_ONCE,
     relay: (text) => appendFileSync(p.relay, JSON.stringify({ text }) + "\n"), say: (line) => notice("say", line), log });
 }
 // The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.
