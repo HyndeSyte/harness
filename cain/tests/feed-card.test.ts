@@ -218,27 +218,25 @@ describe("the site feed's dry run card", () => {
       expect(await relay()).toBe("false");
     } finally { srv.stop(true); }
   });
-  // Cain 0.35.10, point 5: main.ts serves root's socket through serveRoot, at the path the feed's linkRelay and linkCard post
-  // to (both from sock.ts rootSock), closed to all but root; a line the feed relays through that very wiring is queued.
-  test("main.ts binds rootFetch to root's real socket, at the path and mode the feed's linkRelay calls", async () => {
+  // Cain 0.35.10, point 5: the link serves root's socket through serveRoot, at the path the feed's linkRelay and linkCard post
+  // to, both worked out from the environment by sock.ts rootSock, closed to all but root; a line the feed relays through
+  // that very wiring is queued. Review round 1, point 7: the real socket, not the source text, and the path the link
+  // serves for a given environment is rootSock of it.
+  test("serveRoot binds rootFetch to root's real socket, at rootSock(env), the path and mode the feed's linkRelay calls", async () => {
     const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
-    const main = readFileSync(join(OPT, "link", "main.ts"), "utf8"), feed = readFileSync(join(OPT, "feed", "main.ts"), "utf8");
     expect([ROOT_SOCK, rootSock({}), rootSock({ CAIN_LINK_SOCK: "/x/y.sock" }), ROOT_SOCK_MODE]).toEqual(["/run/cain/link.sock", "/run/cain/link.sock", "/x/y.sock", 0o600]);
-    expect(main).toContain("const LINK_SOCK = rootSock();");
-    expect(main).toContain("serveRoot(routeDeps, MAX_BODY, LINK_SOCK);");
-    expect(main).not.toContain("unix: LINK_SOCK");
-    expect(feed).toContain("export function linkPost(path: string, body: object, sock = rootSock()): string | null {");
     if (process.platform === "win32") return;
     const { r, dir } = feedRig();
-    const sock = join(dir, "run", "link.sock");
+    const sock = join(dir, "run", "link.sock"), env = { CAIN_LINK_SOCK: sock };
     mkdirSync(join(dir, "run"));
     writeFileSync(sock, "left from an earlier start");
-    const srv = serveRoot({ link: r.link, toHarness: async () => true }, 16_384, rootSock({ CAIN_LINK_SOCK: sock }));
+    const { srv, sock: served } = serveRoot({ link: r.link, toHarness: async () => true }, 16_384, env);
     try {
-      const f = statSync(sock);
+      expect(served).toBe(rootSock(env));
+      const f = statSync(served);
       expect([f.isSocket(), f.mode & 0o777]).toEqual([true, 0o600]);
       const p = Bun.spawn(["bun", "-e", `import { linkRelay } from ${JSON.stringify(join(OPT, "feed", "main.ts"))}; console.log(linkRelay("His site has not updated"))`],
-        { env: { ...process.env, CAIN_LINK_SOCK: sock }, stdout: "pipe" });
+        { env: { ...process.env, ...env }, stdout: "pipe" });
       await p.exited;
       expect([(await new Response(p.stdout).text()).trim(), r.relayed]).toEqual(["true", ["His site has not updated"]]);
     } finally { srv.stop(true); }

@@ -6,7 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
 setDefaultTimeout(30_000);
-import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3075,21 +3075,118 @@ describe("0.35.10: the pending file, the command at the Pi, and the older export
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().length).toBe(1);
   });
+  // Review round 1, point 3: byHand called directly, so the feed's own ask (askCard) never rewrites the pending file under it.
+  const direct = (r: ReturnType<typeof rig>) => { const f = makeFeed(r.e); f.load(); return f; };
+  const CANT = (id: string, why: string) => `[surface] the dry run ${id} written at the Pi can't be bound (${why}): type the command again for the run waiting`;
   test("point 2: the command binds only to a pending file that is exactly a token and an id; one it can't bind is logged once, and typed again it binds", async () => {
     const { r, g, id, pf, ef } = await waiting();
+    expect([Main.pendingPair(Buffer.from(`${g} ${id} 0\n`)), Main.pendingPair(Buffer.from(`${g} ${id}\n`))]).toEqual([null, [g, id]]);
     writeFileSync(pf, `${g} ${id} 0\n`);
     past(pf, 0);
     writeFileSync(ef, `${id}\n`);
     past(ef, 1);
-    const { logs } = await logged(async () => {
-      for (let i = 0; i < 3; i++) expect(await r.tick()).toBe(WAITS);
-    });
-    expect([readFileSync(ef, "utf8"), r.puts().length]).toEqual([`${id}\n`, 0]);
-    expect(logs.filter((l) => l.includes(`the dry run ${id} written at the Pi can't be bound`) && l.includes("type the command again")).length).toBe(1);
-    expect(pendOf(r.e.feed)).toEqual([g, id]);
+    const f = direct(r);
+    const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); });
+    expect([readFileSync(ef, "utf8"), readFileSync(pf, "utf8")]).toEqual([`${id}\n`, `${g} ${id} 0\n`]);
+    expect(logs).toEqual([CANT(id, "the pending file isn't a run's token and its id")]);
+    // A well-formed pending file naming another run: logged once, with the run waiting.
+    const other = "0123456789abcdef";
+    writeFileSync(pf, `${g} ${other}\n`);
+    past(pf, 0);
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 2);
+    const b = await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); });
+    expect([readFileSync(ef, "utf8"), b.logs]).toEqual([`${id}\n`, [CANT(id, `the run waiting is ${other}`)]]);
+    // The approval in force at the last upload (an id alone from before 0.35.8) is no such id: nothing logged.
+    f.state().last = { ...(f.state().last ?? {}), enabled: id } as never;
+    writeFileSync(ef, `${id}\n`);
+    past(ef, 3);
+    expect((await logged(async () => { for (let i = 0; i < 3; i++) f.byHand(); })).logs).toEqual([]);
+    // Typed again after a pending file naming this run, through the feed's ticks: bound, and it uploads.
+    writeFileSync(pf, `${g} ${id}\n`);
+    past(pf, 0);
     writeFileSync(ef, `${id}\n`);
     expect(await r.tick()).toBe("uploaded");
     expect(readFileSync(ef, "utf8")).toBe(`${id} ${g}\n`);
+  });
+  // Review round 1, point 6: the two states an update can find a command typed at the Pi in, seeded as they were left.
+  test("round 1, point 6: typed under 0.35.7 (no token, pending the id alone) it counts with nothing logged; typed under 0.35.9 before pending was written again, it is logged once to type again", async () => {
+    {
+      const { r, id, pf, ef } = await waiting();
+      // As 0.35.7 left it: pending named the run by its id alone, its run had no token, the command wrote the id after it.
+      writeFileSync(pf, `${id}\n`);
+      past(pf, 0);
+      const s = st(r);
+      delete s.dry[id].g;
+      writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+      writeFileSync(ef, `${id}\n`);
+      past(ef, 1);
+      const { logs } = await logged(async () => { expect(await r.tick()).toBe("uploaded"); });
+      expect([r.puts().length, logs.filter((l) => l.includes("can't be bound"))]).toEqual([1, []]);
+    }
+    {
+      const { r, g, id, pf, ef } = await waiting();
+      // As 0.35.9 left it: the id typed, then 0.35.9 wrote pending (the same token and id) again at its next tick.
+      writeFileSync(ef, `${id}\n`);
+      past(ef, 0);
+      writeFileSync(pf, `${g} ${id}\n`);
+      past(pf, 1);
+      const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) expect(await r.tick()).toBe(WAITS); });
+      expect([readFileSync(ef, "utf8"), r.puts().length]).toEqual([`${id}\n`, 0]);
+      expect(logs.filter((l) => l.includes("can't be bound"))).toEqual([CANT(id, "it was written before the run waiting was asked for")]);
+    }
+  });
+  test("round 1, point 2: with no run waiting, a pending file that is a link is removed (never what it points to), logged once, no card retired", async () => {
+    if (process.platform === "win32") return;
+    const r = await enabled();
+    const pf = join(r.e.feed, "pending"), elsewhere = join(r.R, "elsewhere");
+    const isLink = () => { try { return lstatSync(pf).isSymbolicLink(); } catch { return false; } };
+    writeFileSync(elsewhere, "kept\n");
+    symlinkSync(elsewhere, pf);
+    const asked = r.card.asked.length;
+    const { logs } = await logged(async () => {
+      await r.tick();
+      expect([isLink(), existsSync(pf), readFileSync(elsewhere, "utf8")]).toEqual([false, false, "kept\n"]);
+      for (let i = 0; i < 3; i++) await r.tick();
+    });
+    expect(logs.filter((l) => l.includes("the pending file was a link")).length).toBe(1);
+    expect(r.card.asked.slice(asked).filter((x: any) => x.retire)).toEqual([]);
+  });
+  test("round 1, point 4: an unreadable pending file while a newer run waits: not rewritten, no new card, the older card retired, logged once", async () => {
+    const { r, g, id, pf } = await waiting();
+    // The card up is an older run's (its tap can't work for this one).
+    const s = st(r), older = "fe".repeat(8);
+    expect(older).not.toBe(g);
+    s.card = older;
+    writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s));
+    rmSync(pf);
+    mkdirSync(pf);
+    const asked = r.card.asked.length;
+    const { logs } = await logged(async () => { for (let i = 0; i < 3; i++) expect(await r.tick()).toBe(WAITS); });
+    const now = r.card.asked.slice(asked) as any[];
+    expect([statSync(pf).isDirectory(), readdirSync(pf)]).toEqual([true, []]);
+    expect([now.filter((x) => "id" in x), now.filter((x) => x.retire)]).toEqual([[], [{ retire: "replaced" }]]);
+    expect(st(r).card).toBeUndefined();
+    expect(logs.filter((l) => l.includes("couldn't be asked for"))).toEqual([`[surface] the dry run ${id} couldn't be asked for: the pending file can't be read; an older card comes off`]);
+  });
+  test("round 1, point 1: the count saved falls back to the check's counts, and an older report with no rows lacking a line logs nothing", async () => {
+    const r = await rotated(), f = direct(r);
+    const X: C.Counts = { rowsIn: 10, term: 1, word: 1, other: 0, up: 8, vocab: 0, allow: 0 };
+    const ALL = "unattended: 10 in, 1 term, 1 word, 0 other, 8 up, 0 by the vocabulary, 0 by the allow list.";
+    const OLD = "the exporter's report gives no digests of its rows with no line";
+    const { logs } = await logged(async () => {
+      // A noLine list, and counts lineRows can't split: the check's counts stored.
+      expect(f.saved({ counts: X, err: "no counts line here", rows: { noLine: ["ab".repeat(8)] } })).toBe(X);
+      // An older report (no noLine list) with no rows lacking a line: its counts, unchanged, said nothing.
+      expect(f.saved({ counts: X, err: ALL, rows: {} })).toEqual(X);
+      expect(f.saved({ counts: X, err: ALL, rows: null })).toEqual(X);
+      // Through the feed's ticks: an older exporter's report, no rows with no line, dry run and upload.
+      r.ctl({ noLine: null });
+      expect(await r.tick()).toBe("dry run sent");
+      writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+      expect(await r.tick()).toBe("uploaded");
+    });
+    expect([logs.filter((l) => l.includes(OLD)), f.state().oldExp, st(r).oldExp]).toEqual([[], undefined, undefined]);
   });
   test("point 3: a pending file that is a link is stale, as the link takes it: it goes, and the card comes off", async () => {
     if (process.platform === "win32") return;
@@ -3100,7 +3197,7 @@ describe("0.35.10: the pending file, the command at the Pi, and the older export
     symlinkSync(elsewhere, pf);
     const { logs } = await logged(() => r.tick());
     expect(r.card.asked).toContainEqual({ retire: "replaced" });
-    expect(logs.some((l) => l.includes("the pending file is a link"))).toBe(true);
+    expect(logs.filter((l) => l.includes("the pending file was a link")).length).toBe(1);
     // The run still waits: root writes its own pending file again, a plain one, and the link's tap reads it.
     expect([statSync(pf).isFile(), readFileSync(elsewhere, "utf8")]).toEqual([true, `${g} ${id}\n`]);
     expect(feedEnable(r.e.feed, g, ME).ok).toBe(true);
@@ -3116,6 +3213,8 @@ describe("0.35.10: the pending file, the command at the Pi, and the older export
     expect(logs.filter((l) => l.includes("pending file couldn't be read") || l.includes("pending file still can't be read")).length).toBe(3);
     expect(logs.filter((l) => l.includes("still can't be read after 10 ticks")).length).toBe(1);
     expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the pending file can't be read (not a regular file) for 10 ticks");
+    // Review round 1, point 5: said once in the tick's status (said is reset each tick), never once per pass.
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8").split("the pending file can't be read").length - 1).toBe(1);
     expect([st(r).card, r.card.asked.some((x: any) => x.retire)]).toEqual([g, false]);
     rmSync(pf, { recursive: true });
     expect(await r.tick()).toBe(WAITS);

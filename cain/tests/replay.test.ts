@@ -357,7 +357,7 @@ describe("the replay", () => {
     expect(main).toContain("cainKey: !relayKey && sameKey(bare, cainKey()), local");
     // Both servers route through http.ts (linkRoutes), where the caller's check comes before any route.
     expect(main).toContain("const route = linkRoutes(routeDeps);");
-    expect(main).toContain("serveRoot(routeDeps, MAX_BODY, LINK_SOCK);");   // Cain 0.35.10: http.ts serveRoot, rootFetch behind it
+    expect(main).toContain("const ROOT_SOCK = serveRoot(routeDeps, MAX_BODY).sock;");   // Cain 0.35.10: http.ts serveRoot, rootFetch behind it
     expect(http).toContain("fetch: rootFetch(d, maxBody)");
     expect(http.indexOf("if (!routeAllowed(caller, url.pathname)) return json({ status: \"refused\" }, 403);")).toBeLessThan(http.indexOf('case "/replay"'));
     expect(http.indexOf("if (!routeAllowed(caller, url.pathname))")).toBeGreaterThan(0);

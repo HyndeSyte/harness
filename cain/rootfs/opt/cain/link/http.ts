@@ -110,11 +110,13 @@ export function rootFetch(d: RouteDeps, maxBody = 16_384) {
   };
 }
 // Cain 0.35.10: root's socket as main.ts serves it, exported so a test serves exactly that: at the path root's callers
-// post to (sock.ts rootSock), rootFetch behind it, and closed to everyone but its owner (ROOT_SOCK_MODE).
+// post to, worked out from the same environment (sock.ts rootSock), rootFetch behind it, and closed to everyone but its
+// owner (ROOT_SOCK_MODE). Review round 1, point 7: it takes the environment, never a path, and says the path it serves.
 export const ROOT_SOCK_MODE = 0o600;
-export function serveRoot(d: RouteDeps, maxBody: number, sock = rootSock(), log = (m: string) => console.log(`[cain] link: ${m}`)) {
+export function serveRoot(d: RouteDeps, maxBody: number, env: Record<string, string | undefined> = process.env, log = (m: string) => console.log(`[cain] link: ${m}`)) {
+  const sock = rootSock(env);
   try { rmSync(sock, { force: true }); } catch { /* none */ }
   const srv = Bun.serve({ unix: sock, idleTimeout: 30, maxRequestBodySize: maxBody, fetch: rootFetch(d, maxBody) });
   try { chmodSync(sock, ROOT_SOCK_MODE); } catch (e) { log(`couldn't close its root socket to others: ${String(e).slice(0, 80)}`); }
-  return srv;
+  return { srv, sock };
 }
