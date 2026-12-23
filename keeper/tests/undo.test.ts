@@ -56,7 +56,7 @@ test("a version that never answered is put back once, with the data loss said, a
   expect(f.restores.length).toBe(1); expect(f.pings.length).toBe(3);
 });
 
-const CANT = "Harness answers, but Keeper can't read its answer, so it may be working";
+const CANT = "Harness answered at an earlier read, but Keeper couldn't read its answer, so it may have been working";
 test("anything in doubt means one plain page and no restore", async () => {
   const cases: [string, (r: ReturnType<typeof rig>) => unknown, boolean?][] = [
     ["it has no backup made for this install (none was asked for", () => {}, false],

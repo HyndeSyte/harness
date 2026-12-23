@@ -124,7 +124,7 @@ export class Undo {
   // the build backed up.
   read(slug: string, version: string, raw: unknown): string {
     const a = this.armed.get(slug), t = this.d.recs()[slug]?.tried, rep = parseReport(raw);
-    if (typeof a === "object" && raw != null && rep?.version !== a.version) this.off(slug, rep ? `version ${rep.version} did answer (${rep.status})` : `${this.d.name(slug)} answers, but Keeper can't read its answer, so it may be working`);
+    if (typeof a === "object" && raw != null && rep?.version !== a.version) this.off(slug, rep ? `version ${rep.version} did answer (${rep.status})` : `${this.d.name(slug)} answered at an earlier read, but Keeper couldn't read its answer, so it may have been working`);
     this.odd = !!t && t.state !== "over" && version === t.to && rep?.version === version && rep.build !== t.build;
     return this.odd ? "it isn't the build that was backed up" : "";
   }
