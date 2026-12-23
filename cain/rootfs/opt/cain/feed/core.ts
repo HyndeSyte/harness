@@ -67,19 +67,21 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 // The exporter's counts line (surface/export --unattended --dry-run).
 // vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
 // name-like word would have left out but for the owner's allow list (round 2, point 5).
-// noLine (Cain 0.35.7): how many of `other` are open rows with no line in state/surface.md yet, from the exporter's own
-// dry run line; such a row can't be on the site, and new work adds them all day, so they never count as a jump (heldOf).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number; noLine?: number }
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
 export function countsOf(stderr: string): Counts | null {
   const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
   const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
-  if (rowsIn !== term + word + other + up || vocab > up || allow > up) return null;
+  return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
+}
+// Cain 0.35.7: an open row with no line in state/surface.md yet can't be on the site, and new work adds them all day,
+// so the feed leaves them out of its counts (rows in, and other): they never make a jump in rows left out. The number
+// is the exporter's own, from its dry run line; one larger than its other rows is not taken.
+export function lineRows(c: Counts | null, stderr: string): Counts | null {
   const nl = Number(/^Dry run: .* (\d{1,9}) with no line in state\/surface\.md yet\./m.exec(stderr)?.[1] ?? 0);
-  return { rowsIn, term, word, other, up, vocab, allow, ...(nl > 0 && nl <= other ? { noLine: nl } : {}) };
+  return c && nl > 0 && nl <= c.other ? { ...c, rowsIn: c.rowsIn - nl, other: c.other - nl } : c;
 }
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
-export const heldOf = (c: Counts) => leftOf(c) - (c.noLine ?? 0);
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
 
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
@@ -115,7 +117,7 @@ export function newRows(prints: string[], known: string[]): number {
 }
 export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";
-  if (isJump(heldOf(c), base)) return "jump";
+  if (isJump(leftOf(c), base)) return "jump";
   return isJump(ref + newRows(prints, known), ref) ? "vocab" : "ok";
 }
 
@@ -125,7 +127,7 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
 // terms, his enabled file as it stood, the last upload's commit still there, that upload's row digests and held row
 // digests at hand, and the last upload still a carry source (noCarry: a change to his enabled file, the filter or the
 // added terms since it was made ends that for good, even once the old value is back).
-export interface LastUp { owner: string; added: string; left: number; up: number; rowsIn?: number; prints?: string[]; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean }
+export interface LastUp { owner: string; added: string; left: number; up: number; prints?: string[]; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean }
 export function mayCarry(last: LastUp | undefined, now: { enabled: string; filter: string; added: string; owner: string }, gone: boolean): boolean {
   return !!last && !gone && !last.noCarry && now.enabled !== "" && last.enabled === now.enabled && !!last.filter && last.filter === now.filter
     && last.added === now.added && last.owner !== now.owner && !!last.prints;
@@ -141,9 +143,9 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
   if (out) return `${out} row${out === 1 ? "" : "s"} the last upload held back would go up`;
   const g = gate(c, last.left, prints, last.prints ?? [], (last.prints ?? []).length);
   if (g === "empty") return "the list is empty";
-  if (g === "jump") return `rows left out jumped: ${heldOf(c)} against ${last.left}`;
+  if (g === "jump") return `rows left out jumped: ${leftOf(c)} against ${last.left}`;
   if (g === "vocab") return "many new rows up only through a word list";
-  const before = last.rowsIn ?? last.left + last.up;
+  const before = last.left + last.up;
   if (c.up - last.up > Math.max(0, c.rowsIn - before)) return `${c.up} up against ${last.up}, with ${c.rowsIn} rows in against ${before}`;
   return null;
 }

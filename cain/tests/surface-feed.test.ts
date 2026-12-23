@@ -2571,7 +2571,7 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     r.ctl({ counts: [174, 8, 0, 19, 147], unwritten: 19 });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P60 |\n");
     expect(await r.tick()).toBe("uploaded");
-    expect([st(r).last.left, st(r).last.rowsIn]).toEqual([8, 174]);
+    expect([st(r).last.left, st(r).last.up]).toEqual([8, 147]);
     r.ctl({ counts: [174, 27, 0, 0, 147] });
     r.commit("state/PENDING.md", "| ID |\n|--|\n| P61 |\n");
     expect(await r.tick()).toBe("held: rows left out jumped");

@@ -213,7 +213,7 @@ export interface State {
   // Cain 0.29.1: filter (the filter digest, C.mayCarry) and enabled (the owner's enabled file) as they stood at the
   // upload; held, the stable digests of the rows it held back; noCarry, set for good once a tick saw the enabled file,
   // the filter or the added terms move since (C.endsCarry).
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; rowsIn?: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
   // Cain 0.29.1: an approval carried to a new exporter (code only moved): the owner's enabled id, the filter and added
   // terms digests it was made under, the new exporter's owner digest, and the dry run id its first check made. Kept
   // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
@@ -625,7 +625,7 @@ export function makeFeed(e: Env) {
   function check(reset = false) {
     const report = p("key", "report.txt");
     const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e));
-    const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
+    const counts = r ? C.lineRows(C.countsOf(r.err), r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     rmSync(report, { force: true });
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
@@ -635,7 +635,7 @@ export function makeFeed(e: Env) {
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.heldOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
+    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts, six = pass && n ? [n.rowsIn, n.term, n.word + n.other, n.up, n.vocab, n.allow] : undefined;
     st.dry[c.id].n = six;
@@ -779,7 +779,7 @@ export function makeFeed(e: Env) {
     let cand: C.Carry & { dry: Dry } | undefined;
     if (may && held === null) {
       cand = { enabled, owner: d2.owner, id: c.id, filter: d2.filter, added: d2.addedHash,
-        dry: { owner: d2.owner, pass: true, left: C.heldOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
+        dry: { owner: d2.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
       appr = cand.dry;
       log(`the approval ${enabled} may carry to the new exporter (filter unchanged): ${c.counts!.rowsIn} rows in, ${C.leftOf(c.counts!)} left out, ${c.counts!.up} up`);
     } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
@@ -847,7 +847,7 @@ export function makeFeed(e: Env) {
       if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.heldOf(c.counts), up: c.counts.up, rowsIn: c.counts.rowsIn, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
       ...(c.rows ? { held: c.rows.held } : {}) };
     if (enabledOk && st.base?.id !== enabled) { st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 }; C.noteHeld(st.base, c.rows, texts); }
     C.noteUp(st.base, c.rows, texts);

@@ -128,20 +128,18 @@ describe("0.35.7: rows with no line yet and the jump rule", () => {
   // The exporter's own two lines, as surface/export/index.ts prints them.
   const err = (rowsIn: number, term: number, other: number, noLine: number) => `Dry run: 3 items (0 stale), ${rowsIn - term - other - 3} counted by theme, ${term} rows left out, 0 skipped, ${noLine} with no line in state/surface.md yet. Nothing written.\n`
     + `unattended: ${rowsIn} in, ${term} term, 0 word, ${other} other, ${rowsIn - term - other} up, 0 by the vocabulary, 0 by the allow list.\n`;
+  const of = (e: string) => C.lineRows(C.countsOf(e), e)!;
   test("161 rows with 8 out, then 174 with 8 for terms and 19 with no line: no jump; 8 to 27 by private terms: a jump", () => {
-    const first = C.countsOf(err(161, 8, 0, 0))!, work = C.countsOf(err(174, 8, 19, 19))!, terms = C.countsOf(err(174, 27, 0, 0))!;
-    expect([C.heldOf(first), C.leftOf(work), C.heldOf(work), C.heldOf(terms)]).toEqual([8, 27, 8, 27]);
-    expect(C.gate(work, C.heldOf(first), [], [], 0)).toBe("ok");
-    expect(C.gate(terms, C.heldOf(first), [], [], 0)).toBe("jump");
+    const first = of(err(161, 8, 0, 0)), work = of(err(174, 8, 19, 19)), terms = of(err(174, 27, 0, 0));
+    expect([C.leftOf(first), work.rowsIn, C.leftOf(work), work.up, C.leftOf(terms)]).toEqual([8, 155, 8, 147, 27]);
+    expect(C.gate(work, C.leftOf(first), [], [], 0)).toBe("ok");
+    expect(C.gate(terms, C.leftOf(first), [], [], 0)).toBe("jump");
     // Rows held for a term beside the new ones with no line still trip it.
-    expect(C.gate(C.countsOf(err(180, 20, 19, 19))!, 8, [], [], 0)).toBe("jump");
+    expect(C.gate(of(err(180, 20, 19, 19)), 8, [], [], 0)).toBe("jump");
   });
-  test("a count the exporter's lines don't bear out is not taken: more than its other rows, or no such line", () => {
-    expect(C.countsOf(err(174, 8, 19, 20))!.noLine).toBeUndefined();
-    expect(C.heldOf(C.countsOf(err(174, 8, 19, 20))!)).toBe(27);
-    expect(C.heldOf(C.countsOf(err(174, 8, 19, 19).split("\n")[1] + "\n")!)).toBe(27);
-    // A carried check counts rows in as the last upload kept them, so rows up still grow no faster than rows in.
-    const last = { owner: "o", added: "a", left: 8, up: 147, rowsIn: 174, prints: [], held: [] };
-    expect(C.carryHolds({ ...C.countsOf(err(174, 8, 0, 0))!, up: 166 }, [], last, { held: [], up: [] })).toBe("166 up against 147, with 174 rows in against 174");
+  test("a count the exporter's lines don't bear out is not taken: more than its other rows, no such line, or no counts", () => {
+    expect(C.leftOf(of(err(174, 8, 19, 20)))).toBe(27);
+    expect(C.leftOf(of(err(174, 8, 19, 19).split("\n")[1] + "\n"))).toBe(27);
+    expect(C.lineRows(null, err(174, 8, 19, 19))).toBeNull();
   });
 });
