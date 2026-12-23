@@ -1863,14 +1863,14 @@ def _project_bun(tmp_path, body, morning=""):
     bun.parent.mkdir(exist_ok=True)
     bun.write_text(f'#!/bin/bash\ncase "$1" in *projects.ts) echo "$2" >> "{(tmp_path / "picker.log").as_posix()}";; esac\n'
                    f'if [ "$2" = keep ]; then printf "%s|%s|%s\\n" "$PROJECT_OFFERS" "$3" "$4" >> "{log.as_posix()}"; '
-                   f'[ -e "{fail.as_posix()}" ] && exit 1; exit 0; fi\n[ "$2" = morning ] && {{ {morning or ":"}; exit 0; }}\n'
+                   f'[ -e "{fail.as_posix()}" ] && exit 1; exit 0; fi\n[ "$2" = morning ] && {{ {morning or ":"}\nexit 0; }}\n'
                    f'[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
     bun.chmod(0o755)
     return log, fail
 
 
 def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tmp_path):
-    """Cain 0.35.7: projects.ts (a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's; the offer is kept
+    """Cain 0.35.8: projects.ts (a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's; the offer is kept
     by projects.ts keep only once the check-in is in."""
     picker, offers = tmp_path / "projects.ts", tmp_path / "kept" / "offers"
     picker.write_text("")
@@ -1878,7 +1878,7 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
     def said(now, body, day="2026-11-08", **more):
         log, _ = _project_bun(tmp_path, body)
         out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(),
-                       PROJECT_TURNS="true", **more)
+                       PROJECT_TURNS="true", PROJECT_GUARD=picker.as_posix(), **more)
         return _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
     kept = lambda: (tmp_path / "kept.log").read_text() if (tmp_path / "kept.log").exists() else ""
     kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
@@ -1888,7 +1888,7 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
     (tmp_path / "checkin.try").unlink(missing_ok=True)
     assert said("1740", kite).endswith("Project turn: kite, 2026-11-08.")
     assert "Project turn" not in said("1240", 'printf "\\n-\\n"', day="2026-11-09")
-    assert said("1740", "exit 1", day="2026-11-09").endswith("Projects: no step now, the App couldn't work out which project is due.")
+    assert said("1740", "exit 1", day="2026-11-09").endswith("Projects: no step now, the App's project picker failed or ran out of time.")
     assert kept() == f"{offers.as_posix()}|2026-11-08|kite\n"
     # Review round 2: no start is ever kept or offered, nor a name that doesn't fit.
     said("1240", 'printf "Project turn: a start.\\n+start\\n"', day="2026-11-10")
@@ -1897,13 +1897,14 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
 
 
 def test_checkin_says_when_a_project_offer_cant_be_kept(tmp_path):
-    """Cain 0.35.7, review round 2: projects.ts keep writes the offers file (its own safe write); the check-in writes no
+    """Cain 0.35.8: projects.ts keep writes the offers file (its own safe write); the check-in writes no
     .tmp of its own, and logs when keep fails. The overdue mark goes into the key as - when it has none."""
     picker, offers = tmp_path / "projects.ts", tmp_path / "kept" / "offers"
     picker.write_text("")
     log, fail = _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"')
     fail.write_text("")
-    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), PROJECT_TURNS="true")
+    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), PROJECT_TURNS="true",
+             PROJECT_GUARD=picker.as_posix())
     assert log.read_text().endswith("|kite\n")
     assert "[cain] project offer couldn't be kept" in (tmp_path / "runs.out").read_text()
     assert not offers.parent.exists()
@@ -1940,13 +1941,56 @@ def test_checkin_morning_names_a_lasting_project_fault_only_while_turns_are_on(t
     picker.write_text("")
     stuck = "Projects stuck since 2026-11-06: no project step since then, a project file can't be used: kite (no goal)."
     _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"', morning=f'echo "{stuck}"')
-    out = _checkin(tmp_path, "0712", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true", OVERDUE_SEEN=(tmp_path / "od").as_posix())
+    out = _checkin(tmp_path, "0712", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true", PROJECT_GUARD=picker.as_posix(),
+                   OVERDUE_SEEN=(tmp_path / "od").as_posix())
     assert _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip().endswith(stuck)
     assert (tmp_path / "picker.log").read_text() == "morning\n"
     _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"')
-    out = _checkin(tmp_path, "0712", IDLE, day="2026-11-09", PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true",
+    out = _checkin(tmp_path, "0712", IDLE, day="2026-11-09", PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true", PROJECT_GUARD=picker.as_posix(),
                    OVERDUE_SEEN=(tmp_path / "od").as_posix())
     assert "Project" not in _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1])
+
+
+def test_checkin_says_a_failed_or_timed_out_picker_in_one_line(tmp_path):
+    """Cain 0.35.8, round 1 fix 2: a picker that fails or runs out of time (timeout's 124), morning or afternoon, gives one
+    plain line, even when it printed something first; its status is taken before its words are trimmed."""
+    picker = tmp_path / "projects.ts"
+    picker.write_text("")
+    fail = "Projects: no step now, the App's project picker failed or ran out of time."
+    for i, (slot, body, morning) in enumerate([("0712", ":", "exit 124"), ("0712", ":", 'echo "half a line"; exit 1'),
+                                                ("1240", 'printf "Project turn: kite.\\nkite\\n"; exit 124', ""), ("1740", "exit 1", "")]):
+        _project_bun(tmp_path, body, morning=morning)
+        (tmp_path / "checkin.try").unlink(missing_ok=True)
+        out = _checkin(tmp_path, slot, IDLE, day=f"2026-11-{10 + i:02d}", PROJECTS_MAIN=picker.as_posix(), PROJECT_TURNS="true",
+                       PROJECT_GUARD=picker.as_posix(), OVERDUE_SEEN=(tmp_path / "od").as_posix())
+        text = _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
+        assert text.endswith(fail) and text.count("Project") == 1, (slot, text)
+    assert not (tmp_path / "kept.log").exists()
+
+
+def test_checkin_project_turns_need_their_hook_and_the_switch_off_clears_the_fault(tmp_path):
+    """Cain 0.35.8, round 1 fixes 3, 4 and 5: with the option on and the hook missing, one log line and nothing runs; a
+    pending check-in finished with the option off keeps no offer; off clears the fault note without running the picker."""
+    picker, offers, fault = tmp_path / "projects.ts", tmp_path / "kept" / "offers", tmp_path / "project-fault"
+    picker.write_text("")
+    _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"', morning='echo "Projects stuck since 2026-11-01: x."')
+    base = dict(PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), PROJECT_FAULT=fault.as_posix(),
+                OVERDUE_SEEN=(tmp_path / "od").as_posix())
+    fault.write_text("1 a fault\n")
+    for slot in ("0712", "1240"):
+        out = _checkin(tmp_path, slot, IDLE, PROJECT_TURNS="true", PROJECT_GUARD=(tmp_path / "no-hook.ts").as_posix(), **base)
+        assert "Project" not in _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1])
+    assert (tmp_path / "runs.out").read_text().count("project turns are on, but their hook") == 2
+    assert not (tmp_path / "picker.log").exists() and not fault.exists()
+    # On: the 5:30 check-in offers kite and is typed, but a question takes its Enter; the App restarts with the option off before it is known to be in.
+    fault.write_text("1 a fault\n")
+    out = _checkin(tmp_path, "1740", IDLE, PROJECT_TURNS="true", PROJECT_GUARD=picker.as_posix(), STUB_ENTER_DIALOG="1", **base)
+    assert _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip().endswith("Project turn: kite.")
+    assert fault.exists() and (tmp_path / "picker.log").read_text() == "line\n"
+    _checkin(tmp_path, "1745", IDLE, runs=2, **base)
+    assert "check-in went in (1730)" in (tmp_path / "runs.out").read_text()
+    assert not (tmp_path / "kept.log").exists() and not fault.exists()
+    assert (tmp_path / "picker.log").read_text() == "line\n"
 
 
 def test_checkin_fires_once_in_its_hour_and_only_when_cain_is_idle(tmp_path):

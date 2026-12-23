@@ -36,11 +36,20 @@ test("many due: oldest first, two a day, never one that moved today", () => {
   expect(line(w({ ...f, b })).offer).toBe("c");
   expect(line(w({ ...f, b, c: file({ last_turn: DAY }) }))).toEqual(NONE);
 });
-test("waits on him: left alone until its date; a far date with nothing waited on: within the week", () => {
+test("waits on him: left alone until its date; a far date with nothing waited on: left alone too", () => {
   const f = (o: object) => line(world({ kite: file({ waits_on: "him, since 2026-03-02", last_turn: "2026-03-03", ...o }) }, { open: ["P70"] }));
   expect(f({ next_by: "2026-04-20" })).toEqual(NONE);
   expect(f({}).words).toContain("look for the answer first");
-  expect(f({ next_by: "2026-04-20", waits_on: "nothing" }).offer).toBe("kite");
+  expect(f({ next_by: "2026-04-20", waits_on: "nothing" })).toEqual(NONE);
+});
+// Round 1 fix 1: next_by is a hard boundary in line and check; the week's rule only orders the projects already due.
+test("next_by: never offered before its date, and the week's rule only orders the due", () => {
+  const later = world({ kite: file({ next_by: "2026-03-20", last_turn: "2026-02-20" }) });
+  expect(line(later)).toEqual(NONE);
+  expect(check(later, "kite")).toBe("no: kite is not due for a step now");
+  const f = { a: file({ row: "P71", next_by: "2026-03-09", last_turn: "2026-03-08" }), b: file({ next_by: DAY, last_turn: "2026-02-20" }) };
+  const r = line(world(f));
+  expect(r.offer).toBe("b"); expect(r.words).toContain(`due ${DAY}`);
 });
 test("a turn cut short comes up again, twice", () => {
   const f = { a: file({ row: "P71", next_by: "2026-03-08" }), b: file({ row: "P72", next_by: "2026-03-09" }) }, site = sites("P70", "P71", "P72");
@@ -254,6 +263,10 @@ test("keep: never a predictable name, never through a link, and never over a fil
     mkdirSync(join(real, "sub"));
     expect(keep(DAY, "kite", { ...r.env, PROJECT_OFFERS: join(r.dir, "via/sub/offers") })).toBe("no: its folder is a link or can't be used");
     expect(readdirSync(real)).toEqual(["sub"]); expect(readdirSync(join(real, "sub"))).toEqual([]);
+    // An old file it can't read (too big to be its own) is left untouched.
+    rmSync(kept); writeFileSync(kept, "y".repeat(200_001));
+    expect(keep(DAY, "kite", r.env)).toBe("no: the offers file can't be read");
+    expect(readFileSync(kept, "utf8")).toBe("y".repeat(200_001));
     // A folder in place of the file: refused, and nothing is left behind.
     rmSync(kept); mkdirSync(kept);
     expect(keep(DAY, "kite", r.env)).toBe("no: the offers file can't be read");
@@ -285,27 +298,48 @@ test("keep: short writes are finished, and an incomplete replacement never succe
 });
 
 // 0.35.8: the same no-step fault for a day or more is named in the morning, once in one line; a new fault starts again.
-test("fault: the same no-step fault lasting a day is named in the morning, in one line", () => {
+// Round 1 fix 8: counted in his calendar days, so a fault first seen at 12:30 is named the next morning.
+test("fault: a no-step fault still there on a later day is named that morning, in one line", () => {
   const r = rig();
   try {
-    const env = { ...r.env, PROJECT_FAULT: join(r.dir, "kept/fault") }, t0 = Date.parse("2026-03-10T16:30:00Z");
-    const at = (h: number, o: Partial<World> = {}) => fault({ ...read(DAY, env, new Date(t0), false), ...o }, env, new Date(t0 + h * 3_600_000));
+    const env = { ...r.env, PROJECT_FAULT: join(r.dir, "kept/fault") }, t0 = Date.parse("2026-03-10T16:30:00Z");   // 12:30 in New York
+    const day = (h: number) => new Date(t0 + h * 3_600_000 - 4 * 3_600_000).toISOString().slice(0, 10);
+    const at = (h: number, o: Partial<World> = {}) => fault({ ...read(day(h), env, new Date(t0), false), ...o }, env, new Date(t0 + h * 3_600_000));
     r.put("record/projects/kite/project.md", file({ goal: "-" }));
     expect(at(0)).toBe("");
     expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe(`${t0} a project file can't be used: kite (no goal)\n`);
-    expect(at(23)).toBe("");
-    const said = at(24, { low: "the plan has 6% left" });     // a pause hides no fault
+    expect(at(5)).toBe("");                                             // 5:30 the same day
+    const said = at(18.7, { low: "the plan has 6% left" });   // 7:10 next morning; a pause hides no fault
     expect(said).toBe("Projects stuck since 2026-03-10: no project step since then, a project file can't be used: kite (no goal).");
     expect(said.split("\n").length).toBe(1); expect(at(40)).toBe(said);
-    r.put("record/projects/kite/project.md", file({ next_by: "-" }));   // another fault: counted from now
-    expect(at(41)).toBe(""); expect(at(64)).toBe(""); expect(at(65)).toStartWith("Projects stuck since 2026-03-12:");
-    r.put("record/projects/kite/project.md", file());                  // fixed: forgotten
+    r.put("record/projects/kite/project.md", file({ next_by: "-" }));   // changed: counted from now (03-12, 13:30)
+    expect(at(45)).toBe(""); expect(at(53)).toBe(""); expect(at(62.7)).toStartWith("Projects stuck since 2026-03-12:");
+    r.put("record/projects/kite/project.md", file());                  // cleared: forgotten
     expect(at(66)).toBe(""); expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe("");
     r.put("record/projects/kite/project.md", file({ goal: "-" }));
-    expect(at(67)).toBe(""); expect(at(90)).toBe(""); expect(at(91)).not.toBe("");
-    rmSync(env.PROJECT_FAULT); mkdirSync(env.PROJECT_FAULT);            // its note can't be kept: said, never a silent pass
+    expect(at(67)).toBe(""); expect(at(70)).toBe(""); expect(at(90)).not.toBe("");
+    // An old note it can't read is left untouched, and said, never a silent pass.
+    rmSync(env.PROJECT_FAULT); writeFileSync(env.PROJECT_FAULT, "x".repeat(200_001));
     expect(at(92)).toBe("Projects: the App can't keep its note of project faults.");
+    expect(readFileSync(env.PROJECT_FAULT, "utf8")).toBe("x".repeat(200_001));
+    rmSync(env.PROJECT_FAULT); mkdirSync(env.PROJECT_FAULT);
+    expect(at(93)).toBe("Projects: the App can't keep its note of project faults.");
+    // Fix 2: line says it too, beside its own words, and still ends with the offer.
+    const run = Bun.spawnSync([process.execPath, join(OPT, "projects.ts"), "line", DAY], { env: { ...process.env, ...env } });
+    expect(run.stdout.toString()).toMatch(/^Projects paused: .*\. Projects: the App can't keep its note of project faults\.\n-\n$/);
   } finally { r.done(); }
+});
+
+// Round 1 fix 6: the diagnostic words are bounded; the turn and its offer always come whole.
+test("a large project list: the notes are cut short, the turn is whole", () => {
+  const site = sites("P70", "P71"), f: Record<string, string> = { kite: file() };
+  for (let i = 0; i < 200; i++) f[`held-project-${i}`] = file({ row: "P71", next_by: "2026-03-01" });
+  const r = line(world(f, { site, held: new Set(["P71"]) }));
+  expect(r.offer).toBe("kite"); expect(r.words.length).toBeLessThan(1_000);
+  expect(r.words).toContain("(cut short). Project turn: one step on kite"); expect(r.words).toEndWith(TURN);
+  for (let i = 0; i < 200; i++) f[`held-project-${i}`] = file({ row: "-" });
+  const bad = line(world(f));
+  expect(bad.offer).toBe("-"); expect(bad.words.length).toBeLessThanOrEqual(600); expect(bad.words).toEndWith("(cut short).");
 });
 
 test("the example in Cain's instructions is a good file, and the turn has no start or question path", () => {

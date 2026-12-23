@@ -134,12 +134,19 @@ When switched on, at 12:30 and 5:30 the check-in can name one of your projects f
   the check-in says why in one line. That line asks for nothing: nothing is repaired and no Status changes from it.
 - A Status (such as "Overdue since") changes only in the turn on that same project, after a last check that its
   item is still open, on your site, not parked and not held by another session.
-- When the same fault has kept every step back for a day or more, the morning check-in names it in one line.
+- A project is never offered before the `next_by` its file gives. Among the projects due, one with nothing waited on
+  and no turn for a week goes first.
+- When the same fault has kept every step back since an earlier day, the next morning check-in names it in one line:
+  one first seen at 12:30 is named at 7:10 the next morning. A fault is counted by his calendar days, not hours.
+- A picker that fails or runs out of time, or a fault note the App can't save, is said in one line in that check-in.
 
-**Off, and stays off until a later change lands:** a hook that refuses sending, buying, booking, searching and
-delegated work during a project turn. Off means no project line in any check-in, and the picker never runs. Once
-that hook is in, the switch is the App's `project_turns` option (Settings, Apps, Cain, Configuration): set it to
-on, save, and restart the App. Any other value, or none, is off.
+**Off, and stays off until a later change lands:** the hook `/opt/cain/hooks/project-turn.ts`, which refuses
+sending, buying, booking, searching and delegated work during a project turn. Turns run only while that file is
+in the App and the switch is on; with the switch on and the hook missing, each check-in logs one line and runs
+nothing. Off means no project line in any check-in, no offer kept, and the picker never runs; turning it off also
+clears the fault note, so a fault is counted afresh when it is on again. Once that hook is in, the switch is the
+App's `project_turns` option (Settings, Apps, Cain, Configuration): set it to on, save, and restart the App. Any
+other value, or none, is off.
 
 ## Words that reach you
 

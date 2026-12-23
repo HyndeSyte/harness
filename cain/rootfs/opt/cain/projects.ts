@@ -7,7 +7,7 @@
 //   projects.ts check <name>        just before a turn's record write: "ok <row>" only while it is open, eligible,
 //                                   unheld and readable
 //   projects.ts keep <day> <name>   once the check-in is in: adds "<day> <name>" to the offers file
-//   projects.ts morning <day>       the morning's line when the same no-step fault has lasted a day or more, or nothing
+//   projects.ts morning <day>       the morning's line when the same no-step fault was first seen on an earlier day
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync,
   unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -15,7 +15,8 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { decide, paths, readings } from "./guard.ts";
 
 const PER_DAY = 2;       // project turns a day, at most
-const WEEK = 7;          // with nothing waited on, a project comes up at most this many days after its last turn
+const WEEK = 7;          // among the due, one with nothing waited on and no turn for this many days goes first
+const ROOM = 600;        // the most a diagnostic line holds, so the turn and its offer always fit
 const LATE = 3;          // days due and unpicked before it is called overdue
 const DAY = 86_400_000;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/, ITEM = /^[A-Z][A-Z0-9._-]*\d[A-Z0-9._-]*$/;
@@ -37,7 +38,7 @@ const dateOf = (v = "") => { const d = /^\d{4}-\d{2}-\d{2}(?!\S)/.exec(v)?.[0] ?
 
 // A field that is missing or can't be read is a fault, never a reason to drop the project.
 export function parse(name: string, text: string | null, day: string) {
-  const p = { name, row: "", due: "", next: "", last: "", waits: false, done: false, faults: [] as string[] };
+  const p = { name, row: "", order: "", next: "", last: "", waits: false, done: false, faults: [] as string[] };
   const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\s/.exec(`${text ?? ""}\n`);
   if (!head) { p.faults.push("no header that can be read"); return p; }
   const f: Record<string, string> = {}, lines = head[1].split(/\r?\n/);
@@ -52,12 +53,13 @@ export function parse(name: string, text: string | null, day: string) {
   p.waits = !/^(nothing|none|no one)\b\W*$/i.test(f.waits_on ?? "nothing");
   p.last = dateOf(f.last_turn);
   if (!p.last || p.last > day) { p.faults.push("last_turn is no date up to today"); p.last = ""; }
-  p.next = p.due = dateOf(f.next_by);                       // next: as written; due: within the week
-  if (!p.due) p.faults.push("next_by is no date");
-  else if (!p.waits && p.last && ms(p.due) > ms(p.last) + WEEK * DAY) p.due = iso(ms(p.last) + WEEK * DAY);
+  p.next = p.order = dateOf(f.next_by);                     // next: as written, never before it; order: the week's rule
+  if (!p.next) p.faults.push("next_by is no date");
+  else if (!p.waits && p.last && ms(p.next) > ms(p.last) + WEEK * DAY) p.order = iso(ms(p.last) + WEEK * DAY);
   return p;
 }
 type Project = ReturnType<typeof parse>;
+const clip = (s: string) => (s.length > ROOM ? `${s.slice(0, ROOM - 13).trimEnd()} (cut short).` : s);
 
 // What keeps every step back, in plain words; empty when the record's lists and the files around it read well.
 function stops(w: World): string[] {
@@ -71,11 +73,11 @@ function stops(w: World): string[] {
 function assess(w: World): { no: string } | { due: Project[]; notes: string[]; late: (p: Project) => boolean } {
   if (w.low) return { no: `Projects paused: ${w.low}.` };
   const stop = stops(w);
-  if (stop.length) return { no: `Projects: no step now, ${stop.join("; ")}.` };
+  if (stop.length) return { no: clip(`Projects: no step now, ${stop.join("; ")}.`) };
   const all = w.files.map((f) => parse(f.name, f.text, w.day)).filter((p) => !p.done);
   // Any project that can't be read in full stops every turn: its last turn and its row are unknown.
   const faults = [...w.bad, ...all.filter((p) => p.faults.length).map((p) => `${p.name} (${p.faults.join(", ")})`)];
-  if (faults.length) return { no: `Projects: no step now, a project file can't be used: ${faults.join("; ")}.` };
+  if (faults.length) return { no: clip(`Projects: no step now, a project file can't be used: ${faults.join("; ")}.`) };
   if (all.filter((p) => p.last === w.day).length >= PER_DAY) return { no: "" };
   const open = w.open!, site = w.site!, held = w.held!, offers = w.offers!, notes: string[] = [];
   const why = (p: Project) => !open.includes(p.row) ? `${p.row} is not in the open list` : !site.has(p.row) ? `${p.row} has no line on his site`
@@ -89,8 +91,8 @@ function assess(w: World): { no: string } | { due: Project[]; notes: string[]; l
   const late = (p: Project) => !!p.next && p.next <= lateBy && p.last < w.day && !offered(p.name, lateBy);
   const unsaid = ok.filter((p) => late(p) && !/^overdue since/i.test(site.get(p.row)!.status));
   // Offered twice since it last moved, it goes behind the others, so one never done holds none up.
-  const rank = (p: Project) => `${1000 + Math.floor(offered(p.name, p.last) / 2)} ${p.due} ${p.name}`;
-  const due = ok.filter((p) => p.due <= w.day && p.last !== w.day).sort((a, b) => (rank(a) < rank(b) ? -1 : 1));
+  const rank = (p: Project) => `${1000 + Math.floor(offered(p.name, p.last) / 2)} ${p.order} ${p.name}`;
+  const due = ok.filter((p) => p.next <= w.day && p.last !== w.day).sort((a, b) => (rank(a) < rank(b) ? -1 : 1));
   const others = unsaid.filter((p) => p !== due[0]);
   if (others.length) notes.push(`past their date: ${others.map((p) => `${p.name} (${p.row}, since ${p.next})`).join(", ")}`);
   return { due, notes, late: (p) => unsaid.includes(p) };
@@ -99,11 +101,11 @@ function assess(w: World): { no: string } | { due: Project[]; notes: string[]; l
 export function line(w: World): { words: string; offer: string } {
   const a = assess(w), none = (words = "") => ({ words, offer: "-" });
   if ("no" in a) return none(a.no);
-  const notes = a.notes.length ? `Projects, for your notes only (nothing to change now): ${a.notes.join("; ")}.` : "";
+  const notes = a.notes.length ? clip(`Projects, for your notes only (nothing to change now): ${a.notes.join("; ")}.`) : "";
   const p = a.due[0], offers = w.offers!;
   if (!p) return none(notes);
   const tries = offers.filter((o) => o.slice(11) === p.name && o.slice(0, 10) > p.last).length;
-  const turn = `Project turn: one step on ${p.name} (projects/${p.name}/project.md, due ${p.due}`
+  const turn = `Project turn: one step on ${p.name} (projects/${p.name}/project.md, due ${p.next}`
     + `${a.late(p) ? `, past its date since ${p.next} and not shown so on his site` : ""}`
     + `${p.waits ? ", waits on someone: look for the answer first" : ""}${tries ? `, offers since its last turn: ${tries}` : ""}).`
     + " Read /opt/cain/project-turn.md and follow it. No question to him from it. Not his go on anything.";
@@ -236,9 +238,10 @@ export function keep(day: string, name: string, env: Record<string, string | und
     (old) => [...old.split("\n").filter(Boolean).slice(-199), `${day} ${name}`].join("\n") + "\n", write);
 }
 
-// The no-step fault (0.35.8): what stops every step, kept with when it was first seen ("<ms> <why>"), so that one lasting
-// a day or more is named in the morning. The usage guard's pause hides no fault. Returns the morning's line, or "".
-const NOSTEP = "Projects: no step now, ";
+// The no-step fault (0.35.8): what stops every step, kept with when it was first seen ("<ms> <why>"), so that one still
+// there on a later day (the check-in's own day) is named that morning. The usage guard's pause hides no fault. Returns
+// the morning's line, a line when its note can't be kept, or "".
+const NOSTEP = "Projects: no step now, ", NOSTUCK = "Projects stuck";
 export function fault(w: World, env: Record<string, string | undefined> = process.env, now = new Date(), write?: Write): string {
   const a = assess({ ...w, low: null }), t = now.getTime();
   const why = "no" in a && a.no.startsWith(NOSTEP) ? a.no.slice(NOSTEP.length).replace(/\.$/, "") : "";
@@ -246,13 +249,17 @@ export function fault(w: World, env: Record<string, string | undefined> = proces
   const m = typeof old === "string" ? /^(\d+) (.*)\n?$/.exec(old) : null, since = m && m[2] === why ? Number(m[1]) : t;
   if (since === t && (why || (old !== "none" && old !== ""))
     && replace(file, () => (why ? `${t} ${why}\n` : ""), write) !== "ok") return "Projects: the App can't keep its note of project faults.";
-  return why && t - since >= DAY ? `Projects stuck since ${iso(since)}: no project step since then, ${why}.` : "";
+  const seen = new Date(since).toLocaleDateString("en-CA", { timeZone: paths(env).tz });
+  return why && seen < w.day ? `Projects stuck since ${seen}: no project step since then, ${why}.` : "";
 }
 
 if (import.meta.main) {
   const [cmd, arg, more] = process.argv.slice(2), env = process.env;
   const ownDay = () => new Date().toLocaleDateString("en-CA", { timeZone: paths(env).tz });
-  if (cmd === "line") { const w = read(arg), r = line(w); fault(w, env); console.log(`${r.words}\n${r.offer}`); }
+  if (cmd === "line") {   // a fault note that can't be kept is said too; a lasting fault waits for the morning
+    const w = read(arg), r = line(w), f = fault(w, env);
+    console.log(`${[r.words, f.startsWith(NOSTUCK) ? "" : f].filter(Boolean).join(" ")}\n${r.offer}`);
+  }
   else if (cmd === "morning") console.log(fault(read(arg, env, new Date(), false), env));
   else if (cmd === "check" || cmd === "keep") {
     const r = cmd === "keep" ? keep(arg ?? "", more ?? "", env)

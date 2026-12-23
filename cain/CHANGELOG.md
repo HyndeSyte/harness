@@ -2,14 +2,14 @@
 
 ## 0.35.8
 
-- Your projects can move without a push from you. Each has a small file in your private record, and at 12:30 and 5:30 Cain takes one real step on the one that is due, at most two a day.
-- Only a project that already has a file gets a step. A new project file is opened as before, by Cain when you talk about a goal or by a laptop session, never during a step.
-- A step never asks you anything. A decision it needs from you goes into the project's file and its item, for the morning's asks. Nothing is sent, bought or booked.
-- If any project file can't be read, no step happens that time, and the check-in says why in one line.
-- What moved shows on its line on your site. A project past its date can say "Overdue since" there, set only by a step on that project.
-- It pauses while your weekly Claude allowance is low.
-- If the same problem keeps every step back for a day or more, the morning check-in tells you in one line.
-- It is off, and stays off until a separate change that blocks sending, buying, booking and searching during a step is in. Then you switch it on with the App's new project_turns option. Until then nothing of this runs.
+- Project turns are in, and off. Don't switch them on yet: they run only once a separate change that blocks sending, buying, booking and searching during a step is in, and even with the new project_turns option on, nothing runs until then. Until then nothing below happens.
+- Once on, your projects could move without a push from you. Each has a small file in your private record, and at 12:30 and 5:30 Cain would take one real step on the one that is due, at most two a day, never before the date its file gives.
+- Only a project that already has a file would get a step. A new project file is opened as before, by Cain when you talk about a goal or by a laptop session, never during a step.
+- A step would never ask you anything. A decision it needs from you would go into the project's file and its item, for the morning's asks. Nothing would be sent, bought or booked.
+- If any project file can't be read, or the App can't work out which project is due, no step would happen that time, and the check-in would say why in one line.
+- What moved would show on its line on your site. A project past its date could say "Overdue since" there, set only by a step on that project.
+- It would pause while your weekly Claude allowance is low.
+- If the same problem kept every step back since an earlier day, the next morning's check-in would tell you in one line.
 
 ## 0.35.7
 

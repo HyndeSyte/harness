@@ -95,7 +95,7 @@ timeout: 30
 # its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
-# project_turns (0.35.8): the 12:30 and 5:30 project turns (DOCS.md, "Project turns"). Off unless set to true.
+# project_turns (0.35.8): the 12:30 and 5:30 project turns (DOCS.md, "Project turns"). Off unless set to true and their hook is in.
 options:
   github_token: ""
   gemini_api_key: ""

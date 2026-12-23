@@ -46,11 +46,13 @@ od_seen_read() {
 }
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
-offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-ins offered (projects.ts keep); not in $dir, swept weekly
+offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name>": what check-ins offered; projects.ts keep keeps the newest 200
 picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
-# Project turns (0.35.8) only with the App's project_turns option on: the run script's PROJECT_TURNS, exactly "true".
-# Anything else, unset or unreadable included, is off: no project line, and the picker never runs.
-turns=""; [ "${PROJECT_TURNS:-}" = true ] && [ -f "$picker" ] && turns=1
+guard="${PROJECT_GUARD:-$OPT/hooks/project-turn.ts}"   # the hook that blocks sending, buying, booking and searching in a turn
+# Project turns (0.35.8) only with the App's project_turns option on (the run script's PROJECT_TURNS, exactly "true")
+# and that hook in place. Anything else is off: no project line, the picker never runs, and its fault clock starts afresh.
+turns=""; [ "${PROJECT_TURNS:-}" = true ] && [ -f "$guard" ] && [ -f "$picker" ] && turns=1
+[ -n "$turns" ] || rm -f "${PROJECT_FAULT:-/data/project-fault}" 2>/dev/null
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -148,7 +150,7 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
     { printf '%s %s %s %s\n' "${s_d1:--}" "${s_c1:--}" "${1%-*}" "$4" > "$overdue_seen.tmp" && mv -f "$overdue_seen.tmp" "$overdue_seen"; } 2>/dev/null \
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
-  if [ -z "$again" ] && [ "${5:--}" != - ]; then
+  if [ -n "$turns" ] && [ -z "$again" ] && [ "${5:--}" != - ]; then
     # projects.ts keep writes the whole list into a new file of its own and renames it; one it can't read keeps nothing.
     [[ "$5" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] \
       && PROJECT_OFFERS="$offers" timeout 30 bun "$picker" keep "${1%-*}" "$5" >/dev/null 2>&1 \
@@ -552,15 +554,16 @@ if [ "$slot" = 0710 ]; then
 fi
 # At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
 # In the morning, a no-step fault that has lasted a day or more (projects.ts morning), in one line.
+# A picker that fails or runs out of time is said in one line, its status taken before its words are trimmed.
 offered=-
-if [ -n "$turns" ] && [ "$slot" != 0710 ]; then
-  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
-    || turn="Projects: no step now, the App couldn't work out which project is due."$'\n-'
-  offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
+[ "${PROJECT_TURNS:-}" = true ] && [ -z "$turns" ] && echo "[cain] project turns are on, but their hook ($guard) or picker is missing: none run"
+if [ -n "$turns" ]; then
+  verb=line; [ "$slot" = 0710 ] && verb=morning
+  if turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" "$verb" "$day" 2>/dev/null); then
+    [ "$verb" = line ] && offered="${turn##*$'\n'}"
+    turn=$(printf '%s' "${turn%%$'\n'*}" | cut -c1-1500)
+  else turn="Projects: no step now, the App's project picker failed or ran out of time."; fi
   [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
-  [ -n "$turn" ] && watch="$watch $turn"
-elif [ -n "$turns" ]; then
-  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" morning "$day" 2>/dev/null | head -n 1 | cut -c1-900) || turn=""
   [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then
