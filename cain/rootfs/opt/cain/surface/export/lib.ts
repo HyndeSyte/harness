@@ -30,7 +30,10 @@ import {
   wellFormed,
   type KeyEntry,
   type WellFormed,
+  isCount,
+  laterProblem,
   offerProblem,
+  overdueProblem,
   pendingProblem,
   waitingProblem,
 } from "../shared/canonical";
@@ -76,6 +79,7 @@ import {
 } from "../shared/v6";
 import { SEALED_FIELDS, TALK_FIELDS, talkProblem, WRAP_FIELDS, type SealedEntry, type Talk } from "../shared/talk";
 import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../shared/v7";
+import { LATE_FIELDS, LATER_FIELDS, LATER_ROW_FIELDS, OVERDUE_FIELDS, SIGNED_FIELDS_V8, SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../shared/v8";
 
 // The version the exporter builds (main): 4, the plain lines (state/surface.md). The version 3 pipeline
 // below (threadOf, buildSnapshotV3, sanitise and the word lists) is no longer run by main; it stays,
@@ -1735,6 +1739,43 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 // A row counted by theme sends no text at all (only a count), so only the private marker leaves it out.
 // Version 3 is unchanged: its rows still pass isExcluded, generic stems included.
 
+// What is put off (version 8): the record's state/later.md, one table, a row per idea. A title passes every gate an
+// open item's does (itemOf). One that doesn't, or a row with no fixed Area, is only counted (`held`: its line, for
+// the dry run); so is a row with no Title yet. An Asked or Written that isn't a day is none. No file, or not exactly
+// one such table, is null, never an empty list, and never stops the rest.
+export const LATER_FILE = "state/later.md";
+export const LATER_COLUMNS = ["id", "area", "title", "asked", "written"] as const;
+export interface ExportLater extends Later {
+  list: (LaterRow & { area: GatedText; title: GatedText; asked: GatedText | null; since: GatedText | null })[];
+}
+export function laterOf(text: string | undefined, policy: Policy, madeAt: number): { later: ExportLater | null; held: number[] } {
+  const found = text === undefined ? [] : tables(text).filter((t) => LATER_COLUMNS.every((c) => t.header.includes(c)));
+  if (found.length !== 1) return { later: null, held: [] };
+  const later: ExportLater = { unwritten: 0, excluded: 0, list: [] };
+  const held: number[] = [];
+  for (const r of found[0].rows) {
+    const c = (k: string) => normalise(r.cells[k] ?? "").trim();
+    const day = (k: string) => {
+      const t = askedDay(c(k), madeAt);
+      return t === null ? null : gateTime(t);
+    };
+    const area = c("area").toLowerCase(), title = c("title");
+    const cells = Object.values(r.cells);
+    if (cells.some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
+      later.excluded++;
+      held.push(r.line);
+    } else if (empty(title)) later.unwritten++;
+    else later.list.push({ area: gateFixed(area as Area), title: gatePlain(title, PLAIN_TITLE_MAX), asked: day("asked"), since: day("written") });
+  }
+  return { later, held };
+}
+// Each overdue promise on the code of one of the snapshot's own items, or on none.
+const overdueOn = (list: LateIn[] | null, items: readonly ExportItem[]): Overdue | null => {
+  if (!list) return null;
+  const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
+  return { count: list.length, list: list.map((e) => ({ item: ids.get(e.item.toUpperCase()) ?? null, days: e.days })) };
+};
+
 // Whether a text names a configured person (owner_names or names, in any part, case or accent): the
 // version 3 name replacement would change it.
 // The private marker on a plain line: on the row as written and in its normal form (so a full-width
@@ -1804,16 +1845,21 @@ export interface ExportSignedV6 extends Omit<ExportSignedV5, "version" | "waitin
   pending: Pending | null;
 }
 // Version 7 (shared/v7.ts, Cain 0.29.0): version 6 plus the sealed talk, copied as the link sealed it.
+// Version 8 (shared/v8.ts) too: `overdue` and `later` are there exactly then (plainSignedCopyV8, checkV8).
 export interface SignedV7 extends Omit<SignedV6, "version"> {
-  version: typeof SNAPSHOT_VERSION_7;
+  version: typeof SNAPSHOT_VERSION_7 | typeof SNAPSHOT_VERSION_8;
   talk: Talk;
+  overdue?: Overdue | null;
+  later?: Later | null;
 }
 export interface SnapshotV7 extends SignedV7 {
   sig: string;
 }
 export interface ExportSignedV7 extends Omit<ExportSignedV6, "version"> {
-  version: typeof SNAPSHOT_VERSION_7;
+  version: typeof SNAPSHOT_VERSION_7 | typeof SNAPSHOT_VERSION_8;
   talk: Talk;
+  overdue?: Overdue | null;
+  later?: ExportLater | null;
 }
 // Version 7's refusal of an older version, from shared/v7.ts, for the exporter's command line.
 export { DOWNGRADE_V7 } from "../shared/v7";
@@ -2002,6 +2048,8 @@ export interface BuiltV4 {
   // Version 6: how many rows carry an offer; each offer left off a row, with why (the private report only);
   // how many settled answers' whys went as WHY_HELD; how many devices were left out for their label.
   site?: { offers: number; offersHeld: { message: string; why: string }[]; whysHeld: number; devicesHeld: number; talk?: { entries: number; dropped: number } };
+  // Version 8: the put-off rows held back, by their line in LATER_FILE (the dry run).
+  laterHeld?: number[];
 }
 
 // --- version 5: what waits on his tap in Discord (shared/v5.ts) ---------------------------------
@@ -2013,8 +2061,12 @@ export interface BuiltV4 {
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
 // Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (linkNotices reads them).
 export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+export interface LateIn { item: string; days: number }
 export interface WaitingInput {
   live: number;
+  // The overdue promises from root's feed (feed/core.ts lateOf), null when there is no current count. Given only once
+  // the Worker reads version 8, and then a version 7 becomes a version 8, with what is put off beside it.
+  overdue?: LateIn[] | null;
   dm: string;
   run?: string;   // fix round 1 of 0.28.2: the run root wrote it in (shared/v5.ts isRunId), checked against its records copy
   rows: WaitingRowIn[];
@@ -2055,9 +2107,15 @@ export function parseWaiting(text: string): WaitingInput {
     const full = typeof t === "string" && !oversize(t) ? t : null;
     out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
-  if (v.site === undefined) return { live, dm, rows: out, ...run };
+  let late: Pick<WaitingInput, "overdue"> = {};
+  if (v.overdue !== undefined) {
+    // Unreadable is null: it never holds up his cards.
+    const ok = Array.isArray(v.overdue) && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0);
+    late = { overdue: ok ? (v.overdue as LateIn[]).map((e) => ({ item: e.item, days: e.days })) : null };
+  }
+  if (v.site === undefined) return { live, dm, rows: out, ...run, ...late };
   try {
-    return { live, dm, rows: out, ...run, site: parseSite(v.site) };
+    return { live, dm, rows: out, ...run, ...late, site: parseSite(v.site) };
   } catch (e) {
     throw new Error(`the waiting file's site: ${(e as Error).message}`);
   }
@@ -2701,6 +2759,7 @@ function buildWith(
   const w = waitingIn ? rowsWith(waitingIn, policy, items, read?.notices ?? null) : null;
   let snapshot: ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7 = v4;
   let site: BuiltV4["site"];
+  let laterHeld: number[] | undefined;
   if (w && waitingIn) {
     snapshot = { ...v4, version: SNAPSHOT_VERSION_5, waiting: w.rows, waiting_more: w.more, live: waitingIn.live };
     // Version 6 (Cain 0.28.0): with the link's site file handed in too, each row's offer, the settled answers,
@@ -2732,6 +2791,11 @@ function buildWith(
         const t = talkWithin(talkCopy(waitingIn.site.talk));
         snapshot = { ...snapshot, version: SNAPSHOT_VERSION_7, talk: t.talk };
         site.talk = { entries: t.talk.thread.length, dropped: t.dropped };
+        if (waitingIn.overdue !== undefined) {
+          const l = laterOf(source.read(LATER_FILE), policy, madeAt);
+          snapshot = { ...snapshot, version: SNAPSHOT_VERSION_8, overdue: overdueOn(waitingIn.overdue, items), later: l.later };
+          laterHeld = l.held;
+        }
       }
     }
   }
@@ -2744,6 +2808,7 @@ function buildWith(
     waitingGeneric: w?.generic ?? 0,
     waitingHeldRows: w?.heldRows ?? [],
     ...(site ? { site } : {}),
+    ...(laterHeld ? { laterHeld } : {}),
     warnings,
     leftovers: [],
     unknowns: [],
@@ -2880,9 +2945,7 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
     const problem = itemProblem(t);
     if (problem) throw new Error(problem.includes(":") ? `${path}.${problem}` : `${path}: ${problem}`);
     const texts = [t.title, t.status, t.waits, t.done] as (string | null)[];
-    if (texts.some((x) => x !== null && PRIVATE_TAG.test(x))) throw new Error(`${path}: the private marker`);
-    if (isPlainExcluded(policy, ...texts)) throw new Error(`${path}: a number, an amount, an account shape, an added stem or a private term`);
-    if (namesConfigured(policy, ...texts.filter((x): x is string => x !== null))) throw new Error(`${path}: a configured name`);
+    checkPlainTexts(texts, policy, path);
     const id = (t.id as string).toUpperCase();
     if (seen.has(id)) throw new Error(`${path}.id: a record code given twice`);
     seen.add(id);
@@ -2894,6 +2957,13 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
   if (tp) throw new Error(`snapshot.themes${tp.startsWith("[") ? "" : ": "}${tp}`);
 }
 
+// The privacy gates on plain texts: an item's, and a put-off title.
+function checkPlainTexts(texts: (string | null)[], policy: Policy, path: string): void {
+  if (texts.some((x) => x !== null && PRIVATE_TAG.test(x))) throw new Error(`${path}: the private marker`);
+  if (isPlainExcluded(policy, ...texts)) throw new Error(`${path}: a number, an amount, an account shape, an added stem or a private term`);
+  if (namesConfigured(policy, ...texts.filter((x): x is string => x !== null))) throw new Error(`${path}: a configured name`);
+}
+
 // --- either version, at signing ---------------------------------------------------------------
 
 // The plain copy and the run-time gate of the snapshot's own version: version 4 (what main builds), or
@@ -2901,6 +2971,7 @@ export function checkSignedV4(value: unknown, policy: Policy): void {
 // refused by the version 3 path's own check.
 export function plainSignedCopy(s: unknown, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
   const version = isPlainObject(s) ? Object.getOwnPropertyDescriptor(s, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_8) return plainSignedCopyV8(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_7) return plainSignedCopyV7(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_6) return plainSignedCopyV6(s, keyIdHex);
   if (version === SNAPSHOT_VERSION_5) return plainSignedCopyV5(s, keyIdHex);
@@ -2912,6 +2983,7 @@ export function checkSigned(value: unknown, policy: Policy): void {
 // Module-private: only gateBuiltForSigning and signGated pass kinds (see BUILT_NOTICES).
 function checkSignedAs(value: unknown, policy: Policy, notices?: RecordedNotices): void {
   const version = isPlainObject(value) ? Object.getOwnPropertyDescriptor(value, "version")?.value : undefined;
+  if (version === SNAPSHOT_VERSION_8) return checkV8(value, policy, notices);
   if (version === SNAPSHOT_VERSION_7) return checkV7(value, policy, notices);
   if (version === SNAPSHOT_VERSION_6) return checkV6(value, policy, notices);
   if (version === SNAPSHOT_VERSION_5) return checkV5(value, policy, notices);
@@ -3157,6 +3229,46 @@ function checkV7(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   if (new TextEncoder().encode(JSON.stringify(s.talk)).byteLength > TALK_MAX_BYTES) throw new Error(`snapshot.talk: over ${TALK_MAX_BYTES} bytes`);
 }
 
+// Version 8: version 7's copy and gate, then `overdue` and `later`: each field read once, held to its shape, and
+// every put-off title through the privacy gates again.
+function v7Part(src: Record<string, unknown>): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  for (const k of Object.getOwnPropertyNames(src)) if (k !== "overdue" && k !== "later") o[k] = dataValue(src, k, `snapshot.${k}`);
+  o.version = SNAPSHOT_VERSION_7;
+  return o;
+}
+// A plain copy of a record with a list of records in it, or null as it is: every value a primitive read once.
+function listedCopy(v: unknown, fields: readonly string[], rowFields: readonly string[], path: string): unknown {
+  if (v === null) return null;
+  const copy = (o: unknown, keys: readonly string[], p: string, list?: unknown) => {
+    const c = closed(o, keys, p);
+    return Object.freeze(Object.fromEntries(keys.map((k) => [k, k === "list" ? Object.freeze(list) : primitive(dataValue(c, k, `${p}.${k}`), `${p}.${k}`)])));
+  };
+  const rows = threadItems(dataValue(closed(v, fields, path), "list", `${path}.list`), `${path}.list`);
+  return copy(v, fields, path, rows.map((r, i) => copy(r, rowFields, `${path}.list[${i}]`)));
+}
+export function plainSignedCopyV8(s: unknown, keyIdHex: string): SignedV7 {
+  const src = closed(s, SIGNED_FIELDS_V8.filter((k) => k !== "key_id"), "snapshot");
+  if (dataValue(src, "version", "snapshot.version") !== SNAPSHOT_VERSION_8) throw new Error("snapshot.version: not the version this exporter signs");
+  return Object.freeze({
+    ...plainSignedCopyV7(v7Part(src), keyIdHex),
+    version: SNAPSHOT_VERSION_8,
+    overdue: listedCopy(dataValue(src, "overdue", "snapshot.overdue"), OVERDUE_FIELDS, LATE_FIELDS, "snapshot.overdue") as Overdue | null,
+    later: listedCopy(dataValue(src, "later", "snapshot.later"), LATER_FIELDS, LATER_ROW_FIELDS, "snapshot.later") as Later | null,
+  });
+}
+function checkV8(value: unknown, policy: Policy, notices?: RecordedNotices): void {
+  const s = closed(value, SIGNED_FIELDS_V8, "snapshot");
+  if (s.version !== SNAPSHOT_VERSION_8) throw new Error("snapshot.version: not the version this exporter signs");
+  checkV7(v7Part(s), policy, notices);
+  const op = overdueProblem(s.overdue, (s.items as Item[]).map((i) => i.id));
+  if (op) throw new Error(`snapshot.overdue: ${op}`);
+  const lp = laterProblem(s.later);
+  if (lp) throw new Error(`snapshot.later: ${lp}`);
+  everyStringNormal(s.later, "snapshot.later");
+  ((s.later as Later | null)?.list ?? []).forEach((r, i) => checkPlainTexts([r.title], policy, `snapshot.later.list[${i}]`));
+}
+
 // --- keys and signatures ------------------------------------------------------------------
 
 // The raw 32-byte public key from a PEM (SPKI) file or a base64 line.
@@ -3184,9 +3296,10 @@ export function withKeyId(s: ExportSignedV6, keyIdHex: string): SignedV6;
 export function withKeyId(s: ExportSignedV7, keyIdHex: string): SignedV7;
 export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7;
 export function withKeyId(s: ExportSigned | ExportSignedV4 | ExportSignedV5 | ExportSignedV6 | ExportSignedV7, keyIdHex: string): Signed | SignedV4 | SignedV5 | SignedV6 | SignedV7 {
-  if (s.version === SNAPSHOT_VERSION_7) {
+  if (s.version === SNAPSHOT_VERSION_7 || s.version === SNAPSHOT_VERSION_8) {
     const v = s;
     return {
+      ...(v.version === SNAPSHOT_VERSION_8 ? { overdue: v.overdue, later: v.later } : {}),
       version: v.version,
       app: v.app,
       purpose: v.purpose,

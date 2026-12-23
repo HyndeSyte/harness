@@ -555,14 +555,16 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
-  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when the
-  keeper marked it stale or it is over an hour old.
-- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
-- **Deploying.** As version 7: the site first, then the Worker, then the App. The feed hands `overdue` on only once
-  its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an App installed early changes nothing.
-  **The exporter doesn't make version 8 yet**: it reads past `overdue`, and the snapshot stays version 7. At one
-  record revision versions 7 and 8 stand side by side in the Worker's order, so an App put back to version 7 still
-  uploads.
+  (`feed/core.ts`, `lateOf`) and hands it to the exporter in the waiting file's `overdue`: item and days only, null
+  when the keeper marked it stale or it is over an hour old.
+- **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
+  one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
+  read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
+  the held ones by line. No file, or not exactly one such table, is null, and never stops the rest of the upload.
+- **Deploying.** As version 7: the site first, then the Worker, then the App. The feed hands `overdue` on, and so the
+  exporter makes version 8, only once its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an
+  App installed early changes nothing. At one record revision versions 7 and 8 stand side by side in the Worker's
+  order, so an App put back to version 7 still uploads.
 - **A page left open on an older build** can't read version 8. A page that can says so on every read, in the same
   `x-surface-reads` header, with the newest version it reads, and the Worker answers a page that can't read the stored
   one (8 or later) with a 401. Every build answers that with "Sign in again", which reloads the page onto today's

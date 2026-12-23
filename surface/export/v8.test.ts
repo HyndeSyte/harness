@@ -1,7 +1,94 @@
-// Snapshot version 8 (shared/v8.ts): version 7 plus the overdue promises and what is put off.
+// Snapshot version 8 (shared/v8.ts): version 7 plus the overdue promises and what is put off. Built only when the
+// waiting file carries `overdue`, which the App's feed adds once the Worker reads version 8.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { canonical, SCHEMA_V8 } from "../shared/canonical";
+import { mkdtempSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { canonical, SCHEMA_V8, wellFormed } from "../shared/canonical";
+import { keyList, verifyVerdict } from "../shared/snapshot";
+import { SIGNED_FIELDS_V8 } from "../shared/v8";
+import { buildSnapshot, checkSigned, laterOf, makeKeyPair, makePolicy, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
+
+const FIX = join(import.meta.dir, "fixtures");
+const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+const NOW = new Date("2026-12-09T12:00:00Z");
+const key = makeKeyPair(), pk = privateKey(key.privatePem);
+const inbox = Buffer.alloc(65, 4).toString("base64");
+const HEAD = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n";
+const day = (d: string) => `${d}T00:00:00.000Z`;
+const read = (rows: string) => laterOf(HEAD + rows, policy, NOW.getTime());
+const waiting = (overdue: unknown, talk: unknown = { inbox, thread: [] }) => JSON.stringify({ live: 7, dm: "100000000000000001", rows: [], ...(overdue === undefined ? {} : { overdue }),
+  site: { v: 1, seq: 3, offers: {}, answers: [], devices: [], pending: null, talk } });
+const record = (later: string | null) => {
+  const dir = mkdtempSync(join(tmpdir(), "later-"));
+  cpSync(join(FIX, "plain"), dir, { recursive: true });
+  if (later !== null) writeFileSync(join(dir, "state", "later.md"), later);
+  return dir;
+};
+const build = (later: string | null, overdue: LateIn[] | null | undefined, talk?: unknown) => buildSnapshot(record(later), policy, NOW, null, undefined, null, parseWaiting(waiting(overdue, talk)));
+
+describe("what is put off, from the record", () => {
+  test("each row is listed with its days, or counted: no title yet, or held back", () => {
+    const { later, held } = read(`| L001 | farm | Second gate |  | 2026-12-05 |
+| L002 | Home | Sort the garage | Nov 20 | soon |
+| L003 | money |  |  | 2026-12-05 |
+| L004 | garden | Prune the roses |  | 2026-12-05 |
+| L005 | farm | ${"x".repeat(61)} |  | 2026-12-05 |
+`);
+    expect(later).toEqual({ unwritten: 1, excluded: 2, list: [
+      { area: "farm", title: "Second gate", asked: null, since: day("2026-12-05") }, { area: "home", title: "Sort the garage", asked: day("2026-11-20"), since: null },
+    ] } as never);
+    expect(held).toEqual([8, 9]);
+  });
+
+  test("a title passes the open items' own filter: a private term, a listed name, an amount, a long number, an added word or the private marker holds it back", () => {
+    const bad = ["Fence for Juniper", "Fence for JUNIPER's pony", "Lunch with Robin", "Ask Morgan Vale", "Save $4,000 for a roof", "Call 555 014 2368 99", "Find a lawyer", "Roof #private"];
+    const { later } = read(bad.map((t, i) => `| L${i} | home | ${t} |  | 2026-12-05 |\n`).join("") + "| L90 | home |  | #private | 2026-12-05 |\n| L91 | home | Roof |  | 2026-12-05 |\n");
+    expect([later!.excluded, later!.list.map((r) => String(r.title))]).toEqual([9, ["Roof"]]);
+  });
+
+  test("no file, no such table or two of them can't be shown; a table with no rows is a real nothing", () => {
+    for (const text of [undefined, "", "# Later\n", HEAD.replace("Title", "Name"), `${HEAD}\n${HEAD}`]) expect([text, laterOf(text, policy, 0).later]).toEqual([text, null]);
+    expect(read("").later).toEqual({ unwritten: 0, excluded: 0, list: [] });
+  });
+});
+
+describe("version 8 built, signed and checked", () => {
+  const ROWS = `${HEAD}| L001 | farm | Second gate |  | 2026-12-05 |\n`;
+  test("with the overdue promises handed in it is version 7 plus both; each is on one of its own items or none; it signs, verifies and is the readers' shape", async () => {
+    const eight = build(ROWS, [{ item: "P206", days: 9 }, { item: "p204", days: 2 }, { item: "P999", days: 1 }]).snapshot;
+    const seven = build(ROWS, undefined).snapshot;
+    expect([eight.version, seven.version, build(ROWS, [], null).snapshot.version]).toEqual([8, 7, 6]);
+    if (eight.version !== 8 || seven.version !== 7) throw new Error("not the versions");
+    expect(Object.keys(eight).sort()).toEqual(SIGNED_FIELDS_V8.filter((k) => k !== "key_id").sort());
+    expect(eight.overdue).toEqual({ count: 3, list: [{ item: "P206", days: 9 }, { item: "P204", days: 2 }, { item: null, days: 1 }] });
+    expect(eight.later?.list.map((r) => String(r.title))).toEqual(["Second gate"]);
+    const { overdue: _o, later: _l, version: _v, ...rest } = eight;
+    const { version: _w, ...rest7 } = seven;
+    expect(rest).toEqual(rest7);
+    const signed = signSnapshot(eight, pk, policy), keys = await keyList(key.publicEntry);
+    expect([await verifyVerdict(signed, keys), wellFormed(JSON.parse(JSON.stringify(signed)))]).toEqual(["ok", true]);
+    expect(await verifyVerdict({ ...signed, later: null } as never, keys)).toBe("bad");
+    // Neither source to read: both can't be told, and the rest still goes.
+    expect(signSnapshot(build(null, null).snapshot, pk, policy)).toMatchObject({ version: 8, overdue: null, later: null });
+  });
+
+  test("the last gate reads the titles and the codes again, whatever built them", () => {
+    const base = plainSignedCopy(build(ROWS, [{ item: "P206", days: 9 }]).snapshot, "0".repeat(16)) as SignedV7;
+    const row = base.later!.list[0], later = (o: object) => ({ ...base, later: { ...base.later!, list: [{ ...row, ...o }] } });
+    expect(() => checkSigned(base, policy)).not.toThrow();
+    for (const [bad, why] of [
+      [later({ title: "Fence for Juniper" }), "private term"], [later({ title: "Lunch with Robin" }), "configured name"], [later({ title: "Roof #private" }), "private marker"],
+      [later({ id: "L001" }), "later"], [{ ...base, overdue: { count: 1, list: [{ item: "P999", days: 1 }] } }, "overdue"],
+    ] as const) expect(() => checkSigned(bad, policy)).toThrow(why);
+  });
+
+  test("the waiting file's overdue is null or a list of items and days late; anything else is null, and holds nothing up", () => {
+    expect([parseWaiting(waiting(null)).overdue, parseWaiting(waiting([{ item: "P1", days: 2, text: "x" }])).overdue, "overdue" in parseWaiting(waiting(undefined))]).toEqual([null, [{ item: "P1", days: 2 }], false]);
+    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }]]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
+  });
+});
 
 describe("version 8: overdue and put off", () => {
   test("its schema is the one pinned for it: another field is another version", () => {
