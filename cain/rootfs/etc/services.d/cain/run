@@ -100,6 +100,23 @@ trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$'
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 # A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
 bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }
+# Each long-running part below runs under a supervisor of its own (serve.sh, Cain 0.35.5): before, one that exited
+# on an error ended its loop under errexit and stayed down. The kernel TERMs the supervisor when this script dies
+# (setpriv --pdeathsig); serve_roll, from the loops below, starts one again where the last one started has ended and
+# none holds its lock. One still reading its options has no lock yet, but its process (the same one all along) is there.
+declare -A SERVED=()
+serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }
+served() { "svc_$1"; SERVED[$1]=$!; }
+serve_roll() {
+  local s
+  for s in "${!SERVED[@]}"; do
+    kill -0 "${SERVED[$s]}" 2>/dev/null && continue
+    flock -n "${SERVE_DIR:-/run/cain/serve}/$s.sup" true 2>/dev/null || continue
+    bashio::log.warning "Nothing was supervising the App's $s part: its supervisor is started again"
+    served "$s"
+  done
+}
+roll_sleep() { local left="$1"; while [ "$left" -gt 0 ]; do sleep 60; left=$(( left - 60 )); serve_roll; done; }
 # An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
 out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work file in ${TMPDIR:-/run/cain/root-tmp} for the main loop"; }
 
@@ -355,12 +372,11 @@ fi
 
 # The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
 # inbox kept to 7 days and 200 MB.
-( while true; do bun "$OPT/discord/upkeep.ts" 2>&1; sleep 60; done ) &
+( while true; do bun "$OPT/discord/upkeep.ts" 2>&1 || true; sleep 60; done ) &
 
 # The broker (the new way only): the one way to the bot, the gate on every send.
-if [ "$mode" = own ]; then
-  ( while true; do bun "$OPT/discord/broker-main.ts" 2>&1; sleep 2; done ) &
-fi
+svc_broker() { ( serve broker "Cain's Discord connection" 2 bun "$OPT/discord/broker-main.ts" ) & }
+if [ "$mode" = own ]; then served broker; fi
 
 # Every tmux call is bounded: a hung tmux can't hold the start, or keep him running past a stop.
 start_session() {
@@ -585,32 +601,42 @@ if [ "$mode" != none ] && [ -z "$held" ] && session_up; then with_session; fi
 link_loop=$!
 # The record keeper (record/main.ts): the one writer of Cain's record. Its key comes from the
 # App's options and goes only into its environment.
+svc_record() {
 (
   RECORD_TOKEN="$(bashio::config 'github_token' 2>/dev/null || true)"
   [ "$RECORD_TOKEN" = "null" ] && RECORD_TOKEN=""
   export RECORD_TOKEN
-  while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
+  serve record "the record keeper" 10 bun "$OPT/record/main.ts"
 ) &
+}
+served record
 # The surface feed (feed/main.ts, 0.21.0): fills Dane's site after each change to his open list, as root,
 # uploading as its own user (surface), never as cain. It reads its tokens itself from /data/options.json,
 # through one descriptor, root's 0600 only; nothing of them goes into this environment.
+svc_feed() {
 (
-  while true; do bun "$OPT/feed/main.ts" 2>&1; sleep 10; done
+  serve feed "the site feed" 10 bun "$OPT/feed/main.ts"
 ) &
+}
+served feed
 # The PC job keeper (pcjobs/main.ts): the one writer of jobs to the PC job queue (its own
 # private repo), run on Dane's PC by the worker in a Chrome profile of its own
 # (cain/docs/pc-jobs.md). Its token comes from the App's options and goes only into its
 # environment. With no token it waits and does nothing.
+svc_pcjobs() {
 (
   PC_JOBS_TOKEN="$(bashio::config 'pc_jobs_token' 2>/dev/null || true)"
   [ "$PC_JOBS_TOKEN" = "null" ] && PC_JOBS_TOKEN=""
   PC_JOBS_REPO="$(bashio::config 'pc_jobs_repo' 2>/dev/null || true)"
   [ "$PC_JOBS_REPO" = "null" ] && PC_JOBS_REPO=""
   export PC_JOBS_TOKEN PC_JOBS_REPO
-  while true; do bun "$OPT/pcjobs/main.ts" 2>&1; sleep 10; done
+  serve pcjobs "the PC job keeper" 10 bun "$OPT/pcjobs/main.ts"
 ) &
+}
+served pcjobs
 # The review runner (review/main.ts): outside-model reviews. Its keys come from the App's
 # options and go only into its environment, under names no other tool reads. Never printed.
+svc_review() {
 (
   opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
   REVIEW_GEMINI_KEY="$(opt gemini_api_key)"
@@ -631,14 +657,17 @@ link_loop=$!
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
     REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
   mkdir -p -m 700 /data/codex
-  while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
+  serve review "the review runner" 10 bun "$OPT/review/main.ts"
 ) &
+}
+served review
 # The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
 # heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
 # by a hash of its value, never the value). The URL goes only into this one process's environment
 # (no other child has it) and is never logged; the App's keys reach it only as hashes, made here
 # with printf '%s' (no trailing new line), the same as the watch's own sha256 (security/main.ts sha).
 # The bot token is hashed from where this mode keeps it (TOKEN_FILE, root's since C1).
+svc_security() {
 (
   # No xtrace in this subshell (third round): a trace would print the URL and the keys it hashes.
   { set +x; } 2>/dev/null
@@ -651,8 +680,10 @@ link_loop=$!
   CAIN_DISCORD_ENV="$TOKEN_FILE"
   HEARTBEAT_URL="$(opt heartbeat_url)"
   export HEARTBEAT_URL CAIN_DISCORD_ENV
-  while true; do bun /opt/cain/security/main.ts run 2>&1; sleep 10; done
+  serve security "the security watch" 10 bun /opt/cain/security/main.ts run
 ) &
+}
+served security
 # The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
 # with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
 # input since the last check-in), and once an hour a fixed line his session must answer through
@@ -661,13 +692,16 @@ link_loop=$!
 # probe's own outside heartbeat (probe_heartbeat_url, read here by this one subshell, in no other
 # child's environment, never logged). A failed stretch alarms through notice.sh, both routes; it
 # also keeps the alarms for repeated early exits and repeated container starts current. Alarms only.
+svc_probe() {
 (
   { set +x; } 2>/dev/null
   v="$(bashio::config 'probe_heartbeat_url' 2>/dev/null || true)"; [ "$v" = "null" ] && v=""
   PROBE_PING_URL="$v"; unset v
   export PROBE_PING_URL
-  while true; do bun "$OPT/probe/main.ts" loop 2>&1; sleep 10; done
+  serve probe "the liveness checks" 10 bun "$OPT/probe/main.ts" loop
 ) &
+}
+served probe
 # Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
 # only types into an idle session (through as-cain, the new way). Started once, with his session.
 checking_in=""
@@ -772,14 +806,14 @@ stopped() {
     while true; do
       bashio::log.info "Asking the Supervisor to restart this App: $stopped_why"
       bashio::addon.restart || bashio::log.warning "The Supervisor didn't take the restart; asking again in 10 minutes"
-      sleep 600
+      roll_sleep 600
       no_session
       "$OPT/notice.sh" tell "${stop_kind:-setup}" "$stop_cause" || true
     done
   fi
   # Stay up, so the App isn't restarted over and over, and say so hourly.
   while true; do
-    sleep 3600
+    roll_sleep 3600
     bashio::log.warning "Cain still isn't started: ${stopped_why:-see the start of this log}"
     no_session
     "$OPT/notice.sh" tell "${stop_kind:-setup}" "$stop_cause" || true
@@ -796,7 +830,7 @@ hold() {
   no_session
   "$OPT/notice.sh" tell held || true
   while true; do
-    sleep "$wait"; wait="${C1_HELD_EVERY_S:-600}"
+    sleep "$wait"; wait="${C1_HELD_EVERY_S:-600}"; serve_roll
     no_session
     hrc=0
     line="$(SOCK_TMUX="$SOCK_TMUX" C1_VERSION="$version" C1_HELD=1 C1_CHECK_TRIES=1 "$OPT/c1/check.sh" 2>&1)" || hrc=$?
@@ -992,6 +1026,7 @@ chan_restarts=0
 # PR 284 review round 2: the main loop's work files go here, so it exists first.
 mkdir -p "${TMPDIR:-/run/cain/root-tmp}" || bashio::log.warning "Couldn't make ${TMPDIR:-/run/cain/root-tmp} for the main loop's work files"
 while true; do
+serve_roll
 if [ -n "$held" ]; then hold; fi
 if [ "$mode" = none ]; then stopped; fi
 if ! session_up; then
@@ -1157,6 +1192,7 @@ while session_up; do
     if [ "$mode" = own ]; then "$OPT/notice.sh" clear switched || true; "$OPT/notice.sh" clear selfrestart || true
     else "$OPT/notice.sh" clear running || true; fi
   fi
+  serve_roll
   nap 10
 done
 if [ "$mode" = none ] || [ -n "$held" ]; then continue; fi
