@@ -2,7 +2,7 @@
 // deploying from a main commit. It never writes anything: every request it makes is a GET but three anonymous
 // POSTs with an inert body (below), and the only
 // credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read; Workers
-// Scripts, Read) and, for the build id file and the digest below, the owner's own short-lived Access
+// Scripts, Read) and, for the build id file, the digest and the outage count, the owner's own short-lived Access
 // token for the app hostname. It never reads or
 // sends the exporter's credentials. It checks:
 // - the app hostname serves the expected build id (/build-id.txt, read through Access as the owner);
@@ -29,6 +29,9 @@
 //   SURFACE_BUILD_ID, SURFACE_OWNER_ACCESS_TOKEN, SURFACE_OWNER_EMAIL, SURFACE_ACCESS_TEAM_DOMAIN,
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
 //   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+
+import { isOutages } from "./worker/src/outages";
+import { parseJson, readCapped } from "./worker/src/worker";
 
 export const ROLLBACK =
   "Cloudflare's dashboard rollback (Workers and Pages: the deployment's Rollback) restores the last good deployment.";
@@ -249,6 +252,16 @@ export async function digestProblem(res: Response | null): Promise<string | null
   return `the Worker answered ${res.status}${typeof body.error === "string" ? ` (${body.error.slice(0, 160)})` : ""}, not the owner's digest`;
 }
 
+// The owner's GET /outages: which of its three answers the Worker gives, or what is wrong. "unknown" is no
+// fault of the deploy: the Worker's log says why it can't count.
+const OUTAGES_MAX = 1024;
+export async function outagesState(res: Response | null): Promise<{ state: string } | { problem: string }> {
+  const bytes = res && (await readCapped(res, OUTAGES_MAX).catch(() => null));
+  const answer = bytes && parseJson(bytes)?.value;
+  if (res?.status === 200 && isOutages(answer) && /private, no-store/.test(res.headers.get("cache-control") ?? "")) return { state: answer.state };
+  return { problem: `${res ? res.status : "no answer"}, not one of the Worker's three answers (does its route take /outages?)` };
+}
+
 async function api<T>(fetchFn: Fetch, s: Settings, path: string): Promise<{ result: T; info?: Rule } | string> {
   try {
     const res = await fetchFn(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(s.account)}${path}`, {
@@ -285,8 +298,11 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const dgWhy = await digestProblem(dg);
   line(dgWhy ? `GET ${app}/snapshot/digest as the owner: ${dgWhy}` : null, `GET ${app}/snapshot/digest as the owner: the Worker answers, not Pages`);
 
+  const og = await outagesState(await ask(fetchFn, `${app}/outages`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
+  line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
+
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
