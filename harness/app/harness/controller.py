@@ -3591,16 +3591,20 @@ class Controller:
             with self.ledger.tx() as db:
                 was = json.loads(self.ledger.get_meta(f"note_pending:{job_id}") or "[]")
                 self.ledger.set_meta(f"note_pending:{job_id}", json.dumps(was + [[note, flags]]), db)
+            self._notes_due = True
             return ""
         except (sqlite3.Error, ValueError, LedgerBusy, LedgerFenced, TransactionAborted):
-            return "Nothing was done with that note: it couldn't be kept while its request runs. Send it again."
+            return "Nothing was done with that note: it couldn't be kept while its request runs. Nothing changed."
 
     def _pending_notes(self) -> None:
-        """Review round 2: each kept note is taken once nothing of its request runs; one unused is said to Cain."""
+        """Review round 2: each kept note is taken once nothing of its request runs; one unused is said to Cain.
+        Read once after a start, then while one is kept (_notes_due)."""
+        self._notes_due = False
         for r in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'note_pending:%'").fetchall():
             job_id = r["key"].split(":", 1)[1]
             family = [job_id] + json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
             if any((self.ledger.job(j) or {"state": ""})["state"] == "running" for j in family):
+                self._notes_due = True
                 continue
             with self.ledger.tx() as db:
                 db.execute("DELETE FROM meta WHERE key=?", (r["key"],))
@@ -3888,7 +3892,8 @@ class Controller:
 
     def _finish_handovers(self) -> None:
         """Answer Cain once the request has settled and its cards are with him."""
-        self._pending_notes()
+        if getattr(self, "_notes_due", True):
+            self._pending_notes()
         for job_id, waiting in list(self._handover_jobs.items()):
             job = self.ledger.job(job_id)
             if job is None:

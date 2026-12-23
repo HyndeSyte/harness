@@ -463,7 +463,7 @@ def test_a_move_whose_better_fit_is_on_a_prior_date_still_asks(m):
 def test_a_chain_longer_than_twelve_jobs_is_still_caught(m):
     with m.ledger.tx() as db:
         chain = [m.ledger.made_job(OWNER, "PT is off", kind="message", db=db)]
-    which = '["remove", ["gmail:a:a", "gmail:b:b"]]'
+    which = '["remove", ["gmail:a:a", "gmail:b:b"], ["gmail", "2026-11-11", null, null]]'   # a whole key (review round 2)
     m.cc._ask(m.ledger.job(chain[0]), {}, "Which did you mean?", which=which)
     for _ in range(14):
         with m.ledger.tx() as db:
@@ -508,7 +508,7 @@ def test_a_split_card_settled_by_a_note_is_approved_and_runs(m):
 def test_what_was_asked_expires_after_a_day(m):
     with m.ledger.tx() as db:
         job = m.ledger.made_job(OWNER, "PT is off", kind="message", db=db)
-    which = '["remove", ["gmail:a:a", "gmail:b:b"]]'
+    which = '["remove", ["gmail:a:a", "gmail:b:b"], ["gmail", "2026-11-11", null, null]]'   # a whole key (review round 2)
     m.cc._ask(m.ledger.job(job), {}, "Which did you mean?", which=which)
     m.clock.t += timedelta(hours=25)
     with m.ledger.tx() as db:
