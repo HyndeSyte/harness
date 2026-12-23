@@ -62,7 +62,7 @@ describe("the week's Claude allowance", () => {
   });
   test("one odd low reading, however long it stays, one of another week, or a wobble says nothing", () => {
     const told = [`0 usage-most ${WHEN}`];
-    for (const w of [[[1, 2]], [[1, 2], [1.4, 86], [2, 3], [2.4, 86]], [[1, 2], [1.25, 2], [1.4, 87]], [[1, 9, END + 3 * D], [1.4, 86]], [[1, 83], [2, 83]]] as Write[][])
+    for (const w of [[[1, 2]], [[1, 2], [1.4, 86], [2, 3], [2.4, 86]], [[1, 2], [1.25, 2], [1.4, 87]], [[1, 2], [5, 2], [5.25, 86]], [[1, 9, END + 3 * D], [1.4, 86]], [[1, 83], [2, 83]]] as Write[][])
       expect(said([[0, 85], ...w], 6)).toEqual(told);
   });
   test("reached at night it waits for 9 AM; a reset in between leaves nothing to say", () => {

@@ -25,7 +25,7 @@ export function usageAhead(k: UsageKept | null, r: WeekUsed | null, now: number,
   }
   if (over && k!.told && notice("clear", "usage") > 1) return k;
   if (over) k = null;
-  if (!r) return k;
+  if (!r) return k && { ...k, low: undefined };   // unread: a low one before it no longer counts
   const told = k?.told || (r.used >= USAGE_TELL && notice("tell", "usage-most", `${day(r.resets, tz)} at ${new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(r.resets * 1000)}`) <= 1);
   return { resets: r.resets, top: Math.max(k?.top ?? 0, r.used), ...(told ? { told: true } : {}) };
 }
