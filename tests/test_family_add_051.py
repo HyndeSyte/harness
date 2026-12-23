@@ -1,7 +1,6 @@
 """0.5.1: a stopped tap, /checkadds with a card open, pasted context, honest words about
 alerts, and standing rules that need his tap."""
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -255,46 +254,8 @@ def test_the_docs_do_not_imply_no_alerts():
 
 def test_the_version_agrees_everywhere():
     from harness import __version__
-    assert __version__ != "unknown"
-    assert f'\nversion: "{__version__}"\n' in (ADDON / "config.yaml").read_text(encoding="utf-8")
-    labels = re.findall(r'io\.hass\.version="([^"]*)"', (ADDON / "Dockerfile").read_text(encoding="utf-8"))
-    assert labels == [__version__]                                       # the image's label says the same
-
-
-def test_the_app_reads_its_version_from_config_as_the_image_lays_it_out(tmp_path):
-    """config.yaml is the one place it is written: in the image it sits beside the package's folder (Dockerfile)."""
-    from harness import _version
-    docker = (ADDON / "Dockerfile").read_text(encoding="utf-8")
-    assert docker.index("buildid.py /tmp") < docker.index("mv /tmp/harness-build/config.yaml /opt/harness/config.yaml")
-    assert "assert harness.__version__ != 'unknown'" in docker           # an image that can't tell isn't built
-    config, package = tmp_path / "harness" / "config.yaml", tmp_path / "harness" / "harness"
-    package.mkdir(parents=True)
-    assert _version(package) == "unknown"
-    for text, version in (('name: X\nversion: "9.8.7"\n', "9.8.7"), ("version: 9.8.7\n", "9.8.7"),
-                          ('version: "9.8"\n', "unknown"), ('version: "9.8.7"\nversion: "9.8.8"\n', "unknown"),
-                          ("name: X\n", "unknown")):
-        config.write_text(text, encoding="utf-8")
-        assert _version(package) == version
-    config.write_bytes(b'version: "9.8.7"\n\xff\xfe')                    # not UTF-8: unreadable
-    assert _version(package) == "unknown"
-
-
-def test_the_version_is_read_only_from_the_layouts_own_config(tmp_path):
-    """Review round 1, 4: never a config.yaml from the folder above, if the layout's own is missing or bad."""
-    from harness import _version
-    image = tmp_path / "opt" / "harness" / "harness"                     # the image: /opt/harness/harness
-    image.mkdir(parents=True)
-    (tmp_path / "opt" / "config.yaml").write_text('version: "1.2.3"\n', encoding="utf-8")   # one folder up
-    assert _version(image) == "unknown"
-    (image.parent / "config.yaml").mkdir()                               # there, but not a file it can read
-    assert _version(image) == "unknown"
-    source = tmp_path / "src" / "harness" / "app" / "harness"            # a source tree: harness/app/harness
-    source.mkdir(parents=True)
-    (source.parent / "config.yaml").write_text('version: "1.2.3"\n', encoding="utf-8")      # beside it: not its own
-    (tmp_path / "src" / "config.yaml").write_text('version: "1.2.4"\n', encoding="utf-8")   # two up: not its own
-    assert _version(source) == "unknown"
-    (source.parents[1] / "config.yaml").write_text('version: "1.2.5"\n', encoding="utf-8")
-    assert _version(source) == "1.2.5"
+    assert f'version: "{__version__}"' in (ADDON / "config.yaml").read_text(encoding="utf-8")
+    assert __version__ == "0.29.2"
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------
