@@ -548,14 +548,6 @@ if [ "$slot" = 0710 ]; then
   [ -n "$usage" ] && watch="$watch Usage guard: $usage"
 fi
 # At 12:30 and 5:30 it ends with the one project due for a step (projects.ts). A picker that fails says so.
-offered=-
-if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
-  turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
-    || turn="Projects: no step now, the App couldn't work out which project is due."$'\n-'
-  offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
-  [[ "$offered" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$ ]] || offered=-
-  [ -n "$turn" ] && watch="$watch $turn"
-fi
 if [ "$slot" = 0710 ]; then
   msg="${lead}${missed}Scheduled check-in from the Cain add-on (morning). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md, then post Dane his one morning update.$allclear$watch"
 else

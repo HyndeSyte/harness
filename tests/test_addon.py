@@ -1855,59 +1855,6 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
     assert any(t.rstrip().endswith("post Dane his one morning update. Overdue promises: none. The freeze is off: no overdue promise outside Dry dock waits on you or on him. Security watch (nothing here acts): morning line.") for t in said), said
 
 
-def _project_bun(tmp_path, body):
-    """A stand-in bun: `line` runs body; `keep` logs its arguments to kept.log, failing when keep.fail exists."""
-    bun, log, fail = tmp_path / "bin" / "bun", tmp_path / "kept.log", tmp_path / "keep.fail"
-    bun.parent.mkdir(exist_ok=True)
-    bun.write_text(f'#!/bin/bash\nif [ "$2" = keep ]; then printf "%s|%s|%s\\n" "$PROJECT_OFFERS" "$3" "$4" >> "{log.as_posix()}"; '
-                   f'[ -e "{fail.as_posix()}" ] && exit 1; exit 0; fi\n[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
-    bun.chmod(0o755)
-    return log, fail
-
-
-def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tmp_path):
-    """Cain 0.35.7: projects.ts (a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's; the offer is kept
-    by projects.ts keep only once the check-in is in."""
-    picker, offers = tmp_path / "projects.ts", tmp_path / "kept" / "offers"
-    picker.write_text("")
-
-    def said(now, body, day="2026-11-08", **more):
-        log, _ = _project_bun(tmp_path, body)
-        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), **more)
-        return _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
-    kept = lambda: (tmp_path / "kept.log").read_text() if (tmp_path / "kept.log").exists() else ""
-    kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
-    assert "Project turn" not in said("0712", kite)
-    said("1240", kite, STUB_LOSE="1")
-    assert kept() == ""    # lost on its way: no try counted
-    (tmp_path / "checkin.try").unlink(missing_ok=True)
-    assert said("1740", kite).endswith("Project turn: kite, 2026-11-08.")
-    assert "Project turn" not in said("1240", 'printf "\\n-\\n"', day="2026-11-09")
-    assert said("1740", "exit 1", day="2026-11-09").endswith("Projects: no step now, the App couldn't work out which project is due.")
-    assert kept() == f"{offers.as_posix()}|2026-11-08|kite\n"
-    # Review round 2: no start is ever kept or offered, nor a name that doesn't fit.
-    said("1240", 'printf "Project turn: a start.\\n+start\\n"', day="2026-11-10")
-    said("1740", 'printf "Project turn: x.\\n../kite\\n"', day="2026-11-10")
-    assert kept() == f"{offers.as_posix()}|2026-11-08|kite\n"
-
-
-def test_checkin_says_when_a_project_offer_cant_be_kept(tmp_path):
-    """Cain 0.35.7, review round 2: projects.ts keep writes the offers file (its own safe write); the check-in writes no
-    .tmp of its own, and logs when keep fails. The overdue mark goes into the key as - when it has none."""
-    picker, offers = tmp_path / "projects.ts", tmp_path / "kept" / "offers"
-    picker.write_text("")
-    log, fail = _project_bun(tmp_path, 'printf "Project turn: kite.\\nkite\\n"')
-    fail.write_text("")
-    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix())
-    assert log.read_text().endswith("|kite\n")
-    assert "[cain] project offer couldn't be kept" in (tmp_path / "runs.out").read_text()
-    assert not offers.parent.exists()
-    src = (CAIN / "rootfs/opt/cain/checkin.sh").read_text(encoding="utf-8")
-    assert '"$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}"' in src
-    assert 'offers="${PROJECT_OFFERS:-/data/project-offers}"' in src
-    assert "$offers.tmp" not in src and "+start" not in src
-
-
 def test_checkin_fires_once_in_its_hour_and_only_when_cain_is_idle(tmp_path):
     out = _checkin(tmp_path, "0712", IDLE)
     assert "morning" in out and "Not a message from Dane" in out and "Enter" in out
