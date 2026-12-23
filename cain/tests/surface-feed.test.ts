@@ -3106,15 +3106,16 @@ describe("0.35.10: the pending file, the command at the Pi, and the older export
     expect(feedEnable(r.e.feed, g, ME).ok).toBe(true);
   });
   test("point 3: a pending file that stays unreadable is logged again and said in the status, never held quietly", async () => {
+    expect(C.PEND_RELOG).toBe(5);
     const { r, g, pf } = await waiting();
     rmSync(pf);
     mkdirSync(pf);
     const { logs } = await logged(async () => {
-      for (let i = 0; i < 2 * C.PEND_RELOG; i++) expect(await r.tick()).toBe(WAITS);
+      for (let i = 0; i < 10; i++) expect(await r.tick()).toBe(WAITS);
     });
     expect(logs.filter((l) => l.includes("pending file couldn't be read") || l.includes("pending file still can't be read")).length).toBe(3);
-    expect(logs.filter((l) => l.includes(`still can't be read after ${2 * C.PEND_RELOG} ticks`)).length).toBe(1);
-    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain(`the pending file can't be read (not a regular file) for ${2 * C.PEND_RELOG} ticks`);
+    expect(logs.filter((l) => l.includes("still can't be read after 10 ticks")).length).toBe(1);
+    expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain("the pending file can't be read (not a regular file) for 10 ticks");
     expect([st(r).card, r.card.asked.some((x: any) => x.retire)]).toEqual([g, false]);
     rmSync(pf, { recursive: true });
     expect(await r.tick()).toBe(WAITS);
