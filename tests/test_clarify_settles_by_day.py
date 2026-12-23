@@ -9,6 +9,7 @@ question is never asked twice for one request. Round 1 of the review (#165) narr
 pins only an event that fits, nothing is kept between requests, the card's read is the write's, and the
 request stays open after the one line. All names and places are invented.
 """
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -462,7 +463,7 @@ def test_a_move_whose_better_fit_is_on_a_prior_date_still_asks(m):
 def test_a_chain_longer_than_twelve_jobs_is_still_caught(m):
     with m.ledger.tx() as db:
         chain = [m.ledger.made_job(OWNER, "PT is off", kind="message", db=db)]
-    which = '["remove", ["gmail:a:a", "gmail:b:b"]]'
+    which = '["remove", ["gmail:a:a", "gmail:b:b"], ["gmail", "2026-11-11", null, null]]'   # a whole key (review round 2)
     m.cc._ask(m.ledger.job(chain[0]), {}, "Which did you mean?", which=which)
     for _ in range(14):
         with m.ledger.tx() as db:
@@ -481,7 +482,8 @@ def test_the_key_is_the_events_he_was_shown_not_every_rival(m):
     gmail_event(m, "ptsyn1117", "PT — Synergy Annex", at(8, day=17), at(9, day=17))
     with pytest.raises(Unclear) as why:
         m.cc._plan_all({"changes": [REMOVE_PT_TODAY]}, "p", settle={})
-    assert why.value.which == '["remove", ["gmail:ptsess1111:ptsess1111", "gmail:ptsyn1117:ptsyn1117"]]'
+    op, shown, _ = json.loads(why.value.which)       # and last, the change it was asked about
+    assert (op, shown) == ("remove", ["gmail:ptsess1111:ptsess1111", "gmail:ptsyn1117:ptsyn1117"])
 
 
 # 5. the settle goes with every card: a split card settled by a note is approved and runs
@@ -506,7 +508,7 @@ def test_a_split_card_settled_by_a_note_is_approved_and_runs(m):
 def test_what_was_asked_expires_after_a_day(m):
     with m.ledger.tx() as db:
         job = m.ledger.made_job(OWNER, "PT is off", kind="message", db=db)
-    which = '["remove", ["gmail:a:a", "gmail:b:b"]]'
+    which = '["remove", ["gmail:a:a", "gmail:b:b"], ["gmail", "2026-11-11", null, null]]'   # a whole key (review round 2)
     m.cc._ask(m.ledger.job(job), {}, "Which did you mean?", which=which)
     m.clock.t += timedelta(hours=25)
     with m.ledger.tx() as db:

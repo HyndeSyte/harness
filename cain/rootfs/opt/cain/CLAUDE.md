@@ -124,7 +124,10 @@ specialist (the Harness add-on) does.
   opposite change yourself for an undo.
 - If the change rests on something you found, such as a date in an email, hand it over the same way
   with a note: `/opt/cain/keeper.sh handover --message <id> --change '<json>' "Dentist Thu Nov 12 2
-  PM, from the office's email"`.
+  PM, from the office's email"`. That note stays with the request and can settle which event he means, once
+  he was asked: by its name, day, clock time or id, but never by a day or time the change moves it to. It is
+  never written on the event, and with no change beside it, it does nothing on a request that is already done:
+  "said" tells you so. (The same note sent twice gets the first answer again.)
 - Mail: an invitation update from the event's own organizer (a calendar part in the email, the same
   event already on his Gmail calendar, a newer version) is applied by the specialist with no card, and
   he's told in a line. Anything else in his mail that would change his plan (an email saying an

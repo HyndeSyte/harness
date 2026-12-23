@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.3
+
+- **Your answer to "which one?" settles only that question.** It is used once, for the question it answered, and you aren't asked the same thing twice.
+- **A new day or time is never taken for the event.** The day or time you are moving something to doesn't pick which event you mean. If your words don't settle it, nothing changes and Harness says what would help.
+- **Both candidates are shown.** If two events that day could be the one, the question shows both.
+- **A note from Cain on a request that is already done gets an answer** instead of being dropped.
+
 ## 0.29.2
 
 - **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
