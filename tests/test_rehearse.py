@@ -1,5 +1,6 @@
 """0.29.5: a version that can't start is refused while its image is built (harness/rehearse.py, run by the Dockerfile).
 Each case is the shipped package in a process of its own, as the image runs it, whole or broken in one place."""
+import ast
 import compileall
 import os
 import re
@@ -20,8 +21,9 @@ BROKEN = {      # name: (file, what is there, what it becomes, what the build sa
     "startup fails": ("controller.py", "        if not self.ledger.integrity_ok():", "        if self.nothing:", "startup failed (AttributeError"),
     "loop fails": ("controller.py", "        self.commands.handle_pending()", "        self.commands.nothing()", "tick failed (AttributeError"),
     "loop skips its work": ("controller.py", "        if not self._discord_ready():", "        if True:", "without doing its work"),
-    "a step only logs": ("controller.py", "        self.commands.handle_pending()", "        log.error('x')", "error line(s)"),
-    "Cain can't reach it": ("handover.py", "    srv = ThreadingHTTPServer(", "    raise OSError('x')\n    srv = ThreadingHTTPServer(", "REHEARSAL FAILED"),
+    "an error only logged, even in the stop": ("__main__.py", "        controller.drain_on_stop() ", "        log.error('x') ", "1 error line(s)"),
+    "records don't move": ("migrate.py", "    check_steps(STEPS, ledger)\n    sweep =", "    raise OSError('x')\n    sweep =", "records didn't move over: "),
+    "Cain can't reach it": ("handover.py", "    srv = ThreadingHTTPServer(", "    raise OSError('x')\n    srv = ThreadingHTTPServer(", "it says ok: "),
     "hangs": ("controller.py", "        self.commands.handle_pending()", "        import time; time.sleep(999)", "Timeout"),
 }
 # Local time is New York's: month ends, both clock changes, New Year in both zones, a leap day, a far year.
@@ -75,6 +77,12 @@ def test_nothing_reads_a_clock_the_rehearsal_does_not_set():
                        r"|time\.strftime\([^,()]*\)")
     for py in (APP / "harness").glob("*.py"):
         assert not other.findall(py.read_text(encoding="utf-8")), py.name
+
+
+def test_nothing_runs_before_the_clock_and_the_network_are_set():
+    """`python3 -m harness.rehearse` runs harness/__init__.py first: a docstring and the version, no more."""
+    doc, version = ast.parse((APP / "harness" / "__init__.py").read_text(encoding="utf-8")).body
+    assert isinstance(doc.value, ast.Constant) and isinstance(version.value, ast.Constant) and version.targets[0].id == "__version__"
 
 
 def test_the_network_is_shut_whatever_is_called():

@@ -72,7 +72,7 @@ def strict(step):
 
 
 def rehearse(data: str) -> None:
-    from . import __main__ as program
+    from . import __main__ as program, migrate, report
     from .vault import Vault
     keys = {"discord_bot_token": ".".join(("x" * 24, "x" * 6, "x" * 38)), "anthropic_api_key": "sk-ant-" + "x" * 40,
             "openai_api_key": "sk-" + "x" * 40, "family_apple_id": "sam@example.com",
@@ -87,26 +87,31 @@ def rehearse(data: str) -> None:
 
     turns = {"work": 0, "tick": 0}
     controller = program.Controller
-    work, tick = controller._work, strict(controller.tick)
+    work, ticked = controller._work, controller.tick
 
     def worked(self):
         work(self)
         turns["work"] += 1
 
-    def turned(self):
-        tick(self)
+    def tick(self):
+        ticked(self)
         turns["tick"] += 1
         if turns["work"] < turns["tick"]:
             fail("the loop turned without doing its work")
         if turns["tick"] == TURNS:
-            said = self.handovers.reporter.report(self.handovers)       # what Keeper reads (report.py)
-            if said["status"] != "ok" or said["invariants"]["errors"] or "handover" in self.notes:
-                fail(f"it says {said['status']}, with {said['invariants']['errors']} error line(s) above")
+            waits = self.handovers.migration or migrate.waiting(self.ledger)       # a move that fails only warns
+            if waits:
+                fail(f"its records didn't move over: {waits.get('why') or waits}")
+            status = self.handovers.reporter.report(self.handovers)["status"]      # what Keeper reads (report.py)
+            if status != "ok" or "handover" in self.notes:
+                fail(f"it says {status}: {self.notes.get('handover', '')}")
             raise program.Stop()
-    controller._work, controller.tick, controller.startup = worked, turned, strict(controller.startup)
+    controller._work, controller.tick, controller.startup = worked, strict(tick), strict(controller.startup)
     program.degraded = lambda data_dir, port, why, **kw: fail(f"it started degraded: {why}")
     if program.main() != 0 or turns["tick"] != TURNS:
         fail("it stopped by itself")
+    if report.ERRORS.n:                            # the start, every turn and the stop
+        fail(f"{report.ERRORS.n} error line(s) above")
 
 
 if __name__ == "__main__":

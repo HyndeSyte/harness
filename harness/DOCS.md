@@ -1920,8 +1920,10 @@ as done or refused only, never "can't tell"; the error count is every error line
 
 The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
 keys in a temporary folder, the network shut, the clock and time zone always the same. It must start, turn its loop five
-times and report `ok`. One that doesn't, or isn't done in 5 minutes, fails the build. Home Assistant builds before it
-stops the old version, so that one keeps running, and its Supervisor log says `REHEARSAL FAILED` and why.
+times, move its records over, report `ok` and stop, with no error line in its log. One that doesn't, or isn't done in 5
+minutes, fails the build, and Home Assistant's Supervisor log says `REHEARSAL FAILED` and why. An update builds before
+it stops the old version, so that one keeps running. *Rebuild* doesn't: it removes the installed version's image first,
+so a build that fails there leaves Harness off. RELEASING.md, step 5 of the install, has what to do then.
 
 Not caught: a version that runs and does the wrong thing, a fault that only your own records or a real answer from
 Google, iCloud or mail bring out, and anything outside the program (`run` is only read for errors, not run).
