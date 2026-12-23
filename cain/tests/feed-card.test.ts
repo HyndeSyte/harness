@@ -47,6 +47,16 @@ describe("the site feed's dry run card", () => {
       await expect(r.link.feedCard(B, n)).rejects.toThrow(/don't add up/);
     expect(r.posts()).toBe(1);
   });
+  test("0.35.8 round 2, point 4: a dry run from before 0.35.8 names words and other reasons together, never 0 for words", async () => {
+    const { r } = feedRig();
+    // Its notice's numbers: the third count is word and other together, put in as other.
+    const root = rootFetch({ link: r.link, toHarness: async () => true });
+    const res = await root(new Request("http://link/feed-dry", { method: "POST", body: JSON.stringify({ id: A, n: [212, 9, 0, 180, 0, 0], mixed: true }) }));
+    const out = await res.json() as { status: string; message: string };
+    expect(out.status).toBe("posted");
+    expect(r.msg(out.message).content).toContain("Of 212 rows, 180 would go up and 32 stay home (9 for a private term, 23 for an unknown word or another reason).");
+    expect(r.msg(out.message).content).not.toContain("0 for an unknown");
+  });
   test("0.35.8 round 1, point 5: two overlapping calls never leave two live cards", async () => {
     const { r } = feedRig();
     const [a, b] = await Promise.all([r.link.feedCard(A, N), r.link.feedCard(B, N)]);
@@ -63,13 +73,13 @@ describe("the site feed's dry run card", () => {
     const out = await r.link.feedCard(A, N);
     pending(A);
     expect(await r.tap(r.msg(out.message!), `k:feed-on:${A}`)).toBe("feed on");
-    expect(enabled()).toBe(`${A}\n`);
+    expect(enabled()).toBe(`${A} ${A}\n`);
     expect(r.msg(out.message!).content).toContain("Turned on. Your site updates within a few minutes.");
     expect(r.buttons(out.message!)).toEqual([]);
     expect(r.state().messages[out.message!].outcome).toBe("answered");
     pending(B);
     expect(await r.tap(r.msg(out.message!), `k:feed-on:${A}`)).toMatch(/^dead/);
-    expect(enabled()).toBe(`${A}\n`);
+    expect(enabled()).toBe(`${A} ${A}\n`);
   });
   test("a stale card turns nothing on: the feed waits on another dry run, on none, or its pending file is a link", async () => {
     for (const how of ["another", "none", "link"]) {
@@ -120,7 +130,7 @@ describe("the site feed's dry run card", () => {
     expect(r.buttons(out.message!)).toEqual([FEED_LABEL]);
     r.stop.stopped = false;
     expect(await r.tap(msg, `k:feed-on:${A}`)).toBe("feed on");
-    expect(enabled()).toBe(`${A}\n`);
+    expect(enabled()).toBe(`${A} ${A}\n`);
   });
   test("the assistant can neither ask for the card nor retire it: the route is root's alone, and no link without the feed folder turns anything on", async () => {
     expect(ROOT_ROUTES.has("/feed-dry")).toBe(true);

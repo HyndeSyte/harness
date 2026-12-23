@@ -16,6 +16,8 @@ export function feedEnable(dir: string, id: string, owner = { uid: process.getui
   // 0.35.8 review round 1, point 3: only a pending file that is gone, or names another token, makes the card stale. One
   // that is there and can't be read, or reads as no token at all, is a read error: the card stays live for another tap.
   // A link there is none of the feed's (it writes only files), so it names no run either.
+  // 0.35.8 review round 2, point 1: enabled gets the dry run's id and this run's token, so a later run of the same report
+  // (a new token) is never turned on by this tap.
   if (!/^[0-9a-f]{16}$/.test(id)) return { ok: false, why: FEED_STALE };
   try { if (lstatSync(join(dir, "pending")).isSymbolicLink()) return { ok: false, why: FEED_STALE }; }
   catch (e) { const c = (e as NodeJS.ErrnoException).code; return { ok: false, why: c === "ENOENT" ? FEED_STALE : `the feed's pending file couldn't be read (${c})` }; }
@@ -26,7 +28,7 @@ export function feedEnable(dir: string, id: string, owner = { uid: process.getui
   try {
     rmSync(tmp, { force: true });
     const fd = openSync(tmp, "wx", 0o600);
-    try { if (owner.uid !== process.getuid?.() || owner.gid !== process.getgid?.()) fchownSync(fd, owner.uid, owner.gid); fchmodSync(fd, ENABLED_MODE); writeSync(fd, `${m[2]}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+    try { if (owner.uid !== process.getuid?.() || owner.gid !== process.getgid?.()) fchownSync(fd, owner.uid, owner.gid); fchmodSync(fd, ENABLED_MODE); writeSync(fd, `${m[2]} ${m[1]}\n`); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(tmp, join(dir, "enabled"));
     return { ok: true, why: "" };
   } catch (e) { return { ok: false, why: `the feed's enabled file couldn't be written (${String(e).slice(0, 60)})` }; }

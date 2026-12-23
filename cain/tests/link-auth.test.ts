@@ -101,6 +101,19 @@ describe("each caller opens only its own routes", () => {
     expect([cain.status, r.relayed]).toEqual([403, ["His site has not updated"]]);
   });
 
+  // 0.35.8 review round 2, point 6: the same through a real unix socket served as main.ts serves root's (rootFetch), and
+  // posted as root's feed posts it: status ok, and the line queued. Cain can't open that socket (root's alone); his key
+  // reaches only his own routes, and /relay isn't one, so a line he queued can't pass as the App's own.
+  test("a POST to /relay through root's own unix socket answers ok and queues the line", async () => {
+    const r = rig();
+    const sock = join(mkdtempSync(join(tmpdir(), "relay-")), "link.sock");
+    const srv = Bun.serve({ unix: sock, fetch: rootFetch({ link: r.link, toHarness: async () => true }) });
+    try {
+      const res = await fetch("http://link/relay", { unix: sock, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "His site is updating again" }) } as RequestInit);
+      expect([res.status, await res.json(), r.relayed]).toEqual([200, { status: "ok" }, ["His site is updating again"]]);
+    } finally { srv.stop(true); }
+  });
+
   test("an unknown caller opens nothing", () => {
     for (const r of [...SPECIALIST_ROUTES, ...CAIN_ROUTES, ...ROOT_ROUTES]) expect(routeAllowed("none", r)).toBe(false);
   });

@@ -18,7 +18,7 @@ import * as X from "../rootfs/opt/cain/surface/export/index.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
-import { buildSnapshot, makePolicy, rowIdPrint } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { buildSnapshot, buildSnapshotV3, makePolicy, rowIdPrint } from "../rootfs/opt/cain/surface/export/lib.ts";
 import { feedEnable } from "../rootfs/opt/cain/link/feedtap.ts";
 import { FEED_STALE } from "../rootfs/opt/cain/link/core.ts";
 import { rig as linkRig } from "./link-rig";
@@ -1130,7 +1130,7 @@ describe("0.24.0 follow-ups", () => {
     const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
     // As 0.21.0 kept it: its report had no digests line, so its id was another.
     const [id, d] = Object.entries(st.dry)[0] as [string, Record<string, unknown>];
-    delete d.prints; delete d.vocab; delete st.dry[id]; st.dry["0".repeat(16)] = d;
+    delete d.prints; delete d.vocab; delete d.g; delete st.dry[id]; st.dry["0".repeat(16)] = d;
     delete st.last.prints;
     writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
     writeFileSync(join(r.e.feed, "enabled"), "0".repeat(16) + "\n");
@@ -1154,7 +1154,7 @@ describe("0.24.0 follow-ups", () => {
       const r = await enabled();
       const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
       const d = Object.values(st.dry)[0] as Record<string, unknown>;
-      delete d.prints; delete d.vocab; delete st.last.prints;
+      delete d.prints; delete d.vocab; delete d.g; delete st.last.prints;
       const old = "0".repeat(16), held = "1".repeat(16);
       st.dry = { [old]: { ...d, at: st.last.at - 1 }, [held]: { ...d, at: st.last.at + 1 } };
       if (!uploaded) delete st.last;
@@ -2598,7 +2598,8 @@ describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
     expect(await r.tick()).toBe(WAITS);
     const g = st(r).dry[id].g;
     // 0.35.8 round 1, point 5: the notice gives word and other together, so they go in as other.
-    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 0, 8, 0, 0] });
+    // 0.35.8 round 2, point 4: and the card is told they are mixed, so it never claims 0 for words.
+    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 0, 8, 0, 0], mixed: true });
     expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${g} ${id}\n`);
     expect(st(r).card).toBe(g);
     expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
@@ -2807,7 +2808,7 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     const out = await L.link.feedCard(asked.id, asked.n), dry = pendOf(r.e.feed)[1];
     expect(await L.tap(L.msg(out.message!), `k:feed-on:${asked.id}`)).toBe("feed on");
     const f = statSync(join(r.e.feed, "enabled"));
-    expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${dry}\n`]);
+    expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${dry} ${asked.id}\n`]);
     expect(await r.tick()).toBe("uploaded");
   });
   test("0.35.8 round 1, point 3: a pending file that can't be read is no stale tap: the card stays live, he is told, and his next tap works", async () => {
@@ -2861,7 +2862,7 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     expect(r.puts().length).toBe(0);
     const fresh = await L.link.feedCard(g2, (r.card.asked.at(-1) as { n: number[] }).n);
     expect(await L.tap(L.msg(fresh.message!), `k:feed-on:${g2}`)).toBe("feed on");
-    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a}\n`);
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a} ${g2}\n`);
     expect(await r.tick()).toBe("uploaded");
   });
   test("round 2, point 2: a count saved while the rows on his site were unknown can't hide newly private rows once they are known", async () => {
@@ -2940,5 +2941,84 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     const b = buildSnapshot(rec, pol), p204 = rowIdPrint({ id: "P204", raw: "" });
     expect([before.upPrints!.includes(p204), b.noLinePrints!.filter((x) => !before.noLinePrints!.includes(x)), b.upPrints!.includes(p204), b.heldPrints!.includes(p204)]).toEqual([true, [p204], false, false]);
     expect(C.rowsOf(X.reportText(b, null, null, []))!.noLine).toEqual(b.noLinePrints!);
+  });
+  test("0.35.8 round 2, point 1: a fresh run of a report already turned on needs a new tap, and its upload takes a new baseline", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    r.ctl({ counts: [20, 8, 0, 0, 12] });
+    expect(await r.tick()).toBe("dry run sent");
+    const [g1, a] = pendOf(r.e.feed);
+    expect(feedEnable(r.e.feed, g1, ME).ok).toBe(true);
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a} ${g1}\n`);
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).base.id).toBe(`${a} ${g1}`);
+    r.ctl({ counts: [20, 0, 0, 0, 20] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    // The first report again jumps against the last upload: a fresh dry run, the same id with a new token.
+    r.ctl({ counts: [20, 8, 0, 0, 12] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    const [g2, a2] = pendOf(r.e.feed);
+    expect([a2, st(r).dry[a].g, g2 === g1]).toEqual([a, g2, false]);
+    // The enabled file from the first tap turns nothing on.
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(2);
+    expect(feedEnable(r.e.feed, g2, ME).ok).toBe(true);
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).base.id).toBe(`${a} ${g2}`);
+  });
+  test("0.35.8 round 2, point 1: the way back by hand (the id alone) is bound to the run it was written for, so it can't turn on a later run", async () => {
+    const r = await approvedWith({}, 3);
+    const [id, g] = readFileSync(join(r.e.feed, "enabled"), "utf8").trim().split(" ");
+    expect(st(r).dry[id].g).toBe(g);
+    // An id alone from before 0.35.8, for the approval in force: it still stands.
+    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
+    put(r, (s) => { s.last.enabled = id; });
+    r.commit("state/PENDING.md", pending(4));
+    expect(await r.tick()).toBe("uploaded");
+    // A fresh run of that report: the id alone, written before it, turns it on no longer.
+    put(r, (s) => { s.dry[id].at = s.last.at + 1; s.dry[id].g = "f".repeat(16); });
+    r.commit("state/PENDING.md", pending(5));
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+  });
+  test("0.35.8 round 2, point 2: a pending file there but unreadable keeps pending and the card, logged once; one gone retires the card", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const g = st(r).card, pf = join(r.e.feed, "pending"), logs: string[] = [], was = console.log;
+    r.card.answer = "open";
+    console.log = (m: unknown) => { logs.push(String(m)); };
+    try {
+      rmSync(pf);
+      mkdirSync(pf);
+      for (let i = 0; i < 2; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    } finally { console.log = was; }
+    expect([st(r).card, existsSync(pf), r.card.asked.some((x: any) => x.retire)]).toEqual([g, true, false]);
+    expect(logs.filter((l) => l.includes("the pending file couldn't be read")).length).toBe(1);
+    rmSync(pf, { recursive: true });
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.card.asked.some((x: any) => x.retire === "replaced")).toBe(true);
+  });
+  test("0.35.8 round 2, point 3: a report with no no-line digests (an older exporter) counts its rows with no line in, so new work doesn't pause the site", async () => {
+    const r = await approvedWith({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30, noLine: null }, 80);
+    expect(st(r).last.left).toBe(35);
+    r.ctl({ counts: [85, 5, 0, 35, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 35, noLine: null });
+    r.commit("state/PENDING.md", pending(85));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).last.left).toBe(40);
+  });
+  test("0.35.8 round 2, point 5: the exporter counts a row once, for a private term or for a word, never both", () => {
+    const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures"), rec = mkdtempSync(join(tmpdir(), "once-"));
+    cpSync(join(FIX, "plain"), rec, { recursive: true });
+    const pol = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+    const sf = join(rec, "state", "surface.md"), pf = join(rec, "state", "PENDING.md");
+    // A row with a private term and an unknown word, in its line (version 4) and its cells (version 3).
+    writeFileSync(sf, readFileSync(sf, "utf8").replace("| Tidy the shed |", "| Tidy the shed for Juniper zorblatqux |"));
+    writeFileSync(pf, readFileSync(pf, "utf8").replace("| Gate latch, projects/home.", "| Gate latch, projects/home. Juniper zorblatqux."));
+    const b = buildSnapshot(rec, pol), v3 = buildSnapshotV3(rec, pol, new Date(), null, undefined, { dropWords: true });
+    expect([b.leftOut.term >= 1, b.leftOut.term + b.leftOut.word <= b.snapshot.excluded_rows]).toEqual([true, true]);
+    expect([v3.leftOut.term >= 1, v3.leftOut.term + v3.leftOut.word <= v3.snapshot.excluded_rows]).toEqual([true, true]);
   });
 });
