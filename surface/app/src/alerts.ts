@@ -96,8 +96,9 @@ export function sinceNow(): () => boolean {
   const at = tapping ? -1 : taps;
   return () => !tapping && at === taps;
 }
-// A check turning them back on by itself: his tap waits for it to end, so that his is the last word.
-let backOn: Promise<unknown> = Promise.resolve();
+// Checks turning them back on by themselves: all at once share one try, and his tap waits for it to end, so that his
+// is the last word.
+let backOn: Promise<Turned> | null = null;
 async function his<T>(change: () => Promise<T>): Promise<T> {
   taps++;
   tapping = true;
@@ -120,7 +121,7 @@ async function lookHere(key: string, still: () => boolean): Promise<Look> {
   if (!(await AsyncStorage.getItem(WANTED))) return { state: "off", ready };
   // He had them on here: put back without asking him when the browser allows it, and said, since a question may have
   // come without one.
-  const back = Notification.permission === "granted" && still() ? await (backOn = putOn(ready, still)) : "off";
+  const back = Notification.permission === "granted" && still() ? await (backOn ??= putOn(ready, still).finally(() => (backOn = null))) : "off";
   return { state: back === "on" ? "back" : "stopped", ready };
 }
 
@@ -160,7 +161,7 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
 
 // Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker forgets it at
 // the next alert).
-export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(() => backOn.then(() => putOff(ready)));
+export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(async () => (await backOn, putOff(ready)));
 async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
   try {
     const sub = await reg.pushManager.getSubscription();

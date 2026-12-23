@@ -65,7 +65,8 @@ beforeEach(async () => {
     if (body?.on === true) devices.add(body.url);
     if (body?.on === false) devices.delete(body.url);
     if (body?.on !== undefined) delete stopped[body.name];
-    return res("application/json", { json: async () => ({ v: 1, key, on: devices.has(body?.url), last, failed, stopped: { ...stopped } }) }) as Response;
+    const says = { v: 1, key, on: devices.has(body?.url), last, failed, stopped: { ...stopped } };
+    return res("application/json", { json: async () => says }) as Response;
   });
   AbortSignal.timeout ??= () => new AbortController().signal;
   const reg = {
@@ -145,39 +146,92 @@ test("a browser that lost its address by itself: the Worker is told to drop that
   expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}2`]]);
 });
 
-test("his tap is the last word: a check still running when he turns them off neither turns them on again nor says they are", async () => {
-  for (const when of ["its first ask", "its ask about this device", "the drop of the old address", "the new address"]) {
-    [sub, devices] = [subOf(), new Set([URL_HERE])];
-    await AsyncStorage.setItem(WANTED, URL_HERE);
-    const { unmount } = render(<><AlertNotes /><Alerts /></>);
-    await settle();
-    expect(words()).toBe(WORDS.on);
-    // Its push service ended it; he comes back to the page, and the check that would put it back is held up.
-    devices.clear();
+// Holds up the answer to one ask of each kind named (or the read of what he was told), and notes every ask by its kind.
+function slow() {
+  const holds: Record<string, Promise<void>> = {};
+  const asks: string[] = [];
+  const wait = (kind: string) => {
+    const held = holds[kind];
+    delete holds[kind];
+    return held;
+  };
+  const [fetchNow, read] = [globalThis.fetch, AsyncStorage.getItem];
+  globalThis.fetch = jest.fn(async (path, init) => {
+    const body = String(init?.body ?? "");
+    const kind = /"on":false/.test(body) ? "the drop of an address" : /"on":true/.test(body) ? "a new address" : body ? "the ask about this device" : "the first ask";
+    asks.push(kind);
+    const answer = await fetchNow(path, init);
+    await wait(kind);
+    return answer;
+  });
+  AsyncStorage.getItem = async (k: string) => {
+    const v = await read(k);
+    if (k === "cain-alerts-said") await wait("what he was told");
+    return v;
+  };
+  const hold = (kind: string) => {
     let go = () => {};
-    const held = new Promise<void>((r) => (go = r));
-    let first = true;
-    const real = globalThis.fetch;
-    globalThis.fetch = jest.fn(async (path, init) => {
-      const body = String(init?.body ?? "");
-      const now = /"on":false/.test(body) ? "the drop of the old address" : /"on":true/.test(body) ? "the new address" : body ? "its ask about this device" : "its first ask";
-      if (first && now === when) {
-        first = false;
-        await held;
-      }
-      return real(path, init);
-    });
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    await settle();
-    fireEvent.click(button()!);
-    await settle();
-    go();
-    await settle();
-    await settle();
-    expect([when, first, words(), sub, [...devices], await AsyncStorage.getItem(WANTED), screen.queryByTestId("alert-stopped")]).toEqual([when, false, WORDS.off, null, [], null, null]);
-    globalThis.fetch = real;
-    unmount();
-  }
+    holds[kind] = new Promise<void>((r) => (go = r));
+    return () => (expect(holds).toEqual({}), go()); // it was reached
+  };
+  return { asks, hold, end: () => ([globalThis.fetch, AsyncStorage.getItem] = [fetchNow, read]) };
+}
+const comeBack = async () => {
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  await settle();
+};
+
+test.each([
+  ["the first ask", ""],
+  ["the ask about this device", ""],
+  ["the ask about this device", ", having found them still on,"],
+  ["the ask about this device", " and let go before his tap is done"],
+  ["the drop of an address", ""],
+  ["a new address", ""],
+  ["what he was told", ""],
+])("his tap is the last word: a check held at %s%s when he turns them off asks for nothing more, and neither turns them on again nor says they are", async (when, how) => {
+  [sub, devices] = [subOf(), new Set([URL_HERE])];
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  render(<><AlertNotes /><Alerts /></>);
+  await settle();
+  expect(words()).toBe(WORDS.on);
+  // Its push service ended it; he comes back to the page, and the check that would put it back is held up.
+  if (!how.includes("still on")) devices.clear();
+  const { asks, hold, end } = slow();
+  const go = hold(when);
+  await comeBack();
+  asks.length = 0;
+  const tapGoes = how.includes("before") ? hold("the drop of an address") : () => {};
+  fireEvent.click(button()!);
+  await settle();
+  go();
+  await settle();
+  tapGoes();
+  await settle();
+  end();
+  expect(asks).toEqual(["the drop of an address"]); // his own
+  expect([words(), sub, [...devices], await AsyncStorage.getItem(WANTED), screen.queryByTestId("alert-stopped")]).toEqual([WORDS.off, null, [], null, null]);
+});
+
+test("two checks at once put his alerts back once, and his tap waits for both", async () => {
+  [sub, devices] = [subOf(), new Set([URL_HERE])];
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  render(<Alerts />);
+  await settle();
+  devices.clear();
+  const { asks, hold, end } = slow();
+  // The first is held as it gives the new address, which the second finds the Worker without.
+  const go = hold("a new address");
+  await comeBack();
+  devices.clear();
+  await comeBack();
+  fireEvent.click(button()!);
+  await settle();
+  go();
+  await settle();
+  end();
+  expect([words(), sub, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual([WORDS.off, null, [], null]);
+  expect([made, asks.filter((a) => a === "a new address")]).toEqual([1, ["a new address"]]);
 });
 
 test("ten devices already on: it says to turn one off first, and the button works again once he has", async () => {
