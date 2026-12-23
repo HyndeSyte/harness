@@ -168,7 +168,7 @@ import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as ed
 import { type ArchiveFile, budgetWhy, type Needle, SCAN_VERSION, type ScanResult, scanFile } from "./scan.ts";
 import { NOT_KNOWN, parseReportEntry } from "./report.ts";
 import { type InstallRec, parseInstalls } from "./install.ts";
-import { emptyHold, type Hold, InstallHold, parseHold } from "./hold.ts";
+import { type Hold, InstallHold, parseHold } from "./hold.ts";
 
 export const PROTOCOL = 1;                       // the verdict protocol version, bound into the armed state
 export const BACKUP_SCOPE = "app-only";          // the backup scope bound into the armed state
@@ -874,9 +874,9 @@ export class Keeper {
     const f = saved as any; if (f?.format === 1 && f.hold) this.st.hold = parseHold(f.hold);   // (0.4.0)
   }
 
-  readonly hold = new InstallHold({ now: () => this.now(), get: () => (this.st.hold ??= emptyHold()), set: (h) => { this.st.hold = h; }, save: () => this.save(), log: (l) => this.d.log(l),
+  readonly hold = new InstallHold({ now: () => this.now(), st: () => this.st, save: () => this.save(), log: (l) => this.d.log(l),
     key: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key && (p.confirmed || p.enrollId === this.st.hold?.enroll) ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId! }; },
-    installs: () => this.st.installs ?? {}, open: () => this.open().map((a) => a.id) });
+    open: () => this.open().map((a) => a.id) });
   // (0.1.7) Every state write moves the enrollment counter on.
   save(): boolean { this.st.counter++; return this.d.save(this.st) !== false; }
   // (0.1.7) The claim record's lock: claim, cancel and consume (and expiry) run one at a time, in order.
@@ -1638,7 +1638,7 @@ export class Keeper {
 
   start(): void {
     const now = this.now();
-    this.hold.start();   // (0.4.0) before the rule below, which it doesn't change
+    this.hold.start();   // (0.4.0) before the rule below
     // (0.1.11) an operation left pending by a restart: its write's outcome is unknown, so it is late (reconciled by name or id)
     for (const [k, o] of Object.entries(this.st.ops ?? {})) if (o.state === "pending" && this.opPut(k, { ...o, state: "late" }, { gen: o.gen ?? 0, id: o.id })) this.d.log(`${o.op} (operation ${o.id}): left pending by a restart: marked late, reconciled by its name or id`);
     if (this.st.heartbeat && now - this.st.heartbeat > REWIND_MS) {

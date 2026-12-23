@@ -4,7 +4,7 @@
 
 - Keeper now remembers what should hold back an install without your tap. **No install goes in that way today, and this version starts none.**
 - After a Harness version that didn't come up working, installs without a tap are paused until you end the pause yourself. The version that failed never counts as fine again.
-- Keeper keeps its own copy of your Stop and of the switch that lets clean changes go in alone. Putting Cain back from an older backup can't undo them, or the pause; only your own tap does.
+- Keeper keeps its own copy of your Stop and of the switch that lets clean changes go in alone. An older backup of Cain can't undo them, or the pause; only your own tap can.
 - Whatever Keeper can't read counts as stopped, off or paused. Cain doesn't use this yet. Your Stop and your Ship cards work as before.
 - Nothing for you to do. As after every Keeper update, any rollback drills recorded for Cain have to be run again, once, after the Keeper updates now being built are all in.
 

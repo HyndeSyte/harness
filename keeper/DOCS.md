@@ -1079,17 +1079,17 @@ messages still owed to the old check are dropped.
 
 ## What Keeper holds about installs (0.4.0)
 
-For installs that may one day go in with no tap. None does today, nothing here installs or restores, and Cain's link doesn't
-use it yet.
+For installs that may one day go in with no tap. None does today, and Cain's link doesn't
+use this yet.
 
-- **The pause** starts when the install watch (`harness_alert`) finds a new Harness version not working. Only your tap ends it.
+- **The pause** starts when the install watch (`harness_alert`) finds a bad new Harness version. Only your tap ends it.
 - **What failed** is kept for good: the version, and its head if the link named it before the install.
 - **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
 - **Stricter or looser.** Cain's App token can stop, switch off or pause. Looser takes a word the link's Ship key signs for
   your tap, with a challenge from Keeper that works once, for 10 minutes; a later Stop, pause or bad install voids it.
 - **Not known is held.** A state that is damaged, an older Keeper's or put back from a backup is held until you tap again. A
   mark Keeper's backups leave out (`drill-spent/hold-mark`) tells that from a power cut, which costs no tap.
-- **It never says yes in this version:** Keeper keeps no record yet that its watch was drilled.
+- **It never says yes yet:** Keeper keeps no record that its watch was drilled.
 - **What it can't do.** A Stop counts here only once the link told Keeper. A lost or restored state lacks what failed
   since; after a restore, confirm the Ship key again first, as for Ship.
 
