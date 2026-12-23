@@ -10,7 +10,8 @@ adversarial review rounds.
 """
 
 import pathlib
-import re
+
+from . import versioncheck
 
 
 def _version(package: pathlib.Path) -> str:
@@ -21,10 +22,9 @@ def _version(package: pathlib.Path) -> str:
     beside = package.parent
     config = (beside.parent if (beside / "SOURCE_TREE").is_file() else beside) / "config.yaml"
     try:
-        found = re.findall(r'^version: ?"?(\d+\.\d+\.\d+)"?$', config.read_text("utf-8"), re.M)
+        return versioncheck.version(config.read_text("utf-8"))           # read strictly: one clear X.Y.Z or none
     except (OSError, ValueError):
         return "unknown"
-    return found[0] if len(found) == 1 else "unknown"
 
 
 __version__ = _version(pathlib.Path(__file__).resolve().parent)

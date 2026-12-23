@@ -273,14 +273,19 @@ def test_the_image_reads_the_config_its_dockerfile_leaves_beside_the_package(tmp
     from harness import _version, buildid
     docker = (ADDON / "Dockerfile").read_text(encoding="utf-8")
     assert docker.index("> /opt/harness/BUILD_ID") < docker.index("mv /tmp/harness-build/config.yaml /opt/harness/config.yaml")
-    assert "assert harness.__version__ != 'unknown'" in docker           # an image that can't tell isn't built
+    run = docker[docker.index("RUN "):docker.index("LABEL")]
+    assert "assert" not in run                                           # python -O would drop it
+    assert ("harness.versioncheck as v; sys.exit(v.check(harness.__version__, '/opt/harness/config.yaml', "
+            "'/tmp/harness-build/Dockerfile'))") in run                  # an image that can't tell isn't built
+    assert run.index("mv /tmp/harness-build/config.yaml") < run.index("v.check(") < run.index("rm -rf /tmp/harness-build")
     assert (ADDON / "app" / "SOURCE_TREE").is_file()                     # the source tree's mark, never in the image,
     assert "app/SOURCE_TREE" in (ADDON / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "SOURCE_TREE" in buildid.SKIP_FILES                           # nor in the build id the two must share
     app = tmp_path / "opt" / "harness"
     package = _laid_out(app / "harness", (app, "9.8.7"))
     assert _version(package) == "9.8.7"
-    for bad in (b'version: "9.8"\n', b'version: "9.8.7"\nversion: "9.8.8"\n', b"name: X\n", b'version: "9.8.7"\n\xff'):
+    for bad in (b'version: "9.8"\n', b'version: "9.8.7"\nversion: "9.8.8"\n', b"name: X\n", b'version: "9.8.7"\n\xff',
+                b"version:9.8.7\n", b'version: "9.8.7\n', b'version: 9.8.7"\n', b'version: "9.8.7"\nname: X\nversion: "9.8.7"\n'):
         (app / "config.yaml").write_bytes(bad)
         assert _version(package) == "unknown", bad
 
