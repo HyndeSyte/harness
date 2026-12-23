@@ -1,11 +1,16 @@
 # Changelog
 
-## 0.35.6
+## 0.35.7
 
 - More of Cain's Gmail tools are switched off for his session, by name: editing or deleting a draft, trashing or untrashing a message or thread, marking or unmarking one as spam, adding or removing a label (sensitive labels included), and making, changing or deleting a label. Sending, replying and forwarding stay off, as before. Reading mail and writing a new draft are not switched off.
 - The record keeper no longer takes requests sent as "your page" or notes for Cain, and relays none. Nothing has sent one in two months: your site reaches Cain through its own signed messages, and that is unchanged.
 - Two programs that feed Cain's checks now start in the App's own folder, /opt/cain, run by full path (/usr/bin/env, then /usr/local/bin/bun), with an empty environment except for what is named. His status line gets only a home folder that doesn't exist. The start's check of his user gets that home, a fixed search path (/usr/local/bin, /usr/bin, /bin), the language and the time zone. Nothing else from his session, from the App or from his own files reaches either, such as a changed search path or a Bun setting.
 - Alarms hold up better: a missed alarm about answers from your site is retried. With the disk full, the session check still raises its alarm once and stops its outside heartbeat, so the outside check tells you too. Its note of an alarm it couldn't save is saved again on each later check until it is, and the heartbeat comes back only then, so a restart doesn't tell you the same alarm twice. The record keeper ends a stuck git call after two minutes (twenty for the first full download), along with everything that call started, and once all of it has stopped it clears the lock files that call left in its own copy, so the next try goes through.
+
+## 0.35.6
+
+- Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
+- Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing. If it can't even keep its daily note of when it last ran, Cain hears that once, and again after every 30 days it lasts.
 
 ## 0.35.5
 
