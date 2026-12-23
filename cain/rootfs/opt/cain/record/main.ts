@@ -17,6 +17,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { stallStarter, REPORT as STALL_REPORT, type Post } from "./stall-start.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
 export type Config = {
@@ -751,10 +752,13 @@ export function nightly(cfg: Config): boolean {
 export async function keep(cfg: Config, o: {
   pollMs?: number; fullMs?: number; stop?: () => boolean; nightly?: boolean;
   clock?: () => number; sleep?: (ms: number) => Promise<unknown>; run?: (cfg: Config) => { ok: boolean };
+  post?: Post;   // for tests: how the stall check's start reaches GitHub
 } = {}) {
   const pollMs = o.pollMs ?? 2_000, fullMs = o.fullMs ?? 60_000;
   const clock = o.clock ?? Date.now, sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms)), run = o.run ?? cycle;
   let due = 0, paused = false, lastNight = "", lastTry = -Infinity;
+  const stall = stallStarter({ remote: cfg.remote, token: cfg.token, tz: cfg.tz, file: join(dirname(stateFile(cfg)), "record-stall-start.json"),
+    report: () => tree(cfg).read(STALL_REPORT), say: (line) => relay(cfg, line), log, save: writeAtomic, post: o.post });
   while (!o.stop?.()) {
     if (clock() >= due || (!paused && queued(cfg))) {
       let ok = false;
@@ -771,6 +775,7 @@ export async function keep(cfg: Config, o: {
         lastTry = Date.now();
         if (nightly(cfg)) lastNight = day;
       }
+      await stall(clock());   // the nightly stall check, started on GitHub on time (stall-start.ts)
     }
     await sleep(pollMs);
   }
