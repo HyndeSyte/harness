@@ -879,6 +879,37 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       expect([e, told]).toEqual(e === 1 ? [1, T + 2 * STOP_BOUND_S] : [2, undefined]);
     }
   });
+  test("a sign-in settled just before the hour: judged from his last sign of life, not from the hold", () => {
+    const f = { h: { asked: T }, limit: null, excused: false, judge: true };
+    let st: ReturnType<typeof stopJudge>["st"] = { raised: "frozen", at: T, told: false, life: T, fresh: T, freshRun: E, freshPass: "a".repeat(16), taken: T + 10, ended: T + 15, restarted: T + 20 };
+    for (let now = T + PASS_EVERY_S; now < T + 2 * STOP_BOUND_S; now += PASS_EVERY_S) {
+      const j = stopJudge(st, { ...f, now, elsewhere: 1 });
+      expect(j.tell).toBeUndefined();
+      st = j.st;
+    }
+    expect(stopJudge(st, { ...f, now: T + 2 * STOP_BOUND_S - 30 }).tell?.kind).toBe("frozen-unhealed");
+  });
+  test("a probe alarm left standing from before this outage holds the freeze only the hour", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    writeFileSync(w.p.alarmed, `${T - 3600} probe\n`);
+    w.tmux = false;
+    await run(w, at + PASS_EVERY_S, at + 3 * 3600);
+    expect([w.tells().map((n) => n[1]), w.toldAt! - at <= 2 * STOP_BOUND_S + PASS_EVERY_S]).toEqual([["frozen"], true]);
+  });
+  test("a long stretch of passes that didn't judge: a freeze then found runs its bound from now", async () => {
+    const w = world();
+    w.runner = false;
+    w.session("e".repeat(16), T - 7200);
+    await w.pass(T - 7200);
+    writeFileSync(w.p.alive, `${T - 300}\n`);                         // passes ran since, none judged
+    w.answers = false;
+    await w.pass(T);
+    expect([w.stuck().raised, w.stuck().life]).toEqual(["frozen", T]);
+    await w.pass(T + 2 * HEAL_PASS_S, true);
+    expect(w.tells()).toEqual([]);
+  });
   test("a freeze first judged past the bound: told at the next look when the passes ran on time, from now after a gap", () => {
     const f = { h: { asked: T - 3600, answered: T - 3600 }, limit: null, excused: false, judge: true, since: T - 3600, run: E, pass: "a".repeat(16) };
     const now = T, alive = T - STOP_BOUND_S - 120;

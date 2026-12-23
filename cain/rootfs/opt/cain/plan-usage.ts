@@ -141,7 +141,7 @@ export function lineTokens(line: string, since: number): number {
   return n;
 }
 
-// The week's figure for probe/ahead.ts (percent, reset, read at; seconds). null: unknown or not all finite.
+// The week's figure for probe/ahead.ts. null: unknown.
 export type WeekUsed = { used: number; resets: number; at: number };
 export function readWeekUsed(o: { file?: string; uid?: number; now?: Date } = {}): WeekUsed | null {
   const f = readPlanFile(o.file ?? planFile(), o.uid ?? planUid());

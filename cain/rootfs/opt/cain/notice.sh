@@ -780,7 +780,7 @@ check_readback() {
   esac
   return 0
 }
-stands() { local g; for g; do [ -f "$DIR/$g" ] && ! grep -qx 'clear 1' "$DIR/$g" && return; done; return 1; }   # one of these groups' alarms is up
+stands() { local g; for g; do ( load "$g" && [ "$clear" != 1 ] ) && return; done; return 1; }   # one of these groups' alarms is up
 tick() {
   local rc=0 last fp="" fp_last g h
   last="$(head -n 1 "$PROBED" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9' || true)"
@@ -791,26 +791,27 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
-  # Its own kind and group (round 2). A running feed can leave the site behind: "current" is when a tick last saw it up to
-  # date. Told after 2 hours (a day when it waits on his OK), not while the feed's stop, lock or setup alarm stands.
+  # Its own kind and group (round 2). "current": a tick last saw the site up to date. Behind: told after 2 hours (a day
+  # when it waits on his OK), not while the feed's stop, lock or setup alarm stands.
   local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot cur why="" by=7200 m c
   now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"; cur="${fs%/*}/current"
   m=$(stat -c %Y "$fs" 2>/dev/null) || m=0; c=$(stat -c %Y "$cur" 2>/dev/null) || c=0
   if [ "$m" = 0 ]; then why="the feed has written no status since the App started"
   elif [ $((now - m)) -gt "$FEED_STALE_S" ]; then why="the feed stopped writing its status"
   elif grep -qE '^surface feed: (up to date|uploaded)' "$fs"; then touch "$cur" || true; clear_groups surfacewd || rc=1
-  elif [ "$c" = 0 ]; then touch "$cur" || true   # not known yet: an alarm that stands stays
+  elif [ "$c" = 0 ]; then touch "$cur" || true   # not known yet
   else
     if grep -q "until the owner enables" "$fs"; then by="$DAY"; fi
     if [ $((now - c)) -gt "$by" ] && ! stands surfaceoff surfacelock surfacesetup; then why="behind your list since $(date -d "@$c" '+%A at %-I:%M %p')"; fi
   fi
-  if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && ! stands surfacewd; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
+  # An owed lag alarm gives way to a stop.
+  if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && { ! stands surfacewd || { [[ "$why" != behind* ]] && load surfacewd && [[ "$cause" = behind* ]] && [ "$discord$sent" = 00 ]; }; }; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1
     # One cause, one alarm, on a retry too.
-    elif ! waits "$kind" && ! { [ "$g" = usage ] && stands stuck && grep -qx 'kind usage-limit' "$DIR/stuck"; } \
-      && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
+    elif [ "$g" = usage ] && stands stuck && grep -qx 'kind usage-limit' "$DIR/stuck"; then [ "$discord$sent" != 00 ] || rm -f "$DIR/usage"
+    elif ! waits "$kind" && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
   done
   return "$rc"
 }

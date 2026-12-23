@@ -243,7 +243,7 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
 // back, nothing of the file. A look that failed is "unread", which says nothing.
 export function signinLook(word: string): SigninState { return word === "ok" || word === "out" ? word : "unread"; }
 function signinNow(): SigninState { return signinLook(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim()); }
-// When it ends (signinEnd), the same way: that number alone; 0 for anything else.
+// When it ends (signinEnd); 0 if not known.
 function signinEnds(): number { return Number(/^\d{1,12}$/.exec(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts end /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim())?.[0] ?? 0); }
 // ready, at work, a sign-in, an API error, or other.
 function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
@@ -305,9 +305,9 @@ export interface PassDeps {
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
   session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
   signin?: () => SigninState;                        // his sign-in file (signinNow)
-  signinEnds?: () => number;                         // when it ends, epoch seconds (0: not known)
-  usage?: () => WeekUsed | null;                     // the week's plan usage (readWeekUsed)
-  quick?: boolean;                                   // a look between passes (restOf): the stop signal and its ask only
+  signinEnds?: () => number;                         // signinEnd
+  usage?: () => WeekUsed | null;                     // readWeekUsed
+  quick?: boolean;                                   // a look between passes (restOf)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
@@ -379,15 +379,17 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api" || out !== undefined
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
+  const hj = h as Hourly & { judged?: number }, judged = hj.judged;   // the last pass that judged
+  if (!hold) hj.judged = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
   const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
-  // His transcript's own time (transcriptTail's sig ends in it), not the pass that saw it change.
+  // His transcript's own time (its sig's end), not the pass that saw it change.
   const wrote = Number(tx?.sig.split(" ")[2]) / 1000 || (h.grew ?? 0);
   const alive = Math.max(h.answered ?? 0, Math.min(Math.ceil(wrote), now), h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
   const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
-    elsewhere: told || appStopped || had !== "" ? 2 : +(out !== undefined), prev: lastPass ?? undefined,
+    elsewhere: told || appStopped || +(text(p.alarmed) ?? "").split(" ")[0] >= st.at! ? 2 : +(out !== undefined || had !== ""), prev: judged,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();
@@ -507,7 +509,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     if (rc <= 1) io.rm(p.signinTold);
     else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
   }
-  // Told ahead (probe/ahead.ts), each kept only when it changed.
+  // Told ahead (ahead.ts), kept when changed.
   const keep = <T>(name: string, judge: (k: T | null) => T | null) => {
     const f = join(p.dir, name), k = json<T>(f), next = judge(k);
     if (JSON.stringify(next) !== JSON.stringify(k)) io.write(f, JSON.stringify(next));
@@ -517,8 +519,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   return result;
 }
 
-// The rest between two passes: while a quiet fresh start is under way, a quick look every HEAL_PASS_S, so the new session is
-// asked as soon as it is there and the stop signal's bound holds. Not while another alarm owns the outage: it may last days.
+// Between passes: a quick look every HEAL_PASS_S while a quiet fresh start is under way and no other alarm owns the outage.
 export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
   for (let left = PASS_EVERY_S; left > 0;) {
     let heal = false;

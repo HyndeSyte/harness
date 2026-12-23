@@ -189,4 +189,15 @@ describe("in notice.sh", () => {
     w.run("tick"); w.run("tick");
     expect(w.bot().map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
   });
+  test("held that way it is dropped, so it never comes after the limit's alarm once that is over", () => {
+    const w = world(), nd = join(w.d, "c1", "notice.d");
+    writeFileSync(join(w.d, "down"), "");
+    for (const k of ["usage-most", "usage-limit"]) expect(w.run("tell", k, "x")).toBe(0);
+    rmSync(join(w.d, "down"));
+    w.run("tick");
+    expect(existsSync(join(nd, "usage"))).toBe(false);
+    rmSync(join(nd, "stuck"));                                           // the limit's alarm over
+    w.run("tick"); w.run("tick");
+    expect(w.bot().map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
+  });
 });

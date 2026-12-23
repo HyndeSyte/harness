@@ -117,8 +117,7 @@ export function signinState(dir: string, now = Date.now(), read: (f: string) => 
   return works(o?.accessToken, o?.expiresAt) || works(o?.refreshToken, o?.refreshTokenExpiresAt) ? "ok" : "out";
 }
 
-// When that sign-in ends (epoch seconds, past or not): its renewal's end, or the access's when no renewal is saved. 0: not
-// given, or not read.
+// When that sign-in ends (epoch seconds): its renewal's end, else the access's. 0: not known.
 export function signinEnd(dir: string, read: (f: string) => Got = (f) => readSignin(f)): number {
   try {
     const got = read(join(dir, SIGNIN_FILE)), o = got.ok ? JSON.parse(got.raw.toString("utf8")).claudeAiOauth : {};

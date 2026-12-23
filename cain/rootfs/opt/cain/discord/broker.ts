@@ -152,7 +152,7 @@ export class BrokerSession {
   constructor(private d: BrokerDeps) {}
 
   // The liveness check's line, handed to his session as a message of his channel. false when there
-  // is no session listening yet (siteMessage): dropped unseen, it would come again only 15 minutes later.
+  // is no session listening yet (siteMessage).
   probe(messageId: string, now = Date.now()): boolean {
     if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: PROBE_LINE,

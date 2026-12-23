@@ -1055,6 +1055,44 @@ describe("round 2", () => {
     }
   });
 
+  test("a lag alarm not yet through gives way to the stop alarm once the feed stops, while another feed alarm stands", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-lagstop-"));
+    const env = { ...process.env, ...home(dir) };
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ ! -e "${dir}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+    writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+    writeFileSync(cur, "");
+    Bun.spawnSync(["touch", "-d", "3 hours ago", cur]);
+    writeFileSync(join(dir, "down"), "");
+    n("tick");
+    expect(state(dir, "surfacewd")).toContain("cause behind your list since");
+    n("tell", "surface-off", "the upload failed (exit 1)");
+    rmSync(join(dir, "down"));
+    n("tick");
+    Bun.spawnSync(["touch", "-d", "20 minutes ago", fs]);
+    n("tick"); n("tick");
+    const wd = sent(dir).filter((l) => l.includes("isn't being updated"));
+    expect([state(dir, "surfacewd").includes("cause the feed stopped writing its status"), wd.length, wd[0]]).toEqual([true, 1, expect.stringContaining("the feed stopped writing its status")]);
+  });
+
+  test("a damaged or partial state file of the feed's other alarms doesn't count as standing", () => {
+    for (const body of ["", "cause x\nsent 0\n", "kind \nclear 0\n", "kind nonsense\n"]) {
+      const dir = mkdtempSync(join(tmpdir(), "feed-torn-"));
+      const env = { ...process.env, ...home(dir) };
+      const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+      mkdirSync(join(dir, "surface-feed"));
+      mkdirSync(join(dir, "c1", "notice.d"), { recursive: true });
+      writeFileSync(join(dir, "c1", "notice.d", "surfaceoff"), body);
+      writeFileSync(join(dir, "surface-feed", "status.txt"), "surface feed: held: rows left out jumped; last upload never\n");
+      writeFileSync(join(dir, "surface-feed", "current"), "");
+      Bun.spawnSync(["touch", "-d", "3 hours ago", join(dir, "surface-feed", "current")]);
+      n("tick");
+      expect([body, sent(dir).length, sent(dir)[0]]).toEqual([body, 1, expect.stringContaining("behind your list since")]);
+    }
+  });
+
   test("a status or clock file that goes between its check and its read is taken as missing: the tick goes on", () => {
     for (const gone of ["status.txt", "current"]) {
       const dir = mkdtempSync(join(tmpdir(), "feed-race-"));

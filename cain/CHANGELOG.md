@@ -6,7 +6,7 @@
 - Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
 - Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
 - If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
-- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, and one quiet line when it is over.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.7
 

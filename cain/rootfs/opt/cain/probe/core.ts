@@ -306,8 +306,8 @@ export function signedOut(h: Hourly, now: number, says: { refused: number; worke
 // STOP_BOUND_S, with nothing needed from the session (notice.sh, group "stuck": his bot and the Cain App
 // alarms automation, both at the raise). A frozen session is healed first, quietly (Cain 0.25.2): the
 // App asks the run script to start his session fresh (the fresh mark, bound to the run and the pass), and
-// the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when he isn't back
-// within STOP_BOUND_S of his last sign of life, or when one already did within FRESH_GAP_S.
+// the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when it didn't
+// bring him back within STOP_BOUND_S of his last sign of life, or when one already did within FRESH_GAP_S.
 // A session excused until the cap ran out is never started fresh: it is told as before. A stop he never
 // heard of clears without a word. Two raises, one signal per stop, one clear:
 //   - usage-limit: Claude Code's own limit line on his screen (anchored: limitOnScreen), or Claude Code's
@@ -325,8 +325,7 @@ export const STOP_BOUND_S = ASK_EVERY_S + ANSWER_S + PASS_EVERY_S;    // 30 minu
 // after it, 25 - 2.5 + 5 = 27.5 minutes, inside the bound. A tool running inside the same bound holds
 // the deadline of an ask (toolLive), never the cap.
 export const HOLD_MAX_S = STOP_BOUND_S - PASS_EVERY_S;
-// A quiet fresh start adds nothing to that bound: meanwhile the probe looks every HEAL_PASS_S (probe/main.ts restOf) and
-// tells HEAL_MAX_S after his last sign of life, two of those looks to spare.
+// A quiet fresh start: looks every HEAL_PASS_S (main.ts restOf), told HEAL_MAX_S after his last sign of life.
 export const HEAL_PASS_S = 30;
 export const HEAL_MAX_S = STOP_BOUND_S - 2 * HEAL_PASS_S;
 // The limit's words, in this one place. No real capture of Claude Code's own limit text is in this
@@ -481,8 +480,8 @@ export interface StopFacts {
   hint?: boolean;                                // limitHint: the limit's words elsewhere on his screen
   excused: boolean;
   judge: boolean;                                // asks run and can be answered (not a restart, a failed layer, the App's own stop)
-  elsewhere?: number;                            // 2: another alarm tells of this; 1: may yet (a sign-in not settled)
-  prev?: number;                                 // the probe's previous pass
+  elsewhere?: number;                            // 2: told of elsewhere; 1: may be
+  prev?: number;                                 // the last pass that judged
   alive?: number;                                // his last sign of life: an answer, a transcript change, a restart
   since?: number;                                // the judgement (re)started: an ask made before it isn't judged
   run?: string;                                  // his session's current run, root's record, when one runs
@@ -554,7 +553,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     // Only an answer to an ask made after the raise, and once a fresh start ended the old run, after
     // that end (after the replacement run started, once one did; after the take, once it was abandoned):
     // root's own fact. An answer from the old run between the take and its end never counts.
-    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted !== undefined ? s.restarted - 1 : s.ended ?? s.taken ?? 0);   // -1: an ask in that very second went to the new run
+    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted !== undefined ? s.restarted - 1 : s.ended ?? s.taken ?? 0);   // -1: that second's ask went to the new run
     if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && h.answered !== undefined && h.answered >= h.asked) {
       const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
       if (told) return { st: keep, clear: true, told: true };
@@ -574,11 +573,12 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     if (s.raised === "frozen" && !s.up && (sig || f.hint))
       return { st: { ...s, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
     if (s.raised === "frozen" && quiet) {
-      // Told another way: no tell below, and the bound starts anew after. Not told yet: held twice the bound at most.
+      // Told another way: the bound starts anew. Unsettled: held twice the bound at most.
       const e = f.elsewhere ?? 0;
-      if (e > 1 || (e && f.now - s.at! < 2 * STOP_BOUND_S)) return { st: { ...s, life: f.now } };
+      if (e > 1) return { st: { ...s, life: f.now } };
+      if (e && f.now - s.at! < 2 * STOP_BOUND_S) return { st: s };
       const late = FRESH_WAIT_S + SLACK_S, gone = f.now - (e ? s.at! : s.life ?? s.at!);
-      // Never before the run script had two looks to take the mark: a tell takes the mark back.
+      // Not before the run script had two looks at the mark.
       if (gone >= HEAL_MAX_S && f.now - s.fresh! >= 2 * HEAL_PASS_S)
         return { st: { ...s, told: true }, tell: { kind: s.restarted === undefined ? "frozen" : "frozen-unhealed", cause: `no sign of life for ${mins(gone)} minutes` } };
       if (s.restarted !== undefined) {
@@ -627,7 +627,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
       return { st: told, tell: { kind: st.freshOk ? "frozen-again" : "frozen-tried", cause: `${cause}, ${mins(f.now - st.freshAt)} minutes after his session was started fresh` } };
     // No run to name, or no pass id: no fresh start can be asked for.
     if (!f.run || !f.pass) return { st: told, tell: { kind: "frozen-nostart", cause: `${cause}, and there was no run of his session to start fresh` } };
-    // Frozen: his session starts fresh, nobody told. The bound runs from here only when the last pass is past it too.
+    // Frozen: started fresh, nobody told. The bound runs from now when the last judged pass is past it too.
     const gap = f.now - (f.prev ?? -Infinity);
     return { st: { ...keep, raised: "frozen", at: f.now, told: false, life: quiet > STOP_BOUND_S && !(gap >= 0 && gap <= STOP_BOUND_S) ? f.now : f.now - quiet, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
   }
