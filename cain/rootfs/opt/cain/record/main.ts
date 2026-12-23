@@ -11,13 +11,16 @@
 // that counts, and the record's state/holds.json is put back to it if it drifts.
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, chownSync, chmodSync,
-  openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
+  openSync, fstatSync, closeSync, writeSync, fsyncSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
+  COMMITMENTS_PATH, PENDING_PATH, openRows, rowHash, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
+import { noteRanOut, ranOutPass, reviveRanOut, UNKNOWN, type Entry, type RanOut, type Unsaved } from "./ran-out.ts";
+// Lines told about laptop holds that ran out whose save failed, by state file: kept in memory so none repeats (ran-out.ts).
+const ranOutUnsaved = new Map<string, Unsaved>();
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -260,8 +263,21 @@ function logbook(cfg: Config): Map<string, Outcome> {
   return last;
 }
 
-function relay(cfg: Config, text: string) {
-  appendFileSync(cfg.relay, JSON.stringify({ text: clean(text, 2400) }) + "\n");
+// A line for Cain, appended to the relay queue. True only when the whole line is in the queue file and on the disk:
+// a queue that isn't a plain file (/dev/null, say) or a short write is false, not success. Throws as before when the
+// file can't be opened or written; callers that only tell don't read the answer.
+function relay(cfg: Config, text: string): boolean {
+  const line = Buffer.from(JSON.stringify({ text: clean(text, 2400) }) + "\n");
+  const fd = openSync(cfg.relay, "a");
+  try {
+    const before = fstatSync(fd);
+    let off = 0;
+    while (off < line.length) { const n = writeSync(fd, line, off, line.length - off); if (n <= 0) return false; off += n; }
+    if (!before.isFile()) return false;
+    fsyncSync(fd);
+    const after = fstatSync(fd);
+    return after.isFile() && after.size >= before.size + line.length;
+  } finally { closeSync(fd); }
 }
 
 function logOutcome(cfg: Config, o: Outcome) {
@@ -344,7 +360,7 @@ type Waiting = { req: Request; since: string; local: boolean };
 // STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
 // marked file sent again with its own id inside its mark's window is still an id already used.
 type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus;
-  commitments?: StoreSeen; stallIds?: Record<string, string> };
+  commitments?: StoreSeen; stallIds?: Record<string, string>; ranOut?: RanOut };   // ranOut: laptop holds that ran out (ran-out.ts)
 // A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
 export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
 
@@ -363,7 +379,8 @@ export function writeAtomic(file: string, text: string) {
   renameSync(tmp, file);
 }
 
-function revive(j: any): State | null {
+// onDropped: a laptop hold that ran out was left out as malformed (ran-out.ts), so the state is to be saved once.
+function revive(j: any, onDropped: () => void = () => {}): State | null {
   if (!j || typeof j !== "object") return null;
   const holds = parseHolds(JSON.stringify(j.holds ?? {}));
   if (!holds) return null;
@@ -379,10 +396,16 @@ function revive(j: any): State | null {
   if (j.stallIds && typeof j.stallIds === "object" && !Array.isArray(j.stallIds))
     for (const [id, at] of Object.entries(j.stallIds)) if (STALL_ID.test(id) && typeof at === "string" && !Number.isNaN(Date.parse(at))) stallIds[id] = at;
   return { holds, waiting, alive: typeof j.alive === "string" ? j.alive : undefined, downtime,
-    ...(Object.keys(stallIds).length ? { stallIds } : {}),
+    ...(Object.keys(stallIds).length ? { stallIds } : {}), ...(j.ranOut ? { ranOut: ranOutOf(j.ranOut, onDropped) } : {}),
     ...(typeof j.pushed === "string" && /^[0-9a-f]{40}$/.test(j.pushed) ? { pushed: j.pushed } : {}),
     ...(seen && Number.isSafeInteger(seen.next) && Number.isSafeInteger(seen.count) && seen.next >= 1 && seen.count >= 0
       ? { commitments: { next: seen.next, count: seen.count } } : {}) };
+}
+
+function ranOutOf(j: any, onDropped: () => void): RanOut {
+  const r = reviveRanOut(j);
+  if (r.dropped) onDropped();
+  return r.entries;
 }
 
 function publishedHolds(cfg: Config): string | null {
@@ -404,7 +427,13 @@ function loadState(cfg: Config): State {
   const file = stateFile(cfg);
   let st: State | null = null;
   if (existsSync(file)) {
-    try { st = revive(JSON.parse(readFileSync(file, "utf8"))); } catch { st = null; }
+    let dropped = false;
+    try { st = revive(JSON.parse(readFileSync(file, "utf8")), () => { dropped = true; }); } catch { st = null; }
+    // A malformed laptop hold that ran out was left out: saved once now, so it leaves the disk whatever the round does.
+    if (st && dropped) {
+      try { writeAtomic(file, JSON.stringify(st)); log("saved the keeper's state without the laptop holds that ran out it couldn't read"); }
+      catch (e) { log(`couldn't save the keeper's state without the bad laptop holds that ran out (${(e as Error).message}); trying again next round`); }
+    }
     if (!st) {
       // Set aside, and the copy the keeper last published stands in.
       renameSync(file, `${file}.bad-${Date.now()}`);
@@ -605,6 +634,9 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
       const ended = Object.keys(st.holds).filter((k) => expired(st.holds[k], now, st.downtime));
       if (ended.length) {
         const who = ended.map((k) => `${k} (${st.holds[k].holder})`).join(", ");
+        let seen: string | null = null;
+        try { seen = git(cfg, ["rev-parse", "HEAD"]); } catch { /* none: an unknown row settles without its history */ }
+        st.ranOut = noteRanOut(st.ranOut, ended.map((k) => [k, st!.holds[k]]), t.read(PENDING_PATH), now, seen);
         for (const k of ended) delete st.holds[k];
         republish(`Holds: ${who} ended after a day without a word from the holder`);
       }
@@ -703,6 +735,50 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
     const before = !outcomes[i] && it.req ? book.get(it.req.id) : undefined;
     if (before && !existsSync(outcomeFile(cfg, before.id))) writeFileSync(outcomeFile(cfg, before.id), JSON.stringify(before));
   });
+  // Laptop holds that ran out: to Cain, and a day later to his morning message (ran-out.ts).
+  if (st.ranOut && Object.keys(st.ranOut).length) {
+    const t = tree(cfg), file = stateFile(cfg), s = st;
+    if (!ranOutUnsaved.has(file)) ranOutUnsaved.set(file, new Map());
+    st.ranOut = ranOutPass(st.ranOut, { holds: st.holds, downtime: st.downtime, list: t.read(PENDING_PATH), site: t.read(SURFACE_FILE),
+      now: cfg.now?.() ?? new Date(), tz: cfg.tz, unsaved: ranOutUnsaved.get(file)!,
+      say: (line) => {
+        try { if (relay(cfg, line)) return true; log("couldn't relay a laptop hold that ran out (the line isn't in the queue); trying again next round"); return false; }
+        catch (e) { log(`couldn't relay a laptop hold that ran out (${(e as Error).message}); trying again next round`); return false; }
+      },
+      changedAfter: (id, e) => rowChangedAfter(cfg, id, e),
+      save: (kept) => { try { writeAtomic(file, JSON.stringify({ ...s, ranOut: kept })); return true; } catch (e) { log(`couldn't save the laptop holds that ran out (${(e as Error).message}); trying again next round`); return false; } } });
+  }
+}
+
+// Whether an item's row changed in the record's history after a laptop hold on it ran out while the list couldn't be
+// read (ran-out.ts). The lapse is the commit the keeper stood on then (the entry's seen): the row's last known text up
+// to that commit is compared with each later commit's, oldest first, skipping those where the list or the row can't be
+// read; any difference is a change after the lapse. null when the history can't be read; false with no commit kept,
+// or one the clone no longer has (nothing to compare: it settles as before).
+const ROW_LOOK_BACK = 50;   // commits of the list before the lapse looked through for its row's last known text
+export function rowChangedAfter(cfg: Config, id: string, e: Entry): boolean | null {
+  if (e.row !== UNKNOWN || !e.seen) return false;
+  const at = (c: string): string | null => {
+    const f = gitFileAt(cfg.dir, c, PENDING_PATH);
+    if ("error" in f || f.text === null) return null;
+    const open = openRows(f.text);
+    return open.has(id) ? rowHash(open.get(id)!.join("\n")) : null;
+  };
+  try { git(cfg, ["cat-file", "-e", `${e.seen}^{commit}`]); } catch { return false; }
+  let before: string[], after: string[];
+  try {
+    before = git(cfg, ["rev-list", `--max-count=${ROW_LOOK_BACK}`, e.seen, "--", PENDING_PATH]).split("\n").filter(Boolean);
+    after = git(cfg, ["rev-list", "--reverse", `${e.seen}..HEAD`, "--", PENDING_PATH]).split("\n").filter(Boolean);
+  } catch { return null; }
+  let last: string | null = null;
+  for (const c of before) if ((last = at(c)) !== null) break;
+  for (const c of after) {
+    const r = at(c);
+    if (r === null) continue;
+    if (last !== null && r !== last) return true;
+    last = r;
+  }
+  return false;
 }
 
 // Once a day: the deterministic check, written to state/record-check.md.
