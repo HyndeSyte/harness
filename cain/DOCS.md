@@ -1216,7 +1216,8 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. A sign-in file seen gone counts only until his next success, and is looked at
+  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
+  again, the App log warns of it and Home Assistant's notification stays up. A sign-in file seen gone counts only until his next success, and is looked at
   afresh after each one: while his replies or checks succeed you are not told. While the App is stopped nothing of this is
   told or cleared, and its waits start again once it is back. This alarm
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API

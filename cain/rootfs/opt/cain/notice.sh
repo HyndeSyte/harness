@@ -385,25 +385,26 @@ plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/ad
 # group (any alarm of it, a replaced one included: it stays to be taken down), and whether it has
 # cleared (its notification still to come down).
 load() {   # load <group>
-  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; ref=""; over=""; G="$1"
+  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; ref=""; over=""; overat=0; G="$1"
   [ -f "$DIR/$G" ] || return 1
   local k v
   while IFS=' ' read -r k v; do
     case "$k" in kind) kind="$v" ;; cause) cause="$v" ;; sent) sent="$v" ;; fp) fp="$v" ;; discord) discord="$v" ;;
-      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; ref) ref="$v" ;; over) over="$v" ;; esac
+      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; ref) ref="$v" ;; over) over="$v" ;; overat) overat="$v" ;; esac
   done < "$DIR/$G"
   case "$sent" in ''|*[!0-9]*) sent=0 ;; esac
   case "$told" in ''|*[!0-9]*) told=0 ;; esac
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
   [[ "$ref" =~ ^[0-9a-f]{1,32}(,[0-9a-f]{1,32})*$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
-  case "$over" in owed|sending|sent) ;; *) over="" ;; esac
+  case "$over" in owed|sending|unsure|sent) ;; *) over="" ;; esac
+  case "$overat" in ''|*[!0-9]*) overat=0 ;; esac
   # (0.35.4) The sign-in alarm has its own group, login; one 0.35.3 kept in probe is still read there.
   { [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] || [ "$G:$kind" = probe:needs-signin ]; } && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
-     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nref %s\nover %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${ref:-}" "${over:-}" > "$DIR/.$G.tmp" 2>/dev/null \
+     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nref %s\nover %s\noverat %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${ref:-}" "${over:-}" "${overat:-0}" > "$DIR/.$G.tmp" 2>/dev/null \
      && mv -fT "$DIR/.$G.tmp" "$DIR/$G" 2>/dev/null; then return 0; fi
   rm -f "$DIR/.$G.tmp" 2>/dev/null
   echo "[cain] alarm '$kind': its state couldn't be kept ($DIR/$G), so its caller raises it again" >&2
@@ -604,6 +605,10 @@ tells() {   # tells <kind> <cause> [<kind> <cause> ...]
 }
 finish_clear() {   # a group's cleared alarm: its notification comes down, then its state goes
   cleared_text "$G"
+  # (0.35.8, round 1, 6 and 7) The sign-in alarm's end still owed to his bot, under way, or maybe never said: its state
+  # and Home Assistant's notification stay (the tick takes neither down). Owed, its caller clears it again; maybe never
+  # said, it stays until the group's next alarm replaces it.
+  if [ "$kind" = needs-signin ]; then case "$over" in owed|sending|unsure) return 0 ;; esac; fi
   if [ "$shown" != 1 ]; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared"; return 0; fi
   if ha_send clear "$CT" "$CM"; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared, and Home Assistant's notification came down"; return 0; fi
   echo "[cain] alarm '$kind' cleared, but Home Assistant's notification is still up: taking it down is tried again in 10 minutes" >&2
@@ -641,7 +646,7 @@ tell() {   # tell <kind> [cause] [ref]
   fi
   # A new alarm for the group: delivered afresh, but what Home Assistant shows for the group is
   # kept (shown), so a notification of the alarm it replaces still comes down when it clears.
-  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref=""; over=""
+  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref=""; over=""; overat=0
   deliver
 }
 # The day's quiet heals as one alarm (round 3, 1). Delivered: his bot or Home Assistant took it.
@@ -668,14 +673,14 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
       return 5
     fi
   fi
-  G="$g"; kind=heals-unsaid; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"; over=""
+  G="$g"; kind=heals-unsaid; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"; over=""; overat=0
   deliver || return
   heals_through && return 0
   echo "[cain] alarm 'heals-unsaid' kept, not yet through to his bot or Home Assistant: tried again" >&2
   return 5
 }
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
-  local groups g rc=0
+  local groups g rc=0 bad
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
@@ -686,22 +691,34 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   for g in $groups; do
     load "$g" || continue
     # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
-    # sending), then said, then kept as said: a save that fails after it was said (exit 6, its caller clears again)
-    # finds it under way and never says it twice. One found under way may have been said: it isn't said again. His
-    # bot not taking it keeps it owed (over owed), and with no push of it to come down instead, its caller clears it
-    # again (exit 5). A save that fails before it is said says nothing (exit 6).
+    # sending, with its time, overat), then said, then kept as said: a save that fails after it was said (exit 6, its
+    # caller clears again) finds it under way and never says it twice. A save that fails before it is said says
+    # nothing (exit 6). (Round 1, 8) Exit 6 is the login group's alone: a sign-in alarm kept in another group (0.35.3's
+    # in probe) that can't be saved gives 1, as before.
+    # (Round 1, 6) One found under way may have been said, or not: at most once to his bot, so it isn't said again. That
+    # is said in the App log as a warning, with the time it went, and a notification Home Assistant shows stays up with
+    # its state (over unsure) until the group's next alarm replaces it, so the end isn't lost without a trace.
+    # (Round 1, 7) His bot not taking it keeps it owed (over owed), and the notification up: exit 5 with no notification
+    # shown, 7 with one. Either way its caller keeps its told mark and clears again, until his bot takes it.
     if [ "$kind" = needs-signin ] && [ "$discord" = 1 ] && { [ "$clear" != 1 ] || [ "$over" = owed ] || [ "$over" = sending ]; }; then
       cleared_text "$G"
+      if [ "$G" = login ]; then bad=6; else bad=1; fi
       if [ "$over" = sending ]; then
-        echo "[cain] alarm '$kind': its end may have been said already, so it isn't said again" >&2
-        discord=0; over=sent; save || { rc=6; continue; }
+        echo "[cain] warning: alarm '$kind': its end was going to his bot at $(date -d "@$overat" '+%F %T' 2>/dev/null || echo "an unknown time") and may not have reached it; it isn't said again (at most once)$([ "$shown" != 1 ] || echo ", and Home Assistant's notification stays up")" >&2
+        # With no notification shown there is nothing to keep up: it goes as any cleared alarm.
+        discord=0; if [ "$shown" = 1 ]; then over=unsure; else over=sent; fi
+        save || { rc=$bad; continue; }
+        [ "$over" = sent ] || continue
       else
-        clear=1; over=sending; save || { rc=6; continue; }
-        if discord_send "$CM" quiet; then discord=0; over=sent; save || { rc=6; continue; }
+        clear=1; over=sending; overat="$(date +%s)"; save || { rc=$bad; continue; }
+        if discord_send "$CM" quiet; then discord=0; over=sent; save || { rc=$bad; continue; }
         else
-          over=owed; save || { rc=6; continue; }
-          if [ "$shown" != 1 ]; then rc=5; continue; fi
-          echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2
+          over=owed; save || { rc=$bad; continue; }
+          if [ "$shown" = 1 ]; then
+            echo "[cain] alarm '$kind' cleared, but his bot couldn't say so: Home Assistant's notification stays up, and it is said again" >&2
+            rc=7
+          else rc=5; fi
+          continue
         fi
       fi
     elif [ "$clear" != 1 ]; then

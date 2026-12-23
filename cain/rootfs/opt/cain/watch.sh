@@ -67,9 +67,14 @@ if [ "$at" = draft ]; then
   [ "$rc" != 2 ] || odd="draft $(printf '%s' "$lines" | cksum | cut -d' ' -f1)"
 elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
   # (0.35.8) Claude Code's renewal notice, wrapped or not, is no sign-in: taken out first (renewal-drop.sh), and the
-  # screen read whole if that fails.
-  signs="$("$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null)" || signs="$screen"
-  if printf '%s\n' "$signs" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
+  # screen read whole if that fails or takes over 2 seconds; not run on a screen with neither "expires" nor "renew".
+  # Its line ends stay, so the window is the screen's own last 16 lines that aren't blank, a line emptied of the
+  # notice included (the awk keeps a line of the filtered screen where the screen's own line isn't blank).
+  signs="$screen"
+  if grep -Eqi 'expires|renew' <<< "$screen"; then
+    signs="$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x)" && { signs="${signs%x}"; signs="${signs%$'\n'}"; } || signs="$screen"
+  fi
+  if awk 'NR == FNR { keep[FNR] = NF; next } keep[FNR]' <(printf '%s\n' "$screen") <(printf '%s\n' "$signs") | tail -n 16 | sed 's/^[[:space:]│]*//' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then
     [ -f "$ALERTED" ] || odd=signin
   else

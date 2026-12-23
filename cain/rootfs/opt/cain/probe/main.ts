@@ -332,15 +332,20 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   };
   const screen = d.screen();
   const appStopped = d.mode === "none";
-  // (0.35.8) Stopped while the mode file still says own: held or stopped on a breach after the start (c1Marks). Only his
-  // sign-in reads it: nothing can show it works meanwhile.
-  const ownStopped = own && p.c1Marks.some((dir) => ["check-held", "check-failed"].some((f) => exists(join(dir, f))));
   // The hourly check goes through the broker (the new way only): the old way has no broker, so it
   // isn't asked there, and an ask from before doesn't count.
   if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
   const hh: Hourly = own ? h : {};
   const tx = d.transcript?.() ?? null;
   const run = readRun(p);
+  // (0.35.8) Stopped while the mode file still says own: held or stopped on a breach after the start. Only both count: a
+  // mark of the check of his own user (c1Marks) and his session down (no run on file, or the run on file ended, or the
+  // App asked that very run to end). A mark left behind once his session runs again silences nothing. Only his
+  // sign-in reads it: nothing can show it works meanwhile.
+  const c1Mark = own ? p.c1Marks.flatMap((dir) => ["check-held", "check-failed"].map((f) => join(dir, f))).find((f) => exists(f)) : undefined;
+  const down = !run || run.ended !== undefined || (text(p.asked) ?? "").trim() === run.id;
+  const ownStopped = c1Mark !== undefined && down;
+  if (ownStopped) log(`his session is stopped by the App (${c1Mark}): his sign-in isn't judged, told or cleared this pass`);
   let had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   // (Round 2, 2) A sign-in alarm told by 0.35.3 stands in alarmed and notice.sh's probe group, where the next probe or
   // API alarm would replace it. Before any can, notice.sh moves its state whole to the login group (one rename), then its
@@ -499,11 +504,12 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // overwrites the other. Told only on exit 0: ended before the mark is written, it is told again with the same words,
   // and notice.sh sends nothing twice. Over only in the new way, once it works again, and the mark goes only once
   // notice.sh kept it over (round 2, 4): exit 6, its state couldn't be saved, keeps the mark, so it is cleared again.
+  // (0.35.8, round 1, 7) So do exit 5 and 7, its end owed to his bot (7: with Home Assistant's notification up).
   if (out === "proven" && !told) { if (d.notice("tell", "needs-signin", "") === 0) io.write(p.signinTold, `${now}\n`, 0o600); }
   else if (signinOn && out === undefined && exists(p.signinTold)) {
     const rc = d.notice("clear", "login");
     if (rc <= 1) io.rm(p.signinTold);
-    else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
+    else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : rc === 5 || rc === 7 ? "his bot hasn't taken its end yet" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
   }
   return result;
 }

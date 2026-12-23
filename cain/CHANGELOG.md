@@ -4,7 +4,9 @@
 
 - While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
 - "Cain is signed in again" comes once, even when the App couldn't save that it was said.
-- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning, and the Home Assistant notification stays up.
 
 ## 0.35.7
 

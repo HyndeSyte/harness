@@ -40,5 +40,17 @@ check kept $'some earlier output\nNot logged in · Please run /login\nYour login
 check kept $'some earlier output\nPlease run /login · API Error: 401 Invalid authentication credentials'
 # Only the notice goes: "login expires" with no "run /login to renew" after it, or one too far from it, stays.
 check kept $'some earlier output\nYour login expires in 3 days\nunrelated words\nmore words that run past it all and then some more words still going on and on\nrun /login to renew'
+# (Round 1, 2) Between "expires" and "run" only a time goes: another message there keeps the whole of it.
+check kept $'some earlier output\nYour login expires today / Invalid API key / run /login to renew'
+check kept $'some earlier output\nYour login expires today · Invalid API key · run /login to renew'
+check kept $'some earlier output\nYour login expires in 3 days\nNot logged in · Please run /login to renew'
+check gone $'some earlier output\nYour login expires in an hour · run /login to renew'
+# (Round 1, 4) The notice goes, its line ends stay: the screen keeps its count of lines.
+lines() { local o; o="$("$drop" <<< "$1" && printf x)" || { echo "FAIL: $(printf '%q' "$1")" >&2; fail=1; return; }; printf '%s' "${o%x}" | wc -l; }
+for s in $'a\nYour login expires today · run /login to renew\nb' $'a\n│ Your login │\n│ expires soon · run /login to ren │\n│ ew │\nb' \
+         $'a\n  Your login ex\n  pires in 3 days ·\n  run /login\n  to re\n  new'; do
+  n=$((n + 1))
+  [ "$(lines "$s")" = "$(printf '%s\n' "$s" | wc -l)" ] || { echo "FAIL: the line count moved: $(printf '%q' "$s")" >&2; fail=1; }
+done
 [ "$fail" = 0 ] || exit 1
 echo "renewal notice: $n screens, as the App reads them ($(sed --version 2>/dev/null | head -n 1), LC_ALL=${LC_ALL:-unset})"
