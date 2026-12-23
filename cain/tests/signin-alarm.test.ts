@@ -30,7 +30,8 @@ const NONE = { refused: 0, worked: 0 };
 
 // His session, seen as the probe sees it. claude: what a turn does now (null: nothing takes one, as at a login menu).
 function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
-  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
+  const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw"),
+    PROBE_C1: join(dir, "c1"), PROBE_C1_RUN: join(dir, "c1run") });
   const w = {
     dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
     lines: [] as string[] | null, other: null as string[] | null, sid: "s1", capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
@@ -555,5 +556,80 @@ describe("review round 2 of the sign-in alarm", () => {
     w.file = "out";
     await w.pass(T + 5 * MIN);
     expect(w.hourly().asked).toBe(T + 5 * MIN);
+  });
+});
+
+describe("the sign-in follow-ups (0.35.8)", () => {
+  const WORKS = "Cain's Claude sign-in works again.";
+  // The run script's hold and breach stop end his session with the mode file still saying own: c1/check.sh's marks say so.
+  // His run ended with it, as the run script's no_session records it (session-gone).
+  const mark = (dir: string, where: "c1" | "c1run", f: "check-held" | "check-failed", on: boolean) => {
+    mkdirSync(join(dir, where), { recursive: true });
+    if (on) writeFileSync(join(dir, where, f), "0.35.8 the check couldn't finish\n"); else rmSync(join(dir, where, f), { force: true });
+    const run = join(dir, "run", "session.json");
+    if (on) writeFileSync(run, JSON.stringify({ ...JSON.parse(readFileSync(run, "utf8")), ended: T }));
+  };
+  test("1. stopped in the new way past the cap: nothing told, the waits start anew on resume, and a told mark stays", async () => {
+    for (const [where, f] of [["c1", "check-held"], ["c1run", "check-held"], ["c1", "check-failed"]] as const) {
+      const w = world();
+      await w.pass(T);
+      w.claude = null; w.lines!.push(refusal(T + 60));
+      await w.pass(T + 5 * MIN);
+      mark(w.dir, where, f, true);                                         // held across the cap, mode still own
+      await w.run(T + 10 * MIN, T + 45 * MIN);
+      expect([where, f, w.said, w.hourly().out, w.hourly().first]).toEqual([where, f, [], undefined, undefined]);
+      mark(w.dir, where, f, false);
+      w.session(T + 49 * MIN);
+      await w.run(T + 50 * MIN, T + 55 * MIN);                             // a fresh wait: not told yet
+      expect([where, f, w.said]).toEqual([where, f, []]);
+      await w.pass(T + 60 * MIN);
+      expect([where, f, w.said]).toEqual([where, f, [TOLD]]);
+    }
+    const w = world();                                                     // told before the stop
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    mark(w.dir, "c1", "check-held", true);
+    w.claude = "works"; w.lines!.push(reply(T + 16 * MIN));               // nothing judged while stopped, not even this
+    await w.run(T + 20 * MIN, T + 55 * MIN);
+    expect([w.said, existsSync(w.p.signinTold)]).toEqual([[TOLD], true]);
+    mark(w.dir, "c1", "check-held", false);
+    w.session(T + 59 * MIN);
+    await w.run(T + 60 * MIN, T + 70 * MIN);
+    expect(w.said).toEqual([TOLD, OVER]);
+  });
+  test("2. the all-clear is said to his bot exactly once through a save that fails after it was said, and a restart", async () => {
+    const s = sender(false), w = world(); w.send = s.run;
+    const nd = join(s.d, "c1", "notice.d");
+    // His bot takes the all-clear, and the save right after it fails: the stand-in blocks the state's temp file.
+    writeFileSync(join(s.d, "opt", "alert.sh"), `#!/bin/bash\n[ ! -f "${s.d}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${s.d}/bot"\n`
+      + `case "$1" in *"works again"*) [ ! -f "${s.d}/block" ] || mkdir -p "${nd}/.login.tmp" ;; esac\n`, { mode: 0o755 });
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    expect([w.said, s.lines("bot").filter((l) => l.includes("sign-in")).length > 0]).toEqual([[TOLD], true]);
+    writeFileSync(join(s.d, "block"), "");
+    w.claude = "works";
+    await w.run(T + 20 * MIN, T + 40 * MIN);                               // cleared again at each pass, exit 6
+    const clears = () => s.lines("bot").filter((l) => l.includes(WORKS)).length;
+    expect([clears(), existsSync(w.p.signinTold), w.said.filter((x) => x === OVER).length > 1]).toEqual([1, true, true]);
+    rmSync(join(s.d, "block")); rmSync(join(nd, ".login.tmp"), { recursive: true });
+    const v = world(w.dir); v.send = s.run;                                // the App restarted
+    await v.run(T + 45 * MIN, T + 55 * MIN);
+    expect([clears(), existsSync(w.p.signinTold), existsSync(join(nd, "login"))]).toEqual([1, false, false]);
+  });
+  test("2. his bot not taking the all-clear keeps it owed: said once it takes it, and only then", async () => {
+    const s = sender(false), w = world(); w.send = s.run;
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    writeFileSync(join(s.d, "down"), "");
+    w.claude = "works";
+    await w.run(T + 20 * MIN, T + 30 * MIN);
+    const clears = () => s.lines("bot").filter((l) => l.includes(WORKS)).length;
+    expect([clears(), existsSync(w.p.signinTold), readFileSync(join(s.d, "c1", "notice.d", "login"), "utf8")]).toEqual([0, true, expect.stringContaining("over owed")]);
+    rmSync(join(s.d, "down"));
+    await w.run(T + 35 * MIN, T + 50 * MIN);
+    expect([clears(), existsSync(w.p.signinTold)]).toEqual([1, false]);
   });
 });

@@ -117,6 +117,10 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
+    // (0.35.8) The check of his own user's marks (c1/check.sh): held (check-held) or stopped on a breach (check-failed),
+    // in /data/c1 or, when that couldn't be written, in /run/cain. While the mode file says own, either means the App
+    // has stopped his session itself (the run script's hold and breach_stop end it without rewriting the mode file).
+    c1Marks: [e.PROBE_C1 ?? "/data/c1", e.PROBE_C1_RUN ?? "/run/cain"],
     // His session's log (session.sh's stderr): its last line goes into an exit alarm, plain and short.
     sessionLog: e.PROBE_SESSION_LOG ?? "/data/session.log",
     proc: e.PROBE_PROC ?? "/proc",
@@ -328,6 +332,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   };
   const screen = d.screen();
   const appStopped = d.mode === "none";
+  // (0.35.8) Stopped while the mode file still says own: held or stopped on a breach after the start (c1Marks). Only his
+  // sign-in reads it: nothing can show it works meanwhile.
+  const ownStopped = own && p.c1Marks.some((dir) => ["check-held", "check-failed"].some((f) => exists(join(dir, f))));
   // The hourly check goes through the broker (the new way only): the old way has no broker, so it
   // isn't asked there, and an ask from before doesn't count.
   if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
@@ -345,17 +352,20 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   }
   // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
   // stopped him nothing could show it works, nor while the App was stopped altogether (no pass for SIGNIN_GAP_S): after
-  // either the waits start anew and nothing is told or cleared meanwhile; a told mark stays. Only his watched session's
+  // either the waits start anew and nothing is told or cleared meanwhile; a told mark stays. (0.35.8) The same while
+  // the App has his session stopped in the new way (ownStopped): his sign-in isn't judged, nor told or cleared, and
+  // the waits start anew each pass, so none runs out across the stop. Only his watched session's
   // transcript counts, and in a session first seen only what came after its start.
   const lastPass = num(p.alive);
-  if (!own || (lastPass !== null && now - lastPass > SIGNIN_GAP_S)) { delete h.out; delete h.first; delete h.gone; }
+  const signinOn = own && !appStopped && !ownStopped;
+  if (!signinOn || (lastPass !== null && now - lastPass > SIGNIN_GAP_S)) { delete h.out; delete h.first; delete h.gone; }
   const told = exists(p.signinTold) || had === "needs-signin";   // the second: told by 0.35.3, not moved yet
-  const ses = own ? d.session?.() ?? null : null;
+  const ses = signinOn ? d.session?.() ?? null : null;
   // (Round 2, 1) A session id newly seen: its baseline is its run's start when that is known and not ahead of the clock,
   // else now, kept with the id, so a refusal written before the first pass that saw it still counts.
   if (ses && ses.id !== h.sid) { h.base = run && Number.isSafeInteger(run.at) && run.at > 0 && run.at <= now ? run.at : now; h.sid = ses.id; }
   const says = ses ? transcriptSays(ses.tail, now, h.base ?? now) : { refused: 0, worked: 0 };
-  const out = own ? signedOut(h, now, says, d.signin?.() ?? "unread", told, run?.at ?? null) : undefined;
+  const out = signinOn ? signedOut(h, now, says, d.signin?.() ?? "unread", told, run?.at ?? null) : undefined;
   const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
   // is judged before a new one replaces it: a limit raises at once, whatever the mode; frozen only where
@@ -490,7 +500,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // and notice.sh sends nothing twice. Over only in the new way, once it works again, and the mark goes only once
   // notice.sh kept it over (round 2, 4): exit 6, its state couldn't be saved, keeps the mark, so it is cleared again.
   if (out === "proven" && !told) { if (d.notice("tell", "needs-signin", "") === 0) io.write(p.signinTold, `${now}\n`, 0o600); }
-  else if (own && out === undefined && exists(p.signinTold)) {
+  else if (signinOn && out === undefined && exists(p.signinTold)) {
     const rc = d.notice("clear", "login");
     if (rc <= 1) io.rm(p.signinTold);
     else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : `notice.sh exit ${rc}`}): cleared again at the next pass`);

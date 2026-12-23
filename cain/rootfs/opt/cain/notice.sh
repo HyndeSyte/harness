@@ -385,24 +385,25 @@ plain() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/ad
 # group (any alarm of it, a replaced one included: it stays to be taken down), and whether it has
 # cleared (its notification still to come down).
 load() {   # load <group>
-  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; ref=""; G="$1"
+  kind=""; cause=""; sent=0; fp=""; discord=0; clear=0; shown=0; told=0; ref=""; over=""; G="$1"
   [ -f "$DIR/$G" ] || return 1
   local k v
   while IFS=' ' read -r k v; do
     case "$k" in kind) kind="$v" ;; cause) cause="$v" ;; sent) sent="$v" ;; fp) fp="$v" ;; discord) discord="$v" ;;
-      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; ref) ref="$v" ;; esac
+      clear) clear="$v" ;; shown) shown="$v" ;; told) told="$v" ;; ref) ref="$v" ;; over) over="$v" ;; esac
   done < "$DIR/$G"
   case "$sent" in ''|*[!0-9]*) sent=0 ;; esac
   case "$told" in ''|*[!0-9]*) told=0 ;; esac
   [[ "$fp" =~ ^[0-9a-f]{16}$ ]] || fp=""
   [[ "$ref" =~ ^[0-9a-f]{1,32}(,[0-9a-f]{1,32})*$ ]] || ref=""
   [ "$shown" = 1 ] || shown=0
+  case "$over" in owed|sending|sent) ;; *) over="" ;; esac
   # (0.35.4) The sign-in alarm has its own group, login; one 0.35.3 kept in probe is still read there.
   { [ "$(group_of "$kind" 2>/dev/null)" = "$G" ] || [ "$G:$kind" = probe:needs-signin ]; } && alarm "$kind" "$cause"
 }
 save() {
   if mkdir -p "$DIR" 2>/dev/null \
-     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nref %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${ref:-}" > "$DIR/.$G.tmp" 2>/dev/null \
+     && printf 'kind %s\ncause %s\nsent %s\nfp %s\ndiscord %s\nclear %s\nshown %s\ntold %s\nref %s\nover %s\n' "$kind" "$cause" "$sent" "$fp" "$discord" "$clear" "$shown" "$told" "${ref:-}" "${over:-}" > "$DIR/.$G.tmp" 2>/dev/null \
      && mv -fT "$DIR/.$G.tmp" "$DIR/$G" 2>/dev/null; then return 0; fi
   rm -f "$DIR/.$G.tmp" 2>/dev/null
   echo "[cain] alarm '$kind': its state couldn't be kept ($DIR/$G), so its caller raises it again" >&2
@@ -640,7 +641,7 @@ tell() {   # tell <kind> [cause] [ref]
   fi
   # A new alarm for the group: delivered afresh, but what Home Assistant shows for the group is
   # kept (shown), so a notification of the alarm it replaces still comes down when it clears.
-  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref=""
+  G="$g"; kind="$1"; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref=""; over=""
   deliver
 }
 # The day's quiet heals as one alarm (round 3, 1). Delivered: his bot or Home Assistant took it.
@@ -667,7 +668,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
       return 5
     fi
   fi
-  G="$g"; kind=heals-unsaid; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"
+  G="$g"; kind=heals-unsaid; cause="$c"; sent=0; fp=""; discord=0; clear=0; told=0; ref="$r"; over=""
   deliver || return
   heals_through && return 0
   echo "[cain] alarm 'heals-unsaid' kept, not yet through to his bot or Home Assistant: tried again" >&2
@@ -684,13 +685,27 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
-    if [ "$clear" != 1 ]; then
+    # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
+    # sending), then said, then kept as said: a save that fails after it was said (exit 6, its caller clears again)
+    # finds it under way and never says it twice. One found under way may have been said: it isn't said again. His
+    # bot not taking it keeps it owed (over owed), and with no push of it to come down instead, its caller clears it
+    # again (exit 5). A save that fails before it is said says nothing (exit 6).
+    if [ "$kind" = needs-signin ] && [ "$discord" = 1 ] && { [ "$clear" != 1 ] || [ "$over" = owed ] || [ "$over" = sending ]; }; then
       cleared_text "$G"
-      # The sign-in alarm's end is said before it is kept as over: his bot not taking it, with no push of it to come
-      # down instead, leaves it raised, and its caller clears it again (exit 5).
-      if [ "$kind" = needs-signin ] && [ "$discord" = 1 ]; then
-        if discord_send "$CM" quiet; then discord=0; elif [ "$shown" != 1 ]; then rc=5; continue; fi
+      if [ "$over" = sending ]; then
+        echo "[cain] alarm '$kind': its end may have been said already, so it isn't said again" >&2
+        discord=0; over=sent; save || { rc=6; continue; }
+      else
+        clear=1; over=sending; save || { rc=6; continue; }
+        if discord_send "$CM" quiet; then discord=0; over=sent; save || { rc=6; continue; }
+        else
+          over=owed; save || { rc=6; continue; }
+          if [ "$shown" != 1 ]; then rc=5; continue; fi
+          echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2
+        fi
       fi
+    elif [ "$clear" != 1 ]; then
+      cleared_text "$G"
       clear=1
       # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
       save || { if [ "$G" = login ]; then rc=6; else rc=1; fi; continue; }

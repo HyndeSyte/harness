@@ -66,7 +66,10 @@ if [ "$at" = draft ]; then
   rc=0; own_try "$lines" "$(width)" || rc=$?
   [ "$rc" != 2 ] || odd="draft $(printf '%s' "$lines" | cksum | cut -d' ' -f1)"
 elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
-  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
+  # (0.35.8) Claude Code's renewal notice, wrapped or not, is no sign-in: taken out first (renewal-drop.sh), and the
+  # screen read whole if that fails.
+  signs="$("$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null)" || signs="$screen"
+  if printf '%s\n' "$signs" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then
     [ -f "$ALERTED" ] || odd=signin
   else
