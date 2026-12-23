@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { onlyMain } from "../rootfs/opt/cain/link/merge";
-import { cli, gitIn, landsWhole, line, oneRepo, onlyOwn, pairs, push, readList, repoOf, stack, type Check, type Entry, type Pull } from "../tools/ship-queue";
+import { cli, gitIn, joins, landsWhole, line, oneRepo, onlyOwn, pairs, push, readList, repoOf, stack, type Check, type Entry, type Pull } from "../tools/ship-queue";
 
 const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -62,7 +62,7 @@ describe("the queue, joined ahead", () => {
   test("three changes to one App: each on the one before, numbered in order, and landable only in order", async () => {
     const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" }, "1.1.0"), r.change({ "cain/c.txt": "c\n" })];
     const before = r.refs(), rows = await stack(r.git, passes, q, r.main);
-    expect(rows.map((x) => x.state)).toEqual(["ready", "ready", "ready"]);
+    expect(rows.map((x) => x.state)).toEqual(["ready", "joined", "joined"]);   // the two behind wait for their push and lines
     expect(rows[0].head).toBe(q[0].reviewed);                 // already on main: nothing to add
     expect(rows.slice(1).map((x) => x.steps)).toEqual([["cain 1.1.0"], ["cain 1.1.1"]]);
     expect(r.show(rows[2].head, "cain/config.yaml")).toBe(config("1.1.1").trim());
@@ -77,7 +77,7 @@ describe("the queue, joined ahead", () => {
   test("a conflict is reported by file and skipped, and the queue goes on without it", async () => {
     const r = repo(), q = [r.change({ "cain/shared.txt": lines("ONE") }), r.change({ "cain/shared.txt": lines("uno") }), r.change({ "cain/c.txt": "c\n" })];
     const rows = await stack(r.git, passes, q, r.main);
-    expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["conflict", ["cain/shared.txt"]], ["ready", []]]);
+    expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["conflict", ["cain/shared.txt"]], ["joined", []]]);
     expect(sh(r.dir, "rev-parse", `${rows[2].head}^2`)).toBe(rows[0].head);
     const p = await pairs(r.git, passes, q, r.main);
     expect(p.apart).toEqual([]);
@@ -88,7 +88,7 @@ describe("the queue, joined ahead", () => {
     const r = repo(), q = [r.change({ "cain/shared.txt": lines("ONE"), "cain/config.yaml": config("1.0.1", "ports: 1\n") }), r.change({ "cain/shared.txt": lines("1", "NINE") }),
       r.change({ "cain/d.txt": "d\n" }), r.change({ "cain/config.yaml": `# top\n${config("1.0.1")}` })];
     const rows = await stack(r.git, passes, q, r.main);
-    expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["review", ["cain/shared.txt"]], ["ready", []], ["review", ["cain/config.yaml"]]]);
+    expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["review", ["cain/shared.txt"]], ["joined", []], ["review", ["cain/config.yaml"]]]);
     expect(r.show(rows[2].head, "cain/config.yaml")).toBe(config("1.0.2", "ports: 1"));
   }, T);
 
@@ -122,17 +122,24 @@ test("leased pushes: a branch that moved on stops the run, and after a landing t
 
   const second = again(q[1], { head: rows[1].head }), landed = rows[0].head;
   const after = await stack(git, passes, [q[0], second], landed);
-  expect(after.map((x) => [x.state, x.head])).toEqual([["landed", ""], ["ready", rows[1].head]]);   // its own merge is taken
+  expect(after.map((x) => [x.state, x.head])).toEqual([["landed", ""], ["joined", rows[1].head]]);   // its own merge is taken
   expect(await push(git, after)).toEqual(["2: already there"]);
   expect(sent.length).toBe(2);
   expect(after[1].lines).toEqual([`Caught up with main: ${landed.slice(0, 12)}`]);                  // no longer stacked
   // Called ready only once the lines are in its description; a Stacked on line is no refusal once it is pushed.
   const told = (e: Entry, l: string) => again(e, { body: `${BODY}\r\n${l}\r\n` });
-  expect(line(after[1])).toStartWith("2  JOINED, NOT READY UNTIL ITS DESCRIPTION LINES ARE IN  next to land");
+  expect(line(after[1])).toStartWith("2  JOINED, NOT READY UNTIL ITS DESCRIPTION LINES ARE RIGHT  next to land");
   const queued = await stack(git, passes, [q[0], told(second, "Stacked on: #1")], r.main);
-  expect(queued.map((x) => [x.lines, line(x).split("  ")[1]])).toEqual([[[], "READY"], [[], "READY"]]);
-  const [stale] = await stack(git, passes, [told(second, "Stacked on: #1")], landed), [front] = await stack(git, passes, [told(second, after[1].lines[0])], landed);
-  expect([stale.lines, front.lines, line(front).split("  ")[1]]).toEqual([after[1].lines, [], "READY"]);
+  expect(queued.map((x) => [x.state, x.lines, x.drop, line(x).split("  ")[1]])).toEqual([["ready", [], [], "READY"], ["ready", [], [], "READY"]]);
+  // After the landing, a stale line is one to take out, and the head is ready once the lines are right.
+  const [, stale] = await stack(git, passes, [q[0], told(second, "Stacked on: #1")], landed), [, front] = await stack(git, passes, [q[0], told(second, after[1].lines[0])], landed);
+  expect([stale.state, stale.lines, stale.drop, front.state, front.lines, front.drop, line(front).split("  ")[1]]).toEqual(["joined", after[1].lines, ["Stacked on: #1"], "ready", [], [], "READY"]);
+  // A line for an older main is stale too.
+  const [, old] = await stack(git, passes, [q[0], told(second, `Caught up with main: ${r.main.slice(0, 12)}`)], landed);
+  expect([old.state, old.lines, old.drop]).toEqual(["joined", after[1].lines, [`Caught up with main: ${r.main.slice(0, 12)}`]]);
+  // Listed without the change ahead, no stacked push of this run is on it: its Stacked on line refuses it.
+  const [unseen] = await stack(git, passes, [told(second, "Stacked on: #1")], landed);
+  expect([unseen.state, unseen.why]).toEqual(["refused", expect.stringContaining('its description says "Stacked on: #1" and no stacked push of this run is on its head')]);
   // Had the first dropped out instead, the second is stranded and says so.
   const [alone] = await stack(git, passes, [second], r.main);
   expect([alone.state, alone.why]).toEqual(["refused", `its head has ${rows[1].head.slice(0, 12)} since the reviewed head, not one of this tool's own merges (its second parent isn't the one it names)`]);
@@ -193,21 +200,23 @@ test("a merge is the tool's own only by its parents and its tree, never by its m
   r.put({ "notes.md": "moved on\n" });
   const main = r.commit("main moves");
   const [row] = await stack(r.git, passes, [e], main);
-  expect(await onlyOwn(r.git, e.reviewed, row.head, main)).toBe("");             // the tool's own merge is taken
+  expect(await onlyOwn(r.git, e.reviewed, row.head, main)).toEqual({ why: "", stacked: false, seconds: [main] });   // the tool's own merge is taken
   const tree = sh(r.dir, "rev-parse", `${row.head}^{tree}`), other = sh(r.dir, "rev-parse", `${main}^{tree}`);
   const fake = (t: string, second: string) => sh(r.dir, "commit-tree", t, "-p", e.reviewed, "-p", second, "-m", "Catch up with main");
   // Its title, but a tree that isn't the merge of its parents.
-  expect(await onlyOwn(r.git, e.reviewed, fake(other, main), main)).toContain("its files aren't the merge of its parents");
+  expect((await onlyOwn(r.git, e.reviewed, fake(other, main), main)).why).toContain("its files aren't the merge of its parents");
   // Its title and its tree, but a second parent that isn't main.
   sh(r.dir, "checkout", "--quiet", "-b", "side", main);
   r.put({ "side.txt": "s\n" });
   const side = r.commit("side");
   sh(r.dir, "checkout", "--quiet", "main");
-  expect(await onlyOwn(r.git, e.reviewed, fake(tree, side), main)).toContain("its second parent isn't the one it names");
+  expect((await onlyOwn(r.git, e.reviewed, fake(tree, side), main)).why).toContain("its second parent isn't the one it names");
   // Named after a change ahead: only that change's heads in this run.
   const named = sh(r.dir, "commit-tree", tree, "-p", e.reviewed, "-p", main, "-m", "Catch up with pull request 7, ahead of it in the queue");
-  expect(await onlyOwn(r.git, e.reviewed, named, r.main, new Map([[7, [side]]]))).toContain("second parent");
-  expect(await onlyOwn(r.git, e.reviewed, named, r.main, new Map([[7, [main]]]))).toBe("");
+  expect((await onlyOwn(r.git, e.reviewed, named, r.main, new Map([[7, [side]]]))).why).toContain("second parent");
+  expect(await onlyOwn(r.git, e.reviewed, named, r.main, new Map([[7, [main]]]))).toEqual({ why: "", stacked: true, seconds: [main] });   // a stacked push
+  // A merge of main is never a stacked push, though its second parent is a head of the change ahead.
+  expect(await onlyOwn(r.git, e.reviewed, row.head, main, new Map([[7, [main]]]))).toEqual({ why: "", stacked: false, seconds: [main] });
 }, T);
 
 test("a list entry that is a stacked head sent back as reviewed is refused, and the rest go on", async () => {
@@ -221,6 +230,42 @@ test("a list entry that is a stacked head sent back as reviewed is refused, and 
     ["refused", 'its description says "Stacked o'], ["ready", "next to land"]]);
 }, T);
 
+test("a stacked head sent back as reviewed and caught up with main by hand is still refused: only a stacked push of this run clears its Stacked on line", async () => {
+  const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" })];
+  const rows = await stack(r.git, passes, q, r.main);
+  // The stacked head, its merge rewritten away: one commit on its reviewed head that holds the change ahead too.
+  const marked = sh(r.dir, "commit-tree", `${rows[1].head}^{tree}`, "-p", q[1].reviewed, "-m", "Round 2");
+  r.put({ "notes.md": "moved on\n" });
+  const main = r.commit("main moves");
+  sh(r.dir, "checkout", "--quiet", "--detach", marked);
+  sh(r.dir, "merge", "--quiet", "--no-edit", "-m", "Merge branch 'main'", main);   // a builder's catch-up by hand
+  const hand = sh(r.dir, "rev-parse", "HEAD");
+  sh(r.dir, "checkout", "--quiet", "main");
+  const sent: Entry = { reviewed: marked, pull: { ...q[1].pull, head: hand, body: `${BODY}\nStacked on: #1\n` } };
+  const why = 'its description says "Stacked on: #1" and no stacked push of this run is on its head since the reviewed one';
+  for (const list of [[sent], [q[0], sent]]) {
+    const out = await stack(r.git, passes, list, main), row = out[out.length - 1];
+    expect([row.state, row.why.slice(0, why.length), row.head]).toEqual(["refused", why, ""]);
+  }
+}, T);
+
+test("Caught up with main is asked by the head's structure: a hand merge of main on a stacked push still asks it", async () => {
+  const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" })];
+  const rows = await stack(r.git, passes, q, r.main), stacked = rows[1].head;
+  sh(r.dir, "merge", "--quiet", "--ff-only", q[0].reviewed);                      // the first lands as it is
+  r.put({ "notes.md": "moved on\n" });
+  const main = r.commit("another landing");
+  sh(r.dir, "checkout", "--quiet", "--detach", stacked);
+  sh(r.dir, "merge", "--quiet", "--no-edit", "-m", "Merge branch 'main'", main);   // a builder's catch-up by hand
+  const hand = sh(r.dir, "rev-parse", "HEAD");
+  sh(r.dir, "checkout", "--quiet", "main");
+  const second = again(q[1], { head: hand, body: `${BODY}\nStacked on: #1\n` }), want = `Caught up with main: ${main.slice(0, 12)}`;
+  const [, row] = await stack(r.git, passes, [q[0], second], main);
+  expect([row.state, row.head, row.lines, row.drop]).toEqual(["joined", hand, [want], ["Stacked on: #1"]]);
+  const [, done] = await stack(r.git, passes, [q[0], again(second, { body: `${BODY}\n${want}\n` })], main);
+  expect([done.state, done.lines, done.drop, line(done).split("  ")[1]]).toEqual(["ready", [], [], "READY"]);
+}, T);
+
 test("an App with no Dockerfile gets none written (and the landing's rule then asks for a review)", async () => {
   const r = repo({ docker: false }), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" })];
   const rows = await stack(r.git, passes, q, r.main);
@@ -232,10 +277,15 @@ test("an App with no Dockerfile gets none written (and the landing's rule then a
 
 test("pairs go through the queue's own checks, and those not ready alone are left apart", async () => {
   const r = repo(), q = [r.change({ "cain/a.txt": "a\n" }), r.change({ "cain/b.txt": "b\n" }), r.change({ "cain/c.txt": "c\n" }), r.change({ "cain/d.txt": "d\n" })];
-  const check: Check = (_, head) => (head === q[2].reviewed ? ["the pr check says no"] : []);
+  const ask = `Changelog: Cain 1.0.1 ${"b".repeat(12)}`;
+  const check: Check = (_, head, body) => (head === q[2].reviewed ? ["the pr check says no"] : head === q[1].reviewed && !body.includes(ask) ? [`add the line "${ask}"`] : []);
+  // The second is joined, not ready, on main alone (a line to go): it still joins, so it is paired, not left apart.
+  const [alone] = await stack(r.git, check, [q[1]], r.main);
+  expect([alone.state, alone.lines, line(alone).split("  ")[1]]).toEqual(["joined", [ask], "JOINED, NOT READY UNTIL ITS DESCRIPTION LINES ARE RIGHT"]);
   const p = await pairs(r.git, check, [q[0], q[1], q[2], again(q[3], { draft: true })], r.main);
   expect(p.apart.map((x) => [x.pull.number, x.state, x.why])).toEqual([[3, "refused", "the pr check says no"], [4, "left out", "it is a draft"]]);
   expect(p.pairs).toEqual([[1, 2, ""]]);
+  expect(joins(alone) && !joins(p.apart[0])).toBe(true);
 }, T);
 
 test("main's landings, a report: each pull request's own head, and whether five were seen", async () => {
@@ -287,7 +337,7 @@ test("the description's lines: printed, never written; a line of another shape r
     return body.split("\n").includes(want) ? [] : [`The description isn't for this round of changes: add the line "${want}" (it changes when the CHANGELOG does).`];
   };
   const rows = await stack(r.git, check, [q[0], q[1]], r.main);
-  expect(rows.map((x) => [x.state, x.lines])).toEqual([["ready", [good]], ["refused", []]]);
+  expect(rows.map((x) => [x.state, x.lines])).toEqual([["joined", [good]], ["refused", []]]);   // joined, not ready: a line to go
   expect(rows[1].why).toBe('main\'s check asks for a line not of the shape "Changelog: <App> <version> <12 hex>": "Changelog: Cain soon"');
   expect(rows.map((x) => x.pull.body)).toEqual([BODY, BODY]);
   // Asked for any other line, a row is refused in the check's own words, not for that line's shape.
@@ -325,9 +375,12 @@ test.skipIf(process.platform === "win32")("cli: github.com only, a dry run that 
 
   save();
   const dry = await go([]);
-  expect(dry.out).toMatch(/^o\/r main [0-9a-f]{40}\n1 {2}READY .*\n2 {2}JOINED, NOT READY /);
-  expect(dry.out).toContain(`\n2 description line: Stacked on: #1\nDry run: nothing was pushed.`);
+  expect(dry.out).toMatch(/^o\/r main [0-9a-f]{40}\n1 {2}READY .*\n2 {2}JOINED, NOT READY UNTIL IT IS PUSHED AND ITS DESCRIPTION LINES ARE RIGHT /);
+  expect(dry.out).toContain(`\n2 description line: Stacked on: #1\n1 ready, 1 joined but not ready yet (a push or description lines to go), 0 not joined.\nDry run: nothing was pushed.`);
   expect([dry.code, r.refs()]).toEqual([0, before]);
+  const both = await go(["--pairs"]);   // the second joins alone and in the pair, though neither time ready
+  expect(both.out).toContain("\n1 of 1 pairs join in list order, by the queue's own checks: 1+2\nDry run: nothing was pushed.");
+  expect(both.out).not.toContain("left apart");
 
   // Not github.com: gh's repository on another host, or GH_HOST set at all.
   save({ url: "https://ghe.example.com/o/r" });
@@ -380,7 +433,8 @@ test.skipIf(spawnSync(python, ["-c", "import yaml"]).status !== 0)("the real che
     return p.status === 0 ? [] : `${p.stdout}${p.stderr}`.split(/\r?\n/).filter(Boolean);
   };
   const rows = await stack(r.git, check, q, r.main);
-  expect(rows.map((x) => [x.state, x.why.includes("one step up")])).toEqual([["ready", false], ["ready", false], ["refused", true]]);
+  expect(rows.map((x) => [x.state, x.why.includes("one step up")])).toEqual([["joined", false], ["joined", false], ["refused", true]]);
+  expect(rows[0].lines).toEqual([expect.stringMatching(/^Changelog: Cain 1\.0\.1 [0-9a-f]{12}$/)]);   // joined, not ready, until it is in
   expect(rows[1].lines).toEqual([expect.stringMatching(/^Changelog: Cain 1\.0\.2 [0-9a-f]{12}$/), "Stacked on: #1"]);
   expect(check(rows[0].head, rows[1].head, BODY).join(" ")).toContain(rows[1].lines[0]);   // the line it asks for is the one printed
   expect(check(rows[0].head, rows[1].head, `${BODY}\n${rows[1].lines.join("\n")}\n`)).toEqual([]);
