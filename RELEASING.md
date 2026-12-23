@@ -371,6 +371,11 @@ above, which is off.
    and tests read the version, and never repeat it or name a release or its commit.
 4. Run the tests:
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
+     Harness's tests that compare its code with main's (`tests/tools/mains_code.py`) take as main's the
+     checkout's merge base with `origin/main`, and say which commit. That is not proof of an installed release: a
+     branch forked from a main commit that was never installed, or one behind main, compares against that commit.
+     The comparison is meant to be against the main this change lands on, and the landing gate only lands a head
+     that is up to date with main, so at landing time the baseline is main's tip. No release is looked up.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
    - Secrets: `.github/scripts/secrets-scan.sh` before every push, the `secrets` check's own

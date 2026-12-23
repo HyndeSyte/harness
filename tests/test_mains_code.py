@@ -80,10 +80,16 @@ def test_githubs_merge_commit_is_compared_with_mains_tip_even_if_main_moves_agai
     assert baseline(repo) == tip
 
 
-def test_a_branch_behind_main_is_compared_with_the_main_it_was_built_on(repo):
+def test_a_branch_behind_main_is_compared_with_the_main_it_holds_and_says_which(repo):
+    """The merge base is no proof of an install: it is meant to be the main this change lands on, and the landing
+    gate lands only a head up to date with main, so at landing the baseline is main's tip."""
     built_on = _tip(repo)
+    _commit(repo, version="3")
+    tip = _main_moves(repo, app="three")
+    with pytest.raises(Unchanged, match=f"exactly main's at {built_on} .+the main this checkout holds") as same:
+        baseline(repo)
+    assert tip not in str(same.value)
     _commit(repo, app="mine")
-    _main_moves(repo, app="three")
     assert baseline(repo) == built_on
 
 
@@ -114,10 +120,32 @@ def test_a_new_file_counts_before_git_knows_it_and_a_cache_never_does(repo):
     _write(repo, APP + "/__pycache__/plan.pyc", "x")
     with pytest.raises(Unchanged):
         baseline(repo)
-    _write(repo, ".git/info/exclude", "new.py\n")                       # nor is it lost for being ignored
     _write(repo, APP + "/new.py", "mine")
     assert baseline(repo) == _tip(repo)
-    (repo / APP / "new.py").rename(repo / APP / "plan.py2")
+    (repo / APP / "new.py").rename(repo / APP / "plan2.py")
+    (repo / APP / "plan.py").unlink()
+    assert baseline(repo) == _tip(repo)
+
+
+def test_a_version_bump_with_a_backup_a_log_and_a_stray_pyc_beside_the_code_is_still_the_same_code(repo):
+    """Only the code the package loads is compared: tracked, or untracked and not ignored, and of its kinds."""
+    _commit(repo, version="3")
+    _write(repo, ".git/info/exclude", "*~\n*.log\n")
+    _write(repo, APP + "/plan.py~", "an editor's backup")
+    _write(repo, APP + "/run.log", "ignored")
+    _write(repo, APP + "/plan.pyc", "stray")
+    _write(repo, APP + "/notes.txt", "not ignored, but nothing the package loads")
+    with pytest.raises(Unchanged, match="nothing to compare"):
+        baseline(repo)
+    _write(repo, APP + "/plan.py", "mine")
+    assert baseline(repo) == _tip(repo)
+
+
+def test_an_ignored_module_is_not_the_code_and_a_deleted_tracked_one_is_missing(repo):
+    _write(repo, ".git/info/exclude", "new.py\n")
+    _write(repo, APP + "/new.py", "ignored")
+    with pytest.raises(Unchanged):
+        baseline(repo)
     (repo / APP / "plan.py").unlink()
     assert baseline(repo) == _tip(repo)
 
@@ -164,6 +192,7 @@ def test_a_commit_or_folder_that_cant_be_read_stops_the_run(repo, lost):
 def test_odd_states_of_a_repository_stop_the_run(repo, tmp_path):
     with pytest.raises(RuntimeError, match="harness/gone"):              # not on main: never "the same"
         baseline(repo, "harness/gone")
+    built_on = _tip(repo)
     _commit(repo, app="mine")
     _main_moves(repo, app="three")
     _git(repo, "merge", "origin/main", exits=1)                          # a conflict, left there
@@ -171,6 +200,7 @@ def test_odd_states_of_a_repository_stop_the_run(repo, tmp_path):
     with pytest.raises(RuntimeError, match="a merge is half done"):
         baseline(repo)
     _git(repo, "merge", "--abort")
+    assert baseline(repo) == built_on                                    # no marker: no merge
     _git(repo, "checkout", "-q", "--orphan", "apart")
     _commit(repo, app="apart")
     with pytest.raises(RuntimeError, match="have 0 merge bases"):
@@ -202,3 +232,23 @@ def test_the_package_never_imports_itself_by_name():
     named = [f.name for f in (ROOT / APP).rglob("*.py")
              if re.search(r"^\s*(import|from) harness\b", f.read_text(encoding="utf-8"), re.M)]
     assert named == []
+
+
+@pytest.mark.parametrize("marker", [b"", b"not a commit\n", b"0" * 40 + b"\n"])
+def test_a_merge_marker_that_names_no_commit_still_stops_the_run(repo, marker):
+    """Only the marker's absence means no merge: one git can't resolve is no proof there is none."""
+    (repo / _git(repo, "rev-parse", "--git-path", "MERGE_HEAD")).write_bytes(marker)
+    with pytest.raises(RuntimeError, match="a merge is half done"):
+        baseline(repo)
+
+
+def test_a_merge_marker_that_cant_be_looked_at_stops_the_run(repo, monkeypatch):
+    real = Path.lstat
+
+    def refused(self, *a, **kw):
+        if self.name == "MERGE_HEAD":
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "lstat", refused)
+    with pytest.raises(RuntimeError, match="the merge marker .+MERGE_HEAD can't be read: .+Permission denied"):
+        baseline(repo)
