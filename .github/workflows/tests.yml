@@ -15,13 +15,10 @@ on:
     - cron: "17 6 * * 1"
   workflow_dispatch:
 
-# A run sits in a group named for its own commit; only a push that replaces that commit ends it (the
-# audit job below). Never one group for the whole pull request: a base change starts a second run
-# of the same commit, and a cancelled Windows run refuses a head for good (RELEASING.md). Manual
-# runs, the weekly run and main's have a group each. tests/test_check_pr.py plays the cases.
-concurrency:
-  group: tests-${{ github.event.pull_request.number || 'run' }}-${{ github.base_ref }}-${{ github.event.pull_request.head.sha || github.run_id }}
-  cancel-in-progress: false
+# No concurrency group, here or on any job: every run of every commit runs to its end. A run of this
+# workflow can't be ended without ending its Windows job, and a cancelled Windows attempt refuses its
+# commit for good, even when a branch later goes back to that commit (RELEASING.md). GitHub also drops a
+# waiting run when a third enters its group, cancel-in-progress or not. tests/test_check_pr.py holds this.
 
 permissions:
   contents: read
@@ -206,10 +203,6 @@ jobs:
   # one if a package.json appears. Unrated findings are kept as the run's artifact and summary.
   audit:
     runs-on: ubuntu-latest
-    # Joining the replaced commit's group ends that commit's run, before a runner is needed here.
-    concurrency:
-      group: tests-${{ github.event.pull_request.number || 'none' }}-${{ github.base_ref }}-${{ github.event.action == 'synchronize' && github.event.before != github.event.pull_request.head.sha && github.event.before || format('none-{0}', github.run_id) }}
-      cancel-in-progress: true
     permissions:
       contents: read
     steps:

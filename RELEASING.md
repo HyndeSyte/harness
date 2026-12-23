@@ -74,13 +74,15 @@ branch is up to date with `main` and these checks passed on it:
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
-A push to a pull request ends the `tests` and `surface` runs of the commit it replaces, and no
-other run: never one of the newer commit, of `main`, the weekly run or a manual run. A base
-change makes GitHub start a second run of the same commit; the two wait for each other when the
-base branch is the same, and neither is ended, since a cancelled `pcjobs-windows` refuses that head
-for good (below). So never cancel a run of a pull request's current head by hand. The `pr` check
-runs again for each edit and is left alone. Editing the title or text starts only the `pr` check;
-marking ready starts nothing.
+No push ends a run of another commit. `tests` (and so `pcjobs-windows`) is in no concurrency
+group, on the workflow or any job: every run of it runs to its end, since a cancelled
+`pcjobs-windows` refuses that commit for good (below), even after a branch goes back to it (A,
+then B, then A again). `surface` runs sit in a group per pull request, base branch and commit,
+with cancel-in-progress off: a second run of the same commit and base waits for the one running,
+and GitHub keeps at most one waiting run a group, so a third run replaces the waiting one, which
+ends as cancelled (no surface check is required or gated). `main`'s pushes and manual runs have a
+group each. Never cancel a `tests` run by hand. The `pr` check is in no group; it runs again for
+each edit. Editing the title or text starts only the `pr` check; marking ready starts nothing.
 
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it

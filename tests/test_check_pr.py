@@ -385,20 +385,28 @@ def _group(text, event, base_ref="", run_id=1):
 
 
 def _ended(path, runs):
-    """The runs a later run ends, all still going. runs: (event payload, base branch), in the order they start."""
+    """The runs that end as cancelled while every run is still going. runs: (event payload, base branch),
+    in the order they start. Each group holds running entries and at most one waiting one: an entry with
+    cancel-in-progress ends all of them; one without waits if the group is busy and replaces (cancels)
+    the waiting one, as GitHub does. A run that waits at the workflow level starts none of its jobs."""
     doc = check_pr.load_yaml((ROOT / path).read_text(encoding="utf-8"))
-    enders = [j["concurrency"] for j in doc["jobs"].values() if "concurrency" in j]
-    assert doc["concurrency"]["cancel-in-progress"] is False        # sitting in a group ends nothing
-    assert [c["cancel-in-progress"] for c in enders] == [True]
-    held, ended = {}, set()
+    entries = [doc["concurrency"]] if "concurrency" in doc else []
+    jobs = [j["concurrency"] for j in doc["jobs"].values() if "concurrency" in j]
+    running, waiting, ended = {}, {}, set()
     for i, (event, base_ref) in enumerate(runs):
-        own = _group(doc["concurrency"]["group"], event, base_ref, 100 + i)
-        joins = _group(enders[0]["group"], event, base_ref, 100 + i)
-        assert own != joins                                         # GitHub ends a run whose job waits on itself
-        if event.get("action") != "synchronize":
-            assert joins.endswith(f"-none-{100 + i}")               # only a push to a pull request can end a run
-        ended |= {k for k, g in held.items() if g == joins}
-        held[i] = own
+        for level, c in [("run", c) for c in entries] + [("job", c) for c in jobs]:
+            g = _group(c["group"], event, base_ref, 100 + i)
+            if c.get("cancel-in-progress") is True:
+                ended |= set(running.pop(g, [])) | ({waiting.pop(g)} if g in waiting else set())
+                running[g] = [i]
+            elif running.get(g):
+                if g in waiting:
+                    ended.add(waiting[g])
+                waiting[g] = i
+                if level == "run":
+                    break
+            else:
+                running[g] = [i]
     return ended
 
 
@@ -408,27 +416,58 @@ def _event(action, head, before=None, number=7):
 
 
 @pytest.mark.parametrize("name", ["tests", "surface"])
-def test_only_a_newer_commit_ends_a_run_and_only_the_commit_it_replaces(name):
+def test_no_run_of_another_commit_is_ended(name):
     path = f".github/workflows/{name}.yml"
     opened, push = (_event("opened", "a"), "main"), (_event("synchronize", "b", "a"), "main")
-    assert _ended(path, [opened, push]) == {0}
-    assert _ended(path, [opened, push, (_event("synchronize", "c", "b"), "main")]) == {0, 1}
-    # The older commit's run starting late never ends the newer one's.
+    assert _ended(path, [opened, push]) == set()
+    assert _ended(path, [opened, push, (_event("synchronize", "c", "b"), "main")]) == set()
     assert _ended(path, [push, opened]) == set()
-    # A second run of one commit (a base change, however GitHub fills in `before`; a reopen) ends nothing.
-    for again in (_event("synchronize", "b"), _event("synchronize", "b", "b"), _event("synchronize", "b", "a"),
-                  _event("reopened", "b")):
-        assert _ended(path, [push, (again, "main")]) == set()
-        assert _ended(path, [(again, "main"), push]) == set()
     # Another base branch is another thing tested, and another pull request is its own.
     assert _ended(path, [opened, (_event("synchronize", "a"), "claude/parent")]) == set()
     assert _ended(path, [opened, (_event("synchronize", "b", "a", number=8), "main")]) == set()
-    # A new base doesn't wait for the old base's run, so its checks show on the commit at once.
-    group = check_pr.load_yaml((ROOT / path).read_text(encoding="utf-8"))["concurrency"]["group"]
-    assert _group(group, opened[0], "main") != _group(group, opened[0], "claude/parent")
-    # main's pushes (whose payload has a `before` too), the weekly run and manual runs end nothing and aren't ended.
+    # main's pushes (whose payload has a `before` too), the weekly run and manual runs.
     main = [({"before": "a", "after": "b"}, ""), ({"before": "b", "after": "c"}, ""), ({}, ""), ({}, "")]
     assert _ended(path, [opened, *main, *main]) == set()
+
+
+@pytest.mark.parametrize("name", ["tests", "surface"])
+def test_a_branch_back_on_an_earlier_commit_keeps_its_runs(name):
+    # A, then B, then A again; B's run starts late, in every order, the restored A's run first included.
+    path = f".github/workflows/{name}.yml"
+    a = (_event("opened", "a"), "main")
+    b = (_event("synchronize", "b", "a"), "main")
+    a_again = (_event("synchronize", "a", "b"), "main")
+    for runs in ([a, b, a_again], [a, a_again, b], [a_again, b], [a, a_again, b, b]):
+        assert _ended(path, runs) == set()
+
+
+def test_runs_of_one_commit_wait_and_a_third_replaces_the_waiting_one():
+    path = ".github/workflows/surface.yml"
+    group = check_pr.load_yaml((ROOT / path).read_text(encoding="utf-8"))["concurrency"]["group"]
+    # && and || give back their operands in GitHub's expressions, so the group carries the number.
+    assert _group(group, _event("opened", "a"), "main").startswith("surface-7-main-a")
+    assert _group(group, _event("opened", "a"), "main") != _group(group, _event("opened", "a"), "claude/parent")
+    push = (_event("synchronize", "b", "a"), "main")
+    again = [(_event("synchronize", "b"), "main"), (_event("reopened", "b"), "main")]
+    assert _ended(path, [push, again[0]]) == set()                  # the second waits
+    assert _ended(path, [push, *again]) == {1}                      # the third replaces it
+    assert _ended(path, [push, *again, push]) == {1, 2}
+    # tests.yml has no group, so its three runs all go.
+    assert _ended(".github/workflows/tests.yml", [push, *again]) == set()
+
+
+def test_the_windows_job_is_never_in_a_cancelling_group():
+    for path, text in _workflows().items():
+        doc = check_pr.load_yaml(text)
+        for job in check_pr.GATED_JOBS.get(path, ()):
+            assert job in doc["jobs"]
+            # Not on the job, and not on its workflow: a waiting run is replaced even without cancel-in-progress.
+            assert "concurrency" not in doc["jobs"][job]
+            assert "concurrency" not in doc
+    # No job ends another commit's run by joining its group.
+    for path in (".github/workflows/tests.yml", ".github/workflows/surface.yml"):
+        assert "event.before" not in (ROOT / path).read_text(encoding="utf-8")
+        assert "cancel-in-progress: true" not in (ROOT / path).read_text(encoding="utf-8")
 
 
 def test_no_required_or_gated_job_waits_on_or_is_ended_by_a_group_of_its_own():
