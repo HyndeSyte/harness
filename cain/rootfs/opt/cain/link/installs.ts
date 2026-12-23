@@ -10,7 +10,7 @@ export const HOLD_APPS: Record<string, string> = { "0fcc2575_harness": "Harness"
 export const HOLD_PREFIX = "k:hold:";
 export const HOLD_LABEL: Record<string, string> = { running: "Tell Keeper to go on" };
 export const holdLabel = (slot: string) => HOLD_LABEL[slot] ?? "End the pause";
-export const OLD_WAY = "Cain is running the old way, where his session could reach the key that signs your tap, so the tap isn't signed";
+export const OLD_WAY = "Cain isn't running in his locked-down way, so the key that signs your tap could be read, and the tap isn't signed";
 export const NO_ANSWER = "Keeper didn't answer";
 // Each call's limit: a tap's four calls together stay under half a minute, so two taps in line are both answered in one.
 export const CALL_MS = 6_000;
@@ -90,7 +90,7 @@ export async function tellStop(d: KeeperTalk, tap: boolean): Promise<boolean> {
 }
 
 // The head his Ship card named, for each watched App it installs: "" once Keeper has them all, else why not. The same word
-// is sent again when Keeper doesn't answer, which changes nothing if it had it.
+// goes once more when Keeper doesn't answer: if it had it, Keeper only lists that head twice among its newest 20.
 export async function nameHead(d: KeeperTalk, bumps: { app: string; version: string }[], head: string): Promise<string> {
   const no = cannot(d);
   if (no) return no;
@@ -99,7 +99,7 @@ export async function nameHead(d: KeeperTalk, bumps: { app: string; version: str
     if (typeof c === "string") return c;
     const w = word(d, { say: "head", enroll: c.enroll, app, version: b.version, head });
     let r: Reply = null;
-    for (let i = 0; i < 3 && !r; i++) r = await d.call("/installs", { do: "word", word: w }, CALL_MS);
+    for (let i = 0; i < 2 && !r; i++) r = await d.call("/installs", { do: "word", word: w }, CALL_MS);
     if (r?.status !== 200) return said(r);
   }
   return "";

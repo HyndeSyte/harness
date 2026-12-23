@@ -9,7 +9,7 @@ import { InstallWatch, WATCH_MS } from "../../keeper/rootfs/opt/keeper/install.t
 import { holdMark } from "../../keeper/rootfs/opt/keeper/main.ts";
 import { REPORT_APPS } from "../../keeper/rootfs/opt/keeper/report.ts";
 import { handle } from "../../keeper/rootfs/opt/keeper/server.ts";
-import { HOLD_APPS, HOLD_CHANGED, OLD_WAY } from "../rootfs/opt/cain/link/installs";
+import { CALL_MS, HOLD_APPS, HOLD_CHANGED, OLD_WAY } from "../rootfs/opt/cain/link/installs";
 import { RESUME, STOP } from "../rootfs/opt/cain/link/core";
 import { DM, MIN, PR, rig, SHA1, SHIP_KEYS, SHIP_PUB } from "./link-rig";
 
@@ -112,10 +112,10 @@ test("Stop and Turn back on reach Keeper signed; a Stop it missed is told until 
   expect(await b.press(id, "k:hold:running")).toBe("keeper told"); expect(b.view().stop).toBe("running");
 });
 test("Keeper down, slow to answer or not confirmed: one line, and tapping again is safe", async () => {
-  const b = await bad(), [id] = b.cards(); b.f.down = true;
+  const b = await bad(), [id] = b.cards(); b.f.down = true; expect(2 * 4 * CALL_MS).toBeLessThan(MIN);
   expect(await b.press(id)).toBe("refused"); expect(b.said()).toBe("Not done: Keeper didn't answer. The card is still up, so you can tap it again."); expect(b.f.signed).toEqual([]);
   b.f.down = false; b.f.lost = 1; expect(await b.press(id)).toBe("keeper told"); expect(b.view().paused).toBe(false);   // taken, its answer lost
-  const c = await b.ship(); b.f.lost = 2; await b.r.tap(c, c.components[0].components[0].custom_id); await b.r.link.naming; expect(b.k.st.hold!.named.length).toBe(1);
+  const c = await b.ship(); b.f.lost = 1; await b.r.tap(c, c.components[0].components[0].custom_id); await b.r.link.naming; expect(new Set(b.k.st.hold!.named.map((n) => n.head))).toEqual(new Set([SHA1]));
   const u = await bad({ key: false }); await u.press(u.cards()[0]); expect(u.said()).toContain("no enrolled Ship key"); expect(u.view().paused).toBe(true);
   const o = await both({ old: true }); await o.look(); expect((await o.ship()).content).not.toContain("without your tap"); expect(o.r.posts()).toBe(1);
 });
