@@ -1208,7 +1208,7 @@ back anything, it has no Supervisor access, and no switch.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
-  started, by the id it gave it, and only what it wrote since the App first saw it), and his sign-in
+  started, by the id it gave it, and only what it wrote since that session started), and his sign-in
   file holding no sign-in any more (`c1/signin-facts.ts state`). Two show that it works: a reply of the
   model's in that transcript, and a liveness check he answered. The newest one counts, and a tie counts as
   refused. Seen refused or gone, he is asked again at once and at the next 5-minute pass, and you are told
@@ -1216,8 +1216,9 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. A sign-in file that stays gone after a success is looked at again: once it has
-  stayed gone 10 more minutes you are told, even while he still works on the sign-in he holds in memory. This alarm
+  not again after a restart. A sign-in file seen gone counts only until his next success, and is looked at
+  afresh after each one: while his replies or checks succeed you are not told. While the App is stopped nothing of this is
+  told or cleared, and its waits start again once it is back. This alarm
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
   error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
   App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu

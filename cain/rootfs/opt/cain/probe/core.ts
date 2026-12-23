@@ -251,13 +251,13 @@ export function failedWords(p: Pass): string {
 // that sees nothing changes neither:
 //   refused  Claude Code's own error entry in his transcript, known by its fields as 2.1.317 writes them (text he, a tool
 //            or a message prints is inside an entry's content and has none), or his sign-in file holding no sign-in
-//            (gone: since that was first seen, or his session's last start if later);
+//            (gone: since that was first seen after his last success, or his session's last start if later);
 //   worked   a reply of the model in his transcript, or a liveness check he answered (root's own mark).
 // He is signed out unless worked is strictly newer: a tie is a refusal. Nothing is read from his screen, being near in
 // time proves nothing, and with no proof either way nothing changes.
-// Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out. again: the
-// file's next wait, which only a good file ends. sid: the watched session; base: its entries before it are a baseline.
-export interface Hourly { refused?: number; worked?: number; gone?: number; again?: number; out?: number; first?: number; sid?: string; base?: number }
+// Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out. sid: the
+// watched session; base: its start, kept with it, and its entries before it are a baseline.
+export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number; sid?: string; base?: number }
 const SIGNIN_ERRORS = ["authentication_failed", "oauth_org_not_allowed"];
 // The newest time of each in the transcript's tail, by the entries' own times, not their order. Any other error (a usage
 // limit, the network, a login Claude Code held back itself for an organization's settings: stored_login_refused, which
@@ -275,21 +275,23 @@ export function transcriptSays(tail: string, now: number, after = 0): { refused:
 // past SIGNIN_CAP_S from the first sight: a pass later (5 minutes) at most, he is told whatever restarts.
 export const SIGNIN_STAND_S = 10 * 60;
 export const SIGNIN_CAP_S = 30 * 60;
+// No pass for this long: the App was stopped (round 2, 5), so the waits start anew, as after its own stopped mode.
+export const SIGNIN_GAP_S = 2 * PASS_EVERY_S + SLACK_S;
 // Takes this pass's evidence in. told: the owner was told and it isn't over. runAt: when his session's run started.
 // "open": not told yet; "proven": tell (or told); neither: signed in as far as is known.
 export function signedOut(h: Hourly, now: number, says: { refused: number; worked: number }, file: SigninState, told: boolean, runAt: number | null): "open" | "proven" | undefined {
   // Never ahead of the clock: a time kept while it ran fast would hide what comes after.
   const newest = (...t: number[]) => Math.min(Math.max(...t), now * 1000);
   if (file === "out") h.gone = Math.min(h.gone ?? now, now);
-  else if (file === "ok") { delete h.gone; delete h.again; }
+  else if (file === "ok") delete h.gone;
   h.worked = newest(h.worked ?? 0, says.worked, (h.answered ?? 0) * 1000);
   h.refused = newest(h.refused ?? 0, says.refused) || (told ? now * 1000 : 0);   // told, what showed it lost: it stands
   const run = runAt !== null && runAt <= now ? runAt : 0;
-  // A success ends the file's wait, but the file still out starts a new one that no success ends (again).
-  const refused = h.gone === undefined ? h.refused : h.again !== undefined ? now * 1000 : newest(h.refused, h.gone * 1000, run * 1000);
+  // A newer success ends the file's wait (round 2, 3): the file still out is seen afresh at the next look, from then, with
+  // the same bounded wait, which each newer success ends again. So while his replies succeed he is never told.
+  const refused = h.gone === undefined ? h.refused : newest(h.refused, h.gone * 1000, run * 1000);
   if (!refused || h.worked > refused) {
-    delete h.out; delete h.first;
-    if (h.gone !== undefined) { delete h.gone; h.again = 1; }
+    delete h.out; delete h.first; delete h.gone;
     return undefined;
   }
   h.first = Math.min(h.first ?? now, now);
