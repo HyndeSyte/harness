@@ -199,7 +199,8 @@ def test_a_move_that_could_mean_either_of_two_events_reaches_him_as_a_card(h):
         "SELECT COUNT(*) FROM mail_dates WHERE state='fam_ask'").fetchone()[0] == 1
 
 
-def test_cancelled_and_moved_with_no_date_offers_only_the_removal(h):
+def test_cancelled_and_moved_with_no_date_gives_the_message_and_no_card(h):
+    """The new day is only a weekday, so no move can be offered; and it isn't just off, so no removal either."""
     text, buttons = news(h, "The winter concert is cancelled and moved to Monday.", item(
         "Winter concert", "2026-12-10", cancelled=True))
-    assert buttons == ["Take it off", "Leave it"] and "moved to Monday" in text and family(h) == PUT
+    assert buttons == [] and KEPT in text and "Winter concert" in text and family(h) == PUT
