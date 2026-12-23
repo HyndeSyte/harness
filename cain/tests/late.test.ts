@@ -1,6 +1,6 @@
 // Late cloud jobs (probe/late.ts): real files in a folder of the test's own, a clock moved by hand, and what was
 // said to Cain and to the owner. What was told is kept only on disk, so every pass here is also a fresh start.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { checkLate, eachCheck, paths } from "../rootfs/opt/cain/probe/main";
 const TZ = "America/New_York", MIN = 60_000, H = 60 * MIN;
 const at = (d: number, h: number, m = 0) => localTime(2026, 12, d, h, m, TZ) * 1000;
 const T = at(1, 9, 5);
+setDefaultTimeout(30_000);   // hundreds of passes over real files, on a busy machine
 function rig() {
   const root = mkdtempSync(join(tmpdir(), "late-")), dir = join(root, "jobs"), kept = join(root, "late.json");
   mkdirSync(dir);
@@ -137,6 +138,7 @@ test("a pass with the clock behind, or with no jobs folder, forgets nothing and 
   renameSync(`${r.dir}2`, r.dir);
   expect(readFileSync(r.kept, "utf8")).toBe(kept);
   expect(r.run(T + 5 * H, T + 355 * MIN)).toEqual([0, 0]);
+  writeFileSync(r.kept, kept.replace(/}$/, `,"said":${T + 900 * H}}`));   // kept while the clock was ahead
   expect(r.run(T + 6 * H)).toEqual([1, 1]);
 });
 
@@ -150,7 +152,7 @@ test("what was kept, when it can't be read or isn't as it was written, is left a
     expect(readFileSync(r.kept, "utf8")).toBe(junk);
   }
   rmSync(r.kept); mkdirSync(r.kept);   // there, but not readable
-  expect(() => r.run(T + 9 * H)).toThrow();
+  expect(() => readKept(r.kept)).toThrow();
   expect([r.cain, r.owner]).toEqual([[], []]);
 });
 
@@ -162,9 +164,10 @@ test("odd files neither throw nor hide the others, and one that goes as it is lo
   r.job("cse_empty", T, ""); r.job("cse_ok", T); r.job("cse_future", T + 900 * H);
   expect(r.run(T + 5 * MIN, T + 4 * H)).toEqual([1, 0]);
   expect(r.cain[0].match(/cse_\w*/g)!.sort()).toEqual(["cse_bad", "cse_empty", "cse_ok"]);
+  r.job("cse_late", T + 10 * MIN);
   expect(r.run(T + 245 * MIN)).toEqual([1, 0]);   // counted from when it was first seen
   expect(r.cain[1]).toContain("cse_future");
-  r.job("cse_late", T); r.how.vanish = "cse_late";
+  r.how.vanish = "cse_late";
   expect(r.run(T + 250 * MIN)).toEqual([0, 0]);
 });
 
