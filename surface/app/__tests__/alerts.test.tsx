@@ -290,6 +290,27 @@ test("a browser that never answers the ask ends in words, never a button left wa
   expect(button()!.hasAttribute("disabled")).toBe(false);
 });
 
+test("a browser that never answers when an address is given up holds nothing: the check ends, the next one works, and so does off", async () => {
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  const stuck = () => ({ ...subOf(), unsubscribe: () => new Promise<boolean>(() => {}) });
+  sub = stuck(); // the Worker dropped it, so the check gives it up for a new one
+  jest.useFakeTimers();
+  try {
+    render(<Alerts />);
+    await act(() => jest.advanceTimersByTimeAsync(31_000));
+    expect([words(), made, [...devices]]).toEqual([WORDS.stopped, 0, []]); // never put back on the address that ended
+    sub = subOf();
+    await comeBack();
+    expect([words(), [...devices]]).toEqual([WORDS.back, [`${URL_HERE}1`]]);
+    sub = { ...stuck(), endpoint: `${URL_HERE}1` };
+    fireEvent.click(button()!);
+    await act(() => jest.advanceTimersByTimeAsync(31_000));
+    expect([words(), devices.size, await AsyncStorage.getItem(WANTED)]).toEqual([WORDS.off, 0, null]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("where alerts can't be on it says why, with no dead button", async () => {
   const cases: [string, () => void][] = [
     ["notsetup", () => (key = null)],

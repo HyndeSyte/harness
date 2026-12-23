@@ -145,8 +145,8 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
     // browser lost, so it would stay on the Worker's list for good, and enough of them leave no room for a device.
     for (const url of new Set([old?.endpoint, await AsyncStorage.getItem(WANTED)])) if (url && url !== sub?.endpoint && !(await ask({ url, on: false }))) return "failed";
     if (anew && !anew()) return "failed";
-    await old?.unsubscribe();
-    // Some browsers never answer this one.
+    // Some browsers never answer these two. With the old address not given up, a new one could be the same one again.
+    if (old && (await within(30_000, old.unsubscribe())) === null) return "failed";
     sub ??= await within(30_000, reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
     if (!sub) return "failed";
     const a = await ask({ url: sub.endpoint, on: true, name: here() });
@@ -166,7 +166,7 @@ async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "fai
   try {
     const sub = await reg.pushManager.getSubscription();
     const a = sub && real(await ask({ url: sub.endpoint, on: false, name: here() }));
-    const ended = !sub || (await sub.unsubscribe().catch(() => false));
+    const ended = !sub || (await within(30_000, sub.unsubscribe().catch(() => false)));
     if (!ended && !a) return "failed";
     await AsyncStorage.removeItem(WANTED);
     return "off";
