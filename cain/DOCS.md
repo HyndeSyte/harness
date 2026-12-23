@@ -1262,7 +1262,14 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. A sign-in file seen gone counts only until his next success, and is looked at
+  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
+  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
+  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
+  save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
+  notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
+  his bot answers, so the App counts it as not taken and says it again. A sign-in file seen gone counts only until his next success, and is looked at
   afresh after each one: while his replies or checks succeed you are not told. While the App is stopped nothing of this is
   told or cleared, and its waits start again once it is back. This alarm
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
