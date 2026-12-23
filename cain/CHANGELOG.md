@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.8
+
+- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
+- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
+- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
+- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.

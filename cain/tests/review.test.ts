@@ -7,7 +7,7 @@ import {
   privacyCheck, recordRequest, relayLine, resultJson, reviewedLine, safeId, seatRun, seatsFor, shownId, validateAnswer, type Brief, type SeatName,
 } from "../rootfs/opt/cain/review/core.ts";
 import { keptReviewed, readReviewed, writeReviewed } from "../rootfs/opt/cain/reviewed.ts";
-import { DEFAULTS, Runner, loadReview, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
+import { DEFAULTS, Runner, WAIT_TELL_MS, loadReview, saveReview, seatTimeoutS, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import type { SeatAnswer, SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
 import { perplexitySeat } from "../rootfs/opt/cain/review/seats/perplexity.ts";
@@ -385,7 +385,9 @@ describe("runner", () => {
     r = t.get("2026-11-08-desk-plan");
     expect(r.status).toBe("incomplete");
     expect(gemini.calls.length).toBeLessThanOrEqual(25);
-    const line = t.relays()[0];
+    expect(t.relays()).toHaveLength(2);                                                // 0.35.8: told once that it waits, then the end
+    expect(t.relays()[0]).toContain("still has no full answer. It waits on Gemini (credit, 3 tries, next ");
+    const line = t.relays()[1];
     expect(line).toContain("needs two non-Claude families and got 1 within a day");
     expect(line).toContain("top up in Google AI Studio");
     expect(t.records()).toHaveLength(1);
@@ -404,6 +406,111 @@ describe("runner", () => {
     expect(r.status).toBe("done");
     expect(independent(r).sort()).toEqual(["gemini", "openai"]);
     expect(r.seats.find((s) => s.seat === "gemini")!.state).toBe("done");
+  });
+
+  // Cain 0.35.8: a costly-to-undo review hung for up to a day without a word (the big model cut off at 240 s, hourly).
+  const HUNG = async () => { throw new SeatError("timeout", "no answer within 600 s"); };
+  const run = async (t: ReturnType<typeof rig>, minutes: number, step = 5) => { for (let i = 0; i < minutes; i += step) { await t.runner.tick(); t.advance(step * 60_000); } };
+  const gem = (t: ReturnType<typeof rig>) => t.get("2026-11-08-desk-plan").seats.find((s) => s.key === "gemini")!;
+
+  test("a call's time fits the model and what is sent, never over 600 s, and is the one used", async () => {
+    const out = (n: number, consequential = true) => outbound(brief({ body: "x".repeat(n), consequential }));
+    const s = (n: number, c = true) => seatTimeoutS(DEFAULTS, "gemini", out(n, c));
+    expect(s(100)).toBeGreaterThanOrEqual(360);
+    expect(s(20_000)).toBeGreaterThan(s(100));
+    expect(s(60_000)).toBe(600);
+    expect(s(60_000, false)).toBe(240);
+    expect(seatTimeoutS({ timeoutS: { ...DEFAULTS.timeoutS, openai: 9_000 } }, "openai", out(1))).toBe(600);
+    const real = globalThis.setTimeout, set: number[] = [];
+    globalThis.setTimeout = ((f: any, ms: number, ...a: any[]) => { set.push(ms); return real(f, ms, ...a); }) as any;
+    try {
+      const t = rig({ openai: spy(), gemini: spy(), claude: spy() });
+      t.submit(brief({ body: "x".repeat(60_000), consequential: true }));
+      await t.runner.tick();
+    } finally { globalThis.setTimeout = real; }
+    expect(set.filter((ms) => ms === 600_000)).toHaveLength(2);     // OpenAI's and the big Gemini's
+  });
+
+  test("no answer in time: four calls at the set gaps, each kept with its reason, then it ends and says so", async () => {
+    const at: number[] = [];
+    const t: ReturnType<typeof rig> = rig({ openai: spy(), gemini: spy(async () => { at.push(Date.parse(gem(t).started_at!)); return HUNG(); }), claude: spy() });
+    t.submit(brief({ consequential: true }));
+    await run(t, 120);
+    await run(t, 25 * 60, 60);
+    expect(at.map((x) => (x - at[0]) / 60_000)).toEqual([0, 5, 10, 35]);
+    const r = t.get("2026-11-08-desk-plan");
+    expect(r.status).toBe("incomplete");
+    expect(independent(r)).toEqual(["openai"]);                        // the stand-in answered and still doesn't count
+    expect(reviewedLine(r) && t.relays().some((l) => l.includes("Say it as"))).toBe(false);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("got 1 before a seat's tries ran out");
+    expect(t.relays()[0]).toContain("Gemini was down (timeout) after 4 tries");
+    expect(t.relays()[0]).toContain("Your choices");
+    const kept = JSON.parse(t.records()[0].ops[2].content).seats.find((s: any) => s.key === "gemini").tries;
+    expect(kept).toHaveLength(4);
+    expect(kept[0]).toEqual({ at: "2026-11-08T15:00:00.000Z", s: 0, why: "timeout: no answer within 600 s" });
+  });
+
+  test("a call the service refused costs nothing: it keeps its hourly tries; an unusable or cut-off answer doesn't", async () => {
+    const calls = async (kind: any, message: string, tookMs = 0) => {
+      const gemini = spy(async () => { t.advance(tookMs); throw new SeatError(kind, message); });
+      const t: ReturnType<typeof rig> = rig({ openai: spy(), gemini, claude: spy() });
+      t.submit(brief({ consequential: true }));
+      await run(t, 11 * 60, 30);
+      return gemini.calls.length;
+    };
+    expect(await calls("transient", "HTTP 503: the service had an error", 120_000)).toBeGreaterThan(6);
+    expect(await calls("transient", "network: refused")).toBeGreaterThan(6);
+    expect(await calls("transient", "network: closed", 120_000)).toBe(4);
+    expect(await calls("bad_output", "the answer ran out of room before it finished")).toBe(4);
+  });
+
+  test("still waiting after an hour and a half: Cain is told once, with the seat, why, the tries and his choices", async () => {
+    const t = rig({ openai: spy(), gemini: spy(async () => { throw new SeatError("credit", "HTTP 402"); }), claude: spy() });
+    t.submit(brief({ consequential: true }));
+    await run(t, WAIT_TELL_MS / 60_000);
+    expect(t.relays()).toEqual([]);
+    await run(t, 6 * 60, 30);
+    expect(t.relays()).toHaveLength(1);
+    const line = t.relays()[0];
+    for (const x of ["Gemini (credit, 2 tries, next ", "top up in Google AI Studio", "Your choices", "a stand-in doesn't count", "Don't send it again under a new id"]) expect(line).toContain(x);
+    expect(line).not.toContain("OpenAI (");
+    expect(line).not.toContain("SECRET-MODEL-TEXT");
+    expect(line).not.toContain("\n");
+  });
+
+  test("one already hung when this version starts is told at once and gets the set tries, under its own id", async () => {
+    const gemini = spy(HUNG);
+    const t = rig({ openai: spy(), gemini, claude: spy() });
+    const r = t.submit(brief({ consequential: true }));
+    Object.assign(r, { status: "waiting for seats" });
+    Object.assign(r.seats[0], { state: "done", verdict: "reject", findings: [], attempts: 1 });
+    Object.assign(r.seats[2], { state: "done", verdict: "approve", findings: [], attempts: 1 });
+    Object.assign(r.seats[1], { state: "substituted", attempts: 14, error: { kind: "timeout", detail: "no answer within 240 s", fix: "f" }, next_at: "2026-11-09T01:20:00.000Z" });
+    r.seats.push({ ...seatRun("claude", "stand-in", "gemini"), state: "done", verdict: "approve", findings: [], attempts: 1 });
+    saveReview(t.cfg.queueDir, r);
+    t.advance(10 * 3_600_000);                                         // 10 h in
+    await t.runner.tick();
+    expect(gemini.calls).toHaveLength(0);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("Gemini (timeout, 14 tries, next ");
+    await run(t, 8 * 60, 30);
+    expect(gemini.calls).toHaveLength(4);
+    expect(t.get(r.id).status).toBe("incomplete");
+    expect(t.relays()).toHaveLength(2);
+    expect(readdirSync(t.cfg.queueDir)).toEqual([`${r.id}.json`]);
+  });
+
+  test("a call cut by a restart counts as one of the four", async () => {
+    const gemini = spy();
+    const t = rig({ openai: spy(), gemini, claude: spy() });
+    const r = t.submit(brief({ consequential: true }));
+    Object.assign(r.seats[1], { state: "running", attempts: 9, paid_tries: 3, started_at: "2026-11-08T14:59:00.000Z" });
+    saveReview(t.cfg.queueDir, r);
+    await run(t, 180, 30);
+    expect(gemini.calls).toHaveLength(0);
+    expect(t.get(r.id).status).toBe("incomplete");
+    expect(gem(t).tries).toEqual([{ at: "2026-11-08T14:59:00.000Z", why: "interrupted by a restart" }]);
   });
 
   test("monthly caps and the per-review limit stop a seat before it spends", async () => {
@@ -700,6 +807,13 @@ describe("gemini seat", () => {
     expect(seen[0].path).toContain("gemini-4-argon");
     expect(seen[0].body.generationConfig.responseJsonSchema).toBeTruthy();
     expect(a.model).toBe("gemini-4-argon (answered as gemini-3.6-flash)");
+  });
+
+  test("the connection may stay silent past Bun's own 5 minutes: the seat's deadline is the limit", async () => {
+    let init: any;
+    await geminiSeat({ key: KEY, fetch: async (_u, i) => { init = i; return Response.json({ candidates: [{ content: { parts: [{ text: ok }] }, finishReason: "STOP" }] }); } })(input());
+    expect(init.timeout).toBe(false);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
   test("errors: credit, bad key, server, wrong shape, cut off, deadline", async () => {
