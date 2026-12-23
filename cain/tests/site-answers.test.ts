@@ -537,9 +537,9 @@ describe("Cain 0.28.0: the whys his site shows", () => {
 });
 
 describe("Cain 0.28.0: the poll", () => {
-  test("every 5 seconds while an offer is open, 60 otherwise; failures show in its health", async () => {
+  test("every 5 seconds while an offer is open, 10 otherwise; failures show in its health", async () => {
     const t = await setup();
-    expect(t.site.interval()).toBe(60_000);
+    expect(t.site.interval()).toBe(10_000);
     await t.ask();
     t.site.refresh();
     expect(t.site.interval()).toBe(5_000);
@@ -815,7 +815,7 @@ describe("Cain 0.28.0 review round 2: the poll loop", () => {
     expect(waits).toEqual([10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000, 300_000, 300_000]);
     t.q.w.down = false;
     await t.site.tick();
-    expect(t.site.interval()).toBe(60_000);
+    expect(t.site.interval()).toBe(10_000);
   });
   test("no tokens counts as failing: nothing is fetched, and its health says so", async () => {
     const t = await setup({ noTokens: true });
@@ -846,7 +846,7 @@ describe("Cain 0.28.0 review round 2: the poll loop", () => {
     const t = await setup();
     writeFileSync(t.store.sitePath, JSON.stringify({ v: 1, seq: 3 }));
     expect(() => t.site.interval()).not.toThrow();
-    expect(t.site.interval()).toBe(60_000);
+    expect(t.site.interval()).toBe(10_000);
     expect(t.store.site().offers).toEqual({});
   });
 });
