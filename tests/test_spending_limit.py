@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from harness import inputs, meaning, policy
+from harness import daily, inputs, meaning, policy
+from harness.config import Config
 from harness.engines import AnthropicEngine, EngineError, OpenAIEngine
 from harness.net import HttpResponse
 from conftest import OWNER
@@ -187,10 +188,11 @@ def test_emails_refused_for_themselves_are_set_aside_and_the_rest_read(g, bad):
     g.engine._t = g.provider = Own(0, None)
     g.provider.bad = bad
     assert [tick(g, w) for _ in range(2)] == [0, 0] and aside(g) == []
-    for _ in range(6):
-        tick(g, w)
+    assert sum(tick(g, w) for _ in range(6)) == 0
     assert aside(g) == list(bad) and g.ledger.get_meta("mail_last_uid") == "5"
-    assert set(g.provider.read) == set("12345") - set(bad) and sent(g.ledger) == []
+    assert set(g.provider.read) == set("12345") - set(bad)
+    said = daily.gather(g.ledger, Config(owner_user_id=OWNER), paused=False).text
+    assert f"{len(bad)} email(s) couldn't be read for dates" in said
 
 
 def test_nothing_is_set_aside_while_every_request_is_refused_or_the_limit_is_on(g):
