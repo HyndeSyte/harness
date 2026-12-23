@@ -72,7 +72,7 @@ export class InstallHold {
     const why = [stop === "running" ? "" : `the owner's Stop: ${stop}`, h.alone ? "" : "his switch is off, or not known", paused ? `paused: ${paused_why}` : "",
       state === "well" ? "" : `the installed version: ${state}`, open.length ? `an install is open: ${open.join(", ")}` : "",
       offered === "not failed" ? "" : `that version and head: ${offered}`, DRILL_WHY].filter(Boolean);
-    return { status: 200, body: { app, auto: !why.length, why, stop, alone: !!h.alone, paused, paused_why, state, version: known ? r.version : null, offered, at: new Date(this.d.now()).toISOString() } };
+    return { status: 200, body: { app, auto: !why.length, why, stop, alone: !!h.alone, paused, paused_why, state, version: known ? r.version : null, offered } };
   }
 
   // On disk before it is answered. One that couldn't be saved still holds in memory if stricter, and is taken back if looser.
@@ -85,7 +85,7 @@ export class InstallHold {
   tell(b: any): HoldAnswer {
     const h = this.d.get(), now = this.d.now(), what = b?.do, app = b?.app;
     if (what === "word") return this.word(b.word);
-    if (what === "challenge") {                                       // for one tap of his; the one before it is void
+    if (what === "challenge") {                   // for one tap of his; the one before it is void
       const k = this.d.key();
       if (!k) return this.no("the Ship key isn't enrolled");
       h.challenge = { value: randomBytes(12).toString("hex"), at: now };
@@ -95,7 +95,7 @@ export class InstallHold {
     else if (what === "ask") delete h.alone;
     else if (!REPORT_APPS.has(app)) return this.no("not a hold Keeper keeps, or not for that App", 400);
     else if (what === "pause") { const a = (h.apps[app] ??= {}); a.pause ??= { at: now, why: "Cain asked for it" }; delete a.clear; }
-    else if (what === "head" && b.head !== "" && isHead(b)) {         // the head an install is about to bring; not changed after it
+    else if (what === "head" && b.head !== "" && isHead(b)) {   // of a coming install; not changed after it
       if (this.d.installs()[app]?.version === b.version || h.failed.some((f) => f.app === app && f.version === b.version)) return this.no(`${b.version} was installed already`);
       h.named = [...h.named.filter((n) => n.app !== app || n.version !== b.version), { app, version: b.version, head: b.head }].slice(-20);
       return this.commit({ status: "named" });
@@ -104,8 +104,8 @@ export class InstallHold {
     this.d.log(`installs: ${what}${what === "pause" ? ` ${app}` : ""}: held until the owner's tap`);
     return this.commit({ status: "held" });
   }
-  // Looser: "own1.<payload>.<signature>", payload {v: 1, kind: "installs", say, app, enroll, challenge}. say: running (Turn back
-  // on), alone (his switch on), clear (that App's pause ends; app is "" for the other two).
+  // Looser: "own1.<payload>.<signature>", payload {v: 1, kind: "installs", say, app, enroll, challenge}. say: running, alone (his
+  // switch on), or clear (that App's pause; app is "" for the other two).
   private word(word: unknown): HoldAnswer {
     const k = this.d.key(), p = typeof word === "string" && word.length <= 1000 ? word.split(".") : [];
     let c: any = null;
@@ -114,7 +114,7 @@ export class InstallHold {
     if (c.v !== 1 || c.kind !== "installs" || !(c.say === "clear" ? REPORT_APPS.has(c.app) : (c.say === "running" || c.say === "alone") && c.app === "")) return this.no("it isn't a word of the owner's about installs");
     const h = this.d.get(), ch = h.challenge, now = this.d.now();
     if (!ch || c.challenge !== ch.value || c.enroll !== k!.enroll) return this.no("its challenge isn't the open one: it needs a new tap");
-    delete h.challenge;                                               // spent, whatever comes next
+    delete h.challenge;   // spent, whatever comes next
     if (now < ch.at || now - ch.at > CHALLENGE_MS) return this.no("its challenge is over 10 minutes old: it needs a new tap");
     const before = structuredClone(h);
     if (c.say === "running") { h.running = now; delete h.stopped; }

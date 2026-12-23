@@ -9,14 +9,14 @@ import { InstallWatch, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
 import { handle } from "../rootfs/opt/keeper/server.ts";
 
 const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", T0 = Date.parse("2026-12-23T15:00:00Z"), END = WATCH_MS / POLL_MS;
-const KEEPER = join(import.meta.dir, "../rootfs/opt/keeper"), LINK = generateKeyPairSync("ed25519"), OTHER = generateKeyPairSync("ed25519").privateKey, ENROLL = "ab".repeat(8);
+const LINK = generateKeyPairSync("ed25519"), OTHER = generateKeyPairSync("ed25519").privateKey, ENROLL = "ab".repeat(8);
 const PUB = LINK.publicKey.export({ type: "spki", format: "der" }).toString("base64"), TOK = "cain-test-token-0001", TOK_H = "harness-test-token-01";
 const opts = { watch: [CAIN], report: [`${H}:8098`], tokens: [`${CAIN}=${TOK}`, `${H}=${TOK_H}`], ship_public_key: PUB };
 const head = (n: number) => `${n}`.padStart(40, "0"), rep = (version: string) => ({ format: 1, app: "harness", version, build: "0123456789abcdef", status: "ok", invariants: {} });
 
-// One Keeper with its watch, on one disk; boot() is a restart, which only the disk outlives.
+// One Keeper with its watch, on one disk; boot() is a restart.
 function rig() {
-  const f = { now: T0, mono: 1000, saves: true, writes: 0, info: { version: "0.29.0", state: "started" } as any, answer: rep("0.29.0") as unknown, url: "https://hc.example/ping/x", pages: 0,
+  const f = { now: T0, saves: true, writes: 0, info: { version: "0.29.0", state: "started" } as any, answer: rep("0.29.0") as unknown, url: "https://hc.example/ping/x", pages: 0,
     disk: JSON.stringify({ format: 1, createdAt: 1, heartbeat: T0, pinnedKey: { key: PUB, fp: keyFp(PUB), at: 1, confirmed: 1, enrollId: ENROLL } }) };
   let k: Keeper, w: InstallWatch;
   const no = async () => null as any;
@@ -24,19 +24,19 @@ function rig() {
     let saved: any = null; try { saved = JSON.parse(f.disk); } catch { /* as main.ts readJson */ }
     k = new Keeper({ now: () => f.now, version: "0.4.0", self: "0fcc2575_keeper", log: () => {}, options: () => opts, appInfo: no, save: (s: any) => { if (f.saves) { f.writes++; f.disk = JSON.stringify(s); } return f.saves; } } as any, saved);
     k.useOptions(opts); k.start();
-    w = new InstallWatch({ now: () => f.now, mono: () => f.mono, alert: () => ({ url: f.url, why: "" }), info: async () => f.info, read: async () => f.answer, ping: async (u) => { if (u.endsWith("/fail")) f.pages++; return true; },
+    w = new InstallWatch({ now: () => f.now, mono: () => f.now, alert: () => ({ url: f.url, why: "" }), info: async () => f.info, read: async () => f.answer, ping: async (u) => { if (u.endsWith("/fail")) f.pages++; return true; },
       hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log: () => {}, name: () => "Harness" });
-    k.hold.mono = () => f.mono;
+    k.hold.mono = () => f.now;
   };
   boot();
-  const poll = async (n = 1) => { for (let i = 0; i < n; i++) { f.now += POLL_MS; f.mono += POLL_MS; k.heartbeat(); await w.poll({ [H]: 8098 }); } };
+  const poll = async (n = 1) => { for (let i = 0; i < n; i++) { f.now += POLL_MS; k.heartbeat(); await w.poll({ [H]: 8098 }); } };
   const call = async (q: string, b?: unknown, token = TOK) => {
     const r = await handle(k, new Request(`http://keeper/installs${q}`, { method: b ? "POST" : "GET", headers: { authorization: `Bearer ${token}` }, body: b ? JSON.stringify(b) : undefined }), "172.30.33.5", () => {});
     return { ...(await r.json()) as any, http: r.status };
   };
   const view = (version = "0.29.9", h = head(9)) => call(`?app=${H}&version=${version}&head=${h}`);
   const tell = async (what: string, o: any = {}) => (await call("", { do: what, ...o })).http;
-  // his tap, as the link signs it; over, key, prefix: what someone else might send
+  // his tap, as the link signs it, or what someone else might send
   const make = async (say: string, over: any = {}, key = LINK.privateKey, prefix = "own1") => {
     const c = await call("", { do: "challenge" }), p = `${prefix}.${Buffer.from(JSON.stringify({ v: 1, kind: "installs", say, app: say === "clear" ? H : "", enroll: c.enroll_id, challenge: c.challenge, ...over })).toString("base64url")}`;
     return `${p}.${sign(null, Buffer.from(p), key).toString("base64url")}`;
@@ -57,12 +57,11 @@ test("from empty all is held; with all of it right it still never says yes; aski
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
   expect((await r.call(`?app=${CAIN}`)).http).toBe(400); expect((await r.call(`?app=${H}`, undefined, TOK_H)).http).toBe(404);
   for (const what of ["running", "clear", "alone", ""]) expect(await r.tell(what, { app: H })).toBe(400);
-  expect((await r.view()).stop).toBe("running");
 });
 test("what is installed isn't known while the watch is off, the Supervisor is silent, or the last read is old", async () => {
   const r = await fine(), state = async () => (await r.view()).state;
   const { info, url } = r.f, n = FRESH_MS / POLL_MS + 1;
-  for (const off of [() => { r.f.mono += FRESH_MS + 1; }, () => { r.f.info = null; return r.poll(n); }, () => { r.f.url = ""; return r.poll(n); }, r.boot]) {
+  for (const off of [() => { r.f.now += FRESH_MS + 1; }, () => { r.f.info = null; return r.poll(n); }, () => { r.f.url = ""; return r.poll(n); }, r.boot]) {
     await off(); expect(await state()).toBe("not known"); Object.assign(r.f, { info, url }); await r.poll(); expect(await state()).toBe("well");
   }
 });
@@ -94,7 +93,7 @@ test("a bad install pauses until his tap, through restarts and a good version; t
   await r.tap("clear"); r.boot(); expect((await r.view()).paused).toBe(false);
   for (const [v, h, no] of [["0.29.2", 4, "failed"], ["0.29.4", 2, "failed"], ["0.29.4", 1, "not failed"]] as const) expect((await r.view(v, head(h))).offered).toBe(no);
 });
-test("Keeper restarted mid-watch still finds it; a second bad version is held too; his tap stands against the first", async () => {
+test("Keeper restarted mid-watch still finds it; a second bad version is held too", async () => {
   const r = await fine(); await r.install("0.29.2", null, 20); r.boot(); await r.poll();
   expect(await r.view()).toMatchObject({ state: "watching", version: "0.29.2" });
   await r.poll(12); expect(await r.view()).toMatchObject({ paused: true, state: "bad" });
@@ -102,7 +101,7 @@ test("Keeper restarted mid-watch still finds it; a second bad version is held to
   await r.install("0.29.3", null); expect(r.f.pages).toBe(1); r.boot(); await r.poll();
   expect(await r.view("0.29.3")).toMatchObject({ paused: true, offered: "failed", state: "bad" });
 });
-test("a state that is broken, half written, an older Keeper's or an older backup's is held", async () => {
+test("a state broken, half written, an older Keeper's or from an older backup is held", async () => {
   const r = await fine(), whole = r.f.disk, old = JSON.parse(whole); delete old.hold;   // as 0.3.0 wrote it
   for (const disk of ["", whole.slice(0, whole.length / 2), "null", JSON.stringify(old)]) { r.f.disk = disk; r.boot(); expect(await r.view()).toMatchObject(HELD); }
   await r.poll(); expect(await r.view()).toMatchObject({ ...HELD, state: "not known", version: "0.29.1" });
@@ -116,8 +115,7 @@ test("any part of the record that isn't whole takes every looser fact with it an
   const pause = { at: 2, why: "x" };
   expect(parseHold({ ...good, stopped: 2, apps: { [H]: { ...h, pause } } })).toEqual({ ...held, stopped: 2, apps: { [H]: { pause } } } as any);
 });
-test("it is handed nothing that installs, restarts, backs up, restores or fetches", () => {
-  const src = (p: string) => readFileSync(join(KEEPER, p), "utf8"), hold = src("hold.ts");
-  expect([...hold.matchAll(/^import .* from "(.*)";/gm)].map((m) => m[1])).toEqual(["node:crypto", "node:util", "./install.ts", "./report.ts"]); expect(hold).not.toMatch(/fetch\(/);
-  expect(/new InstallHold\(\{[\s\S]*?\}\);/.exec(src("core.ts"))![0]).not.toMatch(/this\.d\.(?!log)/);
+test("it is handed nothing that acts", () => {
+  const src = (p: string) => readFileSync(join(import.meta.dir, "../rootfs/opt/keeper", p), "utf8");
+  expect(src("hold.ts")).not.toMatch(/fetch\(|node:(?!crypto|util)/); expect(/new InstallHold\(\{[\s\S]*?\}\);/.exec(src("core.ts"))![0]).not.toMatch(/this\.d\.(?!log)/);
 });

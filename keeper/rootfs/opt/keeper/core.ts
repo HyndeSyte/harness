@@ -720,7 +720,7 @@ export function loadState(raw: unknown): State {
     ...(Array.isArray(r.drillNonces) ? { drillNonces: r.drillNonces.filter((x: any) => x && NONCE.test(String(x.nonce))).map((x: any) => ({ nonce: String(x.nonce), attempt: s(x.attempt), at: Number(x.at) || 0 })).slice(-NONCES_MAX) } : {}),
     spent: Array.isArray(r.spent) ? r.spent.filter((x: any) => x && typeof x.id === "string").map((x: any) => ({ id: x.id, auth: s(x.auth), app: s(x.app), at: Number(x.at) || 0 })).slice(-500) : [],
     hcDelivered: Number(r.hcDelivered) || 0, deadmanDelivered: Number(r.deadmanDelivered) || 0,
-    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}), ...(r.hold ? { hold: parseHold(r.hold) } : {}),
+    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}),
     logPinged: obj(r.logPinged) as any, logDelivered: obj(r.logDelivered) as any };
 }
 
@@ -871,6 +871,7 @@ export class Keeper {
     this.st = loadState(saved);
     if (!this.st.createdAt) { this.st.createdAt = d.now(); d.log(`state created at ${new Date(this.st.createdAt).toISOString()}: Ship tokens issued before it are refused`); }
     try { this.hcKey = s(d.hcKeyStore?.load() ?? ""); } catch { this.hcKey = ""; }
+    const f = saved as any; if (f?.format === 1 && f.hold) this.st.hold = parseHold(f.hold);   // (0.4.0) before start() judges a rewind
   }
 
   // (0.4.0) hold.ts: handed nothing that installs, backs up, restores or restarts
