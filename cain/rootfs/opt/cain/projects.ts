@@ -63,13 +63,13 @@ export function line(w: World): { words: string; offer: string } {
   const rank = (p: (typeof all)[0]) => `${1000 + Math.floor(tries(p) / 2)} ${p.due || w.day} ${p.name}`;
   const due = all.filter((p) => (p.due || w.day) <= w.day && p.last !== w.day && !w.held.has(p.row)).sort((a, b) => (rank(a) < rank(b) ? -1 : 1));
   const fresh = (w.open ?? []).filter((id) => !w.held.has(id) && !all.some((p) => p.row === id)
-    && w.site.get(id)?.area !== "dock" && w.site.get(id)?.move !== "parked");
+    && ![undefined, "", "dock"].includes(w.site.get(id)?.area) && w.site.get(id)?.move !== "parked");
   if (moved >= PER_DAY || !(due.length || (!moved && fresh.length))) return { words: out.join(" "), offer: "-" };
   if (w.low) return { words: [...out, `Project turn: none now, ${w.low}.`].join(" "), offer: "-" };
   const p = due[0];
   if (p) out.push(`Project turn: one step on ${p.name} (projects/${p.name}/project.md, due ${p.due || "now"}${p.waits ? ", waits on someone: look for the answer first" : ""}${tries(p) ? `, offers since its last turn: ${tries(p)}` : ""}).`);
   else {
-    // Eight are named, moving on each day, so all come round.
+    // Eight a day, so all come round.
     const at = ((ms(w.day) / DAY) * 8) % fresh.length;
     out.push(`Project turn: ${all.length ? "none is due" : "no project has a file yet"}. Start the file of one goal of his among these open items: ${[...fresh.slice(at), ...fresh.slice(0, at)].slice(0, 8).join(", ")}.`);
   }

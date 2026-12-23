@@ -1,4 +1,4 @@
-// The project picker (projects.ts, Cain 0.35.7): which project is due, worked out from files. All names are invented.
+// The project picker (projects.ts). All names are invented.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,26 +9,27 @@ const OPT = join(import.meta.dir, "../rootfs/opt/cain"), DAY = "2026-03-10";
 const file = (o: Record<string, string> = {}) => `---\n${Object.entries({ row: "P70", goal: '"build a kite: a big one"',
   next_step: "Compare three kite kits", next_by: DAY, waits_on: "nothing", sources: "\n  - a page, 2026-03-01", last_turn: "2026-03-08", ...o })
   .filter(([, v]) => v !== "-").map(([k, v]) => `${k}: ${v}`).join("\n")}\n---\n## Turns\n`;
-const world = (files: Record<string, string | null>, o: Partial<World> = {}): World => ({ day: DAY, site: new Map(), held: new Set(),
+const life = { area: "home", move: "cain", status: "x" };
+const world = (files: Record<string, string | null>, o: Partial<World> = {}): World => ({ day: DAY, site: new Map([["P71", life]]), held: new Set(),
   files: Object.entries(files).map(([name, text]) => ({ name, text })), open: ["P70", "P71", "P72"], offers: [], low: null, asked: false, ...o });
 const NONE = { words: "", offer: "-" };
 
 test("one due: named by file and date, never by its own words", () => {
   expect(line(world({ kite: file() })).words).toBe(`Project turn: one step on kite (projects/kite/project.md, due ${DAY}). Read /opt/cain/project-turn.md and follow it; one question to him from it at most. Not his go on anything.`);
 });
-test("none due: an open goal with no file is offered a start, and with none of those, nothing", () => {
+test("none due: an open goal with no file is offered a start", () => {
   const f = { kite: file({ next_by: "2026-03-12" }) }, r = line(world(f));
-  expect(r.offer).toBe("-"); expect(r.words).toMatch(/none is due.*: (P71, P72|P72, P71)\./);
+  expect(r.offer).toBe("-"); expect(r.words).toMatch(/none is due.*: P71\./);   // P72: no site line
   expect(line(world(f, { open: ["P70"] }))).toEqual(NONE);
 });
-test("many due: oldest date first, two a day, and one that moved today is not picked again", () => {
+test("many due: oldest first, two a day, never one that moved today", () => {
   const f = { a: file({ row: "P71" }), b: file({ row: "P72", next_by: "2026-03-05" }), c: file({ next_by: "2026-03-07" }) };
   expect(line(world(f)).offer).toBe("b");
   const b = file({ row: "P72", last_turn: DAY });
   expect(line(world({ ...f, b })).offer).toBe("c");
   expect(line(world({ ...f, b, c: file({ last_turn: DAY }) }))).toEqual(NONE);
 });
-test("a broken file, or one with no date, says why and still comes up, behind an older good one", () => {
+test("a broken file, or one with no date, says why and still comes up", () => {
   for (const bad of [null, "", "words", "---\nrow: P70\n", file({ goal: "-" }), file({ next_by: "-" }), file({ next_by: "2026-02-31" }),
     file({ next_by: "soon" }), file({ last_turn: "2026-03-11" }), file({ row: "P99" })]) {
     const r = line(world({ kite: bad }));
@@ -36,7 +37,7 @@ test("a broken file, or one with no date, says why and still comes up, behind an
     expect(line(world({ bad, kite: file({ next_by: "2026-03-09" }) })).offer).toBe("kite");
   }
 });
-test("waits on him: left alone until its date; with nothing waited on, a far date comes up within the week", () => {
+test("waits on him: left alone until its date; a far date with nothing waited on: within the week", () => {
   const f = (o: object) => line(world({ kite: file({ waits_on: "him, since 2026-03-02", last_turn: "2026-03-03", ...o }) }, { open: ["P70"] }));
   expect(f({ next_by: "2026-04-20" })).toEqual(NONE);
   expect(f({}).words).toContain("look for the answer first");
@@ -51,12 +52,12 @@ test("held by another session, or done: not picked", () => {
   expect(line(world({ kite: file() }, { held: new Set(["P70"]), open: ["P70"] }))).toEqual(NONE);
   expect(line(world({ kite: file({ done: DAY }) }, { open: [] }))).toEqual(NONE);
 });
-test("past its date: told until his site says so, also while the usage guard holds the turn", () => {
+test("past its date: told until his site says so, turn or no turn", () => {
   const f = { kite: file({ next_by: "2026-03-07" }) }, low = "the plan has 6% left";
   const r = line(world(f, { low }));
   expect(r.offer).toBe("-"); expect(r.words).toContain("Project turn: none now, the plan has 6% left.");
   expect(r.words).toContain("not shown so on his site: kite (P70, since 2026-03-07)");
-  const site = new Map([["P70", { area: "home", move: "cain", status: "Overdue since Mar 7: no kit picked." }]]);
+  const site = new Map([["P70", { ...life, status: "Overdue since Mar 7: no kit picked." }]]);
   expect(line(world(f, { site })).words).toStartWith("Project turn: one step on kite");
 });
 test("no question on a day he has one, or when that can't be told", () => {
