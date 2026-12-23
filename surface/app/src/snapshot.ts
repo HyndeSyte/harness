@@ -94,9 +94,9 @@ export interface Ask {
 
 // signin: the read was redirected or refused as unauthenticated (an expired Access session).
 // notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
-// (no network, DNS, a timeout). unsupported: a version, app or purpose this app doesn't know, refused
-// before its signature is even read. unverified: the signature or the shape is wrong.
-export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline";
+// (no network, DNS). slow: no whole answer in time (LOAD_LIMIT). unsupported: a version, app or purpose this app
+// doesn't know, refused before its signature is even read. unverified: the signature or the shape is wrong.
+export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow";
 export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
 // The version, app and purpose this app knows.
@@ -291,11 +291,29 @@ type FetchLike = (
 // The snapshot is read from the app's own origin. A redirect (Access sending an expired session to sign
 // in) is never followed. Only an opaque redirect, a 3xx, a 401 or a redirect flag means he should sign in
 // again; a 403 carrying the Worker's own JSON message is "not allowed"; a fetch that throws without any
-// HTTP answer is "offline". Anything else that fails is unreadable.
+// HTTP answer is "offline". One with no whole answer inside LOAD_LIMIT is "slow": the clock covers the body
+// too, since a stalled connection often gives its headers first. Anything else that fails is unreadable.
+export const LOAD_LIMIT = 20_000;
 export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Loaded>((done) => {
+    timer = setTimeout(() => {
+      done({ ok: false, reason: "slow" });
+      stop.abort();
+    }, LOAD_LIMIT);
+  });
+  try {
+    return await Promise.race([readSnapshot(url, publicKeys, fetchImpl, stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal });
   } catch {
     return { ok: false, reason: "offline" };
   }

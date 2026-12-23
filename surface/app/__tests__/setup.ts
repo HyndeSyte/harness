@@ -9,10 +9,13 @@ if (typeof g.TextDecoder === "undefined") g.TextDecoder = TextDecoder;
 // jsdom's crypto has no subtle; every browser the site runs in has WebCrypto, and Node's stands in for it
 // (answering from the site signs with it: src/answers.ts, shared/answer.ts).
 if (!(g.crypto as Crypto | undefined)?.subtle) Object.defineProperty(globalThis, "crypto", { configurable: true, value: require("crypto").webcrypto });
-// jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it).
+// jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it). A test that
+// sets globalThis.mockDark is on a dark phone.
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   window.matchMedia = (query: string): MediaQueryList => ({
-    matches: false,
+    get matches() {
+      return !!g.mockDark && /prefers-color-scheme: dark/.test(query);
+    },
     media: query,
     onchange: null,
     addListener: () => {},

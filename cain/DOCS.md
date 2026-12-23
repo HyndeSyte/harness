@@ -1203,8 +1203,33 @@ back anything, it has no Supervisor access, and no switch.
   session: his Discord plugin is running, his session is there, the App's own Discord connection is
   up and acknowledged in the last 3 minutes, and something the App typed reached his session since
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
-  its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
-  the model's API errors on his screen "The model's API isn't answering", instead of a failure.
+  its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
+  isn't answering" instead of a failure.
+- **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
+  has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
+  his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
+  started, by the id it gave it, and only what it wrote since that session started), and his sign-in
+  file holding no sign-in any more (`c1/signin-facts.ts state`). Two show that it works: a reply of the
+  model's in that transcript, and a liveness check he answered. The newest one counts, and a tie counts as
+  refused. Seen refused or gone, he is asked again at once and at the next 5-minute pass, and you are told
+  once it has stood for 10 minutes with no newer success, so within about 15 minutes of the refusal. A restart of
+  his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
+  is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
+  after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
+  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
+  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
+  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
+  save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
+  notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
+  his bot answers, so the App counts it as not taken and says it again. A sign-in file seen gone counts only until his next success, and is looked at
+  afresh after each one: while his replies or checks succeed you are not told. While the App is stopped nothing of this is
+  told or cleared, and its waits start again once it is back. This alarm
+  is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
+  error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
+  App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
+  with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
