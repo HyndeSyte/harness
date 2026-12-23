@@ -41,12 +41,12 @@ def test_config_denies_every_api_and_mapping():
     text = (ADDON / "config.yaml").read_text()
     assert text.split("options:\n")[1] == ('  family_copy_name: ""\n  family_to_gmail: ""\n  family_school: ""\n'
                                            '  family_school_address: ""\n  calendar_changes: false\n'
-                                           '  mail_dates: false\n  mail_judge: false\n  meaning_shadow: false\n  meaning_live: false\n'
+                                           '  mail_dates: false\n  school_dates: true\n  school_senders: ""\n  mail_judge: false\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
                                            '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
-                                           "  mail_dates: bool?\n  mail_judge: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
+                                           "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  mail_judge: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
                                            "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"
@@ -2967,7 +2967,7 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert gate < loop.index("bashio::addon.restart || bashio::log.warning")
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
-    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &' in run
+    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM

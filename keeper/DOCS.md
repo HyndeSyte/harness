@@ -1,6 +1,10 @@
 # Keeper
 
-Keeper checks every install of a watched App for 15 minutes, and if the install is bad it puts the
+**No install is put back by itself today:** the rollback runs only for an install registered with Keeper beforehand, and
+no Ship run registers one (RELEASING.md, step 4). For Harness Keeper only watches and tells (0.3.0, "A new Harness
+version that doesn't work", below), once you set it up.
+
+Keeper checks every registered install of a watched App for 15 minutes, and if the install is bad it puts the
 App back by itself, from the App-only backup taken just before the install. (0.1.9) It covers only the first 15
 minutes after an install: a fault that shows later is yours to roll back by hand. It tells you without
 going through Cain, through Healthchecks.io checks that reach your phone.
@@ -1009,6 +1013,7 @@ until it is deleted, right after the check and at every start after an interrupt
 | `drill_days` | (0.1.8) 1 to 14, default 14: how many days the phone test and the missed-heartbeat drill count for arming. Keeper logs a reminder a day before each is due; running them is still by hand. |
 | `drill_followups_open` | (0.1.14) Default `true`: Keeper reads not armed while the drill plan's follow-up items are open (The drill runbook). Set it `false` once they have landed. Not in the drill records' binding: changing it drops nothing. |
 | `report` | (0.2.0) Each App whose own report is read, by its slug and optionally its port: `slug` or `slug:port`, the port 1 to 65535. Only Harness's slug, `0fcc2575_harness`, is allowed; default `0fcc2575_harness:8098`. Read and logged only (below). |
+| `harness_alert` | (0.3.0) The ping URL of Harness's own alert check. Empty (the default) switches the install watch off (below). Changing it drops no drill record. |
 
 **Reading an App's report (0.2.0).** Harness (0.29.0 and later) answers `GET /report` with the version and build id
 it runs and a few counts: messages not sent yet, messages given up on, requests queued, error lines since it started,
@@ -1018,8 +1023,9 @@ stops answering, a report whose version isn't the one Home Assistant has install
 count of trouble that rose. Only a version, a build id of 16 hex digits, a status word and count names from fixed
 lists, and whole numbers are ever logged: a report with anything else in it, or over 8,192 bytes (counted as it
 arrives), is logged as `unreadable` and nothing of it is shown.
-That is all it does with it. It registers, backs up, restores, stops and pages nothing, it keeps nothing of it in its
-state, and Harness is not on the watch list: an install of Harness is still not checked or rolled back by Keeper.
+That is all this reading does. It registers, backs up, restores, stops and pages nothing, it keeps nothing of it in its
+state, and Harness is not on the watch list: Keeper never rolls an install of Harness back. The install watch (below)
+reads the same report on its own, and only while it is on.
 The address is never taken from the option: the host is the App's own hostname on the internal App network (its slug
 with underscores as hyphens, `0fcc2575-harness`) and the path is always `/report`, so the option can't point Keeper at
 itself, the Supervisor, Home Assistant, an IP address or a public host. Any other entry (another slug, a host, a path, a
@@ -1035,6 +1041,41 @@ Empty the option to switch the reading off.
 The Healthchecks key is not an option since 0.1.7: it is entered once with `hc-key` (What you must set, 2).
 Options are read again every 30 seconds, through the Supervisor: a change needs no restart (and drops the
 drill records). Keeper never writes them. The `attempt` option of earlier versions is gone.
+
+## A new Harness version that doesn't work (0.3.0)
+
+Keeper notices an install of Harness by itself, without Cain or Discord, and tells you once if the new version doesn't
+come up working. It never restarts, installs, backs up or restores anything.
+
+**Switching it on.** In Healthchecks, in the project Keeper's other checks are in, add a check named for Harness, with
+your phone's notification channel on, and period and grace both 365 days (after its first "working again" a shorter one
+would alert you by itself). Use a check of its own, never Cain's. Put its ping URL in Keeper's option `harness_alert`; within a minute the log says `install
+watch: on`. A check Keeper already uses is refused, and only the log says so. Empty the option to switch it off. Neither
+lapses the phone test or the drills, and an unsent message here closes no gate for Cain. The phone test doesn't cover it.
+Changing or emptying the option while a message is open leaves the old check down: clear or delete it in Healthchecks.
+A new check is told about trouble still open, and "working again" goes only to a check that was told about the trouble;
+messages still owed to the old check are dropped.
+
+- **An install** is a change of the version Home Assistant has installed, an older one included. A restart, a crash or a
+  rebuild of the same version is none. The first version Keeper sees is only kept.
+- **It works** once every read for 15 minutes (31 in a row) named the installed version and status `ok`: longer than the
+  10 minutes Harness takes to call a hung loop `stuck`.
+- **It doesn't** only after 15 minutes of watching that version, and only on 10 failed reads in a row (5
+  minutes): no answer, an answer that can't be read, another version answering, or a status that isn't `ok` (`starting`
+  and `stuck` among them). One that keeps coming and going is told from 30 minutes, once 10 of the last 31 reads failed,
+  whether or not the latest read failed.
+- **What you get:** one message saying the version and what Keeper saw, and one when it has worked again for 15 minutes,
+  that version or another. A second bad version meanwhile adds no message. If Healthchecks can't be reached the messages
+  wait in Keeper's state, in order, and are tried again at each poll until taken, through restarts and newer installs,
+  and even once Harness has come good. A ping not answered within 20 seconds is cancelled and tried again.
+- **Keeper restarted in the middle** keeps the version, how long it has watched it (saved at each poll), whether you
+  were told, and the messages owed. The time it was down isn't counted. It counts reads afresh, so it says nothing on
+  fewer than 10 of its own. While Home Assistant's Supervisor doesn't answer nothing is judged, and the reads start again
+  after it. The time watched is measured on a steady clock, so a change of the device's clock moves nothing; a gap of
+  over 5 minutes between reads isn't counted.
+- **What it can't notice:** a version that answers well and does the wrong thing; a fault after its 15 good minutes, a loop
+  that hangs later than about 5 minutes in among them; the same version installed again; the wrong code under the right
+  version number (the build id is logged, not checked); a channel that doesn't reach your phone.
 
 ## Its service
 

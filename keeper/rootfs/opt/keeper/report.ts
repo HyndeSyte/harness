@@ -75,11 +75,13 @@ export function parseReport(raw: unknown): AppReport | null {
 // null: no answer. UNREADABLE: an answer that is over the cap or not JSON. The cap is counted in bytes as the body arrives, and
 // the read is cancelled the moment it is passed, so a large or endless body is never held. The whole read, headers and body,
 // has REPORT_READ_MS: a body that drips in under the cap is cancelled then and is no answer.
-export async function readReport(url: string | null, ms = REPORT_READ_MS): Promise<unknown> {
-  if (!url) return null;
+// (0.3.0) signal: the caller's own, aborting the read as the time limit does.
+export async function readReport(url: string | null, ms = REPORT_READ_MS, signal?: AbortSignal): Promise<unknown> {
+  if (!url || signal?.aborted) return null;
   const ctl = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<"late">((r) => { timer = setTimeout(() => { ctl.abort(); r("late"); }, ms); });
+  let timer: ReturnType<typeof setTimeout> | undefined, stop = () => {};
+  const late = new Promise<"late">((r) => { stop = () => { ctl.abort(); r("late"); }; timer = setTimeout(stop, ms); });
+  signal?.addEventListener("abort", stop, { once: true });
   try {
     const r = await Promise.race([fetch(url, { signal: ctl.signal, redirect: "manual" }), late]);
     if (r === "late") return null;
@@ -96,7 +98,7 @@ export async function readReport(url: string | null, ms = REPORT_READ_MS): Promi
       parts.push(x.value);
     }
     try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts))); } catch { return UNREADABLE; }
-  } catch { return null; } finally { clearTimeout(timer); }
+  } catch { return null; } finally { clearTimeout(timer); signal?.removeEventListener("abort", stop); }
 }
 
 export interface ReportDeps { read: (url: string | null) => Promise<unknown>; installed: (slug: string) => Promise<string | null>; log: (line: string) => void; now: () => number; name: (slug: string) => string;

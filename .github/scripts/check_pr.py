@@ -34,7 +34,8 @@
    pcjobs-windows job in tests.yml isn't required by GitHub, but the link reads it
    before a Ship card whenever tests.yml names it: while it is there, the same rules
    hold for it (its name stays, no `if` or `continue-on-error`, no other job or
-   workflow reports under its name). It may be removed.
+   workflow reports under its name). It may be removed. Neither it nor secrets sits in
+   a concurrency group, on the job or its whole workflow: a newer push would end it.
 
 A pull request that adds a change note (changes/<app>/<name>.md, RELEASING.md "Change
 notes") is refused while NOTE_FORM_ON is False. Once it is on, such a head is judged in
@@ -94,6 +95,11 @@ REQUIRED_JOBS = {".github/workflows/tests.yml": ("pytest", "bun", "secrets"),
 # Jobs no ruleset requires, but that the link reads before a Ship card whenever the
 # head's workflow names them (RELEASING.md): while one is there, the rules above hold for it.
 GATED_JOBS = {".github/workflows/tests.yml": ("pcjobs-windows",)}
+# Jobs a newer push must never end, so neither they nor their workflow have a `concurrency` group
+# (GitHub drops a waiting run from a full group even with cancel-in-progress off). The link refuses
+# a commit for good once a Windows run on it was cancelled; only a commit's own run scans it for
+# secrets once a force push has replaced it.
+NEVER_ENDED = {".github/workflows/tests.yml": ("pcjobs-windows", "secrets")}
 FILTER_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
 STALE = "The branch is not up to date with main, update it."
 
@@ -586,8 +592,14 @@ def check_workflows(workflows: dict[str, str | None]) -> list[str]:
             for f in _filters(_on(doc)):
                 problems.append(f"{path} filters its trigger ({f}); the required checks must "
                                 "run on every pull request.")
+        kept = [j for j in NEVER_ENDED.get(path, ()) if j in jobs]
+        if kept and "concurrency" in doc:
+            problems.append(f"{path} has `concurrency` on the whole workflow; a newer push would "
+                            f"end {' and '.join(kept)}, which must always finish.")
         for job_id, job in jobs.items():
             job = job if isinstance(job, dict) else {}
+            if job_id in kept and "concurrency" in job:
+                problems.append(f"{path}: job {job_id} has `concurrency`; it must always finish.")
             shown = job.get("name", job_id)
             if job_id in required or job_id in gated:
                 what = "a required check" if job_id in required else "the Ship card reads it, so it"
