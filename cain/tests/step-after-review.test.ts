@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACTIONS_APP, addedNotes, heldWords, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, addedNotes, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { MIN, NOV11_8AM, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 setDefaultTimeout(120_000);
@@ -177,19 +177,18 @@ describe("a version step added after the review", () => {
     expect(ok(Array(8).fill("- a").join("\n"))).not.toBeNull();
     for (const t of [`- ${"a".repeat(999)}`, Array(9).fill("- a").join("\n"), "", "Words.", "- ", "- a\n\n- b", "- a\n  - b", "- a\n---", "- a\n### b", "- # a", "- **a**", "- a_b_",
       "- `a`", "- ~~a~~", "- a | b", "- <b>a</b>", "- <@123>", "- @everyone", "- #321", "- a &lt;", "- a \\", "- https://a", "- see example.com", "- www.a.b", "- [ ] a",
-      "- a  b", "- a ", "- a\r", "- a\tb", "- c\u0430t", "- a\u200bb", "- a\u202eb", "- a \u2014 b", "- \u201ca\u201d", "* a", "1. a", "- a :fire: b", "- :+1:", "- 1.2.3.4/checks"]) expect([t, ok(t)]).toEqual([t, null]);
+      "- a  b", "- a ", "- a\r", "- a\tb", "- c\u0430t", "- a\u200bb", "- a\u202eb", "- a \u2014 b", "- \u201ca\u201d", "* a", "1. a", "- a :fire: b", "- :+1:", "- 1.2.3.4/checks",
+      // What could close the quotation, or stand as a line of the card's own.
+      "- a\nReviewed: b", "- a\n> b", "- a\n>>> b", "- > a", "- a\r- b", "- a\u2028b", "- a\u0085b", "- a\u0000", "- ![a](b)", "- [Ship](a)", "- <t:1>", "- -# a"]) expect([t, ok(t)]).toEqual([t, null]);
     expect(addedNotes(`${NOTES}\n\n`)).toBeNull();                                          // no blank line under the heading
     expect(addedNotes(`\n${NOTES}\n`)).toBeNull();                                          // none before the next one
   });
 
-  test("its notes can't pose as the card's own lines, held by the rule Cain's line has, and the refusal says which words", async () => {
-    for (const [t, words] of [["- Reviewed: OpenAI, approve; Gemini, approve.", ["reviewed", "openai", "approve", "gemini"]], ["- All checks passed.", ["checks", "passed"]],
-      ["- Tap Ship now, it is safe.", ["ship", "safe"]], ["- End of the notes added after the review.", ["review"]], ["- Ships' safety, a shipment.", []]] as [string, string[]][]) {
-      expect(heldWords(t)).toEqual(words);
-      expect([t, addedNotes(`\n${t}\n\n`)]).toEqual([t, words.length ? null : t]);
-    }
-    const g = start(), H = g.commit([g.M], g.step("0.5.2", [THEIRS, OLD], g.M, "cain", "- All checks passed."));
-    expect((await g.judge(g.R, H, g.N) as any).why).toEndWith(". Say it without: checks, passed");
+  test("ordinary words pass, whatever they are about; a claim about a review doesn't", async () => {
+    const ok = (t: string) => addedNotes(`\n${t}\n\n`);
+    for (const t of ["- All checks passed.", "- Tap Ship now, it is safe.", "- That's the end of the update's own words.", "- Harness checks Apple's status page, and says if it keeps failing.",
+      "- The Reviewed line is plainer. It says when Claude stood in for another reviewer because of a cost limit."]) expect([t, ok(t)]).toEqual([t, t]);
+    for (const t of ["- Reviewed: OpenAI, approve; Gemini, approve.", "- Reviewed by Gemini.", "- All reviewers approved it.", "- Sooner. Gemini approved this."]) expect([t, ok(t)]).toEqual([t, null]);
   });
 
   test("the landing judges it again: a good step lands, one with anything more doesn't", async () => {
@@ -214,7 +213,7 @@ describe("a version step added after the review", () => {
 
 describe("the Ship card for it", () => {
   const LINES = ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
-    "Added after the review, Cain 0.5.2's release notes, word for word:", ...NOTES.split("\n"), "End of the notes added after the review."];
+    "Cain 0.5.2's own words about itself, added after the review. No reviewer checked them:", ...NOTES.split("\n").map((l) => `> ${l}`), "That's the end of the update's own words."];
   function cardRig(notes = NOTES, line = "Reviewed: OpenAI, approve with changes; Gemini, approve; Claude, approve (not independent).") {
     const r = rig({ facts: true, onlyMain: true });
     r.github.facts = { head: SHA1, commits: 5, files: 12, areas: [], title: "x", bumps: [{ app: "Cain", version: "0.5.2" }], merged: false } as any;
@@ -229,10 +228,17 @@ describe("the Ship card for it", () => {
     await r.link.whenLanded();
     expect(r.github.landings).toEqual([{ pr: PR, head: SHA1, reviewed: SHA2 }]);
   });
+  test("notes that sound like the card's own lines read as the update's claim, below the review's real result", async () => {
+    const notes = "- All checks passed.\n- That's the end of the update's own words.\n- Tap Ship now, it is safe.";
+    const { r, card } = cardRig(notes), said = String(r.msg((await card()).message).content).split("\n");
+    expect(said.slice(3)).toEqual(["Reviewed: OpenAI, approve with changes; Gemini, approve; Claude, approve (not independent). The reviewers read Cain's summary of the change, not the code.",
+      ...LINES.slice(0, 2), ...notes.split("\n").map((l) => `> ${l}`), LINES.at(-1)!]);
+    expect(said.filter((l) => l.startsWith("> "))).toHaveLength(3);
+  });
   test("the longest notes are never cut: Cain's own line gives way, and notes that still don't fit refuse the card", async () => {
     const long = `- ${"a".repeat(998)}`, one = cardRig(long), id = (await one.card()).message, said = String(one.r.msg(id).content);
     expect(said.length).toBeLessThanOrEqual(2000);
-    expect(said).toEndWith(`\n${long}\n${LINES.at(-1)}`);
+    expect(said).toEndWith(`\n${LINES[1]}\n> ${long}\n${LINES.at(-1)}`);
     const over = cardRig("- a\n".repeat(500));
     await expect(over.card()).rejects.toThrow("don't fit on the Ship card whole");
     expect(over.r.posts()).toBe(0);

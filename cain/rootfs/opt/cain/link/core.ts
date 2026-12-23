@@ -1135,10 +1135,12 @@ export const REVIEW_READ = "The reviewers read Cain's summary of the change, not
 // Under it, when the review was of an earlier head and this one only adds main to it (0.19.6, merge.ts onlyMain).
 export const REVIEW_EARLIER = "The review was of an earlier head of this change, and this head only adds main to it.";
 // Instead of it, when this head also carries the one version step a clean review may be followed by (merge.ts, a step
-// added after the review): no review saw it, so its release notes follow, whole and word for word.
+// added after the review): no review saw it, so its release notes follow, whole and word for word, as a quotation: every
+// line of them has the quote mark, so none can stand among the card's own.
 export const addedLines = (a: AddedStep): string[] => ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
-  `Added after the review, ${a.app} ${a.version}'s release notes, word for word:`, a.notes, ADDED_END];
-export const ADDED_END = "End of the notes added after the review.";
+  `${a.app} ${a.version}'s own words about itself, added after the review. No reviewer checked them:`,
+  ...a.notes.split("\n").map((l) => `> ${l}`), ADDED_END];
+export const ADDED_END = "That's the end of the update's own words.";
 // Whether a Reviewed line (review/core.ts reviewedLine) is clean enough for a step to follow: every reviewer approved,
 // with changes or without (whether what they asked for is serious stays Cain's to sort, as for every card), and OpenAI
 // or Gemini, each answering as itself, is among them. "Claude standing in for OpenAI" says OpenAI didn't answer, so

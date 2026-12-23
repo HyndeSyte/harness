@@ -267,10 +267,10 @@ asks for a new number the same way. Every other file is held to the rules above,
 also written elsewhere (Harness's `__init__.py` and replay tests) needs a review of its stepped head; the
 refusal names the file. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
 unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name or `:emoji:`, at most
-1000 characters, and none of the words Cain's own line on a Ship card can't hold (checks, tests, results,
-reviews, reviewers' names), nor "ship" or "safe": the refusal names them. The Ship card says it was added
-after the review and shows it whole, word for word, between a line that opens it and one that ends it; if it
-can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI or
+1000 characters. Those are rules of form: ordinary words pass, and only a sentence that claims a review
+("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
+for word, as a quotation with the mark on every line, between a heading of the card's own (the App's own words
+about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI or
 Gemini among them, none stood in for by Claude, and the same for every review on record of that head; never a
 cut check. The record keeps no trace of a reviewer that failed with no stand-in, of a review that ended
 incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one need a

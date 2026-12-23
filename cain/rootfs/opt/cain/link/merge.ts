@@ -19,7 +19,7 @@
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claimText, shipWordsHits } from "../gate/cain";
+import { claimsReview } from "../gate/cain";
 import { syncFolder } from "./auth";
 import { drillRule, noteRule, NOTES, stamp, StampRefusal, stampTrailers, stepUp, type Kind, type Tree } from "./release";
 
@@ -809,31 +809,26 @@ async function releaseBook(d: G, base: string, r: string, n: string, eh: Map<str
     const own = at?.startsWith("100644 blob ") && sections(lm).rest ? ownSection(lm, await blobText(d, at.slice(-40), log), next) : null;
     if (own?.eol !== "\n") return refuse(`${log} isn't main's with exactly one new section on top, headed ${next}`);
     const notes = addedNotes(own.body);
-    if (notes === null) {
-      const held = heldWords(own.body);
-      return refuse(`${log}'s section for ${next} was added after the review, so it must be plain: ${ADDED_RULE}${held.length ? `. Say it without: ${held.join(", ")}` : ""}`);
-    }
+    if (notes === null) return refuse(`${log}'s section for ${next} was added after the review, so it must be plain: ${ADDED_RULE}`);
     added = { app: name, version: next, notes };
   }
   return { exempt, want, added };
 }
 // The words of a section no review read (its body, after the heading's line): a blank line, one to 8 list items
-// of one line each, a blank line. Stricter than a change note's rules (release.ts parseNote): only the characters
-// below, so no look-alike letter, hidden character, heading, mark-up, mention or HTML, and no address, link or :emoji:.
-// Nor may it pose as the card's own lines or tell him to tap: the words Cain's line on a Ship card can't hold are held here too.
-// With every other line of the card at its longest (743 characters), 1000 leaves 257 of Discord's 2000 for Cain's own line.
+// of one line each, a blank line. The Ship card shows them as a quotation under a heading of its own (core.ts addedLines),
+// so what is refused is form, never ordinary words: only the characters below, each line begun the same way, so no
+// look-alike or hidden character, line end, heading, quote mark, mark-up, mention, image or HTML, and no address, link or
+// :emoji:. A sentence that claims a review (gate/cain.ts claimsReview) is the one thing refused for what it says.
+// With every other line of the card at its longest (787 characters, the quote marks in them), 1000 leaves 213 of
+// Discord's 2000 for Cain's own line. A second message could hold more, but the tap would then stand on a card
+// without the words, so longer notes are refused, never cut.
 const ADDED_MAX = 1000;
-export const ADDED_RULE = `one to 8 lines, each "- " and plain words (unaccented letters, digits and simple punctuation), no mark-up, no links, file names or :emoji:, ${ADDED_MAX} characters at most, and none of the words a Ship card's own line can't hold, nor "ship" or "safe"`;
-// The words in it that rule holds, each once, for the refusal.
-export function heldWords(text: string): string[] {
-  const t = claimText(text);
-  return [...new Set([...shipWordsHits(text).map((h) => t.slice(h.at, h.end)), ...(t.match(/(?<![A-Za-z0-9])(?:ship|safe)(?![A-Za-z0-9])/gi) ?? [])].map((w) => w.toLowerCase()))];
-}
+export const ADDED_RULE = `one to 8 lines, each "- " and plain words (unaccented letters, digits and simple punctuation), no mark-up, no links, file names or :emoji:, ${ADDED_MAX} characters at most, and nothing said about a review`;
 export function addedNotes(body: string): string | null {
   const m = /^\n((?:- [A-Za-z0-9"'(][A-Za-z0-9 .,;:!?'"()\/%+$-]*\n){1,8})\n$/.exec(body);
   if (!m) return null;
   const notes = m[1].slice(0, -1);
-  return notes.length > ADDED_MAX || / ( |\n|$)|:\/\/|www\.|[a-z0-9]\.[a-z]{2}|:[a-z0-9+-]+:|(?:\d+\.){3}\d/i.test(notes) || heldWords(notes).length ? null : notes;
+  return notes.length > ADDED_MAX || / ( |\n|$)|:\/\/|www\.|[a-z0-9]\.[a-z]{2}|:[a-z0-9+-]+:|(?:\d+\.){3}\d/i.test(notes) || claimsReview(notes) ? null : notes;
 }
 
 // One version line of an App's file. Exactly one line may mention it (LOOSE), and that line must
