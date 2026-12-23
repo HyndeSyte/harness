@@ -370,7 +370,7 @@ and the last upload as its source for good, even once the old value is back. A c
 0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
 may still ask for a dry run. Since 0.35.7 what a carry protects is a row's words, not its number: for each row held
 back at your approval the App keeps a digest of the words of its line in `state/surface.md` (title, status, waits,
-done), read by root from the record itself, and adds the words of every later check that still held it. Under a
+done) as the dry run you approved read them, by root from the record itself, and adds the words of every later check that still held it. Under a
 carry such a row goes up only with words never held, as it would under your own approval, and the App log says
 so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
 out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
@@ -381,9 +381,10 @@ kept no words at your approval, so until your next approval of a dry run every r
 carry is refused and asks for a dry run, as before 0.35.7.** Your next Turn it on starts a baseline that keeps them.
 Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
 counts toward the jump in rows left out, when it was never on your site: new rows are added all day. A row that was
-on your site at the last upload and has lost its line (a truncated or badly merged `state/surface.md`) still counts,
+on your site at the last upload, is still open and isn't up now (a truncated or badly merged `state/surface.md`) still counts,
 so that upload stops. When the App can't tell which rows were on your site (an upload from before 0.35.7 whose
-report doesn't match it), every row with no line counts, as before. Counts of rows left out saved before 0.35.7
+report doesn't match it), every row with no line counts, as before, and the upload that follows saves its count without
+them (none is on your site after it). Counts of rows left out saved before 0.35.7
 (the last upload's, a dry run's) counted those rows too: they are worked out again from that upload's or dry run's
 held rows (never higher than a count made now), and where they can't be, the next upload waits on a fresh dry run.
 A failed check runs again at the next change of the record or the
@@ -422,12 +423,13 @@ variables that script reads.
    way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
    card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
    stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
-   newest filter run can be turned on: when the filter changes, or a newer dry run fails, the feed takes the pending
+   newest filter run can be turned on: when the filter changes, or a newer dry run fails under any filter (a fresh dry
+   run follows when the filter goes back), the feed takes the pending
    id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. His
-   tap writes the enabled file as the command above leaves it (root's, 0644). The feed still
+   tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
    checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
    goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
-   hour (a setup wait, or the backoff after a failed dry run, doesn't count), the App tells Cain once, through the
+   hour (a setup wait, or the backoff after a failed dry run, neither starts the half hour nor ends it), the App tells Cain once, through the
    link's own relay, to open an item in his record, and once more when it clears; it counts as told only once the
    link takes the line.
 

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, wordListHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { liveFilter, makeFeed, readOptions, resetLockLib, rowTexts, spawnAs, takeLock, treeHash, wordListHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import * as Main from "../rootfs/opt/cain/feed/main.ts";
 import * as X from "../rootfs/opt/cain/surface/export/index.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
@@ -2505,6 +2505,16 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(await r.tick()).toBe("dry run sent");
     expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts, undefined]);
   });
+  test("0.35.7 round 2, point 5: a held row reworded between the approved dry run and the upload keeps the dry run's words as approved, the new ones only held", async () => {
+    const r = await rotated();
+    r.commit("state/surface.md", site("Juniper visit"));
+    r.ctl({ held: [P7, H2] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    r.commit("state/surface.md", site("A visit"));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toEqual([{ d: rowTexts(site("Juniper visit"))[P7], how: "approval" }, { d: rowTexts(site("A visit"))[P7], how: "held" }]);
+  });
   // Review round 2, point 3.
   test("round 2: a held row with no stable id blocks carry: once its id is repaired it does not go up under a carry", async () => {
     const R1 = "c3".repeat(8), I1 = "c4".repeat(8);
@@ -2748,5 +2758,46 @@ describe("0.35.7 review round 1: the stop check, only the newest filter run, the
     const f = statSync(join(r.e.feed, "enabled"));
     expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${asked.id}\n`]);
     expect(await r.tick()).toBe("uploaded");
+  });
+  test("round 2, point 1: filter A passes, B fails, back to A: A's old run is not asked for again, a fresh dry run is", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const a = st(r).card, f = join(r.e.policy, "exporter.json"), A = readFileSync(f);
+    writeFileSync(f, '{"names": []}\n');
+    r.ctl({ check: 1, words: "filter B" });
+    expect(await r.tick()).toBe("dry run sent");
+    expect(Object.keys(st(r).dry).length).toBe(2);
+    const failed = Math.max(...Object.values(st(r).dry).map((x: any) => x.at));
+    writeFileSync(f, A);
+    r.ctl({});
+    expect(await r.tick()).toBe("dry run sent");
+    expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(a);
+    expect(st(r).dry[a].at).toBeGreaterThan(failed);
+  });
+  test("round 2, point 2: a count saved while the rows on his site were unknown can't hide newly private rows once they are known", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    // As an upload from before 0.35.7 left it: no rows up kept, and its report gone.
+    put(r, (s) => { delete s.last.upRows; });
+    rmSync(join(r.e.feed, "left-out.txt"));
+    r.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r.commit("state/PENDING.md", pending(80));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).last.left).toBe(5);
+    // Known now: the 30 rows get their lines, held for a private term. They count.
+    r.ctl({ counts: [80, 35, 0, 0, 45], held: [...pr(1, 5), ...pr(51, 80)], up: pr(6, 50) });
+    r.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(2);
+  });
+  test("round 2, point 3: rows that were up and lost their lines count as left out even when the check holds them", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    r.ctl({ counts: [70, 5, 0, 42, 23], held: [...pr(1, 5), ...pr(29, 50)], up: pr(6, 28), unwritten: 42 });
+    r.commit("state/PENDING.md", pending(70));
+    r.commit("state/surface.md", "half of it\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(1);
   });
 });

@@ -85,12 +85,12 @@ export function lineRows(c: Counts | null, stderr: string, lost: number | null =
   const take = lost === null ? 0 : nl - lost;
   return c && take > 0 && nl <= c.other ? { ...c, rowsIn: c.rowsIn - take, other: c.other - take } : c;
 }
-// The rows on the site at the last upload (its up row digests) that are neither held nor up now, and still open in the
-// record (`open`: the open rows' digests; null when the record's open table can't be read, so every such row counts).
+// The rows on the site at the last upload (its up row digests) that are not up now, held or not (round 2, point 3), and
+// still open in the record (`open`: the open rows' digests; null when it can't be read, so every such row counts).
 // Null when the last upload's rows up aren't known.
-export function lostRows(onSite: Set<string> | null, rows: { held: string[]; up: string[] } | null, open: Set<string> | null): number | null {
+export function lostRows(onSite: Set<string> | null, rows: { up: string[] } | null, open: Set<string> | null): number | null {
   if (!onSite || !rows) return null;
-  const now = new Set([...rows.held, ...rows.up]);
+  const now = new Set(rows.up);
   return [...onSite].filter((x) => !now.has(x) && (!open || open.has(x))).length;
 }
 // Review round 1, point 2: the basis a count of rows left out was made on. A saved count (the last upload's left, a dry
@@ -226,15 +226,17 @@ export function noteUp(base: Base | undefined, rows: { up: string[] } | null, no
 // dry run from before 0.35.7 kept none, so they are read from its notice as it was raised. No numbers, no card.
 export const dryNumbers = (cause: string | undefined, id: string): number[] | undefined =>
   new RegExp(`^${id}( \\d{1,9}){6}( again)?$`).test(cause ?? "") ? cause!.split(" ").slice(1, 7).map(Number) : undefined;
+// Round 2, point 1: none when any newer dry run exists, under any filter, failed or not.
 export function standingDry<T extends { owner: string; pass: boolean; prints?: string[]; at: number }>(dry: Record<string, T>, owner: string, since: number): [string, T] | null {
   const xs = Object.entries(dry).filter(([k, x]) => /^[0-9a-f]{16}$/.test(k) && x.pass && !!x.prints && x.owner === owner && x.at > since);
-  return xs.sort((a, b) => b[1].at - a[1].at)[0] ?? null;
+  const top = xs.sort((a, b) => b[1].at - a[1].at)[0];
+  return top && !Object.entries(dry).some(([k, x]) => k !== top[0] && x.at > top[1].at) ? top : null;
 }
 // Cain 0.35.7: a site that stays behind is put in front of Cain once, to write where he reads at every check-in (an
 // item in his record), and once more when it clears. Told only after PAUSE_TELL, so a retry that heals says nothing;
 // the caller keeps `told` only once the link took its line. Review round 1, point 6: a tick is "ok" (it uploaded, or
 // nothing was due), "benign" (an explicit list: a setup wait, the failed dry run's backoff: neither starts a pause nor
-// ends one already told) or "paused" (anything else).
+// ends one: round 2, point 4) or "paused" (anything else).
 export const PAUSE_TELL = 30 * MIN;
 export interface Pause { since: number; told?: boolean }
 export const UP_OK = new Set(["uploaded", "up to date"]);
@@ -243,7 +245,7 @@ export const tickKind = (why: string, setupWait: boolean): "ok" | "benign" | "pa
 export function pauseStep(p: Pause | undefined, kind: "ok" | "benign" | "paused" | boolean, now: number): { pause?: Pause; say?: "paused" | "back" } {
   const k = kind === true ? "ok" : kind === false ? "paused" : kind;
   if (k === "ok") return p?.told ? { pause: p, say: "back" } : {};
-  if (k === "benign") return p?.told ? { pause: p } : {};
+  if (k === "benign") return p ? { pause: p } : {};
   const q = p ?? { since: now };
   return { pause: q, ...(!q.told && now - q.since >= PAUSE_TELL ? { say: "paused" as const } : {}) };
 }

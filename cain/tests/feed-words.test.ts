@@ -106,9 +106,13 @@ describe("the dry run his card is for, and the pause told to Cain", () => {
   test("the newest passing dry run under this filter since the last upload; its numbers, or its notice's", () => {
     const d = (owner: string, at: number, pass = true): { owner: string; pass: boolean; prints?: string[]; at: number } => ({ owner, pass, prints: [], at });
     const dry = { ["a".repeat(16)]: d("o1", 5), ["b".repeat(16)]: d("o1", 9), ["c".repeat(16)]: d("o2", 12), ["d".repeat(16)]: d("o1", 11, false), ["e".repeat(16)]: { ...d("o1", 13), prints: undefined }, bad: d("o1", 20) };
-    expect(C.standingDry(dry, "o1", 4)![0]).toBe("b".repeat(16));
-    expect(C.standingDry(dry, "o1", 9)).toBeNull();
+    expect(C.standingDry(dry, "o1", 4)).toBeNull();
+    const older = { ...Object.fromEntries(Object.entries(dry).filter(([, x]) => x.at <= 9)), ["e".repeat(16)]: { ...dry["e".repeat(16)], at: 3 } };
+    expect(C.standingDry(older, "o1", 4)![0]).toBe("b".repeat(16));
+    expect(C.standingDry(older, "o1", 9)).toBeNull();
     expect(C.standingDry({}, "o1", 0)).toBeNull();
+    // Round 2, point 1: filter A passed, B failed after it, back to A: A's old run is not the one waiting.
+    expect(C.standingDry({ ["a".repeat(16)]: d("o1", 5), ["b".repeat(16)]: d("o2", 6, false) }, "o1", 0)).toBeNull();
     const id = "0123456789abcdef";
     expect(C.dryNumbers(`${id} 212 9 5 198 3 2`, id)).toEqual([212, 9, 5, 198, 3, 2]);
     expect(C.dryNumbers(`${id} 212 9 5 198 3 2 again`, id)).toEqual([212, 9, 5, 198, 3, 2]);
@@ -189,6 +193,8 @@ describe("review round 1", () => {
     expect(C.lostRows(onSite, rows([], [R]), null)).toBe(2);
     expect(C.lostRows(null, rows([], [R]), null)).toBeNull();
     expect(C.lostRows(onSite, null, null)).toBeNull();
+    // Round 2, point 3: a row that was up and is held now (skipped for a cut line) is lost too.
+    expect(C.lostRows(onSite, rows([S], [R]), new Set([R, S]))).toBe(1);
     const e = "Dry run: 0 items (0 stale), 0 counted by theme, 0 rows left out, 0 skipped, 22 with no line in state/surface.md yet. Nothing written.\nunattended: 50 in, 5 term, 0 word, 22 other, 23 up, 0 by the vocabulary, 0 by the allow list.\n";
     const at = (lost: number | null) => C.leftOf(C.lineRows(C.countsOf(e), e, lost)!);
     expect([at(0), at(10), at(22), at(30), at(null)]).toEqual([5, 15, 27, 27, 27]);
@@ -204,10 +210,23 @@ describe("review round 1", () => {
     expect([C.tickKind("uploaded", false), C.tickKind("up to date", false), C.tickKind("the dry run failed; it runs again later", false), C.tickKind("no record yet", true),
       C.tickKind("uploads are off until the owner enables the dry run", false), C.tickKind("the upload failed", false)]).toEqual(["ok", "ok", "benign", "benign", "paused", "paused"]);
     const a = C.pauseStep(undefined, "paused", t0);
-    expect(C.pauseStep(a.pause, "benign", t0 + C.PAUSE_TELL)).toEqual({});
+    expect(C.pauseStep(a.pause, "benign", t0 + C.PAUSE_TELL)).toEqual({ pause: a.pause });
     expect(C.pauseStep(undefined, "benign", t0)).toEqual({});
     const told = { since: t0, told: true };
     expect(C.pauseStep(told, "benign", t0 + C.DAY)).toEqual({ pause: told });
     expect(C.pauseStep(told, "ok", t0 + C.DAY)).toEqual({ pause: told, say: "back" });
+  });
+});
+describe("0.35.7 review round 2", () => {
+  test("point 4: a pause outlives benign ticks between failed ones, and is told after half an hour; a benign tick starts none", () => {
+    const t0 = 1_000_000;
+    expect(C.pauseStep(undefined, "benign", t0)).toEqual({});
+    let p: C.Pause | undefined, told = -1;
+    for (let i = 0; i < 12 && told < 0; i++) {
+      const s = C.pauseStep(p, i % 2 ? "benign" : "paused", t0 + i * 5 * C.MIN);
+      p = s.pause;
+      if (s.say === "paused") told = i * 5 * C.MIN;
+    }
+    expect([told, p]).toEqual([C.PAUSE_TELL, { since: t0 }]);
   });
 });

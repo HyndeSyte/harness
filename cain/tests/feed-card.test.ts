@@ -1,13 +1,13 @@
 // Cain 0.35.7: the card that turns a site dry run on. Root's feed asks for it on root's socket; only the owner's own tap
 // on the card for the dry run the feed is waiting on writes the feed's enabled file. Invented values only.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAIN_ROUTES, ROOT_ROUTES, routeAllowed, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
 import { FEED_BACK, FEED_LABEL, FEED_REPLACED, FEED_STALE, FEED_STALE_TAP } from "../rootfs/opt/cain/link/core";
 import { feedEnable } from "../rootfs/opt/cain/link/feedtap";
-import { linkRoutes } from "../rootfs/opt/cain/link/http";
+import { linkRoutes, rootFetch } from "../rootfs/opt/cain/link/http";
 import { rig, BOT, DM, OWNER } from "./link-rig";
 
 const A = "a1b2c3d4e5f60718", B = "0f1e2d3c4b5a6978", N = [212, 9, 5, 198, 3, 2];
@@ -167,5 +167,31 @@ describe("the site feed's dry run card", () => {
     r.relayFail.n = 1;
     expect(await (await post("root", "again")).json()).toMatchObject({ status: "error" });
     expect(r.relayed).toEqual(["His site has not updated"]);
+  });
+  // Review round 2, point 6: the feed's own call (curl on root's socket) through the link's real route.
+  test("the feed's linkRelay through the real /relay route on a socket: true when the link took the line, false when it didn't", async () => {
+    if (process.platform === "win32") return;
+    const { r, dir } = feedRig();
+    const sock = join(dir, "link.sock");
+    const srv = Bun.serve({ unix: sock, fetch: rootFetch({ link: r.link, toHarness: async () => true }) });
+    const relay = async () => {
+      const p = Bun.spawn(["bun", "-e", `import { linkRelay } from ${JSON.stringify(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"))}; console.log(linkRelay("His site has not updated"))`],
+        { env: { ...process.env, CAIN_LINK_SOCK: sock }, stdout: "pipe" });
+      await p.exited;
+      return (await new Response(p.stdout).text()).trim();
+    };
+    try {
+      expect(await relay()).toBe("true");
+      expect(r.relayed).toEqual(["His site has not updated"]);
+      r.relayFail.n = 1;
+      expect(await relay()).toBe("false");
+    } finally { srv.stop(true); }
+  });
+  test("point 7: a link not running as root keeps his tap: the enabled file is its own user's, 0644", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-card-"));
+    writeFileSync(join(dir, "pending"), `${A}\n`);
+    expect(feedEnable(dir, A)).toEqual({ ok: true, why: "" });
+    const f = statSync(join(dir, "enabled"));
+    expect([f.uid, f.mode & 0o7777]).toEqual([process.getuid!(), 0o644]);
   });
 });
