@@ -522,20 +522,30 @@ describe("runner", () => {
     t.submit(brief({ consequential: true }));
     return { t, gemini };
   };
-  test("a waiting notice that can't be written stops nothing: the next review goes on in the same tick, and it isn't tried again", async () => {
+  // Round 2: sent first, then marked told, so a failed write is tried again and exactly one notice goes out.
+  test("a waiting notice that can't be written stops nothing: the next review goes on in the same tick, and the notice is tried again until it goes, once", async () => {
     const { t } = waiting();
     await t.runner.tick();
     t.advance(2 * WAIT_TELL_MS);
     t.submit(brief({ id: "zz-next-one" }));
     const real = t.runner.relay.bind(t.runner);
-    let tried = 0;
-    t.runner.relay = (text: string) => { if (text.includes("no full answer")) { tried++; throw new Error("disk full"); } real(text); };
+    let tried = 0, broken = true;
+    t.runner.relay = (text: string) => { if (text.includes("no full answer")) { tried++; if (broken) throw new Error("disk full"); } real(text); };
     await t.runner.tick();
     expect(t.get("zz-next-one").status).toBe("done");
-    expect(t.get("2026-11-08-desk-plan").wait_told).toBe(t.get("zz-next-one").updated_at);
+    expect(t.get("2026-11-08-desk-plan").wait_told).toBeUndefined();
+    expect(t.relays().filter((l) => l.includes("no full answer"))).toEqual([]);
     expect(tried).toBe(1);
+    t.advance(5 * 60_000); await t.runner.tick();
+    expect(tried).toBe(2);                                             // still failing: tried again, still not marked
+    expect(t.get("2026-11-08-desk-plan").wait_told).toBeUndefined();
+    broken = false;
+    t.advance(5 * 60_000); await t.runner.tick();
+    expect(tried).toBe(3);
+    expect(t.get("2026-11-08-desk-plan").wait_told).toBe(t.get("2026-11-08-desk-plan").updated_at);
     t.advance(60 * 60_000); await t.runner.tick();
-    expect(tried).toBe(1);
+    expect(tried).toBe(3);
+    expect(t.relays().filter((l) => l.includes("no full answer"))).toHaveLength(1);
   });
 
   test("a time zone that can't be read: the notice says UTC, the next review is still looked at in the same tick, and it isn't sent twice", async () => {
@@ -575,6 +585,62 @@ describe("runner", () => {
     expect(gemini.calls).toHaveLength(1);
     expect(t2.relays()).toEqual([]);
     expect(t2.get("2026-11-08-desk-plan").wait_told).toBeUndefined();
+  });
+
+  // Round 2: held by a cost limit is read from the runner's own check before a send, not from the seat's last error.
+  const heldRig = () => {
+    const gemini = spy(), openai = spy();
+    const t = rig({ openai, gemini, claude: spy() }, { reviewLimit: 0.05 });
+    const r = t.submit(brief({ consequential: true }));
+    r.cost_usd = 0.049;                                                // a stand-in's answer spent the review's limit
+    Object.assign(r.seats[1], { state: "queued", attempts: 1, paid_tries: 1, error: { kind: "timeout", detail: "no answer within 600 s", fix: "f" },
+      next_at: "2026-11-09T15:00:00.000Z" });
+    return { t, r, gemini, openai };
+  };
+  test("a review held behind the per-review limit is told as held, even when its seat's last error was a timeout", async () => {
+    const { t, r, gemini } = heldRig();
+    Object.assign(r.seats[0], { state: "done", verdict: "approve", findings: [], attempts: 1 });
+    saveReview(t.cfg.queueDir, r);
+    t.advance(2 * WAIT_TELL_MS);
+    await t.runner.tick();
+    expect(gemini.calls).toHaveLength(0);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("is held by a cost limit, as set: Gemini (cap, 1 try, next ");
+    expect(t.relays()[0]).toContain("over the per-review cost limit");
+    expect(t.relays()[0]).not.toContain("get that fixed");
+  });
+
+  test("some seats held by a cost limit and some not: the held ones are marked as held, and the fix-it choice is the others' only", async () => {
+    const { t, r } = heldRig();
+    Object.assign(r.seats[0], { state: "queued", attempts: 1, error: { kind: "auth", detail: "HTTP 401", fix: "sign in to ChatGPT again" }, next_at: "2026-11-09T15:00:00.000Z" });
+    saveReview(t.cfg.queueDir, r);
+    t.advance(2 * WAIT_TELL_MS);
+    await t.runner.tick();
+    expect(t.relays()).toHaveLength(1);
+    const line = t.relays()[0];
+    expect(line).toContain("It waits on OpenAI (Codex) (auth, 1 try, next ");
+    expect(line).toContain("Held by a cost limit, as set: Gemini (cap, 1 try, next ");
+    expect(line).toContain("Your choices for OpenAI (Codex): get that fixed");
+    expect(line).not.toMatch(/It waits on [^.]*Gemini/);
+    expect(line).not.toContain("is held by a cost limit");
+  });
+
+  test("a last round held behind its hold (holdNext) past an hour and a half gets the hold line, never the waiting one; a last brief needNext refuses is never queued or told", async () => {
+    const t = rig({ gemini: spy() }, { roundsFile: join(mkdtempSync(join(tmpdir(), "rounds-")), "rounds.json"), rules: "two-round", roundCap: 2 });
+    const pr = "https://github.com/HyndeSyte/harness/pull/50";
+    const b = (id: string, over: object = {}) => ({ ...brief({ id, seats: ["gemini"] as SeatName[], pr }), label: "core", ...over } as any);
+    expect(t.runner.admitAndQueue(b("2026-11-08-r1"))).toBeNull();
+    await t.runner.tick();
+    expect(t.runner.admitAndQueue(b("2026-11-08-r2"))).toContain("refused: this is the last round");
+    t.advance(2 * WAIT_TELL_MS); await t.runner.tick();
+    expect(existsSync(join(t.cfg.queueDir, "2026-11-08-r2.json"))).toBe(false);
+    expect(t.relays().some((l) => l.includes("2026-11-08-r2"))).toBe(false);
+    expect(t.runner.admitAndQueue(b("2026-11-08-r2", { close: "the plan is dropped" }))).toBeNull();
+    t.advance(2 * WAIT_TELL_MS);
+    await t.runner.tick();
+    const lines = t.relays();
+    expect(lines.some((l) => l.includes("The review cap is reached for pr-50") && l.includes("Its item closes now"))).toBe(true);
+    expect(lines.some((l) => l.includes("no full answer") || l.includes("is held by a cost limit"))).toBe(false);
   });
 
   test("a waiting notice with no seat to name says so in fixed words", () => {

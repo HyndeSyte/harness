@@ -760,13 +760,13 @@ export class Runner {
         await this.advance(r);
       } catch (e) { this.log(`review ${shownId(r)}: ${(e as Error).message}`); }
       // Outside the try: a review that fails at every tick is told too. In its own try (round 1 of its review), so the
-      // notice never stops the tick: it's marked told and kept first, so one that fails is lost, never repeated.
+      // notice never stops the tick. Round 2: sent first, and marked told only once relay() returned, so a write that
+      // fails is tried again next tick (a crash between the send and the save may repeat it once).
       // Not while everything is stopped: that wait is his, on purpose.
       if (!FINAL.includes(r.status) && !r.wait_told && !this.isStopped() && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
         try {
+          this.relay(waitLine(r, this.cfg.tz, this.heldByCap(r)));
           r.wait_told = this.now().toISOString();
-          saveReview(this.cfg.queueDir, r);
-          this.relay(waitLine(r, this.cfg.tz));
         } catch (e) { this.log(`review ${shownId(r)}: its waiting notice wasn't sent: ${(e as Error).message}`); }
       }
       r.updated_at = this.now().toISOString();
@@ -803,6 +803,27 @@ export class Runner {
       && r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for;
   }
 
+  private outFor(r: Review): Outbound {
+    const out = outbound(r.brief!, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
+      r.cut ? { earlier: r.earlier ?? [] } : undefined);
+    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    return out;
+  }
+  // Round 2 of its review: the seats a cost limit holds now, each with its fix, by the very check runSeat makes before a
+  // send (a seat that is down isn't held by a limit). Read for the waiting notice only. When the check can't run (a brief
+  // or a time zone it can't read), undefined: the notice goes by each seat's last error instead of not going.
+  private heldByCap(r: Review): Map<string, string> | undefined {
+    try {
+      const held = new Map<string, string>(), out = this.outFor(r);
+      for (const s of r.seats) {
+        if (s.state === "done" || this.unavailable(s.seat)) continue;
+        const c = this.capCheck(s.seat, out, r.cost_usd, false, maxOutFor(this.cfg, s.seat));
+        if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
+      }
+      return held;
+    } catch { return undefined; }
+  }
+
   async runSeat(r: Review, s: SeatRun): Promise<void> {
     if (r.status === BLOCKED) return;
     // Cain 0.30.6, round 2: every send is gated here, at the one point all of them pass, with one read of the list.
@@ -810,10 +831,7 @@ export class Runner {
     if (why) return this.block(r, why);
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
-    const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
-      r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);

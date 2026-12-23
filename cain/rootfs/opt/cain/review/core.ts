@@ -902,17 +902,27 @@ export function clockTime(at: string, tz: string): string {
   const d = new Date(at), o = { hour: "numeric", minute: "2-digit" } as const;
   try { return d.toLocaleTimeString("en-US", { ...o, timeZone: tz }); } catch { return `${d.toLocaleTimeString("en-US", { ...o, timeZone: "UTC" })} UTC`; }
 }
-export function waitLine(r: Review, tz = "America/New_York"): string {
+// Round 2 of its review: held maps each seat a cost limit holds now (by key) to its fix, as the runner's own check before a
+// send finds it (runner.ts heldByCap); with none given, a seat whose last error was a cost limit counts.
+export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, string>): string {
   const time = (at: string) => clockTime(at, tz);
+  const capped = held ?? new Map(r.seats.filter((s) => s.error?.kind === "cap").map((s) => [s.key, s.error!.fix]));
   const waits = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
-  const on = waits.map((s) => `${seatName(s)} (${s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${s.error ? `: ${s.error.fix}` : ""}`);
+  const say = (s: SeatRun) => {
+    const fix = capped.get(s.key) ?? s.error?.fix;
+    return `${seatName(s)} (${capped.has(s.key) ? "cap" : s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${fix ? `: ${fix}` : ""}`;
+  };
+  const hold = waits.filter((s) => capped.has(s.key)), rest = waits.filter((s) => !capped.has(s.key));
   const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
   const again = "Don't send it again under a new id: that spends a round.";
   const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
   // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
-  if (waits.length && waits.every((s) => s.error?.kind === "cap"))
-    return `Review ${shownId(r)} is held by a cost limit, as set: ${on.join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
-  const which = on.length ? `It waits on ${on.join("; ")}.` : "No seat can be named as the one it waits on; the App's log says why.";
+  if (hold.length && !rest.length)
+    return `Review ${shownId(r)} is held by a cost limit, as set: ${hold.map(say).join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
+  const which = rest.length ? `It waits on ${rest.map(say).join("; ")}.` : "No seat can be named as the one it waits on; the App's log says why.";
+  // Round 2: some seats held by a cost limit and some not: the held ones are said as held, and the fix-it choice is the others'.
+  if (hold.length)
+    return `Review ${shownId(r)} still has no full answer. ${which} Held by a cost limit, as set: ${hold.map(say).join("; ")}; that goes on by itself once the limit allows. Your choices for ${rest.map(seatName).join(" and ")}: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his or he wants the limit raised.`;
   return `Review ${shownId(r)} still has no full answer. ${which} Your choices: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his.`;
 }
 
