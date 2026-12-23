@@ -9,7 +9,7 @@ Run on the installed release's code it is what that release writes for Family. R
 the drive dry run on, it must be exactly the same: his own appointments' drives are only logged.
 
 The installed release is main, which is what Home Assistant installs: no release is named here, so a
-release step has nothing to edit. The test (tests/test_family_replay.py) takes main's harness and tests
+release step has nothing to edit. release() fetches main and never takes this head's own build (see resolve). The test (tests/test_family_replay.py) takes main's harness and tests
 from git (fetched where the checkout has only the pull request's commit, as in CI) into a temporary
 folder, puts this file beside them and runs it there with pytest, so the release's code runs with its own
 test doubles. If main can't be read or its run fails, the test fails: it never skips. Nothing the
@@ -162,26 +162,64 @@ def _run_in(tree: Path, out: Path) -> dict:
     return json.loads(out.read_text())
 
 
-def release() -> str:
-    """The installed release's commit: main as this checkout has it from origin, fetched if it has none."""
-    ref = f"refs/remotes/origin/{BRANCH}"
+FETCH_TIMEOUT_S = 20
+_resolved: dict[Path, str] = {}
 
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
-    got = git("rev-parse", "-q", "--verify", ref + "^{commit}")
+
+def _git(root: Path, *args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} took over {timeout}s")
+
+
+def resolve(root: Path) -> str:
+    """The installed release's commit, as main has it on origin now; never this head's own build.
+
+    main is fetched first, so a stale copy is never the release; the copy the checkout has is used only when the
+    fetch fails. (--depth=1 only in a shallow checkout, as CI's: in a full clone it would cut the clone's history.)
+    If that commit's harness/ is this head's own (head is main, or main plus nothing in harness/), the release
+    before it is: the newest commit on main's first-parent chain whose harness/ differs from head's."""
+    ref = f"refs/remotes/origin/{BRANCH}"
+    shallow = _git(root, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    fetch = _git(root, "fetch", "--quiet", "--no-tags", *(["--depth=1"] if shallow else []), "origin",
+                 f"+refs/heads/{BRANCH}:{ref}", timeout=FETCH_TIMEOUT_S)
+    got = _git(root, "rev-parse", "-q", "--verify", ref + "^{commit}")
     if got.returncode:
-        fetch = git("fetch", "--quiet", "--depth=1", "--no-tags", "origin", f"+refs/heads/{BRANCH}:{ref}")
-        got = git("rev-parse", "-q", "--verify", ref + "^{commit}")
-        if got.returncode:
-            raise RuntimeError(f"the installed release ({ref}) can't be read from git, nor fetched: {fetch.stderr.strip()}")
-    return got.stdout.strip()
+        raise RuntimeError(f"the installed release ({ref}) can't be read from git, nor fetched: {fetch.stderr.strip()}")
+    main = got.stdout.strip()
+    own = _git(root, "rev-parse", "-q", "--verify", "HEAD:harness").stdout.strip()
+    if _git(root, "rev-parse", "-q", "--verify", f"{main}:harness").stdout.strip() != own:
+        return main
+    for attempt in range(2):
+        for commit in _git(root, "rev-list", "--first-parent", main, "--", "harness").stdout.split():
+            if _git(root, "rev-parse", "-q", "--verify", f"{commit}:harness").stdout.strip() != own:
+                return commit
+        if attempt or not shallow:
+            break
+        _git(root, "fetch", "--quiet", "--no-tags", "--deepen=200", "origin", f"+refs/heads/{BRANCH}:{ref}",
+             timeout=FETCH_TIMEOUT_S * 3)
+    raise RuntimeError(f"the installed release can't be read: main ({main}) is this head's own build, and no earlier "
+                       f"commit on main's first-parent chain has a different harness/ to compare with")
+
+
+def release() -> str:
+    """resolve() for this checkout, once per test run: the Family replay and the planner fuzz share it."""
+    if ROOT not in _resolved:
+        _resolved[ROOT] = resolve(ROOT)
+    return _resolved[ROOT]
 
 
 def installed(tmp: Path) -> dict:
     """What the installed release's own code does with the scenario, run now."""
-    tree = tmp / "release"
+    tree, commit = tmp / "release", release()
     tree.mkdir()
-    archive = subprocess.run(["git", "archive", release(), "harness", "tests"], cwd=ROOT, capture_output=True,
-                             check=True).stdout
-    subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
-    return _run_in(tree, tmp / "release.json")
+    archive = subprocess.run(["git", "archive", commit, "harness", "tests"], cwd=ROOT, capture_output=True)
+    if archive.returncode:
+        raise RuntimeError(f"the installed release ({commit}) can't be read: {archive.stderr.decode(errors='replace').strip()}")
+    subprocess.run(["tar", "-x", "-C", str(tree)], input=archive.stdout, check=True)
+    try:
+        return _run_in(tree, tmp / "release.json")
+    except RuntimeError as failed:
+        raise RuntimeError(f"{failed}, the installed release's code ({commit})") from None
