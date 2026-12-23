@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.9
+
+- A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
+- When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
 ## 0.35.8
 
 - While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.

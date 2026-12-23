@@ -255,10 +255,11 @@ from the `main` it judged. It fails closed: only an explicit yes lets the review
 error, timeout, missing commit, shallow copy or answer in an unexpected shape refuses. What it checks
 (round 1 of its own review made each exact):
 - R is an ancestor of H and on H's first-parent line within 50 commits; each commit between is a merge
-  with exactly two parents, its second on `main`, or a one-parent commit, and at least one is a merge.
+  with exactly two parents, its second on `main`, or a one-parent commit.
 - Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
 - The exempt paths come from the base, R and that `main` only (never from H): for each App above,
-  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`, and for Harness its
+  `__init__.py` (its `__version__` line alone may differ). Any conflict
   `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
   every merge of the chain and on R merged with `main`.
 - Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
@@ -267,6 +268,24 @@ error, timeout, missing commit, shallow copy or answer in an unexpected shape re
   gitlink, rename or git's conflict markers there refuses.
 - Every git call runs with attributes from the empty tree and config pinned, so no `.gitattributes`
   (a `merge=union` driver, say) or config can steer the result.
+A step added after the review. The step normally goes in before the last review (Build step 3). When R has
+none for an App (Cain or Harness, no other) whose shipped files it changes, H may still carry one, for one
+App only, and only this: that App's version exactly one patch step above the newest `main` H merged (R's
+own `main` when it merged none), the same on its Dockerfile's label, and one new section headed with it on
+top of that `main`'s `CHANGELOG.md`, every byte below unchanged. It may sit in its own commit or in the merge, and a later `main`
+asks for a new number the same way. Harness says its number once more, on the one line `__version__ = "X"` of
+`harness/app/harness/__init__.py`: that line is held to the same number, here and when a reviewed step is
+renumbered, and any other change to that file refuses. Every other file is held to the rules above; the
+refusal names the file. A merge of a `main` the reviewed head already has refuses beside a step. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
+unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name or `:emoji:`, at most
+1000 characters. Those are rules of form: ordinary words pass, other words about a review among them, and only a sentence that
+reads as a review's verdict ("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
+for word, as a quotation with the mark on every line, between a heading of the card's own (the App's own words
+about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI and
+Gemini both among them, neither stood in for by Claude (so one that failed and left no line refuses it too), and
+the same for every review on record of that head; never a cut check. The record keeps no trace of a review that
+ended incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one
+need a review, also when the head steps only one of them.
 A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
 is judged the same way against the `main` it landed on, never against `main` now or its history (a
 fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the
@@ -376,6 +395,7 @@ above, which is off.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
+   Do this before the last review: what the link takes after it is narrow ("A step added after the review").
 4. Run the tests:
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
@@ -418,7 +438,8 @@ above, which is off.
    `main`'s, the same kind of step, on the `version:` line of its `config.yaml` and the
    `io.hass.version` label of its `Dockerfile`, and resolve its `CHANGELOG.md` by putting the
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
-   that version. No other edit, not even a typo. Then refresh the description's round line
+   that version. A change reviewed with no step gets one here, by the rules of "A step added after the
+   review" above. No other edit, not even a typo. Then refresh the description's round line
    (step 6: the heading is part of its hash) and wait for the checks.
 11. When several reviewed changes wait to land, a laptop session prepares them ahead:
    `bun cain/tools/ship-queue.ts <list>`, the list holding `<pull request> <reviewed head>` a line in the
