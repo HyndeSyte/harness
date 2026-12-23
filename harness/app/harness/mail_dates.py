@@ -65,7 +65,7 @@ import os
 import re
 import ssl
 from concurrent.futures import Executor, Future
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
@@ -358,6 +358,7 @@ class Message:
     text: str = ""
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
+    cut: bool = False                     # longer than was fetched
 
 
 @dataclass(frozen=True)
@@ -373,6 +374,7 @@ class Found:
     cancelled: bool = False
     change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
+    proven: bool = False                  # Gmail proves its sender (school_dates.proof)
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -561,7 +563,8 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.written(m.text, was) if change and was != str(day) else ""))
+                         school, direct, off, change, school_dates.written(m.text, was) if change and was != str(day) else "",
+                         bool(m and m.proven and m.proven == sender_of(m.sender))))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 
@@ -694,8 +697,7 @@ class Mailbox:
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
-        # A day that is nobody's stands for what was cut off.
-        m.proven, m.lines = school_dates.proof(raw), text_of(raw, True) + "\n1/1/00" * (len(raw) >= MAX_BYTES)
+        m.proven, m.lines, m.cut = school_dates.proof(raw), text_of(raw, True), len(raw) >= MAX_BYTES
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1367,6 +1369,10 @@ class MailDates:
             for key_src, m, f in r.found:
                 key = _key(key_src or f"uid:{m.uid}", f)
                 mid = m.message_id or f"uid:{m.uid}"
+                old = _key(key_src or f"uid:{m.uid}", replace(f, school=""))       # read before 0.29.4: that row
+                if f.school and any(r["what"].casefold() == f.what.casefold() for r in db.execute(
+                        "SELECT what FROM mail_dates WHERE key=? AND message_id=? AND day=?", (old, mid, f.day.isoformat()))):
+                    key = old
                 if mid in live:
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
                                (sender_of(m.sender), mid))
@@ -1378,7 +1384,7 @@ class MailDates:
                            " event_id, batch, created_at, sender, place, cal) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?)",
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
-                            FAMILY_CAL if f.school else whose(m.sender, m.subject, f.what)))
+                            FAMILY_CAL if f.direct and f.proven else whose(m.sender, m.subject, f.what)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
                 if f.direct or f.change:

@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from datetime import date, datetime, timedelta
+from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
 from . import caldav, choices, ics_edit, imip, mail_dates, render
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from it, added in a day
 FAR = timedelta(days=180)             # for a date with no year
 SENDER = "mail_school_sender:"        # + an address: "1" let through, "ask" since an Undo
+TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
 GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
@@ -65,21 +67,35 @@ _SHARED = frozenset((
     "thrillshare smore seesaw bloomz talkingpts peachjar signupgenius jotform eventbrite "
     "evite teamsnap mailchimp mailchimpapp mcsv mcdlv rsgsv constantcontact ccsend sendgrid amazonses mailgun "
     "sparkpostmail hubspot substack brevo mailerlite createsend salesforce zendesk "
-    "freshdesk helpscout wix squarespace weebly wordpress").split())
+    "freshdesk helpscout wix squarespace weebly wordpress tuta mailbox posteo t-online freenet laposte wanadoo "
+    "libero btinternet talktalk virginmedia ntlworld bigpond optusnet sympatico videotron naver hanmail rediffmail "
+    "seznam runbox hushmail rocketmail netzero centurylink windstream roadrunner embarqmail juno lycos qq 163 126").split())
+# A dated line that reads on: it ends mid-sentence, or says the thing spans days (round 1).
+_ON = re.compile(r"(?i)(?:,|\b(?:and|the|a|an|or|at|in|on|to|from|for|of|by|with|into|onto|over|after|before|during|"
+                 r"between|about|around|near|until|till|through|thru))\s*$|\b(?:opens|closes|runs|ends|begins|starts|"
+                 r"kicks off|on display|comes down|last day|through|until)\b")
 _HEAD = {"added": "From school mail, now on Family",
          "there": "Already on your calendars",
          "theirs": "Left as it is on Family, since someone changed it",
-         "unsure": "Not confirmed on Family, so don't count on it"}
+         "unsure": "Not confirmed on Family, so don't count on it",
+         "passed": "Its day went by and I never saw it on Family",
+         "stuck": "Couldn't take this off Family; it may still be there"}
 
 
 def proof(raw: bytes) -> str:
     """The address Gmail proves this email is from, when it is that sender's own new message; else ""."""
     try:
         (addr, _, proven), msg = imip.sender(raw), imip._read(raw)
-        passed_on = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "List-Post"))
+        passed_on = any(msg.get(h) for h in ("In-Reply-To", "References", "Resent-From", "List-Post", "List-Id")) or (
+            bool(msg.get("Sender")) and parseaddr(str(msg.get("Sender")))[1].lower() != addr)
         return addr if proven is True and not passed_on else ""
     except Exception:                          # noqa: BLE001
         return ""
+
+
+def shared(addr: str) -> bool:
+    """Whether this address is on a mail service or platform many senders share."""
+    return not _SHARED.isdisjoint(addr.rpartition("@")[2].split(".")[:-1])
 
 
 def _times(text: str) -> set[str]:
@@ -116,10 +132,29 @@ def written(text: str, day: str) -> str:
         return ""
 
 
-def _sentences(text: str) -> list[str]:
-    """Each sentence, with a stop, or list line, without."""
-    lines = [" ".join(line.split()) for line in _undotted(text).splitlines()]
-    return [p for s in lines for p in re.split("(?<=[.!?]) ", s + "." * bool(re.search("[.!?] ", s)))]
+def _parts(text: str) -> list[tuple[str, bool]]:
+    """Each sentence, with a stop, or line, without, and whether it can be a line of a list. A dated line that reads
+    on (_ON) is running text, with the next line joined to it."""
+    lines, out, i = [" ".join(line.split()) for line in _undotted(text).splitlines()], [], 0
+    while i < len(lines):
+        s, i, row = lines[i], i + 1, True
+        if _DATE.search(s) and _ON.search(s):
+            while i < len(lines) and not lines[i]:
+                i += 1
+            s, i, row = f"{s} {lines[i] if i < len(lines) else ''}".strip(), i + 1, False
+        row = row and not re.search("[.!?]( |$)", s)
+        out += [(p, row) for p in re.split("(?<=[.!?]) ", s + "." * (not row and s[-1:] not in tuple(".!?")))]
+    return out
+
+
+def _list(parts: list[tuple[str, bool]], i: int) -> int:
+    """How many dated lines the list holding line i has: lines next to each other, with no running text between."""
+    lo, hi = i, i
+    while lo > 0 and parts[lo - 1][1]:
+        lo -= 1
+    while hi + 1 < len(parts) and parts[hi + 1][1]:
+        hi += 1
+    return sum(bool(_DATE.search(p)) for p, _ in parts[lo:hi + 1])
 
 
 def _accounted(part: str, day: date, what: str, others) -> bool:
@@ -143,43 +178,41 @@ def _accounted(part: str, day: date, what: str, others) -> bool:
         _SPAN.search(part) or _WEEK.search(part) or any(hits or n[1] or n[2] for n in _NUMBER.finditer(rest)))
 
 
-def stated(text: str, day: date, at: str, today: date, what: str = "", others=()) -> bool:
-    """Whether the email writes this day (with no year it's near) and time only on a line of a list of three or more, with
-    no other day, and every day up to the lines next to it, and where it's named, is accounted for."""
-    parts, found = _sentences(text), False
-    dated = [i for i, p in enumerate(parts) if _DATE.search(p)]
-    rows = [i for i in dated if parts[i][-1] not in ".!?"]
+def stated(text: str, day: date, at: str, today: date, what: str = "", others=(), subject: str = "") -> bool:
+    """Whether the email writes this day (with no year it's near) only on lines of one list of three or more dated lines,
+    with no other day, every day up to the lines next to it and where it's named accounted for, and on exactly one
+    line with its words and its time (or, on a line with no time, none)."""
+    parts = [(" ".join(_undotted(subject).split()), None)] * bool(subject) + _parts(text)
+    dated, names, hits = [i for i, (p, _) in enumerate(parts) if _DATE.search(p)], mail_dates._names, []
     for i in dated:
-        part = parts[i]
+        part, row = parts[i]
         own = [m for m in _DATE.finditer(part) if _is(m, day)]
         if not own:
             continue
-        if i not in rows or len(rows) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
+        if row is False or row and _list(parts, i) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
             return False
         a, b = max((j for j in dated if j < i), default=0), min((j for j in dated if j > i), default=len(parts))
-        names = mail_dates._names
         if any(_OPEN.search(part[:m.start()]) for m in own) or not all(
-                _accounted(p, day, what, others) for j, p in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
+                _accounted(p, day, what, others) for j, (p, _) in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
             return False
         times = _times(part)
-        found = found or "?" not in times and (not at or at in times) and (
-            day - today <= FAR or any(m[8] or m[9] for m in own))
-    return found
+        if row and names(what) and names(what) <= names(part) and "?" not in times and (at in times if times else not at):
+            hits.append(day - today <= FAR or any(m[8] or m[9] for m in own))
+    return hits == [True]
 
 
 def listed(option, sender: str) -> tuple[bool, int]:
     """Whether school_senders names this address, or exactly its domain; and how many entries can't count."""
     entries = [e.removeprefix("@") for e in re.split(r"[\s,;]+", str(option or "").lower()) if e]
-    fit = [e for e in entries if imip._ADDRESS.fullmatch(e) or (
-        imip._DOMAIN.fullmatch(e) and _SHARED.isdisjoint(e.split(".")[:-1]))]
+    fit = [e for e in entries if imip._ADDRESS.fullmatch(e) or imip._DOMAIN.fullmatch(e) and not shared("@" + e)]
     return bool(sender) and (sender in fit or sender.rpartition("@")[2] in fit), len(entries) - len(fit)
 
 
 def shown(m, what: str, day: date, at: str, today: date, others) -> bool:
     """Everything the email itself must show."""
     return bool(m.proven and m.proven == mail_dates.sender_of(m.sender) and not _PASSED_ON.match(m.subject)
-                and not _QUOTED.search(m.text) and not _ODD_TITLE.search(what)
-                and stated(f"{m.subject}\n{m.lines}", day, at, today, what, others))
+                and not m.cut and not _QUOTED.search(m.text) and not _ODD_TITLE.search(what)
+                and stated(m.lines, day, at, today, what, others, m.subject))
 
 
 def _batch(row: dict) -> str:
@@ -199,6 +232,7 @@ class SchoolDates:
     def __init__(self, md):
         self.md, self.ledger = md, md.ledger      # mail_dates.MailDates
         self.tried: dict[str, datetime] = {}      # each row's last try
+        self.warned = None                        # the school_senders value last logged
 
     def _option(self, name: str):
         try:
@@ -212,12 +246,15 @@ class SchoolDates:
         return self._option("school_dates") is not False
 
     def _trusted(self, sender: str) -> bool:
-        """Let through on its school card, or listed; not since an Undo."""
-        ok, unused = listed(self._option("school_senders"), sender)
-        if unused:  # never which
-            log.warning("school_senders: %d not used (list a school's own domain, or an exact address)", unused)
+        """Let through on its school card (never a shared mail service), or listed; not since an Undo."""
+        option = self._option("school_senders")
+        ok, unused = listed(option, sender)
+        if unused and option != self.warned:  # once for each value, never which
+            self.warned = option
+            log.warning("school_senders: %d not used (a domain many senders share, like a mail service or a school mail "
+                        "platform, is refused: list the exact address there)", unused)
         mark = self.ledger.get_meta(SENDER + sender)
-        return mark == "1" or (mark is None and ok)
+        return mark == "1" and not shared(sender) or (mark is None and ok)
 
     def _rows(self, where: str, *args) -> list[dict]:
         return [dict(r) for r in self.ledger.db.execute(f"SELECT * FROM mail_dates WHERE {where} ORDER BY day, rowid",
@@ -232,8 +269,9 @@ class SchoolDates:
     def keep(self, key: str, f, db) -> None:
         """A date just read that may go on, or a change to one (_changed). `shown` keeps a move's old day."""
         if self.option_on() and self.md.family_on():
-            db.execute("UPDATE mail_dates SET state=?, shown=? WHERE key=? AND state='found'",
-                       ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new", f.was, key))
+            db.execute("UPDATE mail_dates SET state=?, shown=?, told=? WHERE key=? AND state='found'",
+                       ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new", f.was,
+                        "unproven" if f.change and not f.proven else "", key))
         elif f.cancelled:
             self._set(key, db, state="skipped")
 
@@ -275,18 +313,21 @@ class SchoolDates:
         midnight = iso(self.local.replace(hour=0, minute=0, second=0, microsecond=0))
         today = len(self._rows("batch LIKE ? AND wrote_at>=?", GROUP + "%", midnight))
         sender = (rows + close)[0]["sender"]  # one for all of them: _batch
-        trusted = self._trusted(sender)
-        go = trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
-        told = "" if trusted else "trust"              # what Apply on this card may do: until an Undo
+        trusted, on = self._trusted(sender), self.option_on()
+        go = on and trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
+        told = "trust" if on and not trusted and not shared(sender) else ""  # what Apply may do: until an Undo
         if go:
             ask, batch = close, mail + "n"
             why = "One by that name is there at another time. Apply puts this on Family too"
         else:
             ask, batch = sorted(rows + close, key=lambda r: r["day"]), mail
-            why = "That's more than I add without asking. Apply puts it on Family" if trusted else (
+            why = "School dates ask first while school_dates is off. Apply puts it on Family" if not on else (
+                "That's more than I add without asking. Apply puts it on Family") if trusted else (
                 "You undid one" if self.ledger.get_meta(SENDER + sender) else "I haven't added any") + (
                 " from this address. Apply puts it on Family, and later school dates from this exact address go "
-                "straight on, with a line to you each time")
+                "straight on, with a line to you each time" if told else " from this address. Apply puts it on "
+                "Family. Many senders share this mail service, so later ones keep asking unless you list this "
+                "exact address in school_senders")
         with self.ledger.tx() as db:
             for row in rows if go else []:
                 self._set(row["key"], db, state="fam_add", batch=mail, told_batch=mail, told="school_added",
@@ -313,17 +354,23 @@ class SchoolDates:
         at = mail_dates._at(row)
         return datetime.fromisoformat(f"{row['day']}T{at}").replace(tzinfo=ZoneInfo(self.md.tz)) if at else None
 
-    def _seen(self, row: dict) -> str | None:
-        """"there" (or dealt with before), "close", "unclear" (something might be it), "clear" or None."""
+    def _seen(self, row: dict, write: bool = False) -> str | None:
+        """"there" (or dealt with before), "close", "unclear" (something might be it), "clear" or None. At a `write`,
+        its own email's other dates, and their events, don't count."""
         out, day = self._there(row)
         mine, slot = self._names(row["what"]), self._slot(row)
+        mail, args = f"day=? AND key<>? AND state NOT IN {NEW}", [row["day"], row["key"]]
+        if write:
+            own = self._rows("message_id=? AND sender=?", row["message_id"], row["sender"])
+            day = [(t, s) for t, s in day if not any(t == _title(r) and s == self._slot(r) for r in own)]
+            mail, args = mail + " AND NOT (message_id=? AND sender=?)", args + [row["message_id"], row["sender"]]
+            out = "" if out in ("there", "close") else out   # read again below, without those
         if out != "" or not mine:
             return "unclear" if out == "" else out
         out = "clear"
         # And what his mail gave before, even if undone or left off.
         for title, start, state in [(t, s, "") for t, s in day] + [
-                (r["what"], self._slot(r), r["state"]) for r in self._rows(
-                    f"day=? AND key<>? AND state NOT IN {NEW}", row["day"], row["key"])]:
+                (r["what"], self._slot(r), r["state"]) for r in self._rows(mail, *args)]:
             names = self._names(title)
             if names == mine and state != "fam_done":
                 if not (slot and start) or (state and start == slot):
@@ -349,7 +396,8 @@ class SchoolDates:
                               told_batch=mail + "m", told="", shown="")
                 did = "moves this" if moved else "calls this off"
                 text = (f"<b>A school mail {did}. I haven't changed Family:</b>\n"
-                        + "\n".join(lines) + f"\nThe email says it's from: {render.escape(mine[0]['sender'])}\n")
+                        + "\n".join(lines) + f"\nThe email says it's from: {render.escape(mine[0]['sender'])}\n"
+                        + ("Gmail couldn't prove that sender, so it isn't proven.\n" if mine[0]["told"] == "unproven" else ""))
                 if moved:
                     self.md._post_card({"key": mail + "m"}, text + "Apply puts the new day on Family. If the old one "
                                        "is there, it stays until you take it off.", _ASK, db)
@@ -360,24 +408,33 @@ class SchoolDates:
         key, state, now = row["key"], row["state"], self.ledger.now()
         if now - self.tried.get(key, now - timedelta(days=1)) < timedelta(minutes=1):
             return
-        if state == "fam_add" and row["day"] < self.today:
-            self._set(key, state="fam_done", told="")
-            return
         self.tried[key] = now
+        if state == "fam_add" and row["day"] < self.today:      # never a past event: told what a read finds
+            out, body = self.md.family.fetch(self.md.family.href_for("hm-" + key))
+            on = out.kind == "ok" and "hm-" + key in caldav._uids(body)
+            self._set(key, state="fam_live" if on else "fam_done", told=row["told"] if on else "school_passed")
+            return
         got = self._step(row)
+        if got == "ask":                                          # back to a card, by _plan
+            self._set(key, state="fam_new", told="", wrote_at="", told_batch="")
+            return
         if got == "unsure" and now - datetime.fromisoformat(row["wrote_at"]) < mail_dates.RETRY_FOR:
             return
         after = {"done": DONE[state], "there": "known"}.get(got, "fam_live" if state == "fam_add" else "fam_theirs")
+        if state == "fam_undo" and got == "unsure":             # still live, for a later Undo
+            after, got = "fam_live", "stuck"
         self._set(key, state=after, told=row["told"] if got == "done" else "school_" + got if got in _HEAD else "")
 
     def _step(self, row: dict) -> str:
-        """Put on or taken off, read before and after: "done", "there" (already), "theirs" (edited) or "unsure"."""
+        """Put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "unsure", or "ask"
+        when one no tap approved may no longer go on by itself (the option, the sender's trust, or a conflict)."""
         # One address each, so a lost answer makes no second event.
         uid, day = "hm-" + row["key"], date.fromisoformat(row["day"])
         start = self.md._start_at(row, day)
         end = start + timedelta(hours=1) if start else day + timedelta(days=1)
         ics = ics_edit.build(uid, _title(row), start or day, end, "", "", self.md.tz, self.ledger.now())
         client, add = self.md.family, row["state"] == "fam_add"
+        auto = add and not self.ledger.get_meta(TAPPED + row["key"])
         href = client.href_for(uid)
         for tried in (False, True):
             out, body = client.fetch(href)
@@ -388,9 +445,13 @@ class SchoolDates:
             if out.kind not in ("ok", "gone") or tried:
                 return "unsure"
             if add:
-                seen, _ = self._there(row)             # "close" was his to say
+                if auto and not (self.option_on() and self._trusted(row["sender"])):
+                    return "ask"
+                seen = self._seen(row, True) if auto else self._there(row)[0]    # "close" was his to say
                 if seen in ("there", None):
                     return seen or "unsure"
+                if auto and seen != "clear":
+                    return "ask"
                 client.put_new(href, ics)
             elif not caldav._as_sent(body, ics):
                 return "theirs"
@@ -406,10 +467,10 @@ class SchoolDates:
         return f"{_day(row['day'])}{mail_dates._clock(at)}: {render.escape(_title(row))}"
 
     def _quiet(self, rows: list[dict]) -> bool:
-        """Whether it's night and none of these is for the next day."""
+        """Whether it's night and none of these is for the next day (one gone by waits for the morning)."""
         late = self.local.hour >= 22
-        return (late or self.local.hour < 7) and min(r["day"] for r in rows) > (
-            self.local + timedelta(days=late)).date().isoformat()
+        return (late or self.local.hour < 7) and not any(
+            self.today <= r["day"] <= (self.local + timedelta(days=late)).date().isoformat() for r in rows)
 
     def _tell(self) -> None:
         """One message for each email, once it's settled."""
@@ -454,6 +515,8 @@ class SchoolDates:
             for row in asked:
                 self._set(row["key"], db, **({"state": "fam_add", "told": "school_added", "wrote_at": now} if apply else
                                              {"state": "skipped"}))
-            if apply and all(r["told"] == "trust" for r in asked):
+                if apply:
+                    self.ledger.set_meta(TAPPED + row["key"], "1", db)
+            if apply and all(r["told"] == "trust" for r in asked) and not shared(asked[0]["sender"]):
                 self.ledger.set_meta(SENDER + asked[0]["sender"], "1", db)
         return "Putting that on Family now." if apply else mail_dates.LEFT_OFF
