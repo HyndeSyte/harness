@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.35.6
+## 0.35.7
 
 - A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
 - When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
+## 0.35.6
+
+- Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
+- Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing. If it can't even keep its daily note of when it last ran, Cain hears that once, and again after every 30 days it lasts.
 
 ## 0.35.5
 
