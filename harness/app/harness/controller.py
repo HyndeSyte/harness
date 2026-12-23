@@ -63,6 +63,8 @@ CLOCK_TOLERANCE_S = 5
 SNOWFLAKE_FLOOR = datetime(2020, 1, 1).timestamp()
 BUSY_JUDGING = ("busy", "Not started: another change from that message is being judged just now, so nothing of this "
                         "was done. Hand it over again once that's settled.")
+BUSY_UNDO = ("busy", "Nothing was undone: a change from that message is being judged just now. Ask again once "
+                     "that's settled.")
 BUSY_MOVED = ("busy", "Not started: a card, a write or an undo of that message began while this was being judged, so "
                       "nothing of this change was done. Hand it over again once that's settled.")
 
@@ -368,6 +370,8 @@ class Controller:
         if getattr(self.ledger, "copy_revs_problem", ""):
             self.notes["copy_revs"] = self.ledger.copy_revs_problem     # 0.26.3: the ended-copy path stays off
         integrity.check(self.ledger, self.base_config)
+        with self.ledger.tx() as db:                    # no correction is judged across a restart
+            db.execute("DELETE FROM meta WHERE key LIKE 'job_correcting:%'")
         self._family_note()
         for name, engine in self.engines.items():
             try:
@@ -3452,25 +3456,41 @@ class Controller:
                 return BUSY_JUDGING
             with self.ledger.tx() as db:
                 self.ledger.set_meta(f"job_correcting:{root}", iso(self.ledger.now()), db)
+            taken = False                            # past its commit: queued, whatever the cleanup does
             try:
-                return self._correct(job_id, params)
+                told = self._correct(job_id, params)
+                taken = told is None
             finally:
-                with self.ledger.tx() as db:
-                    db.execute("DELETE FROM meta WHERE key=?", (f"job_correcting:{root}",))
+                try:
+                    with self.ledger.tx() as db:
+                        db.execute("DELETE FROM meta WHERE key=?", (f"job_correcting:{root}",))
+                except Exception:
+                    if not taken:
+                        raise
+                    log.exception("handover: job %s's correction was taken; its reservation stays until it's stale",
+                                  render.short(job_id))
+            return told
         except Exception:
             log.exception("handover: a correction for job %s couldn't be judged", render.short(job_id))
             return "error", "That change couldn't be judged just now, so nothing of it was done. Nothing changed."
         finally:
             lock.release()
 
-    def _correcting_now(self, root: str | None = None) -> bool:
-        """A correction of that message (any, without one) is being judged: reserved under 5 minutes ago."""
-        rows = self.ledger.db.execute("SELECT value FROM meta WHERE key LIKE 'job_correcting:%' AND (? IS NULL OR"
-                                      " key=?)", (root, f"job_correcting:{root}")).fetchall()
+    def _correcting_now(self, root: str | None) -> bool:
+        """A correction of that message is being judged: reserved under 5 minutes ago."""
+        rows = self.ledger.db.execute("SELECT value FROM meta WHERE key=?", (f"job_correcting:{root}",)).fetchall()
         try:
             return any((self.ledger.now() - datetime.fromisoformat(r[0])).total_seconds() < 300 for r in rows)
         except ValueError:
             return True
+
+    def _undo_root(self, ref: str) -> str | None:
+        """The message a spoken undo reaches (cc.undo_by_words): its first request, None when there is none."""
+        row = self.ledger.db.execute("SELECT job_id FROM calendar_changes WHERE undo_state='open' ORDER BY"
+                                     " created_at DESC, rowid DESC LIMIT 1").fetchone() if ref in ("", "last") else \
+            self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=?", (int(ref),)).fetchone() \
+            if str(ref).isdigit() else None
+        return corrections.family(self.ledger, row[0])[0] if row else None
 
     def _correct(self, job_id: str, params: dict) -> tuple[str, str] | None:
         cc = self.calendar_change
@@ -3485,6 +3505,9 @@ class Controller:
             if got.lead:
                 target = got.lead
                 self.ledger.transition(target, "received", db=db)
+                if not any(e.get("job") == target for e in corrections.forms(self.ledger, job_id)):  # from before
+                    corrections.remember(self.ledger, job_id, target, corrections._changes(self.ledger.get_meta(
+                        f"job_asked:{target}") or self.ledger.get_meta(f"job_change:{target}")), db)
             else:                                    # its own time: the newest run of the message (the quote keeps his)
                 target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
                                               reply_to=job["reply_to_message_id"], state="received")
@@ -3542,8 +3565,8 @@ class Controller:
                 h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
                          + "). Nothing more was undone.")
             return
-        if self._correcting_now():
-            h.finish(*BUSY_JUDGING)
+        if self._correcting_now(self._undo_root(h.undo)):
+            h.finish(*BUSY_UNDO)
             return
         status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
         if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on

@@ -66,6 +66,10 @@ def _instant(text: str) -> str:
         return text
 
 
+def _slot(c: dict) -> tuple[str, str]:
+    return _instant(c["start"]), _instant(c.get("end") or c["start"])
+
+
 def _by_day(c: dict) -> list[dict]:
     """A removal of several dates is one change for each, so one of them done already is told from the rest."""
     days = [d for d in str(c.get("dates", "")).split(",") if d]
@@ -124,6 +128,15 @@ class _Unread(Exception):
     pass
 
 
+def _landed(raw: str | None) -> bool:
+    """A step of that change's record landed."""
+    try:
+        return any(s.get("status") == "landed" for p in json.loads(raw or "{}").get("parts") or []
+                   for s in p.get("steps") or [])
+    except (ValueError, AttributeError):
+        return False
+
+
 @dataclass
 class _Wrote:
     """An event a change of this message wrote or took off: which change did, and (calendar, id, day of a series).
@@ -145,14 +158,17 @@ def _record(n: int, changes: list[dict], raw: str | None) -> list[_Wrote]:
         return []
     out, forms = [], [form(c) for c in changes]
     for part in parts:
-        said = {step.get("status") for step in part.get("steps") or []}
+        steps = part.get("steps") or []
+        said = {step.get("status") for step in steps}
         if not said & {"landed", "trying", "unsure"}:
             continue
         for b in part.get("bound") or []:
             day = b.get("instance", "") if b.get("scope") == "occurrence" else ""
             key = (b["calendar"], b["series"], day)
+            own = [s for s in steps if any(f.get("calendar") == b["calendar"] and f.get("series") == b["series"] and (
+                not day or f.get("instance") in ("", day)) for f in (s.get("spec") or {}).get("found") or [])]
             out.append(_Wrote(n, b.get("change", -1), b.get("op") != "move", key, b["id"], b.get("op") == "end",
-                              "landed" in said))
+                              all(s.get("status") == "landed" for s in own or steps)))   # its own step, or all
         for e in part.get("expect") or []:
             if e.get("kind") == "there" and form(part.get("change") or {}) in forms:
                 out.append(_Wrote(n, forms.index(form(part["change"])), False, (e["calendar"], e["id"], ""), e["id"],
@@ -265,11 +281,16 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
     hist = forms(ledger, job_id)
     ran = [j for j in ids if states[j] not in REOPENS and _whole(_changes(
         ledger.get_meta(f"job_asked:{j}") or ledger.get_meta(f"job_change:{j}"))) == want]
-    ran += [e["job"] for n, e in enumerate(hist) if e.get("form") == want and e.get("job") in states and not (
-        n == len(hist) - 1 and states[e["job"]] in REOPENS) and e["job"] not in ran]       # a stale one too
     last = {e.get("job"): e.get("form") for e in hist}      # run again in place, a request did only its newest form
+    ran += [e["job"] for e in hist if e.get("form") == want and e.get("job") in states and not (
+        states[e["job"]] in REOPENS and last[e["job"]] == want) and e["job"] not in ran]   # a stale one too
     kept = [j for j in ran if last.get(j, want) == want]
     if ran and not kept:
+        if any(r["job_id"] in ran and _landed(r["settle_json"]) and set(_whole(_changes(r["params_json"]))) <= set(want)
+               for r in rows):
+            return Verdict("already", "Part of that change was done before a later change from the same message "
+                                      "replaced it, so it wasn't tried again. Nothing more was done now. If he still "
+                                      "wants the rest, he can ask for it in a new message.")
         return Verdict("already", "That change didn't go through, and a later one from the same message took its "
                                   "place, so it wasn't tried again. Nothing was done now. If he still wants it, he can "
                                   "ask for it in a new message.")
@@ -356,8 +377,8 @@ def judge(ledger: Ledger, cc, job_id: str, params: dict, *, answering: bool = Fa
         with by its end, up to which it stays, or for a single new event by one day of it."""
         if d["calendar"] != w.key[0] or not fit(d["title"], c["title"]) or d["op"] not in (*_TAKES_OFF, "move"):
             return False
-        if d["op"] == "move" and d.get("start") and days_of({**d, "op": "add"}) & days_of(c):
-            return False                       # moved onto the add's day: two there
+        if d["op"] == "move" and d.get("start") and _slot(d) == _slot(c):
+            return False                       # moved onto the add's own slot: two there
         if d["op"] == "end_series":
             its = set(asked[w.row][w.change]["days"].split(","))
             return now.series and (not d["days"] or bool(its & set(d["days"].split(",")))) and not shared(

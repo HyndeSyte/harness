@@ -648,10 +648,17 @@ def test_a_day_of_a_series_moved_onto_the_new_ones_day_counts(m):
     ends(m, "executed", mid, thursdays)                       # put back: Thursdays are free
 
 
-def test_a_move_onto_the_day_of_an_add_beside_it_is_refused(m):
+def test_a_move_onto_the_slot_of_an_add_beside_it_is_refused(m):
     mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
-    ends(m, "refused", mid, {**move("Dentist", 14, 15, day=12), "dates": "2026-11-11"}, add("Dentist", 9, 10, day=12))
+    ends(m, "refused", mid, {**move("Dentist", 9, 10, day=12), "dates": "2026-11-11"}, add("Dentist", 9, 10, day=12))
     assert gmail(m, "Dentist") == [("11 14", "11 15")]
+
+
+def test_a_move_to_the_morning_beside_an_add_that_afternoon_goes_through(m):
+    mid = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    ends(m, "executed", mid, {**move("Dentist", 9, 10, day=17), "dates": "2026-11-11"},     # Tuesday the 17th
+         add("Dentist", 15, 16, day=17))
+    assert gmail(m, "Dentist") == [("17 09", "17 10"), ("17 15", "17 16")]
 
 
 def test_a_removal_not_known_to_have_landed_is_read_by_its_id(m):
@@ -687,3 +694,83 @@ def test_a_swap_whose_removal_is_partly_done_is_refused_whole(m):
     ends(m, "refused", mid, off("Checkup", dates="2026-11-11,2026-11-12"), add("Checkup", 16, 17, day=12),
          said="part of one swap")
     assert gmail(m, "Checkup") == [("12 09", "12 10")]
+
+
+# Round 2 review fixes.
+
+def test_a_part_where_one_step_landed_keeps_the_unsure_removal_unsure(m):
+    mid = told(m, "dentist on both days", add("Dentist", 14, 15), add("Dentist", 14, 15, day=12))
+    ends(m, "executed", mid, off("Dentist", dates="2026-11-11,2026-11-12"))
+    row = m.ledger.db.execute("SELECT proposal_id, settle_json FROM calendar_changes ORDER BY rowid DESC").fetchone()
+    plan = json.loads(row["settle_json"])
+    first, second = plan["parts"][-2:]                       # one part with both: the 11th's removal unsure
+    first["steps"][0]["status"] = "unsure"
+    first["bound"] += second["bound"]
+    first["steps"] += second["steps"]
+    plan["parts"].remove(second)
+    m.ledger.db.execute("UPDATE calendar_changes SET settle_json=? WHERE proposal_id=?",
+                        (json.dumps(plan), row["proposal_id"]))
+    e = next(e for e in m.gmail.events.values() if e.get("summary") == "Dentist" and "11T" in e["start"]["dateTime"])
+    e["status"] = "confirmed"                                 # it stayed
+    ends(m, "refused", mid, add("Dentist", 15, 16), said="add a second one")
+    assert gmail(m, "Dentist") == [("11 14", "11 15")]
+
+
+def test_a_request_from_before_keeps_its_first_form_when_run_again_in_place(m):
+    mid = m.he_says("move the lesson to 3")
+    assert hand(m, mid, move("Lesson", 15, 16))["status"] in ("needs_clarification", "no_action", "not a change")
+    m.ledger.db.execute("DELETE FROM meta WHERE key LIKE 'job_forms:%' OR key LIKE 'job_asked:%'")   # an older ledger
+    ends(m, "executed", mid, move("PT", 15, 16))
+    now = written(m)
+    ends(m, "already", mid, move("Lesson", 15, 16), said="took its place")
+    assert written(m) == now and m.gmail_times(PT_ID) == ("15:00", "16:00")
+
+
+def test_a_correction_taken_stays_taken_when_its_reservation_cannot_be_cleared(m, monkeypatch):
+    import sqlite3
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    real, tx = m.c._correct, m.ledger.tx
+
+    def correct(*a):
+        got = real(*a)
+
+        def stuck():                                          # the cleanup's write, once
+            monkeypatch.setattr(m.ledger, "tx", tx)
+            raise sqlite3.OperationalError("database is locked")
+        monkeypatch.setattr(m.ledger, "tx", stuck)
+        return got
+    monkeypatch.setattr(m.c, "_correct", correct)
+    ends(m, "executed", mid, move("PT", 15, 16))
+    assert corrections_made(m) == 1 and m.gmail_times(PT_ID) == ("15:00", "16:00")
+
+
+def test_the_same_change_asked_three_times_without_an_answer_is_tried_each_time(m):
+    mid = m.he_says("move the lesson to 3")
+    for _ in range(3):                                        # each one tried again, never "already taken"
+        assert hand(m, mid, move("Lesson", 15, 16))["status"] in ("needs_clarification", "already asked")
+    ends(m, "executed", mid, move("PT", 15, 16))
+    assert len(m.ledger.db.execute("SELECT 1 FROM jobs").fetchall()) == 1
+
+
+def test_an_undo_waits_only_for_a_correction_of_its_own_message(m):
+    from harness.controller import iso
+    one = told(m, "PT is at 11", move("PT", 11, 12))
+    other = told(m, "dentist this afternoon", add("Dentist", 14, 15))
+    m.ledger.set_meta(f"job_correcting:{job_of(m, one)}", iso(m.ledger.now()))      # one is being judged
+    got = m.undo(one)
+    assert got["status"] == "busy" and got["said"].startswith("Nothing was undone")
+    assert m.gmail_times(PT_ID) == ("11:00", "12:00")
+    assert m.undo(other)["status"] == "undone" and not gmail(m, "Dentist")
+    m.c.startup()                                            # a restart: nothing is being judged any more
+    assert m.ledger.get_meta(f"job_correcting:{job_of(m, one)}") is None
+
+
+def test_a_late_retry_of_a_form_that_partly_ran_says_part_was_done(m):
+    mid = m.he_says("haircut 10 to 11, on both calendars")
+    m.icloud.force_status = 403                               # the Family half is refused
+    first = (add("Haircut", 10, 11), add("Alex at the barber", 10, 11, cal="family"))
+    ends(m, "failed", mid, *first, said="Only part of that went through")
+    ends(m, "executed", mid, move("Haircut", 12, 13), add("Alex at the barber", 12, 13, cal="family"))
+    now = written(m)
+    ends(m, "already", mid, *first, said="Part of that change was done before a later change")
+    assert written(m) == now and gmail(m, "Haircut") == [("11 12", "11 13")]
