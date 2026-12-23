@@ -307,7 +307,10 @@ export TMUX_CMD
 # The App's alarms to Dane (notice.sh): their daily repeats and retries, the probe and its readback,
 # whatever the mode: a minute in, then every 10 minutes. Started here, once CAIN_AS says how his
 # files are read (the readback is his).
-( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; sleep 600; done ) &
+# The daily upkeep of /data (data-upkeep.ts) is looked at beside each tick and runs once a day by its own mark: in the
+# background, last in line for the processor and bounded, so it never holds up an alarm, and however it ends is no matter here.
+data_upkeep() { ( timeout -k 10 3600 nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true ) & }
+( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &
 # The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
 # each /health request it refused (nginx.conf, health-miss.log), and this says so in the App's log at
 # most once a minute, with each address and how often, then empties the file. With the Watchdog switch

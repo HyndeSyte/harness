@@ -96,6 +96,10 @@
 #   notice.sh clear delivered        what the App types goes in again (watch.sh): the deliver group
 #   notice.sh clear phone            the probe was read back moved: the phone group clears
 #   notice.sh clear probe            the App's probe of him passed again: the probe group
+#   notice.sh clear login            his Claude sign-in works again: the login group; exits 6, not 1, when its
+#                                    state couldn't be saved as over, so its caller keeps its told mark (0.35.7)
+#   notice.sh login-move             (0.35.7) a sign-in alarm 0.35.3 kept in the probe group moves to the login
+#                                    group whole, in one rename; nothing to move exits 0 too
 #   notice.sh clear restarts         his session's early exits are back under the limit: the restarts group
 #   notice.sh clear self             his session's late error exits are back under the limit: the self group
 #   notice.sh clear boots            the App's container starts are back under the limit: the boots group
@@ -132,8 +136,8 @@
 #   notice.sh text <alarm> [cause]   an alarm's title and text, one line each (tests, docs)
 #   notice.sh dm <alarm> [cause]     what his bot says for it, then quiet or push (0.27.2; tests, docs)
 # Exits 0 when done, 1 when something stays to be kept or sent (said on stderr), 2 on a wrong
-# use, 5 when a heals-unsaid raise is kept but reached neither his bot nor Home Assistant yet, 75 when it
-# couldn't have the lock.
+# use, 5 when a heals-unsaid raise is kept but reached neither his bot nor Home Assistant yet (or the sign-in alarm's
+# end didn't reach his bot), 6 when the sign-in alarm couldn't be saved as over, 75 when it couldn't have the lock.
 set -uo pipefail
 umask 077
 HOLD=""; HELD_G=(); HELD_M=(); HELD_Q=(); HELD_OK=(); HELD_RC=0   # tells: each alarm's text held for this moment, its group, its mode (quiet or push), and what went through
@@ -324,7 +328,9 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     surface-setup) T="Your site's feed is waiting on its setup"
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     site-answers) T="Answers from your site are waiting"
-      M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS" ;;
+      M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
+      # link/site.ts's other causes are said as they are.
+      case "${2:-}" in "a message you"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
     surface-stopped) T="Your site's feed stopped running"
       M="Cain's App's site feed stopped running${c}. Your site keeps its last snapshot with its time showing. The App starts the feed again by itself, and this clears once it is running again. $DETAILS" ;;
     surface-ready) T="Your site's old key is checked"
@@ -695,12 +701,22 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
         if discord_send "$CM" quiet; then discord=0; elif [ "$shown" != 1 ]; then rc=5; continue; fi
       fi
       clear=1
-      save || { rc=1; continue; }
+      # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
+      save || { if [ "$G" = login ]; then rc=6; else rc=1; fi; continue; }
       if [ "$discord" = 1 ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
   done
   return "$rc"
+}
+# (0.35.7) A sign-in alarm 0.35.3 kept in the probe group, moved whole to its own group (login) by one rename, so a
+# cut leaves it in one group or the other, never both and never lost; the probe then keeps its told mark.
+login_move() {
+  load probe || return 0
+  [ "$kind" = needs-signin ] || return 0
+  if mv -fT "$DIR/probe" "$DIR/login" 2>/dev/null; then echo "[cain] alarm 'needs-signin' moved to its own group"; return 0; fi
+  echo "[cain] alarm 'needs-signin' couldn't be moved to its own group: its caller tries again" >&2
+  return 1
 }
 # A line for Cain, typed into his session by checkin.sh once his prompt is free.
 relay() { local l; l="$(jq -cn --arg t "$1" '{text: $t}')" && printf '%s\n' "$l" >> "$QUEUE"; }
@@ -785,7 +801,7 @@ tick() {
   return "$rc"
 }
 
-case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
+case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}" "$(plain "${3:-}")" || exit 2; printf '%s\n%s\n' "$T" "$M"; exit 0 ;;
   # (0.27.2) What his bot says for an alarm, then "quiet" or "push" on its own last line (tests, docs).
   dm) c="$(plain "${3:-}")"; alarm "${2:-}" "$c" || exit 2; dm_text "$2" "$T" "$M" "$c"; printf '\n%s\n' "$(quiet "$2" && echo quiet || echo push)"; exit 0 ;;
   # A proof within two days, made with the hook set now (none set, or another, proves nothing).
@@ -802,7 +818,7 @@ case "${1:-}" in tell|tells|clear|tick|probe) ;; text) alarm "${2:-}" "$(plain "
     q=""; [ "${3:-}" = quiet ] && q=quiet
     if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
     echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
-  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
+  *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
@@ -812,6 +828,7 @@ case "$1" in
   tell) tell "${2:-}" "${3:-}" "${4:-}" ;;
   tells) shift; tells "$@" ;;
   clear) clear_groups "${2:-}" ;;
+  login-move) login_move ;;
   tick) tick ;;
   probe) probe ;;
 esac

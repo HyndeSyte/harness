@@ -67,7 +67,7 @@ import {
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
-import { signedOut, transcriptSays } from "./core";
+import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
 import type { SigninState } from "../c1/signin-facts";
 import { type SigninKept, signinWarn } from "./signin-ends";
 
@@ -360,14 +360,26 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const hh: Hourly = own ? h : {};
   const tx = d.transcript?.() ?? null;
   const run = readRun(p);
-  const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
+  let had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
+  // (Round 2, 2) A sign-in alarm told by 0.35.3 stands in alarmed and notice.sh's probe group, where the next probe or
+  // API alarm would replace it. Before any can, notice.sh moves its state whole to the login group (one rename), then its
+  // told mark is written, then alarmed goes: a step cut short is done again at the next pass, and until it is done no
+  // probe alarm is told or cleared.
+  if (had === "needs-signin") {
+    if (d.notice("login-move") === 0) { io.write(p.signinTold, `${now}\n`, 0o600); io.rm(p.alarmed); had = ""; }
+    else log("the sign-in alarm of an earlier version couldn't be moved to its own group yet: tried again at the next pass");
+  }
   // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
-  // stopped him nothing could show it works. After either the wait starts anew. Only his watched session's transcript
-  // counts, and in a session first seen only what came after its start (or, first seen after an upgrade, after now).
-  if (!own) { delete h.out; delete h.first; }
-  const told = exists(p.signinTold) || had === "needs-signin";   // the second: told by 0.35.3, in alarmed
+  // stopped him nothing could show it works, nor while the App was stopped altogether (no pass for SIGNIN_GAP_S): after
+  // either the waits start anew and nothing is told or cleared meanwhile; a told mark stays. Only his watched session's
+  // transcript counts, and in a session first seen only what came after its start.
+  const lastPass = num(p.alive);
+  if (!own || (lastPass !== null && now - lastPass > SIGNIN_GAP_S)) { delete h.out; delete h.first; delete h.gone; }
+  const told = exists(p.signinTold) || had === "needs-signin";   // the second: told by 0.35.3, not moved yet
   const ses = own ? d.session?.() ?? null : null;
-  if (ses && ses.id !== h.sid) { h.base = h.sid === undefined || !run || run.at > now ? now : run.at; h.sid = ses.id; }
+  // (Round 2, 1) A session id newly seen: its baseline is its run's start when that is known and not ahead of the clock,
+  // else now, kept with the id, so a refusal written before the first pass that saw it still counts.
+  if (ses && ses.id !== h.sid) { h.base = run && Number.isSafeInteger(run.at) && run.at > 0 && run.at <= now ? run.at : now; h.sid = ses.id; }
   const says = ses ? transcriptSays(ses.tail, now, h.base ?? now) : { refused: 0, worked: 0 };
   const file = own && !d.quick ? d.signin?.() : undefined;   // a quick look starts no program for it
   const out = own ? signedOut(h, now, says, file?.state ?? "unread", told, run?.at ?? null) : undefined;
@@ -458,9 +470,11 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   if (own) {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
     // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery. Signed
-    // out the same, and until it is told anew at once when his last ask was answered before that or was refused itself.
+    // out the same, and until it is told anew at once when his last ask was answered before that, or was refused itself
+    // or made before his file was newly seen gone (round 2, 6).
     const raised = readStuck(p).raised !== undefined || out !== undefined;
-    const again = out === "open" && (hourlyState(h, now) === "answered" || h.refused! > (h.asked ?? 0) * 1000);
+    const lost = Math.max(h.refused ?? 0, (h.gone ?? 0) * 1000);
+    const again = out === "open" && (hourlyState(h, now) === "answered" || lost > (h.asked ?? 0) * 1000);
     if (again || askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
       try {
         io.write(p.ask, `${now} ${PROBE_LINE.length}\n`);
@@ -491,18 +505,25 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // The alarm, once a stretch per kind, and its clearing.
   const recent: Pass[] = [...old.slice(-5).map((l) => { try { return JSON.parse(l) as Pass; } catch { return null; } }).filter((x): x is Pass => !!x), result];
   const kind = alarmFor(recent);
-  // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why.
-  if (kind && kind !== had && !appStopped) {
+  // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why. An earlier version's
+  // sign-in alarm not moved yet (above) holds this back.
+  const moving = had === "needs-signin";
+  if (kind && kind !== had && !appStopped && !moving) {
     const cause = kind === "api-down" ? "" : failedWords(result);
     if (d.notice("tell", kind, cause) <= 1) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
-  } else if (result.status === "ok" && had && (own || had !== "needs-signin")) {   // the old way shows nothing of this sign-in
+  } else if (result.status === "ok" && had && !moving) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
   // His sign-in, its own incident (notice.sh group login), told and cleared apart from the alarms above, so neither
   // overwrites the other. Told only on exit 0: ended before the mark is written, it is told again with the same words,
-  // and notice.sh sends nothing twice. Over only in the new way, once it works again.
+  // and notice.sh sends nothing twice. Over only in the new way, once it works again, and the mark goes only once
+  // notice.sh kept it over (round 2, 4): exit 6, its state couldn't be saved, keeps the mark, so it is cleared again.
   if (out === "proven" && !told) { if (d.notice("tell", "needs-signin", "") === 0) io.write(p.signinTold, `${now}\n`, 0o600); }
-  else if (own && out === undefined && exists(p.signinTold)) { if (d.notice("clear", "login") <= 1) io.rm(p.signinTold); }
+  else if (own && out === undefined && exists(p.signinTold)) {
+    const rc = d.notice("clear", "login");
+    if (rc <= 1) io.rm(p.signinTold);
+    else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
+  }
   const f = join(p.dir, "signin.json"), kept = file ? signinWarn(json<SigninKept>(f) ?? {}, file, now, d.tz, d.notice) : null;
   if (kept) io.write(f, JSON.stringify(kept));
   return result;
