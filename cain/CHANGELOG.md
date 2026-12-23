@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.7
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
+
 ## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
