@@ -554,7 +554,8 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
   (`feed/core.ts`, `lateOf`) and hands it to the exporter in the waiting file's `overdue`: item and days only, null
-  when no promise was ever recorded, when the keeper marked it stale or when it is over an hour old. Home says it in one
+  when no promise was ever recorded, when an item is not
+  a code, when the keeper marked it stale or when it is over an hour old. Home says it in one
   row that opens Overdue (`app/src/app/overdue.tsx`), and the line at the top never says all is clear, or in hand, above
   it. "No overdue promises" is only ever a counted zero; null, or anything malformed, says it can't tell; a snapshot from before
   version 8 shows no row at all. An old snapshot dates the count and the lateness. In Needs you the things to do run
