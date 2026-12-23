@@ -1,9 +1,26 @@
 # Changelog
 
-## 0.35.8
+## 0.35.10
 
 - A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
-- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM. One that finishes in the meantime is never mentioned.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM, and never more than one such line an hour. One that finishes in the meantime is never mentioned.
+
+## 0.35.9
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
+
+## 0.35.8
+
+- While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
+- "Cain is signed in again" comes once, even when the App couldn't save that it was said.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning.
+- While his bot hasn't said he is signed in again, or may not have, the Home Assistant notification says so in plain words instead of still saying his sign-in is refused. One that may never have been said is let go after a day.
 
 ## 0.35.7
 
