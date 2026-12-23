@@ -656,8 +656,8 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       expect(pushed).toHaveLength(when === "day" ? 1 : 0);
       if (when === "night") return;
       const [push] = pushed.splice(0);
-      const life = Number(push.headers.get("ttl")); // until 10 PM, home's time
-      expect([await push.text(), life > 9 * 3600 && life <= 10 * 3600, /^vapid t=/.test(push.headers.get("authorization") ?? "")]).toEqual(["", true, true]);
+      const life = Number(push.headers.get("ttl")); // until 10 PM, home's time; it may be past one by now
+      expect([await push.text(), life > 8 * 3600 && life <= 10 * 3600, /^vapid t=/.test(push.headers.get("authorization") ?? "")]).toEqual(["", true, true]);
     } finally {
       ahead = 0;
     }

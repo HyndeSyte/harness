@@ -1159,8 +1159,8 @@ only once the site has been opened on it. No device on because nobody turned the
 Alerts that stopped on some devices only are named in the last line of a check that passes.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
-kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back. The live check then goes on failing
-for alerts, since it can't tell this from a lost key: its last line says so.
+kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
+The live check can't tell this from a lost key and fails for alerts: until a key is set again, run it with `SURFACE_ALERTS_STOPPED=1`, which passes this alone, says so, and fails if a key is there after all.
 
 **Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live
 check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back. The

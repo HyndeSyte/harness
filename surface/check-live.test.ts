@@ -207,8 +207,8 @@ describe("the after-deploy check", () => {
   });
 
   // The alerts line, the last line and the exit code, for what GET /alerts answers.
-  const alertsRun = async (more: object) => {
-    const lines = await checkLive(S, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, had: 0, failed: null, stopped: {}, ...more }) }).f, noWait);
+  const alertsRun = async (more: object, s = S) => {
+    const lines = await checkLive(s, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, had: 0, failed: null, stopped: {}, ...more }) }).f, noWait);
     const r = report(lines);
     return [lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text.split("owner: ")[1], r.text.at(-1), r.code];
   };
@@ -241,6 +241,19 @@ describe("the after-deploy check", () => {
     // With the site at fault too, both are named.
     const both = report([{ ok: false, text: "a" }, { ok: false, text: "b", alerts: "no device has them on" }]);
     expect(both.text.at(-1)).toContain(`${ROLLBACK} Alerts are broken: no device has them on.`);
+  });
+
+  test("alerts stopped on purpose (SURFACE_ALERTS_STOPPED=1): the key gone where devices were on passes, and says so; a key there after all fails, and so does anything else", async () => {
+    const stopped = { ...S, alertsStopped: true };
+    const gone = "not set up, though 2 devices had them on before the sending key was lost or changed";
+    expect(await alertsRun({ key: null, devices: 0, had: 2 }, stopped)).toEqual([gone, `${PASSED}, but alerts are stopped on purpose, as SURFACE_ALERTS_STOPPED says`, 0]);
+    expect(await alertsRun({ key: null, devices: 0 }, stopped)).toEqual(["not set up", PASSED, 0]);
+    for (const more of [{}, { devices: 0 }, { devices: 0, had: 2 }]) {
+      const [, last, code] = await alertsRun(more, stopped);
+      expect([code, last]).toEqual([1, expect.stringContaining("Alerts are broken: the sending key is there after all")]);
+    }
+    const old = await checkLive(stopped, cloudflare({ [`owner ${ALERTS}`]: () => new Response("<html>") }).f, noWait);
+    expect(report(old).code).toBe(1);
   });
 
   test("alerts that stopped on some devices only are named in the last line of a check that passes; fixed words alone are printed", async () => {
@@ -352,6 +365,9 @@ describe("the settings", () => {
     expect(settingsFromEnv({ ...env, SURFACE_APP_HOST: "https://surface.example.com/" })).toEqual(["SURFACE_APP_HOST (not a plain hostname)"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "" })).toEqual(["SURFACE_PAGES_PROJECT"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "surface.pages.dev" })).toEqual(["SURFACE_PAGES_PROJECT (not a Pages project name)"]);
+    // Alerts stopped on purpose: said with 1 alone, and never needed.
+    expect([s.alertsStopped, settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "1" })]).toEqual([false, { ...s, alertsStopped: true }]);
+    expect(settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "0" })).toEqual(["SURFACE_ALERTS_STOPPED (1, or left out)"]);
   });
 });
 

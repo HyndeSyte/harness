@@ -29,7 +29,8 @@
 // Run: bun surface/check-live.ts, with in the environment SURFACE_APP_HOST, SURFACE_INGEST_HOST,
 //   SURFACE_BUILD_ID, SURFACE_OWNER_ACCESS_TOKEN, SURFACE_OWNER_EMAIL, SURFACE_ACCESS_TEAM_DOMAIN,
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
-//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID;
+//   and SURFACE_ALERTS_STOPPED=1 only while the alerts' sending key is deleted on purpose.
 
 import { isIsoTime } from "./shared/canonical";
 import { deviceName } from "./worker/src/alerts";
@@ -55,6 +56,7 @@ export interface Settings {
   pagesProject: string;
   apiToken: string;
   account: string;
+  alertsStopped?: boolean; // the alerts' sending key was deleted on purpose
 }
 // alerts: what is wrong with alerts, for the last line.
 export type Line = { ok: boolean; text: string; alerts?: string };
@@ -270,8 +272,9 @@ export async function outagesState(res: Response | null): Promise<{ state: strin
 // lost or changed, none until he opens the site on each), whether its last sends went through and which
 // devices' alerts stopped, or what is wrong.
 const isCount = (v: unknown): v is number => Number.isInteger(v) && Number(v) >= 0;
-// `broken`: alerts were on and don't come, which no rollback of the site mends; `short`: it is so on some devices only.
-export async function alertsState(res: Response | null): Promise<{ state: string; broken?: string; short?: string } | { problem: string }> {
+// `broken`: alerts were on and don't come, which no rollback of the site mends; `short`: it is so on some devices only,
+// or on purpose (`stopped`).
+export async function alertsState(res: Response | null, stopped = false): Promise<{ state: string; broken?: string; short?: string } | { problem: string }> {
   const bytes = res && (await readCapped(res, 4096).catch(() => null));
   const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown; devices?: unknown; had?: unknown; failed?: { status?: unknown; at?: unknown } | null; stopped?: Record<string, unknown> } | null | undefined);
   const n = answer?.devices, had = answer?.had ?? 0;
@@ -283,9 +286,11 @@ export async function alertsState(res: Response | null): Promise<{ state: string
   const ended = Object.entries(answer.stopped ?? {}).filter(([name, at]) => deviceName(name) === name && isIsoTime(at));
   const devices = (k: number) => `${k} device${k > 1 ? "s" : ""}`;
   const state = [answer.key ? `set up, ${n ? devices(n) : "no device"} on` : "not set up", ...(failing ? [`but ${failing}`] : [])].join(", ") + ended.map(([name, at]) => `; stopped on ${name} at ${at}`).join("");
+  if (stopped && answer.key) return { state, broken: "the sending key is there after all, though SURFACE_ALERTS_STOPPED says they are stopped on purpose" };
   if (failing) return { state, broken: failing };
   if (n) return ended.length ? { state, short: `alerts stopped on ${ended.map(([name]) => name).join(", ")}; opening the site there turns them on again` } : { state };
   const were = had ? `${devices(had)} had them on before the sending key was lost or changed` : "";
+  if (were && stopped) return { state: `${state}, though ${were}`, short: "alerts are stopped on purpose, as SURFACE_ALERTS_STOPPED says" };
   if (!answer.key) return were ? { state: `${state}, though ${were}`, broken: `${were}, and there is none now (as it should be only if it was deleted on purpose)` } : { state };
   if (were || ended.length) return { state: `${state}${were ? `, though ${were}` : ""}`, broken: `no device has them on${were ? `, though ${were}` : " any more"}: the site has to be opened on each` };
   return { state: `${state}: nobody has turned them on, which is no fault` };
@@ -338,7 +343,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const og = await outagesState(await ask(fetchFn, `${app}/outages`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
 
-  const al = await alertsState(await ask(fetchFn, `${app}/alerts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
+  const al = await alertsState(await ask(fetchFn, `${app}/alerts`, { "cf-access-token": s.ownerAccessToken }, 4, wait), s.alertsStopped);
   line("problem" in al ? `GET ${app}/alerts as the owner: ${al.problem}` : null, `GET ${app}/alerts as the owner: ${"state" in al ? al.state : ""}`);
   if ("state" in al) Object.assign(lines.at(-1)!, al.broken ? { ok: false, alerts: al.broken } : al.short ? { alerts: al.short } : {});
 
@@ -481,6 +486,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
   for (const n of ["SURFACE_APP_HOST", "SURFACE_INGEST_HOST"]) if (v(n) && !HOST.test(v(n).toLowerCase())) bad.push(`${n} (not a plain hostname)`);
   if (v("SURFACE_PAGES_PROJECT") && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(v("SURFACE_PAGES_PROJECT"))) bad.push("SURFACE_PAGES_PROJECT (not a Pages project name)");
   if (v("SURFACE_APP_HOST") && v("SURFACE_APP_HOST").toLowerCase() === v("SURFACE_INGEST_HOST").toLowerCase()) bad.push("SURFACE_INGEST_HOST (the same as SURFACE_APP_HOST)");
+  if (!["", "1"].includes(v("SURFACE_ALERTS_STOPPED"))) bad.push("SURFACE_ALERTS_STOPPED (1, or left out)");
   if (bad.length) return bad;
   return {
     appHost: v("SURFACE_APP_HOST").toLowerCase(),
@@ -496,6 +502,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
     pagesProject: v("SURFACE_PAGES_PROJECT"),
     apiToken: v("SURFACE_CHECK_API_TOKEN"),
     account: v("CLOUDFLARE_ACCOUNT_ID"),
+    alertsStopped: v("SURFACE_ALERTS_STOPPED") === "1",
   };
 }
 
