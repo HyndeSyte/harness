@@ -51,8 +51,8 @@ export function dropOut(store: Store | null | undefined, nonce: string): void {
 
 // Every kept message, newest first, from the per-message records only (no site that talks was deployed before
 // them, so no browser holds an older list). Older than the Pi keeps a nonce, a record is old news and is
-// dropped; past OUT_MAX the oldest go. A "sending" left from a closed page is taken as sent: its post may have
-// reached the Worker.
+// dropped; past OUT_MAX the oldest go. One still "sending" may be another
+// tab's, posting now, or left from a closed page: its age says which (conversation.ts sentStatus).
 export function readOut(store: Store | null | undefined, now: Date): Sent[] {
   if (!store) return [];
   const byNonce = new Map<string, Sent>();
@@ -78,5 +78,5 @@ export function readOut(store: Store | null | undefined, now: Date): Sent[] {
   }
   const list = [...byNonce.values()].sort((a, b) => Date.parse(b.sent) - Date.parse(a.sent));
   for (const s of list.slice(OUT_MAX)) dropOut(store, s.nonce);
-  return list.slice(0, OUT_MAX).map((p) => (p.state === "sending" ? { ...p, state: "sent" } : p));
+  return list.slice(0, OUT_MAX);
 }
