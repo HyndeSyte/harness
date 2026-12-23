@@ -130,7 +130,8 @@ run_script_boundary() {
   # The run script's own start_session, as it ships, in a root bash standing in for the run script.
   sed -n '/^start_session() {/,/^}/p' /etc/services.d/cain/run > "$w/start_session.sh"
   grep -q 'new-session -d -s cain' "$w/start_session.sh" || fail "the run script's start_session wasn't found"
-  grep -Ev '^[[:space:]]*#' /etc/services.d/cain/run | grep -Eq '(^|[;&|({[:space:]])exec([[:space:]]|$)' && fail "the run script execs"
+  # The one exec is serve()'s, which only ever takes the place of a helper's own background subshell.
+  grep -Ev '^[[:space:]]*#' /etc/services.d/cain/run | grep -vxF 'serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }' | grep -Eq '(^|[;&|({[:space:]])exec([[:space:]]|$)' && fail "the run script execs"
   cp "$OPT/as-cain" "$w/opt/as-cain"
   # A stand-in session.sh: as his user it tries to signal the run script, and records what each try said.
   cat > "$w/opt/session.sh" <<'EOS'
