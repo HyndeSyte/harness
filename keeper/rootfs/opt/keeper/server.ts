@@ -21,12 +21,8 @@
 //   GET  /last      the last owner line about the caller's App
 //   GET  /rotation  (0.1.9) Cain's App only: whether the old Healthchecks key's rotation needs the owner's tap, and its id
 //   POST /rotation/attest  (0.1.9) Cain's link only: {attestation}, the owner's tap signed by the link's Ship key
-//   (0.4.0) What is held against installs with no tap (hold.ts), Cain's App only. None of it installs or lands anything:
-//   GET  /installs            ?app=<slug>&version=<x.y.z>&head=<sha>: the answer about installs; read only, nothing saved
-//   POST /installs/hold       {what: stop|ask|pause, app?}: stricter, so no signature
-//   POST /installs/head       {app, version, head}: the head an install is about to bring
-//   POST /installs/challenge  a single-use challenge for one tap of the owner's
-//   POST /installs/word       {word}: his tap, signed by the link's Ship key; the only way to make it looser
+//   GET  /installs  (0.4.0) ?app=&version=&head=, Cain's App only: what is held against installs with no tap (hold.ts); read only
+//   POST /installs  (0.4.0) Cain's App only: {do: stop|ask|pause|head|challenge}, or {do: "word", word}, the owner's signed tap
 // Every request carries an App's own token (Authorization: Bearer <token>, the keeper's option tokens maps App
 // slug to token). Anything else is refused and logged.
 //
@@ -121,18 +117,6 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
     if (!SLUG.test(app)) return json({ status: "refused", why: "not an App slug" }, 400);
     return json(await k.armed(app));   // (0.1.8) under the claim record's lock, its counter saved first
   }
-  if (/^\/installs(\/|$)/.test(url.pathname)) {                          // (0.4.0)
-    if (caller !== REGISTRAR) { log(`refused ${req.method} ${url.pathname} from ${caller}`); return json({ status: "refused" }, 403); }
-    const q = (n: string) => url.searchParams.get(n) ?? "", str = (v: unknown) => (typeof v === "string" ? v : "");
-    if (req.method === "GET" && url.pathname === "/installs") { const r = k.hold.view(q("app"), q("version"), q("head")); return json({ ...r.body, ...k.enrollment() }, r.status); }
-    const step = req.method === "POST" ? url.pathname.slice("/installs/".length) : "";
-    if (["hold", "head", "challenge", "word"].includes(step)) {
-      const b = await body(req);
-      if (!b || typeof b !== "object") return json({ status: "refused", why: "not JSON" }, 400);
-      const r = step === "hold" ? k.hold.hold(str(b.what), str(b.app)) : step === "head" ? k.hold.name(str(b.app), str(b.version), str(b.head)) : step === "challenge" ? k.hold.challenge() : k.hold.word(b.word);
-      return json({ ...r.body, ...k.enrollment() }, r.status);
-    }
-  }
   if (req.method === "GET" && url.pathname === "/rotation") { const r = k.rotationView(caller); return json(r.body, r.status); }
   if (req.method === "POST" && url.pathname === "/rotation/attest") {
     const b = await body(req);
@@ -143,6 +127,10 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
   if (req.method === "GET" && url.pathname === "/last") {
     const l = k.st.last[caller];
     return json(l ? { app: caller, id: l.id, kind: l.kind, line: l.line, at: new Date(l.at).toISOString() } : { app: caller, id: null });
+  }
+  if (url.pathname === "/installs" && caller === REGISTRAR && (req.method === "GET" || req.method === "POST")) {   // (0.4.0)
+    const q = (n: string) => url.searchParams.get(n) ?? "", r = req.method === "GET" ? k.hold.view(q("app"), q("version"), q("head")) : k.hold.tell(await body(req));
+    return json({ ...r.body, ...k.enrollment() }, r.status);
   }
   log(`refused ${req.method} ${url.pathname} from ${caller}: no such route`);
   return json({ status: "no such route" }, 404);

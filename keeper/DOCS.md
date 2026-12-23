@@ -1079,27 +1079,23 @@ messages still owed to the old check are dropped.
 
 ## What Keeper holds about installs (0.4.0)
 
-For installs that may one day go in with no tap. None does today. Keeper only answers and holds here: nothing below
-installs, restarts, restores or lands anything, and no gate for Cain reads it. Cain's link doesn't ask or tell yet.
+For installs that may one day go in with no tap. None does today, and nothing here installs, restarts, restores or lands
+anything. No gate for Cain reads it, and Cain's link doesn't use it yet.
 
-- **The pause.** When the install watch finds a new Harness version not working, the App is paused, in the same state write
-  as your message. A later good version doesn't end it; only your tap does. The watch must be on (`harness_alert`).
-- **What failed.** The version is kept for good, with its head if the link named it before the install. Offered again, by
-  either, it reads as failed, also after you ended the pause.
-- **Your Stop and your switch.** Keeper's own copy of whether you stopped everything, and of whether clean changes may go
-  in alone. They are in Keeper's data, so a restore of Cain can't change them.
-- **Stricter or looser.** Any call with Cain's App token can stop, switch off or pause. Looser takes a word signed by the
-  link's Ship key, which the link signs only for your tap and Cain's session can't read, as for the old key's rotation. It
-  is bound to the current enrollment and to a challenge from Keeper that works once, for 10 minutes. A Stop, a switch-off,
-  a pause or a bad install voids the open challenge, so a tap from before it, or anything an older Cain kept, undoes nothing.
-- **Not known is held.** Only good news is written down as a fact. A state that is missing, damaged, from an older Keeper
-  or from before a gap of over 10 minutes (an older backup of Keeper, or a long power cut) reads as stopped or not known,
-  switched off and paused, until you tap again. What is installed is known only while the watch read it within 2 minutes.
-- **It never says yes in this version:** Keeper keeps no record yet that its watch was drilled, and says so each time.
+- **The pause** starts when the install watch finds a new Harness version not working (so `harness_alert` must be set). A
+  later good version doesn't end it; only your tap does.
+- **What failed** is kept for good: the version, and its head if the link named it before the install.
+- **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
+- **Stricter or looser.** A call with Cain's App token can stop, switch off or pause. Looser takes a word signed by the
+  link's Ship key, which it signs only for your tap and Cain's session can't read, as for the old key's rotation. It carries
+  the enrollment and a challenge from Keeper that works once, for 10 minutes, and that any Stop, pause or bad install voids.
+- **Not known is held.** A state that is missing, damaged, from an older Keeper, or not written for over 10 minutes (an older
+  backup of Keeper, a long power cut) reads as stopped or not known, switched off and paused until you tap again. What is
+  installed is known only while the watch read it within 2 minutes.
+- **It never says yes in this version:** Keeper keeps no record yet that its watch was drilled.
 
-**What it can't do.** A Stop counts here only once the link has told Keeper, so the link must keep trying until Keeper
-answers, and check its own Stop too. A backup of Keeper itself less than 10 minutes old, put back, isn't noticed. A state
-file that is lost takes the list of failed versions with it (everything is paused then).
+**What it can't do.** A Stop counts here only once the link told Keeper, so the link must keep trying, and check its own
+Stop too. A backup of Keeper itself under 10 minutes old isn't noticed. A lost state file loses the list of what failed.
 
 ## Its service
 
@@ -1129,12 +1125,10 @@ App's token (`Authorization: Bearer <token>`):
 - `POST /rotation/attest` (Cain's token only, 0.1.9): `{attestation}`, your tap on the link's card, signed by the
   link's Ship key and checked against the pinned, confirmed key; (0.1.10) version 2, bound to that enrollment, the old
   key's id and that challenge, which it spends.
-- `/installs` (Cain's token only, 0.4.0; "What Keeper holds about installs"). `GET /installs?app=&version=&head=`, read only:
-  `auto` and every reason against it (`why`), `stop` (`running`, `stopped` or `not known`), `alone`, `paused`, the installed
-  version's `state` (`watching`, `well`, `bad` or `not known`), whether what is `offered` failed before, and the enrollment.
-  `POST /installs/hold` `{what: stop|ask|pause, app}`, `/installs/head` `{app, version, head}`, `/installs/challenge`, and
-  `/installs/word` `{word}`: `own1.<payload>.<signature>`, the payload `{v: 1, kind: "installs", say:
-  running|alone|clear, app, enroll, challenge}` (`app` only for `clear`, else empty).
+- `GET /installs?app=&version=&head=` (Cain's token only, 0.4.0): `auto`, every reason against it (`why`), `stop`, `alone`,
+  `paused`, the installed version's `state` (`watching`, `well`, `bad` or `not known`) and whether the one `offered` failed.
+- `POST /installs` (Cain's token only, 0.4.0): `{do: stop}`, `{do: ask}` (the switch off), `{do: pause, app}`, `{do: head, app,
+  version, head}`, `{do: challenge}`, or `{do: word, word}`, your tap: `own1.<payload>.<signature>` (`hold.ts`).
 
 From inside Keeper's own container only, on its own loopback listener (0.1.6: `127.0.0.1:8096`, never the
 App network's): `drill-record`, `phone-test`, `phone-confirm <code> <check>...`, `key-confirm <fingerprint>

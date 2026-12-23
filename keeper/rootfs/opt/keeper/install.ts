@@ -22,9 +22,9 @@ export const WATCH_MS = 15 * 60_000;
 export const GOOD_READS = 31;                    // reads 30 seconds apart: 15 minutes from the first to the last
 export const BAD_READS = 10;
 export const GAP_MS = 5 * 60_000;                // a longer gap between reads is time not watched: it doesn't count toward WATCH_MS
-export const FRESH_MS = 2 * 60_000;              // (0.4.0) an installed version read longer ago isn't known any more
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const ID = /^[0-9a-f]{16}$/;
+export const FRESH_MS = 2 * 60_000;
 const OUT_MAX = 20;
 
 // The check a message is for, never its address: the ping URL is the check's secret, so the state keeps only a hash of it.
@@ -74,8 +74,7 @@ export interface InstallDeps {
   save: () => void;
   log: (line: string) => void;
   name: (slug: string) => string;
-  // (0.4.0) hold.ts: told of a bad install (true: it is news) and of a good one, before the save that keeps both
-  hold?: { bad: (slug: string, r: InstallRec, why: string) => boolean; well: (slug: string, r: InstallRec) => void };
+  hold?: { bad: (slug: string, r: InstallRec, why: string) => boolean; well: (slug: string, r: InstallRec) => void };   // (0.4.0) hold.ts
 }
 
 export class InstallWatch {
@@ -85,9 +84,11 @@ export class InstallWatch {
   // restart Keeper takes reads of its own, and the time it was down isn't counted.
   private reads = new Map<string, boolean[]>();
   private last = new Map<string, number>();
+  private seen = new Map<string, number>();                  // (0.4.0) when each installed version was last read
   private unsent = new Set<string>();
-  private seen = new Map<string, number>();       // (0.4.0) when each installed version was last read, on the monotonic clock
   constructor(private d: InstallDeps, private limitMs = 20_000) {}
+  // (0.4.0) The watch is on and read that App's installed version within FRESH_MS.
+  fresh(slug: string): boolean { return this.d.mono() - (this.seen.get(slug) ?? -Infinity) <= FRESH_MS; }
   // No wait here is longer than limitMs, past each call's own timeout: one that hangs can't stop the watch for good, and
   // it is aborted then, so it can't complete afterwards.
   private async within<T, F>(call: (signal: AbortSignal) => Promise<T>, late: F): Promise<T | F> {
@@ -97,8 +98,6 @@ export class InstallWatch {
       return await Promise.race([call(ctl.signal), new Promise<F>((r) => { t = setTimeout(() => { ctl.abort(); r(late); }, this.limitMs); })]);
     } catch { ctl.abort(); return late; } finally { clearTimeout(t); }
   }
-  // (0.4.0) The watch is on and read that App's installed version within FRESH_MS.
-  fresh(slug: string): boolean { const t = this.seen.get(slug), gap = t === undefined ? -1 : this.d.mono() - t; return gap >= 0 && gap <= FRESH_MS; }
   // One poll at a time: one still running when the next is due makes that one a no-op.
   async poll(apps: Record<string, number>): Promise<void> {
     if (this.busy) return;
@@ -175,7 +174,7 @@ export class InstallWatch {
     const bad = (age >= WATCH_MS && !!why && row.length === BAD_READS && !row.some(Boolean)) || (age >= 2 * WATCH_MS && failed >= BAD_READS);
     if (!bad) return;
     const what = why || `${failed} of its last ${reads.length} reads failed`;
-    const held = d.hold?.bad(slug, r, what);                  // (0.4.0) also a second bad version, which adds no message
+    const held = d.hold?.bad(slug, r, what);                  // (0.4.0) a second bad version too, which adds no message
     if (r.open) { if (held) d.save(); return; }
     r.open = true; r.to = key;
     (r.out ??= []).push({ to: key, ok: false, line: `${who} ${r.version} isn't working after ${Math.floor(age / 60_000)} minutes of Keeper watching it: ${what}. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` });
