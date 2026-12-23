@@ -1,9 +1,14 @@
 # Changelog
 
-## 0.35.7
+## 0.35.8
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
 - One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
+
+## 0.35.7
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
 
 ## 0.35.6
 
