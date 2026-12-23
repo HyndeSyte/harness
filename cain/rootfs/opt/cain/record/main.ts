@@ -486,7 +486,7 @@ const message = (o: Outcome) => o.state === "done"
 function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefined, unreadable: boolean, more: string[] = []) {
   // Status files are for Cain's own requests, so an inbox file can't overwrite one.
   if (local) writeFileSync(outcomeFile(cfg, o.id), JSON.stringify(o));
-  // Only the request's id, sender and state (Cain 0.35.4): its reason can name a file of the record,
+  // Only the request's id, sender and state (Cain 0.35.5): its reason can name a file of the record,
   // a person or an event, so it stays in the outcome file and the record's log/requests, never here.
   log(`${o.id} from ${o.from}: ${o.state}`);
   if (o.state === "done" && req) {
@@ -746,7 +746,7 @@ export function nightly(cfg: Config): boolean {
   }
 }
 
-// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.35.4). It holds
+// How long a status file of Cain's own requests stays in /data/record-outcomes (Cain 0.35.5). It holds
 // the request's one-line summary and reason, which can name a person or an event; the record's own
 // log/requests keeps the outcome for good. Removed hourly once older than this.
 export const OUTCOME_KEEP_DAYS = 30;
@@ -802,6 +802,12 @@ export async function keep(cfg: Config, o: {
   }
 }
 
+const waitText = (w: Overdue["list"][number]["outside"]) => {
+  if (!w) return "";
+  const aside = w.setAside ? `; ${w.setAside} repl${w.setAside === 1 ? "y" : "ies"} set aside (a repeated mail, an unlisted sender or before they were asked)` : "";
+  return w.replied ? ` [${clean(w.name, 120)} replied ${clean(w.replied, 10)}${w.logged ? ` (logged ${clean(w.logged, 10)})` : ""}${w.late ? ", late" : ""}: act on it${aside}]`
+    : ` [waits on ${clean(w.name, 120)} since ${clean(w.since, 10)}: no reply recorded on this promise${aside}]`;
+};
 // record.sh overdue: the overdue count and each missed commitment, as the keeper last worked it out in
 // its status (never from the working copy, which a round may be in the middle of changing). With no
 // count in the status yet, it is worked out from the last pushed revision.
@@ -823,7 +829,7 @@ export function overdueLines(status: string, dir: string, ref: string, now: Date
   if ("error" in o) return { code: 1, text: `the overdue count can't be worked out: ${clean(o.error, 200)}` };
   const stale = o.stale ? ` (stale: ${clean(o.stale.why, 80)} at ${clean(o.stale.since, 30)}; this is the count from ${clean(o.at, 30)})` : "";
   return { code: 0, text: [`overdue: ${o.count}${stale}`,
-    ...o.list.map((c) => `${c.id} ${c.item} due ${c.due}, ${c.days} day${c.days === 1 ? "" : "s"} over (${c.class}): ${clean(c.text, 200)}`)]
+    ...o.list.map((c) => `${c.id} ${c.item} due ${c.due}, ${c.days} day${c.days === 1 ? "" : "s"} over (${c.class}): ${clean(c.text, 200)}${waitText(c.outside)}`)]
     .join("\n") + (from === "the keeper's status" ? "" : `\n(from ${from}: the keeper hasn't written a count yet)`) };
 }
 
