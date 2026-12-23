@@ -857,7 +857,7 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
       ["dialog", (w) => { w.view = { capture: DIALOG, prompt: "dialog", screen: "other" }; }, "a dialog on his screen"],
       ["turn", (w, at) => { w.view = { capture: working(30), prompt: "other", screen: "working" }; }, "a turn at work on his screen"],
       ["no screen", (w) => { w.capture = false; }, "his screen couldn't be read"],
-      ["answered", (w, at) => { writeFileSync(w.p.answered, `${at + 5}\n`); }, "he answered since"],
+      ["answered", (w, at) => { writeFileSync(w.p.answered, `${at - 900} ${at + 5}\n`); }, "he answered since"],
       ["transcript", (w) => { w.transcript = REAL_ENTRY(9) + "\n"; }, "his transcript moved since"],
       ["unreadable", (w) => { writeFileSync(w.p.fresh, "nonsense\n"); }, "unreadable"],
       ["not a file", (w) => { rmSync(w.p.fresh); mkdirSync(w.p.fresh); }, "not a plain file"],
@@ -1048,7 +1048,7 @@ describe("the quiet heal's follow-ups (0.25.3)", () => {
   });
   test("fresh-take reads the request and his answer again under the lock before it publishes: what landed after its screen read ends nothing (follow-up 1)", async () => {
     const cases: [string, (w: ReturnType<typeof world>, at: number) => void, string][] = [
-      ["answered", (w, at) => writeFileSync(w.p.answered, `${at + 8}\n`), "set aside: he answered since"],
+      ["answered", (w, at) => writeFileSync(w.p.answered, `${at - 900} ${at + 8}\n`), "set aside: he answered since"],
       ["cleared quietly", (w) => writeFileSync(w.p.stuck, JSON.stringify({})), "set aside: no quiet stop asks for it now"],
       ["transcript moved", (w, at) => writeFileSync(w.p.hourly, JSON.stringify({ ...JSON.parse(readFileSync(w.p.hourly, "utf8")), grew: at + 8 })), "set aside: his transcript moved since"],
       ["a newer mark", (w, at) => writeFileSync(w.p.fresh, `${E} ${"b".repeat(16)} ${at + 8} none\n`), "declined: the mark changed meanwhile"],

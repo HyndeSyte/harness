@@ -8,7 +8,7 @@ import { join } from "node:path";
 import {
   afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
-  PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
+  PROBE_REPLY, answerMark, askTime, checkAnswered, readAnswer, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
 import {
   classify, markAsked, markGone, paths, since, recordBoot, recordInstall, recordStart, runPass, sessionLogLine, sessionStart, stopAsked, stopFinish, takeStopMark,
@@ -16,7 +16,7 @@ import {
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { BrokerSession, handAsk } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
 
 const TZ = "America/New_York";
@@ -732,34 +732,159 @@ describe("the marks folder", () => {
 });
 
 describe("the broker's hourly liveness check", () => {
-  function session() {
+  function session(over: { probeAnswered?: (ask: number) => void; probeLook?: () => void } = {}) {
     const toClient: any[] = [], toServer: any[] = [];
-    let answered = 0;
+    const answered: number[] = [];
     const s = new BrokerSession({
       toClient: (l) => toClient.push(JSON.parse(l)), toServer: (l) => toServer.push(JSON.parse(l)), close: () => {},
       gate: async () => ({ kind: "refuse", reason: "the gate would refuse a chat that isn't his DM" }), sent: () => {}, readsOk: () => "only his DM",
-      outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: () => {}, session: "t", probeAnswered: () => { answered++; },
+      outbox: { make: () => ({ dir: "", paths: [] }), drop: () => {} }, log: () => {}, session: "t", probeAnswered: (ask) => { answered.push(ask); }, ...over,
     });
-    return { s, toClient, toServer, answered: () => answered };
+    const start = async () => {
+      await s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+      s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
+    };
+    const reply = async (o: Record<string, unknown>) => {
+      await s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "reply", arguments: { chat_id: PROBE_CHAT, text: PROBE_REPLY, ...o } } }));
+      return toClient.at(-1).result as { isError?: boolean; content: { text: string }[] };
+    };
+    // Hands a check over as the broker does, and gives the id it went out under.
+    const hand = (ask: number): string => { expect(s.probe(ask)).toBe(true); return toClient.at(-1).params.meta.message_id; };
+    return { s, toClient, toServer, answered, start, reply, hand };
   }
   test("handed only after Claude Code's initialize, as a message of his channel", async () => {
     const t = session();
-    expect(t.s.probe("0000123")).toBe(false);
-    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
-    t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
-    expect(t.s.probe("0000123")).toBe(true);
+    expect(t.s.probe(T)).toBe(false);
+    await t.start();
+    const a = t.hand(T), b = t.hand(T);
+    expect(a).toMatch(/^0{7}\d{10}$/);
+    expect(a).not.toBe(b);                                         // two checks in one second don't share an id
     expect(t.toClient.at(-1).params.content).toBe(PROBE_LINE);
     expect(t.toClient.at(-1).params.meta.chat_id).toBe(PROBE_CHAT);
   });
   test("the fixed answer is taken here and never sent on; anything else to that chat is refused", async () => {
     const t = session();
-    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "reply", arguments: { chat_id: PROBE_CHAT, text: PROBE_REPLY } } }));
-    expect(t.answered()).toBe(1);
-    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "reply", arguments: { chat_id: PROBE_CHAT, text: "something else" } } }));
-    expect(t.toClient.at(-1).result.isError).toBe(true);
-    expect(t.answered()).toBe(1);
+    await t.start();
+    expect((await t.reply({ reply_to: "00000001234567890" })).content[0].text).toContain("none is waiting");
+    const id = t.hand(T);
+    expect((await t.reply({ reply_to: id, text: "something else" })).isError).toBe(true);
+    expect(t.answered).toEqual([]);
+    for (let i = 0; i < 2; i++) expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    expect(t.answered).toEqual([T]);                               // the second answer moved nothing
     expect(t.toServer.filter((m) => m.method === "tools/call")).toEqual([]);
   });
+  test("an answer that names no check, or an older one, gets the newest one's id, and is put right in the same check", async () => {
+    const t = session();
+    await t.start();
+    const old = t.hand(T), id = t.hand(T + 900);
+    for (const o of [{}, { reply_to: old }]) {
+      const r = await t.reply(o);
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toContain(`reply_to "${id}"`);
+    }
+    expect(t.answered).toEqual([]);
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    expect(t.answered).toEqual([T + 900]);
+  });
+  test("asks count in the order they were made, not by their times: an answer covers an open ask with a later time, once", async () => {
+    const t = session();
+    await t.start();
+    t.hand(T + 2);                                                 // the install's, then a pass whose clock was read before it
+    await t.reply({ reply_to: t.hand(T) });
+    await t.reply({ reply_to: t.hand(T + 1) });
+    expect(t.answered).toEqual([T + 2, T + 1]);
+  });
+  test("an ask that waits is handed over before an answer is judged, so an older check's answer never stands for it", async () => {
+    const f = join(tmp(), "ask");
+    const t = session({ probeLook: () => handAsk(f, (ask) => t.s.probe(ask)) });
+    await t.start();
+    const old = t.hand(T);
+    writeFileSync(f, `${T - 60} 5\n`);                            // the clock set back meanwhile
+    expect((await t.reply({ reply_to: old })).isError).toBe(true);
+    expect(t.answered).toEqual([]);
+    expect(src("rootfs/opt/cain/discord/broker-main.ts")).toContain("probeLook: probeAsk,");
+  });
+  test("an answer that couldn't be kept is asked for again, never said to be sent", async () => {
+    let fails = 1; const kept: number[] = [];
+    const t = session({ probeAnswered: (ask) => { if (fails-- > 0) throw new Error("disk"); kept.push(ask); } });
+    await t.start();
+    const id = t.hand(T), r = await t.reply({ reply_to: id });
+    expect([r.isError, r.content[0].text]).toEqual([true, expect.stringContaining("exactly the same reply once more")]);
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    expect(kept).toEqual([T]);
+  });
+  test("a pass never puts an older ask over the install's newer one, and waits on that one too", async () => {
+    const dir = tmp(); world(dir, T, false);
+    const { d, p } = passDeps(dir, { screen: () => "ready" });
+    writeWhole(p.ask, `${T + 2} 5\n`);
+    await runPass(d);
+    expect([askTime(readFileSync(p.ask, "utf8")), JSON.parse(readFileSync(p.hourly, "utf8")).asked]).toEqual([T + 2, T + 2]);
+    rmSync(p.hourly);
+    writeWhole(p.ask, `${T + 86400} 5\n`);                        // from before the clock was set back a day
+    await runPass(d);
+    expect(askTime(readFileSync(p.ask, "utf8"))).toBe(T);
+  });
+  test("the ask file: an ask written while the one before is handed over is handed over too, with nothing left to lose", () => {
+    const f = join(tmp(), "ask");
+    writeFileSync(f, `${T} 5\n`);
+    handAsk(f, () => false);
+    expect(readFileSync(f, "utf8")).toBe(`${T} 5\n`);
+    const got: number[] = [];
+    handAsk(f, (ask) => { if (got.push(ask) === 1) writeFileSync(f, `${T + 900} 5\n`); return true; });      // the probe asks again meanwhile
+    expect(got).toEqual([T, T + 900]);
+    expect(existsSync(f) || existsSync(`${f}.taken`)).toBe(false);
+  });
+  test("the mark: the ask, then the answer; checkAnswered holds an older check's answer against no newer one", () => {
+    expect(readAnswer(answerMark(T, T + 9))).toEqual({ ask: T, at: T + 9 });
+    for (const x of [null, "", "x 5", "0 5", "-3 5"]) expect(readAnswer(x)).toBeNull();
+    expect(checkAnswered({ asked: T }, answerMark(T, T + 9))).toBe(T + 9);
+    expect(checkAnswered({ asked: T }, answerMark(T + 5, T + 9))).toBe(T + 9);        // the install's own check, asked after it
+    expect(checkAnswered({ asked: T }, answerMark(T - 900, T + 9))).toBeNull();
+    expect(checkAnswered({ asked: T }, answerMark(T, T - 60))).toBe(T);               // the clock set back meanwhile
+  });
+  test("a late answer to an older check, kept just as the next ask is written, never passes the next", async () => {
+    const dir = tmp(); world(dir, T, false);
+    const { d, p } = passDeps(dir, { screen: () => "ready" });
+    const t = session();
+    await t.start();
+    const mark = (now: number) => writeFileSync(p.answered, answerMark(t.answered.at(-1)!, now));
+    let id = "";
+    const look = () => handAsk(p.ask, (ask) => { id = t.hand(ask); return true; });
+    await runPass(d);
+    look();
+    world(dir, T + 900, false);
+    await runPass({ ...d, now: T + 900 });
+    expect(askTime(readFileSync(p.ask, "utf8"))).toBe(T + 900);
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();   // the new one isn't handed yet
+    mark(T + 902);
+    expect((await runPass({ ...d, now: T + 1200 })).hourly).toBe("waiting");
+    look();
+    expect((await t.reply({ reply_to: id })).isError).toBeUndefined();
+    mark(T + 1210);
+    expect((await runPass({ ...d, now: T + 1500 })).hourly).toBe("answered");
+  });
+  test("the install verdict: an older check's late answer isn't its answer, a healthy session's is", async () => {
+    const dir = tmp(), ask = join(dir, "run", "ask"), answered = join(dir, "run", "answered");
+    const verdicts: any[] = [];
+    const keeper = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+      const at = new URL(r.url).pathname;
+      if (at === "/verdict") verdicts.push(await r.json());
+      return Response.json(at === "/attempt" ? { attempt: "a-1", to_version: "9.9.9" } : {});
+    } });
+    const b = Bun.spawn(["bun", join(ROOT, "rootfs/opt/cain/probe/keeper.ts"), "start", "9.9.9"], { stdout: "ignore", stderr: "ignore",
+      env: { ...process.env, KEEPER_URL: `http://127.0.0.1:${keeper.port}`, KEEPER_TOKEN: "made-up-token-for-this-test", PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"),
+        CAIN_DRILL_MARK: join(dir, "none") } });
+    try {
+      for (let i = 0; i < 100 && !existsSync(ask); i++) await Bun.sleep(100);
+      const at = askTime(readFileSync(ask, "utf8"))!;
+      writeFileSync(answered, answerMark(at - 900, at + 1));
+      await Bun.sleep(7_000);                                       // past one look of its own (5 s)
+      expect(verdicts).toEqual([]);
+      writeFileSync(answered, answerMark(at, at + 8));
+      await b.exited;
+      expect(verdicts.map((v) => v.result)).toEqual(["PASS"]);
+    } finally { b.kill(); keeper.stop(true); }
+  }, 30_000);
 });
 
 describe("notice.sh", () => {

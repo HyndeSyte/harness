@@ -10,9 +10,10 @@ import { pinProblem } from "./pin";
 import { appendGate } from "../gate/log";
 import { checkAccess, ownerDm } from "../hooks/discord-read";
 import { SentSpool } from "./spool";
-import { BrokerSession, fileOutbox, MAX_LINE, SERVER_STEADY_S, serverWait } from "./broker";
+import { BrokerSession, fileOutbox, handAsk, MAX_LINE, SERVER_STEADY_S, serverWait } from "./broker";
 import { gateSend, sentNote } from "./gate-call";
 import { checkFolder, folderWhy } from "../probe/folder";
+import { answerMark } from "../probe/core";
 import { SITE_TALK_IN } from "../link/talk";
 import { SITE_IN_MS, SiteInbox } from "./site-in";
 
@@ -185,7 +186,8 @@ function connection(sock: Socket): void {
     session: name,
     setTimer: (ms, f) => setTimeout(f, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-    probeAnswered: () => probeMark("answered"),
+    probeAnswered: (ask) => probeMark("answered", (now) => answerMark(ask, now)),
+    probeLook: probeAsk,
     heard: () => probeMark("heard"),
     // A restarted server that refused the replayed handshake, or didn't answer it: the channel isn't
     // whole, so the state says server-down from the first stop of this streak, and the run script's
@@ -261,23 +263,25 @@ function connection(sock: Socket): void {
 }
 
 // A mark of the probe's (the hourly check's answer, or when a message of the owner's came in for his
-// session): the time only, root's alone, whole or not at all (a fresh temp name, then a rename).
+// session): times only (the answer's mark names its ask too), root's alone, whole or not at all (a fresh
+// temp name, then a rename).
 // The folder is looked at first and after it is made (probe/folder.ts: root's, 0700, not a symlink);
 // otherwise nothing is written, and the probe's own pass alarms that the folder isn't the App's alone.
-function probeMark(name: "answered" | "heard"): void {
+function probeMark(name: "answered" | "heard", body = (now: number) => `${now}\n`): void {
   checkFolder(PROBE_RUN);
   mkdirSync(PROBE_RUN, { recursive: true, mode: 0o700 });
   checkFolder(PROBE_RUN);
   const tmp = `${PROBE_RUN}/${name}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${Math.floor(Date.now() / 1000)}\n`, { mode: 0o600, flag: "wx" });
+  writeFileSync(tmp, body(Math.floor(Date.now() / 1000)), { mode: 0o600, flag: "wx" });
   renameSync(tmp, `${PROBE_RUN}/${name}`);
 }
 
 // The probe's ask: handed to his session once a connection has started (every 5 seconds a look).
 function probeAsk(): void {
   const ask = `${PROBE_RUN}/ask`;
-  if (!current || folderWhy(PROBE_RUN) !== null || !existsSync(ask)) return;
-  if (current.session.probe(`0000${Date.now()}`)) rmSync(ask, { force: true });
+  const c = current;
+  if (!c || folderWhy(PROBE_RUN) !== null || !existsSync(ask)) return;
+  handAsk(ask, (at) => c.session.probe(at));
 }
 
 // Messages from his site (site-in.ts), one a look.

@@ -1206,7 +1206,9 @@ back anything, it has no Supervisor access, and no switch.
   its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
   the model's API errors on his screen "The model's API isn't answering", instead of a failure.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
-  hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
+  hands his session one fixed line on his Discord channel and he must answer it with a fixed reply that
+  names that check. A late answer to an older check doesn't count for a newer one: he is told the newest
+  check's id and answers that one. The check after an install (for the Keeper) is read the same way.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
   your Claude usage: 96 a day, 72 more than the hourly check made. It waits while he is excused (a
   draft of yours in his box, a permission prompt or other question on his screen, or a turn at work
