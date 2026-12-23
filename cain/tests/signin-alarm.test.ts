@@ -3,7 +3,7 @@
 // The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(120_000);
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { alarmFor, type Hourly, limitInTranscript, localTime, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
@@ -309,6 +309,9 @@ describe("review round 1 of the sign-in alarm", () => {
     const d = mkdtempSync(join(tmpdir(), "signin-sid-")), id = "0f2b6a3c-1d4e-4f5a-8b6c-7d8e9f0a1b2c";
     writeFileSync(join(d, `${id}.jsonl`), refusal(T) + "\n");
     writeFileSync(join(d, "b.jsonl"), reply(T + 1) + "\n");
+    // Two files written one after the other can carry the same modified time, so each is given its own.
+    utimesSync(join(d, `${id}.jsonl`), T, T);
+    utimesSync(join(d, "b.jsonl"), T + 1, T + 1);
     const sid = join(d, "claude.sid");
     expect(watchedTail(d, sid)).toBeNull();                               // no id: nothing
     writeFileSync(sid, `${id}\n`);
