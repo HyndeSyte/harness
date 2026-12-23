@@ -412,6 +412,9 @@ class Watch:
             row = rows.get(name)
             if row is None or not row["back_at"] or down(row):
                 continue
+            if name == CLAUDE and any(r["kind"] == "engine" and down(r) and r["last_error_at"] >= row["back_at"]
+                                      for r in rows.values()):
+                continue                           # past its limit, and turning requests down for something else
             what = self._named(name, label, self._spec(name).name)
             back.append(f"{what} since {render.since_words(datetime.fromisoformat(row['back_at']), now, self.tz)}")
         return f"Working again: {'; '.join(back)}." if back else ""

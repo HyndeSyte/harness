@@ -129,10 +129,12 @@ _OWN_LIMIT = ("you have reached your specified api usage limits",
 
 
 def _saw(engine, err: EngineError | None = None) -> EngineError | None:
-    """Tells the watch on inputs (inputs.Seen, as engine.seen) that the provider answered, or that its monthly
-    spending limit turned the call down. Any other error says nothing about the limit."""
-    if engine.seen is not None and (err is None or err.reason == "spend_limit"):
-        engine.seen(f"limit:{engine.spec.provider}", *(("refused", LIMIT_WORDS) if err else ()))
+    """Tells the watch on inputs (inputs.Seen, as engine.seen) that the provider's monthly spending limit turned
+    the call down, or that it isn't the cause: an answer, or a definite refusal for something else. One to try
+    again (a rate limit, an overload) says nothing about it."""
+    if engine.seen is not None and (err is None or err.kind == "fatal"):
+        limit = err is not None and err.reason == "spend_limit"
+        engine.seen(f"limit:{engine.spec.provider}", *(("refused", LIMIT_WORDS) if limit else ()))
     return err
 
 

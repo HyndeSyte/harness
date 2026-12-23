@@ -127,3 +127,14 @@ def test_one_provider_at_its_limit_says_nothing_of_the_other(g):
         assert tick(g, w) == told
     assert g.provider.read == ["1", "2", "3", "4", "5"]
     assert sent(g.ledger)[-1]["text"].startswith("<b>GPT's monthly") and "Claude" not in sent(g.ledger)[-1]["text"]
+
+
+@pytest.mark.parametrize("error", [(401, {"type": "authentication_error"}), (402, {"type": "billing_error"})])
+def test_another_refusal_ends_the_limit_and_is_told_itself(g, error):
+    w = start(g)
+    assert tick(g, w) + tick(g, w) == 1
+    flushed(g.ledger)
+    g.provider.error = error
+    assert sum(tick(g, w, minutes=15) for _ in range(30)) == 1
+    assert "Claude turned the request down (key or billing)" in sent(g.ledger)[-1]["text"]
+    assert not inputs.down(g.ledger.inputs()[inputs.CLAUDE]) and w.back_line() == ""
