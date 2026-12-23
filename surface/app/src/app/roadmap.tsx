@@ -1,11 +1,11 @@
 import { useRouter } from "expo-router";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { StyleSheet, View, type HostInstance } from "react-native";
+import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "../components/Icon";
 import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
-import { BAR, bringIntoView, Screen } from "../components/Screen";
+import { BAR, Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
 import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
@@ -22,9 +22,7 @@ export default function Roadmap() {
   const state = useBoard();
   const router = useRouter();
   const { openItem } = useSheet();
-  // One fold at a time, so the page never grows past the part he opened.
-  const [open, setOpen] = useState<string | null>(null);
-  const fold = (id: string) => ({ id, open: open === id, onToggle: () => setOpen(open === id ? null : id) });
+  const one = useState(""); // the fold that is open: one at a time
   return (
     <Screen state={state} barTitle="Roadmap" heading={() => "Roadmap"} sub={(b) => roadmapLine(b, state.now)} testID="roadmap">
       {(board) => {
@@ -49,7 +47,7 @@ export default function Roadmap() {
               <List>
                 {next.slice(0, NEXT_SHOWN).map(row)}
                 {next.length > NEXT_SHOWN ? (
-                  <Fold {...fold("next")} name="The rest" count={next.length - NEXT_SHOWN} what="more next">
+                  <Fold one={one} id="next" name="The rest" count={next.length - NEXT_SHOWN} what="more next">
                     {next.slice(NEXT_SHOWN).map(row)}
                   </Fold>
                 ) : null}
@@ -60,7 +58,7 @@ export default function Roadmap() {
             <Section title="Later" testID="sec-later" />
             <List>
               {laterByArea(board).map((a) => (
-                <Fold key={a.id} {...fold(a.id)} name={a.name} count={a.items.length + a.putOff.length} what="for later">
+                <Fold key={a.id} one={one} id={a.id} name={a.name} count={a.items.length + a.putOff.length} what="for later">
                   {a.items.map(row)}
                   {a.putOff.map((r, i) => (
                     <IdeaRow key={i} row={r} />
@@ -88,17 +86,22 @@ export default function Roadmap() {
 }
 
 // A part of a list, closed to its name and how many until tapped.
-function Fold({ id, open, onToggle, name, count, what, children }: { id: string; open: boolean; onToggle: () => void; name: string; count: number; what: string; children: ReactNode }) {
+function Fold({ one: [now, setNow], id, name, count, what, children }: { one: [string, (id: string) => void]; id: string; name: string; count: number; what: string; children: ReactNode }) {
   const theme = useTheme();
+  const open = now === id;
   const insets = useSafeAreaInsets();
   const ref = useRef<HostInstance>(null);
-  // One above it may have closed as it opened, which would carry its name off the top.
+  // One above it may have closed as it opened, which would carry its name off the top. Clear of the bars, as Read is.
   useLayoutEffect(() => {
-    if (open) bringIntoView(ref.current, insets.top + BAR + SPACE.sm, insets.bottom + 110);
+    const el: unknown = ref.current;
+    if (!open || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
+    el.style.scrollMarginTop = `${insets.top + BAR + SPACE.sm}px`;
+    el.style.scrollMarginBottom = `${insets.bottom + 110}px`;
+    el.scrollIntoView?.({ block: "nearest" });
   }, [open]);
   return (
     <View style={parts.list}>
-      <Press pressRef={ref} onPress={onToggle} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
+      <Press pressRef={ref} onPress={() => setNow(open ? "" : id)} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
         <T variant="lede" style={{ flex: 1 }}>
           {name}
         </T>

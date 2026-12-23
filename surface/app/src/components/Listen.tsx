@@ -2,13 +2,13 @@
 // The card it is on is brought into view and outlined (Read), and its own buttons stay under the bar meanwhile.
 // A device with no voice of its own shows nothing here.
 import { useEffect, useRef, type ComponentRef, type ReactNode } from "react";
-import { StyleSheet, View, type ViewStyle } from "react-native";
+import { Platform, StyleSheet, View, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Board } from "../snapshot";
 import { placeOf, useCanListen, useListen, useWaiting } from "../speech";
 import { RADII, SPACE, useTheme } from "../theme";
 import { Press } from "./Press";
-import { BAR, bringIntoView } from "./Screen";
+import { BAR } from "./Screen";
 import { T } from "./Text";
 
 // Two taps this close are one double tap: the second would land on the button that took the first one's place.
@@ -80,7 +80,11 @@ export function Read({ on, children, testID }: { on: boolean; children: ReactNod
   const ref = useRef<ComponentRef<typeof View>>(null);
   const waits = useWaiting();
   useEffect(() => {
-    if (on) bringIntoView(ref.current, insets.top + ROOM.above, insets.bottom + ROOM.below);
+    const el: unknown = ref.current;
+    if (!on || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
+    el.style.scrollMarginTop = `${insets.top + ROOM.above}px`;
+    el.style.scrollMarginBottom = `${insets.bottom + ROOM.below}px`;
+    el.scrollIntoView?.({ block: "nearest" });
   }, [on, waits, insets.top, insets.bottom]);
   return (
     <View ref={ref} aria-current={on || undefined} testID={testID} style={on ? { borderRadius: RADII.card, outlineWidth: 3, outlineStyle: "solid", outlineColor: theme.accent, outlineOffset: 3 } : null}>

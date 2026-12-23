@@ -35,14 +35,6 @@ export function reloadPage() {
   if (loc && typeof loc.replace === "function") loc.replace(signInAddress(loc.href));
 }
 
-// Moves the page no more than it takes to show this, clear of what covers its top and its foot.
-export function bringIntoView(el: unknown, above: number, below: number) {
-  if (Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
-  el.style.scrollMarginTop = `${above}px`;
-  el.style.scrollMarginBottom = `${below}px`;
-  el.scrollIntoView?.({ block: "nearest" });
-}
-
 export function Screen({
   state,
   home,
@@ -80,9 +72,9 @@ export function Screen({
   const wide = bordered(width, home);
 
   return (
-    <View style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
-      {/* The router hides the page under another one whole, so a reader only ever finds the one main part. */}
-      <View role="main" testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
+    // One main part to a reader: the router hides the page under this one whole.
+    <View role="main" style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
+      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
           onScroll={onScroll}
           scrollEventThrottle={16}
