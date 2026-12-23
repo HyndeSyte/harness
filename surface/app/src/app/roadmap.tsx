@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View, type HostInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "../components/Icon";
 import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
@@ -90,8 +90,8 @@ function Fold({ one: [at, to], id, name, count, what, children }: { one: [string
   const theme = useTheme();
   const open = at === id;
   const insets = useSafeAreaInsets();
-  const ref = useRef<View>(null);
-  // One closing above could carry its name off the top. Clear of the bars, as Listen's cards are.
+  const ref = useRef<HostInstance>(null);
+  // Its name stays in view when one above it closes, clear of the bars.
   useLayoutEffect(() => {
     const el: unknown = ref.current;
     if (!open || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;

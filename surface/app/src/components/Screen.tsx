@@ -29,7 +29,7 @@ export const BAR = 52;
 const UPDATING = "Updating…";
 const PULL = 64;
 
-// Opens the whole page again: Cloudflare Access can sign him in again, and a page that is out of date is replaced.
+// Opens the whole page again: Cloudflare Access can sign him in again, and an out-of-date page is replaced.
 export function reloadPage() {
   const loc = (globalThis as { location?: { href: string; replace(to: string): void } }).location;
   if (loc && typeof loc.replace === "function") loc.replace(signInAddress(loc.href));
@@ -49,7 +49,7 @@ export function Screen({
   state: BoardState;
   // Home's bar: the wordmark and when it was updated. Every other screen: Back, and its own title.
   home?: boolean;
-  // Back goes to Home itself, not to the page before this one.
+  // Back goes to Home itself, not to the page before.
   toHome?: boolean;
   barTitle?: string;
   heading: (board: Board) => string;
