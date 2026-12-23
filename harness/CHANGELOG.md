@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.4
+## 0.29.3
 
 - **A date from your mail that you tapped Apply on is never left hanging.** You're told it moved, that nothing moved, or that Harness can't tell and what your calendar shows now. If Google refuses the change, Harness tries again, every 5 minutes at first and then less often, for up to a day before it tells you.
 - **A move that landed counts as moved even when Google's answer was lost**, and Undo works on it. A move you made yourself is never taken for Harness's.
