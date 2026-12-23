@@ -857,11 +857,20 @@ export function makeFeed(e: Env) {
   };
 }
 
+// Between ticks: a minute, or until the link's site file changes (a message of his taken, Cain having it, his answer, a
+// card settled), so his site hears within seconds. `seen` is the file as it was before the tick, so a change during the
+// tick starts the next one at once. The link writes it only when something changed, by a rename: a new inode or time.
+export const siteMark = (path: string): string => { try { const s = lstatSync(path); return `${s.ino} ${s.mtimeMs}`; } catch { return ""; } };
+export async function nextTick(path: string, seen: string, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
+  for (let t = 0; t < 60_000 && siteMark(path) === seen; t += 1_000) await sleep(1_000);
+}
+
 if (import.meta.main) {
   const e = defaults();
   for (;;) {
+    const seen = siteMark(e.site!);
     const feed = makeFeed(e);
     await feed.tick();
-    await Bun.sleep(60_000);
+    await nextTick(e.site!, seen);
   }
 }

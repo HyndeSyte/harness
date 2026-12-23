@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.35.7"
+version: "0.35.10"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -43,6 +43,17 @@ backup_exclude:
   - "link/keeper-drill-spent*"
   - "trust/keeper-drill.json*"
   - "trust/keeper-drill-mark*"
+  # Copies and caches the App or a tool makes again when they are missing (DOCS.md, "What a backup leaves out"). A pattern
+  # that starts with "/" must match the Supervisor's whole path, /data/apps/data/<slug>/... (addons in place of apps before
+  # its rename), so these name one folder of this App's own and never one of the same name inside Cain's work.
+  - "/data/*/data/*_cain/surface-feed/mirror"
+  - "/data/*/data/*_cain/surface-feed/run"
+  - "/data/*/data/*_cain/link/repo.git"
+  - "/data/*/data/*_cain/codex/.tmp"
+  - "/data/*/data/*_cain/.cache"
+  - "/data/*/data/*_cain/cain/.cache"
+  - "/data/*/data/*_cain/.bun/install/cache"
+  - "/data/*/data/*_cain/cain/.bun/install/cache"
 timeout: 30
 # Keys, entered by Dane here, never shown or logged. github_token: the record
 # keeper's GitHub fine-grained token for the org repo only (Contents read and write).

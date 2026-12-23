@@ -906,6 +906,14 @@ describe("round 1", () => {
     expect(await r.tick()).toBe("uploaded");
   });
 
+  test("a restore without mirror and run (config.yaml backup_exclude): the kept approval and state upload the next change, nothing asked again", async () => {
+    const r = await enabled(), asked = () => r.notices().filter((n) => n.startsWith("tell")).length, before = asked();
+    for (const d of ["mirror", "run"]) rmSync(join(r.e.feed, d), { recursive: true });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(asked()).toBe(before);
+  });
+
   test("7: the state is loaded afresh under the lock on each tick", async () => {
     const r = await enabled();
     const f = makeFeed(r.e);
