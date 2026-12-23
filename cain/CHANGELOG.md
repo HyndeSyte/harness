@@ -4,6 +4,8 @@
 
 - When a laptop session goes a day without a word and its hold on an item runs out, the item now goes to Cain as work at once, instead of lying there unseen. He is told it was held on the laptop, so he doesn't start it over blindly.
 - You hear nothing then. Only if nobody has touched it a day later does one plain line come in your next morning message, without a push.
+- Each of those lines is told once, even if passing it on to Cain or saving that it was told fails for a while. Only a restart in the moment between the two can repeat one line, once. A hold that runs out while the open list can't be read is no longer lost: it is told once the list can be read again.
+- The morning line counts every item: each name his site shows once (with how many share it), and the rest as a number, never a private name.
 
 ## 0.35.6
 

@@ -18,7 +18,9 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
-import { noteRanOut, ranOutPass, reviveRanOut, type RanOut } from "./ran-out.ts";
+import { noteRanOut, ranOutPass, reviveRanOut, type RanOut, type Unsaved } from "./ran-out.ts";
+// Lines told about laptop holds that ran out whose save failed, by state file: kept in memory so none repeats (ran-out.ts).
+const ranOutUnsaved = new Map<string, Unsaved>();
 
 export type Config = {
   remote: string; dir: string; queue: string; outcomes: string; relay: string;
@@ -707,10 +709,12 @@ function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | n
   });
   // Laptop holds that ran out: to Cain, and a day later to his morning message (ran-out.ts).
   if (st.ranOut && Object.keys(st.ranOut).length) {
-    const t = tree(cfg), was = JSON.stringify(st.ranOut);
+    const t = tree(cfg), file = stateFile(cfg), s = st;
+    if (!ranOutUnsaved.has(file)) ranOutUnsaved.set(file, new Map());
     st.ranOut = ranOutPass(st.ranOut, { holds: st.holds, downtime: st.downtime, list: t.read(PENDING_PATH), site: t.read(SURFACE_FILE),
-      now: cfg.now?.() ?? new Date(), tz: cfg.tz, say: (line) => relay(cfg, line) });
-    if (JSON.stringify(st.ranOut) !== was) writeAtomic(stateFile(cfg), JSON.stringify(st));
+      now: cfg.now?.() ?? new Date(), tz: cfg.tz, unsaved: ranOutUnsaved.get(file)!,
+      say: (line) => { try { relay(cfg, line); return true; } catch (e) { log(`couldn't relay a laptop hold that ran out (${(e as Error).message}); trying again next round`); return false; } },
+      save: (kept) => { try { writeAtomic(file, JSON.stringify({ ...s, ranOut: kept })); return true; } catch (e) { log(`couldn't save the laptop holds that ran out (${(e as Error).message}); trying again next round`); return false; } } });
   }
 }
 

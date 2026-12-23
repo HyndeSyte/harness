@@ -127,7 +127,7 @@ export function siteLinesOk(before: string | null, after: string, now: number): 
 // Plain "laptop" (older requests) and "claude-code" (an older writer) may write but
 // can't hold. Who a request says it's from is taken as said: holds guard against
 // accidents, not against a writer set on pretending.
-const SESSION = /^laptop:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const SESSION = /^laptop:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isHolder = (s: unknown): s is string => s === "cain" || (typeof s === "string" && SESSION.test(s));
 export const knownSender = (s: unknown): boolean => s === "page" || s === "laptop" || s === "claude-code" || isHolder(s);
 export const ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
