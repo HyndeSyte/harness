@@ -3,13 +3,15 @@
 //
 // services.d/cain/run starts it beside notice.sh's tick, a minute after each start and every 10 minutes, and most of those
 // find nothing due: the mark in /data says when the last run began, so a restart neither repeats a run nor puts one off.
-// A run counts as failed from its beginning until it ends well, so one that is cut off counts too. Cain hears once, through
-// the App's relay queue, when TOLD_AFTER in a row failed; a run that ends well starts the count over.
+// A run counts as failed from its beginning until it ends well, so one that is cut off counts too. Cain hears, through
+// the App's relay queue, when TOLD_AFTER in a row failed, and again after each AGAIN more; a run that ends well starts the
+// count over. With no place to keep the mark nothing runs, and Cain hears from the run in the day's first ten minutes (UTC).
 import { appendFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const DAY = 86_400_000;
-export const TOLD_AFTER = 3;
+export const TOLD_AFTER = 3, AGAIN = 30;
+const TICK = 10 * 60_000;
 export const SETTLE = 30 * 60_000;
 const MARK = "data-upkeep.json";
 
@@ -29,7 +31,7 @@ export const LEFTOVERS: { what: string; his?: boolean; dir: string; find: string
 
 export type Run = (cmd: string[]) => { code: number; out: string; err: string };
 export interface Env { data: string; run: string; queue: string; asCain: string; exec: Run; now: number; log: (m: string) => void }
-interface Mark { at: number; failed: number; told: boolean }
+interface Mark { at: number; failed: number; told: number }   // told: the count Cain last heard, 0 when he hasn't
 
 // A folder reached through real folders only: false when it isn't there, an error when a link or a file is in its place.
 function real(data: string, dir: string): boolean {
@@ -73,6 +75,10 @@ const installing = (e: Env) => existsSync(join(e.run, "self-restart")) || ["trus
   return !!s && Math.abs(e.now - s.mtimeMs) < SETTLE;
 });
 
+// The way notice.sh appends to the queue (umask 077, >>): a new queue is root's and 0600, and one already there keeps its
+// owner and mode.
+export const relay = (queue: string, text: string) => appendFileSync(queue, JSON.stringify({ text }) + "\n", { mode: 0o600 });
+
 export function upkeep(e: Env): "not due" | "waits" | "done" | "failed" {
   // The mark is kept in /run only while /data can't take it (a full disk), so such a day has one run too.
   const [spare, kept] = [join(e.run, MARK), join(e.data, MARK)];
@@ -87,22 +93,42 @@ export function upkeep(e: Env): "not due" | "waits" | "done" | "failed" {
   const old = read(spare) ?? read(kept);
   // Either way round: a clock set back by a day or more must not put the next run off until it has caught up.
   if (old && Math.abs(e.now - old.at) < DAY) return "not due";
-  if (installing(e)) return "waits";
-  const m: Mark = { at: e.now, failed: old?.failed ?? 0, told: old?.told === true };
+  let before = "";               // what went wrong before the run could begin: a failure like any other
+  try { if (installing(e)) return "waits"; } catch (x) { before = `before the run: ${(x as Error).message.slice(0, 100)}`; }
+  const m: Mark = { at: e.now, failed: old?.failed ?? 0, told: Number(old?.told) || 0 };
+  const say = (text: string) => {
+    try { relay(e.queue, `${text} File it as a note on P384 for the laptop session. Nothing to tell him.`); return true; }
+    catch { e.log("Cain couldn't be told of it: tried again at the next run"); return false; }
+  };
   const tell = (why: string) => {
-    if (m.told || m.failed < TOLD_AFTER) return;
-    const text = `The Cain App's daily upkeep of /data failed ${m.failed} days in a row (${why}), so old leftovers stay and backups may grow. File it as a note on P384 for the laptop session. Nothing to tell him.`;
-    try { appendFileSync(e.queue, JSON.stringify({ text }) + "\n"); m.told = true; } catch { e.log("Cain couldn't be told of it: tried again at the next run"); }
+    if (m.failed < TOLD_AFTER || (m.told && m.failed - m.told < AGAIN)) return;
+    if (say(`The Cain App's daily upkeep of /data failed ${m.failed} days in a row (${why}), so old leftovers stay and backups may grow.`)) m.told = m.failed;
   };
   tell("the last run was cut off, or this couldn't be told then");
   m.failed++;
-  save(m);                       // before anything is deleted: with no mark there is no run
+  if (before) { e.log(`failed (${m.failed} days in a row): ${before}`); tell(before); }
+  try { save(m); }               // before anything is deleted: with no mark there is no run
+  catch (x) {
+    const why = `neither /data nor /run takes its mark: ${(x as Error).message.slice(0, 100)}`;
+    e.log(`didn't run: ${why}`);
+    if (e.now % DAY < TICK) say(`The Cain App's daily upkeep of /data can't run (${before ? `${before}; ` : ""}${why}), so old leftovers stay and backups may grow.`);
+    return "failed";
+  }
+  if (before) return "failed";
   const failed = clear(e);
-  // du ends with 1 when a file went away meanwhile, so what counts is its line for the whole.
-  const line = sizeLine(e.exec(["du", "-0xk", "--max-depth=3", e.data]).out, e.data);
-  if (line) e.log(line); else failed.push("/data couldn't be measured");
-  if (failed.length) { e.log(`failed (${m.failed} in a row): ${failed.join("; ")}`); tell(failed.join("; ")); }
-  else { m.failed = 0; m.told = false; }
+  const du = e.exec(["du", "-0xk", "--max-depth=3", e.data]);
+  let line = sizeLine(du.out, e.data);
+  // du ends with 1 when a file went away meanwhile, which is no failure; any other error leaves its total short.
+  if (du.code !== 0 && !du.err.trim().split("\n").every((l) => /: No such file or directory$/.test(l))) {
+    e.log(`du: ${plain(du.err.split("\n")[0].slice(0, 200))}`);
+    failed.push(line ? `du ended with ${du.code}, so the size is partial` : `du ended with ${du.code}`);
+    if (line) line += `. Partial: du ended with ${du.code}`;
+  }
+  if (!line) failed.push("/data couldn't be measured");
+  if (failed.length) tell(failed.join("; "));
+  else { m.failed = 0; m.told = 0; }
+  if (line) e.log(`${line}. Failed days in a row: ${m.failed}`);
+  if (failed.length) e.log(`failed (${m.failed} days in a row): ${failed.join("; ")}`);
   save(m);
   return failed.length ? "failed" : "done";
 }

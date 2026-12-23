@@ -839,7 +839,7 @@ A backup takes all of `/data` but `config.yaml`'s `backup_exclude`. After a rest
 | `.bun/install/cache`, `cain/.bun/install/cache` | Bun fetches and compiles again |
 
 Once a day `data-upkeep.ts` clears Bun's compiled copies over 30 days old and Codex's half-made downloads over 7 days old,
-and logs one `[data]` line: how much `/data` holds and its biggest folders. After 3 failed days in a row Cain hears, once.
+and logs one `[data]` line: how much `/data` holds and its biggest folders, with the count of failed days in a row. After 3 failed days in a row Cain hears, and again after each 30 more.
 
 ### Your Claude sign-in across restarts (since 0.27.2)
 

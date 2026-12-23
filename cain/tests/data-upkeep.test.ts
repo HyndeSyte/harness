@@ -1,9 +1,9 @@
 // The daily upkeep of /data (rootfs/opt/cain/data-upkeep.ts): what it deletes, when it runs, and who hears when it fails.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { LEFTOVERS, SETTLE, sizeLine, upkeep, type Env, type Run } from "../rootfs/opt/cain/data-upkeep.ts";
+import { AGAIN, LEFTOVERS, SETTLE, relay, sizeLine, upkeep, type Env, type Run } from "../rootfs/opt/cain/data-upkeep.ts";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.now();
 const real: Run = (cmd) => { const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" }); return { code: p.exitCode ?? 99, out: p.stdout.toString(), err: p.stderr.toString() }; };
@@ -112,8 +112,9 @@ describe("when it runs", () => {
     expect([r.at(2 * DAY), existsSync(`${r.e.run}/data-upkeep.json`), r.at(2 * DAY + HOUR)]).toEqual(["done", false, "not due"]);
     for (const d of [r.e.data, r.e.run]) mkdirSync(`${d}/data-upkeep.json.tmp`);
     r.runs.length = 0;
-    expect(() => r.at(3 * DAY)).toThrow();
+    expect(r.at(3 * DAY)).toBe("failed");
     expect(r.runs).toEqual([]);
+    expect(r.log.at(-1)).toMatch(/^didn't run: neither \/data nor \/run takes its mark/);
   });
 });
 
@@ -133,6 +134,54 @@ describe("who hears", () => {
     expect(r.told().length).toBe(1);
     days(r, 10, 10);
     expect(r.told().length).toBe(2);
+  });
+  test("a partial measurement is a failure, and its size line says so; a file gone meanwhile is not", () => {
+    const err = "du: cannot read directory '/data/cain/x': Permission denied";
+    let du = { code: 1, err };
+    const r = rig((c) => (c[0] === "du" ? { ...du, out: `2048\t${c.at(-1)}\0` } : good(c)));
+    days(r, 0, 2);
+    expect(r.told().length).toBe(1);
+    expect(r.told()[0]).toContain("failed 3 days in a row (du ended with 1, so the size is partial)");
+    expect(r.log).toContain("/data holds 2 MB. Biggest: . Partial: du ended with 1. Failed days in a row: 3");
+    du = { code: 1, err: "du: cannot access '/data/a.pile': No such file or directory\n" };
+    expect(r.at(3 * DAY)).toBe("done");
+    expect(r.log.at(-1)).toBe("/data holds 2 MB. Biggest: . Failed days in a row: 0");
+  });
+  test("a failure before the run's first save counts like any other", () => {
+    const r = rig(good);
+    writeFileSync(`${r.e.data}/probe`, "");               // its install marker can't be read
+    days(r, 0, 2);
+    expect(r.runs).toEqual([]);
+    expect(r.told().length).toBe(1);
+    expect(r.told()[0]).toMatch(/failed 3 days in a row \(before the run: .*ENOTDIR/);
+    expect(r.log.at(-1)).toMatch(/^failed \(3 days in a row\): before the run/);
+  });
+  test("with no place for its mark, Cain still hears, once a day", () => {
+    const r = rig(good), start = DAY - (T0 % DAY);         // the first midnight (UTC) after T0
+    writeFileSync(`${r.e.data}/probe`, "");
+    for (const d of [r.e.data, r.e.run]) mkdirSync(`${d}/data-upkeep.json.tmp`);
+    for (let t = start; t < start + 3 * DAY; t += 10 * 60_000 + 7_000) r.at(t);
+    expect(r.runs).toEqual([]);
+    expect(r.told().length).toBe(3);
+    expect(r.told()[0]).toMatch(/can't run \(before the run: .*; neither \/data nor \/run takes its mark/);
+  });
+  test("a failure that lasts is said again after each 30 more failed days", () => {
+    const r = rig(bad);
+    folders(r);
+    days(r, 0, 3 + 2 * AGAIN);
+    expect(r.told().map((t) => /failed (\d+) days/.exec(t)![1])).toEqual(["3", "33", "63"]);
+  });
+  test("the queue is appended to the way notice.sh does: a new one is 0600, one already there keeps its owner and mode", () => {
+    const r = rig(), q = r.e.queue;
+    relay(q, "a");
+    if (process.platform !== "win32") expect(statSync(q).mode & 0o777).toBe(0o600);
+    chmodSync(q, 0o640);
+    if (process.getuid?.() === 0) chownSync(q, 1000, 1000);
+    const was = statSync(q);
+    relay(q, "b");
+    const now = statSync(q);
+    expect([now.mode, now.uid, now.gid]).toEqual([was.mode, was.uid, was.gid]);
+    expect(r.told()).toEqual(["a", "b"]);
   });
   test("runs that are cut off count, and a line that couldn't be queued is tried again", () => {
     const r = rig(() => { throw new Error("cut off"); });
