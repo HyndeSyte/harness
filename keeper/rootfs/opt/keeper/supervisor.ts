@@ -14,18 +14,19 @@ export interface Http { (url: string, init: RequestInit): Promise<Response> }
 export const DOWNLOAD_MAX = 200 * 1024 * 1024;
 export const DOWNLOAD_MS = 300_000;
 export function supervisor(token: string, base = "http://supervisor", http: Http = fetch) {
-  const call = async (method: string, path: string, body?: unknown, ms = SUPERVISOR_CALL_MS) => {
+  const call = async (method: string, path: string, body?: unknown, ms = SUPERVISOR_CALL_MS, signal?: AbortSignal) => {
     const r = await http(`${base}${path}`, {
       method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(ms),
+      body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([AbortSignal.timeout(ms), signal]) : AbortSignal.timeout(ms),
     });
     let j: any = null;
     try { j = await r.json(); } catch { /* no body */ }
     return { status: r.status, ok: r.ok && j?.result === "ok", data: j?.data, message: typeof j?.message === "string" ? j.message.slice(0, 160) : "" };
   };
   return {
-    async appInfo(slug: string): Promise<AppInfo | null> {
-      const r = await call("GET", `/addons/${encodeURIComponent(slug)}/info`);
+    // (0.3.0) signal: the install watch's own, aborted when it stops waiting.
+    async appInfo(slug: string, signal?: AbortSignal): Promise<AppInfo | null> {
+      const r = await call("GET", `/addons/${encodeURIComponent(slug)}/info`, undefined, SUPERVISOR_CALL_MS, signal);
       if (!r.ok || typeof r.data?.version !== "string") return null;
       return { version: r.data.version, state: typeof r.data.state === "string" ? r.data.state : "unknown" };
     },

@@ -1543,14 +1543,16 @@ next day. All of this has to hold, or the date keeps its card:
   address it was sent from and says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
   a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* on a
   card that says so and came after that *Undo*.
-- The email writes the day out as a date ("Nov 9", "11/9"), and every day by it is accounted for. Its own
-  sentence or list line writes that one day and no other. The sentences before and after it, back and on to the
-  next one that writes a date, write only days of other events read from the same email, each in a sentence that
-  names its event. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or
-  count of days next to it ("all week", "three days", "through Friday", "daily") asks. So do a day after "from",
-  "after" or "now", "every Monday", and a date with no year more than 180 days off.
-- Every time in that sentence says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is
-  the afternoon. Any other bare time asks, whatever is near it: "8:00", and the 4:00 in "4:00 to 7:00 PM".
+- The email writes the day out as a date ("Nov 9", "11/9") on a line of a list: a row, a bullet or a plain line
+  with no sentence end (. ! ?) in it, in an email with at least three such lines. A date in a sentence always
+  asks, even when the list has it too. The line writes that one day and no other. Every day from the list's line
+  before it to the one after, and wherever the email names it again, is its own or that of another event read from the same email and
+  named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
+  days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
+  "now", "every Monday", and a date with no year more than 180 days off.
+- Every time on that line says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is the
+  afternoon. In "4:00 to 7:00 PM" the end's PM counts for the start too, when that puts the start first. Any
+  other bare time asks, like "8:00", or the 9:00 in "9:00 to 3:00 PM".
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
@@ -1564,21 +1566,21 @@ still isn't an event. If Family doesn't confirm a date within a day of tries, th
 it.
 
 **A later school email moves or cancels what Harness added (0.29.5).** With no tap, it takes the old day off
-and puts the new one on, or takes the event off, when all of this holds: the email passes every check above,
-it comes from the same address, which you still trust, it uses exactly the same name (and day and time, for
-a cancellation), only one event Harness added fits, and that event is exactly as Harness wrote it. A move
-also needs the email to give that event's old day and new day together: "The concert has moved from Dec 10
-to Dec 15", "The concert on Dec 10 is now Dec 15" or "The Dec 10 concert is now Dec 15". Given that way, the
-old day is accounted for; any other day around the new one still has to be. The line says what changed, and
-*Undo* puts it back.
+and puts the new one on, or takes the event off, when all of this holds: the email passes every check above
+(so the change is on a line of a list, not in running text), it comes from the same address, which you still
+trust, it uses exactly the same name (and day and time, for a cancellation), only one event Harness added fits,
+and that event is exactly as Harness wrote it. A move also needs its line to give that event's old day and new
+day together: "The concert has moved from Dec 10 to Dec 15", "The concert on Dec 10 is now Dec 15" or "The Dec
+10 concert is now Dec 15". Given that way, the old day is accounted for; any other day around the new one still
+has to be. The line you get says what changed, and *Undo* puts it back.
 
 When the email passes those checks but the name, day or time isn't exact, the old day isn't given that way,
 the address isn't trusted now, or two events fit, a card for each event it may mean (at most three) offers
-*Move it* or *Take it off*, and nothing changes until you tap. Any other move or cancellation changes
-nothing: you get a message that says what the email moves or calls off, with a move's new day, its old one
-when the email writes that out, and the address the email gives as its sender. *Apply* on a move puts the
-new day on Family; an old one that's there stays until you take it off. An event anyone has changed is left
-alone, and you're told what the email said.
+*Move it* or *Take it off*, and nothing changes until you tap. Any other move or cancellation, one in running
+text too, changes nothing: you get a message that says what the email moves or calls off, with a move's new
+day, its old one when the email writes that out, and the address the email gives as its sender. *Apply* on a
+move puts the new day on Family; an old one that's there stays until you take it off. An event anyone has
+changed is left alone, and you're told what the email said.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

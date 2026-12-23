@@ -39,7 +39,7 @@ _DATE = re.compile(rf"(?<![\w/:-])(?:({_WEEKDAY}),? (?:the )?)?(?:{_MONTH} ?(\d{
                    rf"(\d{{1,2}})(?:st|nd|rd|th)? (?:of )?{_MONTH}(?! \d{{1,2}}\b)|(\d{{1,2}})/(\d{{1,2}}))(?!\d|:\d)"
                    r"(?:,? ?/?20(\d\d)\b|/(\d\d)\b)?(?!/\d)", re.I)
 _CLOCK = re.compile(r"(?i)(?<![\w:/.$#])(?:(noon|midnight)\b|(\d{1,2})(?::([0-5]\d))?\s*([ap])m\b|"
-                    r"(\d{1,2}):([0-5]\d)(?![\d:]))")
+                    r"(\d{1,2}):([0-5]\d)(?![\d:]| *midnight))")
 # Days no date writes: a number left over, a range or a count.
 _NUMBER = re.compile(r"(?i)(?<![\w$.:#])\d{1,2}(?:(st|nd|rd|th)|(?!\w))|\b((?:four|fif|six|seven|eigh|nin|ten|eleven|"
                      r"twelf|\w+teen|\w+tie)th|(?:the|\w+ty)[- ](?:first|second|third)(?! ?\w))\b")
@@ -49,10 +49,9 @@ _PART = "(?:day|night|morning|afternoon|evening)"
 _SPAN = re.compile(rf"(?i)\b(?:daily|nightly|ongoing|onwards?|and beyond|continu\w+|(?!holi|birth)\w*{_PART}s|"
                    rf"(?:two|three|four|five|six|seven|ten|several|multi|\d+)[- ]?day|"
                    rf"(?:every|each|any) (?:[\w-]+ ){{0,2}}(?:{_PART}|{_WEEKDAY})|{_PART} (?:before|after)|"
-                   rf"(?:next|following|second|last|final) {_PART}|(?:a|the|all|whole|entire|full) (?:\w+ )?(?:week|month)|"
+                   rf"(?:next|following|second|last|final) {_PART}|"
                    rf"(?:before|after|by|on|at) (?:\w+ )?(?:thanksgiving|christmas|holidays)|"
-                   rf"(?:all|of the) (?:\w+ )?year|{_WEEKDAY}\W+(?:(?:to|and) )?{_WEEKDAY}|"
-                   r"(?:through|thru|until|till)(?!\s*(?:\d|noon|midnight)))\b")
+                   rf"(?:all|of the) (?:\w+ )?year|(?:through|thru|until|till)(?!\s*(?:\d|noon|midnight)))\b")
 _WEEK = re.compile(r"(?i)\b(?:week(?!ly (?:news|update|note|e-?mail))|month|(?:season|semester|break|vacation)\b)")
 _OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|around|about|not|now|(?:moved|changed|"
                    r"rescheduled|postponed|switched|pushed|shifted)\b.{0,40} (?:to|until|for))(?: on)?(?: the)? $")
@@ -60,7 +59,7 @@ _OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|a
 _BE = r"(?: (?:has|have|is|are|was|were|will|be|been))*"
 _MOVED = "(?:moved|changed|rescheduled|postponed|switched|pushed|shifted)"
 _NOW = rf"{_BE} (?:now|{_MOVED}(?: back| up)? (?:to|until|for))"
-_LED = r"(?P<led>^|[.,:;!?] |\bthat )(?:(?:the|our|your|this) )?"
+_LED = r"(?P<led>^[^\w\n]*|[.,:;!?] |\bthat )(?:(?:the|our|your|this) )?"
 # Mail many share: list only an exact address there.
 _SHARED = frozenset((
     "gmail googlemail google googlegroups groups icloud me mac aol ymail mail proton protonmail pm fastmail "
@@ -90,13 +89,14 @@ def proof(raw: bytes) -> str:
 
 
 def _times(text: str) -> set[str]:
-    """The times written, as HH:MM. A bare one is read only from 12:00 to 3:59, else it's "?"."""
+    """The times, as HH:MM; a bare one by its range's end ("4:00 to 7:00 PM"), or from 12:00 to 3:59, else "?"."""
     out = set()
     for c in _CLOCK.finditer(text):
         h, m = int(c[2] or c[5] or 12), int(c[3] or c[6] or 0)
-        pm = c[1].lower() == "noon" if c[1] else c[4] not in ("a", "A")
-        sure = 0 < h < 13 if c[1] or c[4] else h in (12, 1, 2, 3) and not re.match(
-            r"(?i)\D{,9}[\d:]+ ?am\b|\s*midnight", text[c.end():])
+        end = re.match(r"(?i)\s*(?:[-\u2013\u2014]|to|until) ?(\d+)(?::\d\d)? ?([ap])m\b", text[c.end():])
+        half = c[4] or end and h % 12 < int(end[1]) % 12 and end[2]
+        pm = c[1].lower() == "noon" if c[1] else half not in ("a", "A")
+        sure = 0 < h < 13 if c[1] or half else h in (12, 1, 2, 3) and not (end and end[2] in "aA")
         out.add(f"{h % 12 + 12 * pm:02d}:{m:02d}" if sure else "?")
     return out
 
@@ -123,31 +123,30 @@ def written(text: str, day: str) -> str:
 
 
 def _sentences(text: str) -> list[str]:
-    """Each sentence or list line; a blank line is ""."""
-    return [" ".join(p.split()) for line in _undotted(text).splitlines()
-            for p in re.split(r"(?<=[.!?])\s+(?=\S)|\s*[\u2022\u00b7]\s+(?=\S)", line)]
+    """Each sentence, with a stop, or list line, without."""
+    lines = [" ".join(line.split()) for line in _undotted(text).splitlines()]
+    return [p for s in lines for p in re.split("(?<=[.!?]) ", s + "." * bool(re.search("[.!?] ", s)))]
 
 
-def _accounted(part: str, far: int, day: date, what: str, others) -> bool:
-    """Whether every day here is `day`, or that of one of the `others` read from the email, named here without this one.
-    Up to the next sentence (far 1) no weekday, month, number or count is left over; then no count; then (3) dates only."""
-    names, days = mail_dates._names, [day]
+def _accounted(part: str, day: date, what: str, others) -> bool:
+    """Whether each day here is `day`, or one of the `others` read from the email, named without this one. A
+    weekday, month or number left over, or a range or count, is nobody's."""
+    names, days = mail_dates._names, []
     mine, words = names(what), names(part)
     hits = list(_DATE.finditer(part))
     for m in hits:
         if _is(m, day):
+            days.append(day)
             continue
         its = [x["date"] for x in others if isinstance(x, dict) and written(m[0], str(x.get("date"))) and (
             names(str(x.get("what"))) - mine) & words]
         if not its or mine <= words or re.search(r"(?i)\b(it|they)\b", part):
             return False
         days.append(date.fromisoformat(its[0]))
-    if far > 1 or _SPAN.search(part):
-        return far > 2 or not _SPAN.search(part)
     rest = _GRADES.sub(" ", _CLOCK.sub(" ", _DATE.sub(" ", part)))
     said = {w.lower()[:3] for w in re.findall(rf"(?i)\b{_WEEKDAY}", part) + re.findall(rf"(?i)\b{_MONTH}", rest)}
     return said <= {"may", *(f"{d:{f}}".lower() for d in days for f in ("%a", "%b"))} and not (
-        _WEEK.search(part) or any(hits or n[1] or n[2] for n in _NUMBER.finditer(rest)))
+        _SPAN.search(part) or _WEEK.search(part) or any(hits or n[1] or n[2] for n in _NUMBER.finditer(rest)))
 
 
 def _settled(text: str, what: str, day: date, was: str) -> tuple[str, str]:
@@ -167,25 +166,23 @@ def _settled(text: str, what: str, day: date, was: str) -> tuple[str, str]:
 
 
 def stated(text: str, day: date, at: str, today: date, what: str = "", others=(), moved: bool = False) -> bool:
-    """Whether the email writes this day (with no year it's near) and time in a sentence that writes no other, and all
-    around it, back and on to the next day written, is accounted for. It may be one `moved` to."""
+    """Whether the email writes this day (with no year it's near) and time only on a line of a list of three or more, with
+    no other day, and every day up to the lines next to it, and where it's named, is accounted for. It may be `moved` to."""
     parts, found = _sentences(text), False
-    for i, part in enumerate(parts):
+    dated = [i for i, p in enumerate(parts) if _DATE.search(p)]
+    rows = [i for i in dated if parts[i][-1] not in ".!?"]
+    for i in dated:
+        part = parts[i]
         own = [m for m in _DATE.finditer(part) if _is(m, day)]
         if not own:
             continue
-        if not _accounted(f"{what}: {part}", 0, day, what, ()) or (
-                not moved and any(_OPEN.search(part[:m.start()]) for m in own)):
+        if i not in rows or len(rows) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
             return False
-        for step in (-1, 1):
-            far, j = 1, i + step
-            while 0 <= j < len(parts):
-                if not _accounted(parts[j], far, day, what, others):
-                    return False
-                if _DATE.search(parts[j]):
-                    break
-                far = max(far, 2) if parts[j] else 3 if far > 1 else 1
-                j += step
+        a, b = max((j for j in dated if j < i), default=0), min((j for j in dated if j > i), default=len(parts))
+        names = mail_dates._names
+        if not moved and any(_OPEN.search(part[:m.start()]) for m in own) or not all(
+                _accounted(p, day, what, others) for j, p in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
+            return False
         times = _times(part)
         found = found or "?" not in times and (not at or at in times) and (
             day - today <= FAR or any(m[8] or m[9] for m in own))
