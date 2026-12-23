@@ -1085,6 +1085,45 @@ Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a
 files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
 in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
 
+### Alerts
+
+A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
+else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set.
+
+- **What sends one**: an upload whose Needs you holds a question posted in Discord after
+  the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
+  question send none, and nor does a question already waiting when the key was set. Several at once are one
+  alert. The object's own alarm sends it, never the upload, so a slow push service can't slow one down. It
+  looks again first: a question answered meanwhile, here or in Discord, sends none (one answered here counts at once,
+  before Cain's next upload).
+- **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
+  if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
+  out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
+- **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
+  it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too.
+- **A push carries no payload**, so neither the push service nor a lock screen
+  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+  sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
+  never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
+  one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
+  address. A device is named only in the site's own fixed words ("Safari on iPhone"). Any other failure is
+  tried again after 1, 5, 30 and 120 minutes, for the devices it failed on only; the log line is a count and the
+  status numbers. A send with no answer in 10 seconds may still have been taken, so that try can buzz a device twice.
+  Each device is crossed off as its push is taken, so a send that is cut off is finished for the
+  others, not started again.
+- **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
+  and are sent nothing.
+
+To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
+kept about the questions. `worker/push-key.ts` can only make a new key, never bring one back.
+
+**Going back** to a Worker from before alerts: delete the key first, see GET `/alerts` answer `"key":null`, wait until the
+site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
+would leave them stored. Never go back past the version that brought the key with the key still set: assume that
+loses the key.
+
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1408,13 +1447,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's five routes, exactly `<app hostname>/snapshot`, `<app
-  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices` and `<app
-  hostname>/outages`, so the app reads
+  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
+  hostname>/outages` and `<app hostname>/alerts`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, and GET `/outages`: Outages, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET and POST `/alerts`: Alerts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1431,14 +1470,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices` and GET `/outages`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1489,6 +1528,15 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   the first 8 characters of `unique_key`, `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
   and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
+
+**The alerts route.** GET `/alerts` answers the owner `{"v":1,"key":<the public half, or null>,"on":false,
+"last":[<ids the last alert was about>],"devices":<how many alerts are on for>,"failed":<null, or the {"status","at"} of the last
+send that failed>,"stopped":{<a device's name>:<when>}}`, a
+status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
+or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
+last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
+`X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
+key, 507 with 10 devices already on.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1796,6 +1844,8 @@ repository or GitHub.
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
+- `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
+  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the
