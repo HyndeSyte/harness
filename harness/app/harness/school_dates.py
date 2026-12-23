@@ -404,7 +404,7 @@ class SchoolDates:
             moved, lines = state == "fam_moved", []
             with self.ledger.tx() as db:
                 for r in mine:
-                    was, sure = r["shown"].get("was"), moved or r["shown"].get("old")
+                    was, sure = r["shown"].get("was"), moved or r["shown"].get("old") or r["day"] != self.today
                     lines.append((self._line(r) if sure else render.escape(_title(r))) + (
                         f" (it was {_day(was)})" if was else ""))
                     self._set(r["key"], db, state="fam_ask" if moved else "fam_done", batch=mail + "m",
