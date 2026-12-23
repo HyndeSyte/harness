@@ -9381,9 +9381,12 @@ class CalendarChange:
 
     # -- undo ----------------------------------------------------------------------------------
     def _undo_button(self, db, proposal_id: str, label: str = "Undo", ttl_s: int = UNDO_TTL_S) -> tuple[list, list]:
-        if self.taps_off and label == "Undo":
+        mail = db.execute("SELECT 1 FROM proposals p JOIN jobs j ON j.id=p.job_id WHERE p.id=? AND j.kind='mail_change'",
+                          (proposal_id,)).fetchone()
+        if self.taps_off and label == "Undo" and not mail:
             # 0.28.0: with Cain in front, a receipt has no Undo: he asks Cain, who hands the undo over. "Undo both"
-            # stays: it is a choice only he can make (undo the later change too, or leave both).
+            # stays: it is a choice only he can make (undo the later change too, or leave both). So does a school
+            # mail's move or cancellation (0.29.5): it began with a tap on its card, not with words to Cain.
             return None, None
         nonce = choices.mint(self.ledger, kind="calendar_change_undo", target=proposal_id,
                              chat_id=self.chat_id, ttl_s=ttl_s, db=db)

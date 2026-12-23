@@ -313,10 +313,10 @@ class Controller:
             first = last = day.isoformat()
         change = {"calendar": "family", "op": "add", "title": title, "dates": "", "start": first,
                   "end": last, "days": "", "until": "", "location": "", "kind": "", "every": ""}
-        self._mail_change(change, f"From his mail, for the Family calendar: {title}, {day:%a %b} {day.day}")
+        self._mail_change(change, f"From his mail, for the Family calendar: {title}, {day:%a %b} {day.day}", "mail_family")
         return True
 
-    def _mail_change(self, change: dict, said: str) -> bool:
+    def _mail_change(self, change: dict, said: str, kind: str = "mail_change") -> bool:
         """One change to Family he tapped on a card from his mail. Whether it was handed over."""
         d = effects.REGISTRY[effects.CALENDAR_CHANGE]
         try:
@@ -326,7 +326,7 @@ class Controller:
             return False
         owner = self.config.owner_user_id
         with self.ledger.tx() as db:
-            job_id = self.ledger.made_job(owner, said, kind="mail_family", db=db)
+            job_id = self.ledger.made_job(owner, said, kind=kind, db=db)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
