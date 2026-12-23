@@ -89,7 +89,7 @@ import { readNoFollow } from "../feed/side";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, raiseAlarm, runMode, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -269,6 +269,9 @@ const link = new Link({
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
+  // 0.35.7 (installs.ts): own by the run script's word and its file both
+  installs: { call: (path, body, ms) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, ms), sign: shipPriv ? (data) => edSign(null, data, shipPriv) : undefined,
+    own: () => process.env.LINK_MODE === "own" && runMode() === "own" },
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },
   signShip: shipPriv ? (claim) => makeToken(claim, (data) => edSign(null, data, shipPriv)) : undefined,
   // Keeper 0.1.9: his tap on the rotation card, signed with the Ship key here and sent to the keeper (rotation.ts)
@@ -419,6 +422,7 @@ async function askKeeper(): Promise<void> {
 }
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
+setInterval(() => { void link.holdsLook().catch((e) => capLog(`no look at Keeper's holds: ${String(e).slice(0, 80)}`)); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 
