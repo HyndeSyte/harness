@@ -182,6 +182,8 @@ test("the sending key gone, or its Worker put back, where he had alerts on: it s
     return said;
   };
   expect(await top()).toBe(WORDS.back);
+  // Read at the top of Home, away from the Alerts title, so its first words say what is on again.
+  expect(WORDS.back).toMatch(/^Alerts are on for this device again\./);
   key = null;
   expect([await top(), await top()]).toEqual([WORDS.ended, undefined]);
 });

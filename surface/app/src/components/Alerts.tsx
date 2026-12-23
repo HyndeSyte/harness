@@ -12,7 +12,7 @@ import { T } from "./Text";
 export const WORDS: Record<State, string> = {
   on: "On for this device. An alert says only that Cain has a question, never what it is. From 10 PM to 7 AM alerts wait until morning.",
   failing: "On for this device, but alerts aren't getting through: the last one wasn't delivered. New questions still show here and in Discord.",
-  back: "On for this device again. They had stopped here, so a question may have come with no alert.",
+  back: "Alerts are on for this device again. They had stopped here, so a question may have come with no alert.",
   off: "Off for this device. Turn them on to hear when Cain has a new question.",
   stopped: "Alerts stopped on this device. Turn them on again to hear when Cain has a new question.",
   ended: "Alerts stopped on this device, and can't be turned on again right now. New questions still show here and in Discord.",
