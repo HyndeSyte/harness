@@ -210,17 +210,17 @@ describe("the probe's alarms and its outside heartbeat", () => {
     await runPass({ ...d, now: T + 300 });
     expect(notices.map((n) => n[1])).toEqual(["probe"]);
   });
-  test("a sign-in screen alarms that he needs sign-in, an API error screen that the model's API isn't answering, never as failures", async () => {
+  // Signed out is never read from his screen: signin-alarm.test.ts.
+  test("an API error screen alarms that the model's API isn't answering, never as a failure; a sign-in screen raises nothing", async () => {
     const dir = tmp(); world(dir);
-    const { d, notices } = passDeps(dir, { screen: () => "signin", tmux: () => false });
-    expect((await runPass(d)).status).toBe("signin");
-    expect(notices).toEqual([["tell", "needs-signin", ""]]);
-    world(dir, T + 300);
-    await runPass({ ...d, now: T + 300 });
-    expect(notices.length).toBe(1);                                // once a stretch
-    world(dir, T + 600);
-    expect((await runPass({ ...d, screen: () => "api", now: T + 600 })).status).toBe("api");
-    expect(notices.at(-1)).toEqual(["tell", "api-down", ""]);
+    const { d, notices } = passDeps(dir, { screen: () => "signin" });
+    expect((await runPass(d)).status).toBe("ok");
+    expect(notices).toEqual([]);
+    for (const t of [T + 300, T + 600]) {
+      world(dir, t);
+      expect((await runPass({ ...d, screen: () => "api", tmux: () => false, now: t })).status).toBe("api");
+      expect(notices).toEqual([["tell", "api-down", ""]]);         // once a stretch
+    }
     world(dir, T + 900);
     await runPass({ ...d, screen: () => "other", tmux: () => true, now: T + 900 });
     expect(notices.at(-1)).toEqual(["clear", "probe"]);
@@ -229,8 +229,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
     const box = "─".repeat(20);
     expect(screenOf(`hello\n${box}\n> \n${box}\n? for shortcuts\n`, "ready")).toBe("ready");
     expect(screenOf("Thinking…\n✻ Working (12s · esc to interrupt)\n", "other")).toBe("working");
-    expect(screenOf("Invalid API key · Please run /login\n", "other")).toBe("signin");
+    expect(screenOf("Please run /login · API Error: 401 authentication_error\n", "other")).toBe("other");   // nor the API not answering
     expect(screenOf("Paste code here if prompted >\n", "other")).toBe("signin");
+    expect(screenOf("Paste code here if prompted >\n", "ready")).toBe("ready");                              // his prompt is there: old output
     expect(screenOf("⎿ API Error: 529 overloaded_error\n", "ready")).toBe("api");
     expect(screenOf("Retrying in 8 seconds… (attempt 3/10)\n✻ Working (esc to interrupt)\n", "other")).toBe("api");
     expect(screenOf("", "other")).toBe("other");
