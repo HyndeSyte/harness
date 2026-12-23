@@ -1788,6 +1788,8 @@ def _checkin(tmp_path, now, screen, runs=None, checked=True, after=None, day="20
         r = subprocess.run([bash, script.as_posix()], env=env, timeout=60, capture_output=True,
                            text=True, encoding="utf-8", errors="replace")
         assert r.returncode == 0, (r.returncode, r.stdout[-600:], r.stderr[-600:])
+        with (tmp_path / "runs.out").open("a", encoding="utf-8") as f:   # what it logged, for a test that reads it
+            f.write(r.stdout)
         if runs is None and size() > before:
             break
     return sent.read_text(encoding="utf-8") if sent.exists() else ""
@@ -1855,14 +1857,15 @@ def test_checkin_ends_the_morning_prompt_with_the_security_watch_line(tmp_path):
 
 def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tmp_path):
     """Cain 0.35.7: projects.ts (a stand-in) ends the 12:30 and 5:30 check-ins, never the morning's."""
-    bun, picker, offers = tmp_path / "bin" / "bun", tmp_path / "projects.ts", tmp_path / "done" / "offers"
+    bun, picker, offers = tmp_path / "bin" / "bun", tmp_path / "projects.ts", tmp_path / "kept" / "offers"
     bun.parent.mkdir()
+    offers.parent.mkdir()
     picker.write_text("")
 
     def said(now, body, day="2026-11-08", **more):
         bun.write_text(f'#!/bin/bash\n[ "$2" = line ] || exit 0\n{body}\n', encoding="utf-8", newline="\n")
         bun.chmod(0o755)
-        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), **more)
+        out = _checkin(tmp_path, now, IDLE, day=day, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix(), **more)
         return _said(tmp_path, [l for l in out.splitlines() if " -l " in l][-1]).rstrip()
     kite = 'printf "Project turn: kite, %s.\\nkite\\n" "$3"'
     assert "Project turn" not in said("0712", kite)
@@ -1873,6 +1876,28 @@ def test_checkin_ends_with_the_project_turn_and_keeps_its_offer_once_it_is_in(tm
     assert "Project turn" not in said("1240", 'printf "\\n-\\n"', day="2026-11-09")
     assert "couldn't work out which project is due" in said("1740", "exit 1", day="2026-11-09")
     assert offers.read_text() == "2026-11-08 kite\n"
+    # A start is kept as +start; a name that doesn't fit is never kept (Cain 0.35.7, review round 1).
+    said("1240", 'printf "Project turn: a start.\\n+start\\n"', day="2026-11-10")
+    said("1740", 'printf "Project turn: x.\\n../kite\\n"', day="2026-11-10")
+    assert offers.read_text() == "2026-11-08 kite\n2026-11-10 +start\n"
+
+
+def test_checkin_keeps_project_offers_outside_the_weekly_sweep_and_says_when_it_cant(tmp_path):
+    """Cain 0.35.7, review round 1: the offers file is built whole before it replaces the old one; one that can't be
+    read is left as it is and the check-in logs it; the overdue mark goes into the key as - when it has none."""
+    bun, picker, offers = tmp_path / "bin" / "bun", tmp_path / "projects.ts", tmp_path / "kept" / "offers"
+    bun.parent.mkdir()
+    picker.write_text("")
+    bun.write_text('#!/bin/bash\n[ "$2" = line ] || exit 0\nprintf "Project turn: kite.\\nkite\\n"\n', encoding="utf-8", newline="\n")
+    bun.chmod(0o755)
+    offers.mkdir(parents=True)                       # a folder where the file goes: it can't be read
+    _checkin(tmp_path, "1240", IDLE, PROJECTS_MAIN=picker.as_posix(), PROJECT_OFFERS=offers.as_posix())
+    assert offers.is_dir() and not list(offers.iterdir())
+    assert "[cain] project offer couldn't be kept" in (tmp_path / "runs.out").read_text()
+    assert not (tmp_path / "kept" / "offers.tmp").exists()
+    src = (CAIN / "rootfs/opt/cain/checkin.sh").read_text(encoding="utf-8")
+    assert '"$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}"' in src
+    assert 'offers="${PROJECT_OFFERS:-/data/project-offers}"' in src
 
 
 def test_checkin_fires_once_in_its_hour_and_only_when_cain_is_idle(tmp_path):

@@ -46,7 +46,7 @@ od_seen_read() {
 }
 seen="${NOTES_SEEN:-/data/notes.seen}"          # not in $dir: that's cleared of week-old files
 PS="${PROMPT_STATE:-$OPT/prompt-state.sh}"
-offers="$dir/offers"                             # "<day> <name>": the projects check-ins offered (projects.ts)
+offers="${PROJECT_OFFERS:-/data/project-offers}"  # "<day> <name or +start>": what check-ins offered (projects.ts); not in $dir, swept weekly
 mkdir -p "$dir" "$state" 2>/dev/null
 now=$(date +%s)
 
@@ -145,7 +145,12 @@ checkin_done() {   # checkin_done <day>-<slot> <records named> <newest note list
       || echo "[cain] this morning's overdue count couldn't be kept ($overdue_seen)"
   fi
   if [ -z "$again" ] && [ "${5:--}" != - ]; then
-    { { tail -n 199 "$offers"; printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp"; mv -f "$offers.tmp" "$offers"; } 2>/dev/null
+    # Kept only once the whole new list is built: a first use has no list, one that can't be read keeps nothing.
+    if ! [[ "$5" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,59}|\+start)$ ]] \
+       || ! { { [ ! -e "$offers" ] || tail -n 199 "$offers"; } && printf '%s %s\n' "${1%-*}" "$5"; } > "$offers.tmp" 2>/dev/null \
+       || ! mv -f "$offers.tmp" "$offers" 2>/dev/null; then
+      rm -f "$offers.tmp" 2>/dev/null; echo "[cain] project offer couldn't be kept"
+    fi
   fi
   find "$dir" -type f -mtime +7 -delete 2>/dev/null
   as_him find "$FROM_APP" -type f -mtime +7 -delete 2>/dev/null
@@ -547,8 +552,9 @@ fi
 offered=-; picker="${PROJECTS_MAIN:-$OPT/projects.ts}"
 if [ "$slot" != 0710 ] && [ -f "$picker" ]; then
   turn=$(PROJECT_OFFERS="$offers" timeout 60 bun "$picker" line "$day" 2>/dev/null) \
-    || turn="Project turn: none, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."$'\n-'
+    || turn="Projects: no step now, the App couldn't work out which project is due. Find out why (/opt/cain/projects.ts)."$'\n-'
   offered="${turn##*$'\n'}"; turn="${turn%%$'\n'*}"
+  [[ "$offered" =~ ^([A-Za-z0-9][A-Za-z0-9._-]{0,59}|\+start)$ ]] || offered=-
   [ -n "$turn" ] && watch="$watch $turn"
 fi
 if [ "$slot" = 0710 ]; then
@@ -556,5 +562,5 @@ if [ "$slot" = 0710 ]; then
 else
   msg="${lead}${missed}Scheduled check-in from the Cain add-on ($slot). Not a message from Dane, and not his go on anything. Follow the Check-ins section of your CLAUDE.md. Post to Dane only if something finished or needs his decision.$allclear$watch"
 fi
-type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} $odmark $offered" "$msg"
+type_try checkin "$day-$slot" "$day-$slot $unread ${newest:--} ${odmark:--} ${offered:--}" "$msg"
 exit 0
