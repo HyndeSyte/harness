@@ -16,7 +16,7 @@
 // versions, and addressed to one check (a hash of its URL): a change of harness_alert drops what the old check was owed, and
 // tells the new one about trouble still open, so a "working again" only ever goes to a check that got the trouble.
 import { createHash } from "node:crypto";
-import { parseReport, REPORT_APPS, reportUrl } from "./report.ts";
+import { NOT_200, parseReport, REPORT_APPS, reportUrl } from "./report.ts";
 
 export const WATCH_MS = 15 * 60_000;
 export const GOOD_READS = 31;                    // reads 30 seconds apart: 15 minutes from the first to the last
@@ -146,14 +146,15 @@ export class InstallWatch {
     }
     const mono = d.mono();
     let r = recs[slug];
-    this.undo?.seen(slug, r?.version !== info.version);
+    this.undo?.seen(slug, info.version, r?.version !== info.version);
     if (r?.version !== info.version) {
       d.log(`install watch: ${who} ${info.version} ${r ? `was installed over ${r.version}: watched until it has worked for 15 minutes` : "is installed; its next install is watched"}`);
       r = recs[slug] = { version: info.version, since: d.now(), ...(r ? { watching: true } : {}), ...(r?.open ? { open: true, to: r.to } : {}), ...(r?.out ? { out: r.out } : {}) };
       this.reads.delete(slug); this.last.delete(slug);
       d.save();
     }
-    if (!r.watching) return;
+    // (0.4.0) the undo hears every answer, watched or not
+    if (!r.watching) return void this.undo?.read(slug, r.version, await this.within((s) => d.read(reportUrl(slug, port), s), null));
     // Time watched, on the monotonic clock, between two polls of this run: a gap over GAP_MS (Keeper or the Supervisor away)
     // isn't counted, and the reads from before it don't count either. The first poll after a start counts nothing.
     const prev = this.last.get(slug), gap = prev === undefined ? -1 : mono - prev;
@@ -162,7 +163,7 @@ export class InstallWatch {
     this.last.set(slug, mono);
     d.save();                                                 // the checkpoint: a restart keeps the time watched so far
     const raw = await this.within((s) => d.read(reportUrl(slug, port), s), null);
-    const odd = this.undo?.read(slug, r.version, raw) ?? "", why = notWorking(r.version, raw, info.state) || odd;
+    const odd = this.undo?.read(slug, r.version, raw) ?? "", why = notWorking(r.version, raw === NOT_200 ? null : raw, info.state) || odd;
     const reads = [...(this.reads.get(slug) ?? []), !why].slice(-GOOD_READS), row = reads.slice(-BAD_READS), failed = reads.filter((ok) => !ok).length;
     this.reads.set(slug, reads);
     if (!failed && reads.length === GOOD_READS) {
@@ -184,9 +185,10 @@ export class InstallWatch {
     r.open = true; r.to = key;
     (r.out ??= []).push({ to: key, ok: false, line: `${who} ${r.version} isn't working after ${Math.floor(age / 60_000)} minutes of Keeper watching it: ${what}. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` });
     r.out = r.out.slice(-OUT_MAX);
-    // (0.4.0) the page is queued first; the undo sets what it says Keeper did, and saves before it acts
+    d.save();
+    // (0.4.0) the page is on disk first; the undo sets what it says Keeper did, and saves before it acts
     const n = r.out.at(-1)!, line = n.line;
-    try { await this.undo?.bad(slug, r.version, raw, (did) => { n.line = line.replace("Keeper only watches: it changed nothing.", () => did); }); } finally { d.save(); }
+    try { await this.undo?.bad(slug, r.version, raw, info.state, (did) => { n.line = line.replace("Keeper only watches: it changed nothing.", () => did); }); } finally { d.save(); }
   }
   // The messages owed, in order, each until Healthchecks took it; one not taken holds those after it.
   private async flush(slug: string, url: string, key: string): Promise<void> {

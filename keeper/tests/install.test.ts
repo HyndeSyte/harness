@@ -251,8 +251,13 @@ describe("0.3.0: Harness's alert check stands apart from Cain's", () => {
     const dir = join(import.meta.dir, ".."), text = (p: string) => readFileSync(join(dir, p), "utf8").replace(/\r/g, "");
     const cfg = text("config.yaml"), src = text("rootfs/opt/keeper/install.ts"), made = /new InstallWatch\(\{.*\}\);/.exec(text("rootfs/opt/keeper/main.ts"))![0];
     expect(cfg).toContain('\n  harness_alert: ""\n'); expect(cfg).toContain("\n  harness_alert: password?\n");
-    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).not.toMatch(/roll|restore|(?<!It\n  puts )back(?! a new Harness version that never answered, once, from a backup made before it)(?!up made before it)/);
+    expect(/^description:[\s\S]*?(?=^arch:)/m.exec(cfg)![0]).toBe("description: >-\n  Covers only the first 15 minutes after each App install: tells you on your phone when a\n  new version of Harness does not come up working, once you give it an alert check. It\n  puts back a new Harness version that never answered, once, from a backup made before it.\n");
     expect([...src.matchAll(/^import .* from "(.*)";$/gm)].map((m) => m[1])).toEqual(["node:crypto", "./report.ts"]); expect(src).not.toMatch(/fetch\(/);
+    expect([...src.matchAll(/import\(.*/g)].map((m) => m[0])).toEqual(['import("./undo.ts").Undo;']);   // a type only: the undo is handed in
     expect([...made.matchAll(/\b(?:sup|k)\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(["appInfo", "installAlert", "save", "st"]);
+    // (0.4.0) the undo is handed exactly these Supervisor calls, and nothing else of the Supervisor's
+    const main = text("rootfs/opt/keeper/main.ts"), undo = /new Undo\(\{[\s\S]*?\}\);/.exec(main)![0];
+    expect(/sup: \{ ([\w, ]+) \}/.exec(undo)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy"); expect(undo.match(/\bsup\b/g)!.length).toBe(1);
+    expect(/const \{ ([\w, ]+) \} = sup;/.exec(main)![1]).toBe("appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy");
   });
 });

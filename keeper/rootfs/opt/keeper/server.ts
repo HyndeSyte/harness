@@ -115,8 +115,8 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
     if (!SLUG.test(app)) return json({ status: "refused", why: "not an App slug" }, 400);
     return json(await k.armed(app));   // (0.1.8) under the claim record's lock, its counter saved first
   }
-  if (req.method === "POST" && url.pathname === "/snapshot") {   // (0.4.0) ?app=<slug>: undo.ts ask
-    const r = k.snapshot?.(caller, url.searchParams.get("app") ?? "") ?? { status: "refused" as const };
+  if (req.method === "POST" && url.pathname === "/snapshot") {   // (0.4.0) ?app=<slug>&run=<the Ship run's id>: undo.ts ask
+    const r = k.snapshot?.(caller, url.searchParams.get("app") ?? "", url.searchParams.get("run") ?? "") ?? { status: "refused" as const };
     return json(r, { ok: 200, pending: 202, refused: 409 }[r.status]);
   }
   if (req.method === "GET" && url.pathname === "/rotation") { const r = k.rotationView(caller); return json(r.body, r.status); }

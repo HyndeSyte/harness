@@ -498,13 +498,17 @@ async function serve(): Promise<void> {
   readReports();
   setInterval(readReports, POLL_MS);
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
-  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
+  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal, true), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   // (0.4.0) The undo.
   const kept = k.st.undo = parseUndo(k.st.undo);
-  const undo = installs.undo = new Undo({ mono: () => performance.now(), installs: () => (k.st.installs ??= {}), recs: () => kept,
-    save: () => k.save(), log, name: appName, read: readReport, ports: () => k.opts.report, keys: backupKeys(), sup });
-  k.snapshot = (caller, app) => undo.ask(caller, app);
+  const { appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy } = sup;
+  const undo = installs.undo = new Undo({ mono: () => performance.now(), installs: () => (k.st.installs ??= {}), recs: () => kept, save: () => k.save(), log, name: appName,
+    read: (url) => readReport(url, undefined, undefined, true), ports: () => k.opts.report, keys: backupKeys(), sup: { appInfo, makeBackup, backupInfo, backups, deleteBackup, restore, diskFree, busy } });
+  k.snapshot = (caller, app, run) => undo.ask(caller, app, run);
+  const tidy = () => { void undo.tidy().catch(() => {}); };
+  tidy();
+  setInterval(tidy, 10 * 60_000);
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);
   // The dead-man check (0.1.3): its own timer, apart from the poll, so it stops only with the process.
