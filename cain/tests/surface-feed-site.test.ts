@@ -169,3 +169,14 @@ describe("0.30.0: the talk on the link's site file", () => {
     expect(C.liveKey(w, site({ talk: JSON.parse(JSON.stringify(one)) }))).toBe(k1);
   });
 });
+
+test("the next tick comes after a minute, or as soon as the link's site file changes, during the tick too", async () => {
+  const { nextTick, siteMark } = await import("../rootfs/opt/cain/feed/main.ts");
+  const f = join(mkdtempSync(join(tmpdir(), "feed-next-")), "site.json");
+  let slept = 0;
+  const wait = async (writeAt?: number) => { slept = 0; await nextTick(f, siteMark(f), async (ms) => { if ((slept += ms) === writeAt) writeFileSync(f, "{}"); }); return slept; };
+  expect(await wait()).toBe(60_000);
+  expect(await wait(3_000)).toBe(3_000);
+  expect(await wait()).toBe(60_000);
+  await nextTick(f, "as it was before the tick", async () => { throw new Error("waited"); });
+});
