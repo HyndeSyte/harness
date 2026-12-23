@@ -2,11 +2,11 @@
 
 ## 0.29.5
 
-- **When your kids' school moves or cancels a date that's on Family, one tap does it.** You get one card with the event as Family shows it, both days for a move, and the school's own words. *Move it* or *Take it off* does the whole thing, and one *Undo* puts it back. Nothing changes without your tap.
-- **It's offered only when one event can be meant.** The event must be one Harness put there from that school's mail. If two could fit, or none, you get the message as before and Family stays as it is.
-- **If someone changed the event since, the card says so.** If it changes after the card, your tap leaves it alone and tells you.
+- **When your kids' school moves or cancels a date that's on Family, one tap does it.** You get one card with the event as Family shows it, both days for a move, and the school's own words. One *Undo* puts it back. Nothing changes without your tap.
+- **It's offered only when one event can be meant.** It must be one Harness put there from that school's mail. Otherwise you get the message as before.
+- **If someone changed the event since, the card says so.** If that happens after the card, your tap leaves it alone.
 - **A school on your `school_senders` list always has its mail read**, even with a plain subject.
-- **A cancelled date is no longer dropped when the email isn't clearly from the school.** You get a message, and nothing changes.
+- **A cancelled date is no longer dropped when the email isn't clearly from the school.** You get a message.
 
 ## 0.29.4
 

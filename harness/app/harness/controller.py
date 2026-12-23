@@ -317,7 +317,7 @@ class Controller:
         return True
 
     def _mail_change(self, change: dict, said: str, kind: str = "mail_change") -> bool:
-        """One change to Family he tapped on a card from his mail. Whether it was handed over."""
+        """One change to Family, tapped on a mail's card. Whether it was handed over."""
         d = effects.REGISTRY[effects.CALENDAR_CHANGE]
         try:
             params = d.validate({"changes": [change]})

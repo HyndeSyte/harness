@@ -204,8 +204,8 @@ def _on(m, day: date) -> bool:
 
 
 def says(text: str, what: str) -> str:
-    """The sentences and list lines that say this very thing is moved or called off. "" when one of them may be about
-    something else ("the concert rehearsal"), says only maybe, or gives more days than dates."""
+    """The sentences and list lines that say this very thing is moved or called off. "" when one may be about something
+    else ("the concert rehearsal"), says only maybe, or gives days that aren't dates."""
     text, what = (re.sub(r"['\u2019]s\b", "", x).replace("\u2019", "'") for x in (text, what))
     name = re.compile(r"\b" + r"\W+".join(re.escape(mail_dates._stem(w)) + r"(?:e?s|e|y|ies|ing|ed)?" for w in re.findall(
         r"\w+", what.casefold())) + r"\b", re.I)
@@ -230,7 +230,7 @@ def says(text: str, what: str) -> str:
                          or re.search(rf"(?i)\b{_CHANGE}(?:\s+(?:{_PLAIN}|{_LINK}))*\s*$", before))):
                 return ""
         out, last = [*out, part], True
-    return " ".join(out) if len(out) < 5 else ""
+    return " ".join(out)
 
 
 def change(m, what: str, day: date, was: str, it: dict) -> str:
@@ -242,12 +242,6 @@ def change(m, what: str, day: date, was: str, it: dict) -> str:
         told = ""                              # a new day the email doesn't write
     return json.dumps({"was": written(m.text, was) if was != str(day) else "", "says": told, "moved": not off,
                        "old": was if not off else str(day) if sure else ""})
-
-
-def _same_school(a: str, b: str) -> bool:
-    """One address, or two at one domain that isn't shared."""
-    da, db = a.rpartition("@")[2], b.rpartition("@")[2]
-    return bool(a) and (a == b or da == db and _SHARED.isdisjoint(da.split(".")[:-1]))
 
 
 def _batch(row: dict) -> str:
@@ -279,7 +273,7 @@ class SchoolDates:
         """On unless he turned it off."""
         return self._option("school_dates") is not False
 
-    change = None          # controller._mail_change: whether it took this change to Family
+    change = None          # controller._mail_change
 
     def reads(self, header: str) -> bool:
         """A listed school's mail is read whatever its subject says (in the mail worker: no ledger)."""
@@ -439,14 +433,13 @@ class SchoolDates:
         start, out = self.local.replace(hour=0, minute=0, second=0, microsecond=0), []
         read = self.md.family.items_between(start, start + mail_dates.AHEAD, self.md.tz)
         for item in read.items if read else []:
-            timed, at = not item.occ.all_day, item.occ.start
-            at = at.astimezone(start.tzinfo) if timed else at
-            out.append((str(at)[:10], f"{at:%H:%M}" * timed, item))
+            day, timed = item.occ.start, not item.occ.all_day
+            day = day.astimezone(start.tzinfo) if timed else day
+            out.append((str(day)[:10], f"{day:%H:%M}" * timed, item))
         return out if read else None
 
     def _meant(self, row: dict, family: list) -> dict | None:
-        """The one event this change can only mean, put on by this code from the same school's mail; None when no event
-        or more than one could be meant."""
+        """The one event this change can only mean, put on by this code from the same school's mail, or None."""
         e, new = row["shown"], row["day"]
         text, near = e.get("says") or "", _NEARBY.search(_DATE.sub(" ", e.get("says") or ""))     # "tomorrow", "Friday"
         if not text or near and not e["old"]:
@@ -462,7 +455,8 @@ class SchoolDates:
             return None
         [(day, at, item)] = could
         occ, uids = item.occ, caldav._uids(item.data)
-        put = [r for r in self._rows("state IN ('fam_live','family')") if _same_school(r["sender"], row["sender"]) and (
+        put = [r for r in self._rows("state IN ('fam_live','family')") if listed(
+            f"{r['sender']},{r['sender'].rpartition('@')[2]}", row["sender"])[0] and (       # one address, or one school's domain
             "hm-" + r["key"] in uids or (r["state"], r["day"], _title(r)) == ("family", day, occ.summary))]
         if not put or self._names(occ.summary) != mine or times and at and at not in times:
             return None
