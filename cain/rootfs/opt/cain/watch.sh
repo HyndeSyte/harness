@@ -70,9 +70,17 @@ elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ];
   # screen read whole if that fails or takes over 2 seconds; not run on a screen with neither "expires" nor "renew".
   # Its line ends stay, so the window is the screen's own last 16 lines that aren't blank, a line emptied of the
   # notice included (the awk keeps a line of the filtered screen where the screen's own line isn't blank).
+  # (Round 2, 1) The two words are looked for across line ends and box borders, inside a word too, as the filter
+  # looks for the notice (grep -z: the whole screen is one record). (Round 2, 7) A filter cut off says so in the log.
   signs="$screen"
-  if grep -Eqi 'expires|renew' <<< "$screen"; then
-    signs="$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x)" && { signs="${signs%x}"; signs="${signs%$'\n'}"; } || signs="$screen"
+  wrap='([[:space:]]|│)*'
+  if grep -Ezqi -- "e${wrap}x${wrap}p${wrap}i${wrap}r${wrap}e${wrap}s|r${wrap}e${wrap}n${wrap}e${wrap}w" <<< "$screen"; then
+    drop=0; signs="$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x)" || drop=$?
+    if [ "$drop" = 0 ]; then signs="${signs%x}"; signs="${signs%$'\n'}"
+    else
+      [ "$drop" != 124 ] || say "the renewal notice's filter (renewal-drop.sh) ran past 2 seconds: the odd-screen check reads his screen whole"
+      signs="$screen"
+    fi
   fi
   if awk 'NR == FNR { keep[FNR] = NF; next } keep[FNR]' <(printf '%s\n' "$screen") <(printf '%s\n' "$signs") | tail -n 16 | sed 's/^[[:space:]│]*//' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then

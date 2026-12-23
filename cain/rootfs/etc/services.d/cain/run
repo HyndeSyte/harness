@@ -710,10 +710,19 @@ printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>
     # (0.35.8) Claude Code's renewal notice ("Your login expires in 3 days · run /login to renew"), wrapped or not, is
     # no sign-out: it is taken out of the screen first (renewal-drop.sh), which comes back whole if that fails or takes
     # over 2 seconds, and isn't run on a screen with neither "expires" nor "renew". It keeps the screen's line ends,
-    # kept here to the last (x), so the last 12 lines are the same lines as on the screen.
+    # kept here to the last (x), so the last 12 lines are the same lines as on the screen. (Round 2, 1) Those two words
+    # are looked for as the filter looks for the notice, across line ends and box borders, inside a word too ("ex
+    # pires", "re new"): the whole screen is one record (grep -z: no NUL in a screen). (Round 2, 7) A filter cut off
+    # at 2 seconds says so in the App log, once each time.
     signs="$screen"
-    if grep -Eqi 'expires|renew' <<< "$screen"; then
-      signs=$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x) && { signs="${signs%x}"; signs="${signs%$'\n'}"; } || signs="$screen"
+    wrap='([[:space:]]|│)*'
+    if grep -Ezqi -- "e${wrap}x${wrap}p${wrap}i${wrap}r${wrap}e${wrap}s|r${wrap}e${wrap}n${wrap}e${wrap}w" <<< "$screen"; then
+      drop=0; signs=$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x) || drop=$?
+      if [ "$drop" = 0 ]; then signs="${signs%x}"; signs="${signs%$'\n'}"
+      else
+        [ "$drop" != 124 ] || echo "[cain] the renewal notice's filter (renewal-drop.sh) ran past 2 seconds: the screen state reads his screen whole" >&2
+        signs="$screen"
+      fi
     fi
     if printf '%s\n' "$signs" | tail -n 12 | grep -Eqi 'run /login|token has expired|authentication_error|invalid api key|not logged in'; then state=login_needed
     elif printf '%s' "$last" | grep -Eqi 'paste.*code'; then state=waiting_for_code

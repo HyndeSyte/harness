@@ -31,6 +31,8 @@ check gone $'some earlier output\nYour login expires in 3 days · run /login to 
 check gone $'some earlier output\n│ Your login expires today · run /lo │\n│ gin to renew                      │'
 check gone $'some earlier output\n╭──────╮\n│ Your login │\n│ expires soon · run /login to ren │\n│ ew │\n╰──────╯'
 check gone $'some earlier output\n  Your Login Expires In 3 Days · Run /login To Renew  '
+# (Round 2, 1) Both "expires" and "renew" wrapped themselves.
+check gone $'some earlier output\nYour login ex\npires today · run /login to re\nnew'
 # A real sign-out stays, alone or beside the notice, before or after it.
 check kept $'some earlier output\nNot logged in · Please run /login'
 check kept $'some earlier output\nInvalid API key · Please run /login'
@@ -52,5 +54,12 @@ for s in $'a\nYour login expires today · run /login to renew\nb' $'a\n│ Your 
   n=$((n + 1))
   [ "$(lines "$s")" = "$(printf '%s\n' "$s" | wc -l)" ] || { echo "FAIL: the line count moved: $(printf '%q' "$s")" >&2; fail=1; }
 done
+# (Round 2, 7) Only the last 40 lines are filtered: a notice above them stays, one inside them goes.
+check kept "some earlier output
+Your login expires today · run /login to renew
+$(seq 1 40)"
+check gone "some earlier output
+Your login expires today · run /login to renew
+$(seq 1 39)"
 [ "$fail" = 0 ] || exit 1
 echo "renewal notice: $n screens, as the App reads them ($(sed --version 2>/dev/null | head -n 1), LC_ALL=${LC_ALL:-unset})"
