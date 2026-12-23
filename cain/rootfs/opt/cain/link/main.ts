@@ -89,7 +89,7 @@ import { readNoFollow } from "../feed/side";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, raiseAlarm, runMode, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -278,6 +278,12 @@ const link = new Link({
     return attestFlow({ get: (path) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path), post: (path, body) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, 20_000),
       sign: (data) => edSign(null, data, shipPriv), now: Date.now }, id);
   } : undefined,
+  // 0.35.7: Keeper's holds (installs.ts). Signed only as his own user, by the run script's word and its file both.
+  installs: {
+    call: (path, body, ms) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, ms),
+    sign: shipPriv ? (data) => edSign(null, data, shipPriv) : undefined,
+    own: () => process.env.LINK_MODE === "own" && runMode() === "own",
+  },
   land: deployKey ? async ({ pr, head, reviewed, stopped }) => {
     const p = pullOf(pr);
     if (!p) return { ok: false, why: "that isn't a pull request's address", again: false };
@@ -410,6 +416,7 @@ async function askKeeper(): Promise<void> {
     // Keeper 0.1.6: the enrollment recorded from this read too, outside any Ship pass (ship-pass.ts).
     if (r?.status === 200) { const pub = shipPub(); noteArmedEnrollment(r.body, pub ? keyFingerprint(pub) : null, enrollment, (l) => console.log(`[cain] link: ${l}`), before); }
   }
+  await link.holdsLook().catch((e) => console.log(`[cain] link: couldn't look at Keeper's holds: ${String(e).slice(0, 80)}`));
   // Keeper 0.1.9: the old Healthchecks key's rotation: one card naming its id while the keeper says a tap is needed
   if (KEEPER_TOKEN) {
     const rot = await keeperCall(KEEPER_BASE, KEEPER_TOKEN, "/rotation");
