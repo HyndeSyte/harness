@@ -614,7 +614,7 @@ def concert(day="2026-12-10", time="", **kw):
     ("The winter concert is cancelled.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
      item("Winter concert rehearsal", "2026-12-10", cancelled=True), "Winter concert rehearsal\n")])
-@pytest.mark.parametrize("kw", [{}, {"frm": TEACHER}, {"frm": "x@other.example"}, {"proven": False}])
+@pytest.mark.parametrize("kw", [{"frm": "x@other.example"}, {"proven": False}])     # the school's own: test_school_moves.py
 def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it, says, kw):
     with_concert(s)
     get(s, "Winter concert news", text, it, **kw)
@@ -626,7 +626,8 @@ def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it,
 
 def test_apply_puts_a_moves_new_day_on_and_leaves_the_old_one(s):
     with_concert(s)
-    get(s, "Winter concert news", "The winter concert has moved to December 15.", concert("2026-12-15", moved=True))
+    get(s, "Winter concert news", "The winter concert has moved to December 15.", concert("2026-12-15", moved=True),
+        proven=False)
     assert "If the old one is there, it stays until you take it off" in told(s)[0][0]
     tap(s, "Apply")
     assert family(s) == [*PUT, "20261215 On: Winter concert"]
@@ -692,10 +693,11 @@ def test_a_change_waits_out_the_night_unless_its_about_the_next_day(s):
     assert len(told(s)) == 2
 
 
-def test_a_school_day_off_or_a_coachs_change_is_not_a_change_here(s):
+def test_a_coachs_cancellation_is_said_and_changes_nothing(s):
     get(s, "Team practice", "Practice on Nov 9 is cancelled.", item("Practice", N, school=False, cancelled=True),
         frm="coach@rec.example")
-    assert family(s) == [] and told(s) == []
+    [(text, buttons)] = told(s)
+    assert family(s) == [] and text.startswith("<b>An email calls this off.") and buttons == []
 
 
 def test_undo_leaves_an_event_someone_edited(s):
