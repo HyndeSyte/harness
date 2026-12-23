@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.35.4
+## 0.35.5
 
 - Seven of Cain's helper programs now start again by themselves after a crash: his Discord connection, the record keeper, the site feed, the PC job keeper, the review runner, the security watch and the liveness checks. Before, one that stopped on an error stayed down until the whole App restarted, and nothing told you.
 - Each has one small supervisor of its own that starts it again within seconds. If it stops 3 times in a row, or 5 times in 4 hours, you are told once, in plain words, on Discord and your phone. The App keeps trying after that, more slowly, up to 10 minutes apart, and the alarm comes down by itself after an hour without a stop.
 - Only one copy of a helper ever runs, even if the App's start script or a supervisor is killed outright. A leftover copy is ended first, then the new one starts.
 - Not changed: the part that takes your taps already restarted itself and stays as it was. A helper that hangs without stopping is still not noticed by this; the outside heartbeats cover two of them. The Discord inbox upkeep no longer stops for good at its first error.
 - Nothing to set and nothing new to look at.
+
+## 0.35.4
+
+- An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
+- A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- A reply names the promise it answers when two could match, and the overdue list shows the day it was recorded.
+- The record keeper checks that it can read its promises file back before it accepts any change to it.
 
 ## 0.35.3
 

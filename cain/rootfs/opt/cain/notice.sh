@@ -79,7 +79,7 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
-# Since 0.35.4, "service" (kind "service": a long-running part of the App keeps ending; its supervisor, serve.sh,
+# Since 0.35.5, "service" (kind "service": a long-running part of the App keeps ending; its supervisor, serve.sh,
 # raises it once, naming the part; the tick takes it down after an hour in which no part ended).
 # Within a group a newer
 # alarm replaces the last.
@@ -763,7 +763,7 @@ tick() {
     if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
     else clear_groups surfacewd || rc=1; fi
   elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
-  # The App's supervised parts (serve.sh, 0.35.4): each touches its .bad mark when it ends once too often. A mark
+  # The App's supervised parts (serve.sh, 0.35.5): each touches its .bad mark when it ends once too often. A mark
   # an hour old goes; with none left, and the App up an hour (a new container starts with no marks), the alarm clears.
   local sd="${NOTICE_SERVE_DIR:-/run/cain/serve}"
   find "$sd" -maxdepth 1 -name '*.bad' -mmin +60 -delete 2>/dev/null || true

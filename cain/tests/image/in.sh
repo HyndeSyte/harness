@@ -897,7 +897,7 @@ signin-restart)
   note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
   ;;
 serve)
-  # serve.sh (Cain 0.35.4) with the image's own flock and setpriv, as root: the run script killed outright, then a
+  # serve.sh (Cain 0.35.5) with the image's own flock and setpriv, as root: the run script killed outright, then a
   # supervisor killed outright whose part ignores the TERM. Looked at ten times a second: never two copies.
   g=/tmp/serve; rm -rf "$g"; mkdir -p "$g"
   export SERVE_DIR="$g/locks" SERVE_NOTICE=/bin/true SERVE_SUP_S=10 SERVE_OLD_S=2

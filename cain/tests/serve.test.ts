@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// serve.sh, the supervisor of one long-running part of the App (Cain 0.35.4), run for real: every test starts
+// serve.sh, the supervisor of one long-running part of the App (Cain 0.35.5), run for real: every test starts
 // real processes and ends them with real signals. The counting, the alarm and the stop run everywhere. On Windows
 // (Git Bash has no flock and no setpriv) stand-ins that always succeed take their place, so the tests marked
 // "Linux" (one copy only, kills of the supervisor and of the run script, the leftover process) run only where the
