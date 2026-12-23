@@ -439,12 +439,16 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   io = lax;
   // A pass that couldn't keep its records sends no heartbeat: the outside check then tells of it.
   d = { ...d, ping: async () => { if (!lax.failed) return ping(); log("this pass couldn't keep its records, so its outside heartbeat isn't sent"); return true; } };
+  // What an earlier pass couldn't put on the disk (an alarm's mark, or its removal) is tried again first, every
+  // pass, until it is there: a fresh process then reads what was told, and the heartbeat waits for it.
+  for (const [f, body] of [...unkept]) {
+    if (dirname(f) !== p.dir && dirname(f) !== p.run) continue;
+    if (body === null) io.rm(f); else io.write(f, body);
+  }
   io.write(p.hourly, JSON.stringify(h));
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
-  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
-  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : result.status === "signin" ? "his screen waits at a sign-in" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   // The alarm, once a stretch per kind, and its clearing.
   const recent: Pass[] = [...old.slice(-5).map((l) => { try { return JSON.parse(l) as Pass; } catch { return null; } }).filter((x): x is Pass => !!x), result];
   const kind = alarmFor(recent);
@@ -456,6 +460,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  // The heartbeat last, once the alarm's mark is written too.
+  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
+  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : result.status === "signin" ? "his screen waits at a sign-in" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   return result;
 }
 

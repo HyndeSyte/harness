@@ -1730,20 +1730,18 @@ closeSync(fd);
   test("two overlapping passes, one with a fault hook and one without: each keeps its own across the await (round 3, 4)", async () => {
     const a = world(), b = world();
     for (const w of [a, b]) { await w.pass(T); mkdirSync(w.p.dir, { recursive: true, mode: 0o700 }); writeFileSync(w.p.alarmed, `${T} probe\n`); }
-    let goA!: (v: boolean) => void, goB!: (v: boolean) => void;
+    let goA!: (v: boolean) => void, pingedB = false;
     a.ping = () => new Promise((r) => { goA = r; });
-    b.ping = () => new Promise((r) => { goB = r; });
+    b.ping = async () => { pingedB = true; return true; };
     b.faults.rm = (f: string) => { if (f.endsWith("alarmed")) throw new Error("b's hook"); };   // would hit A's too, if shared
 
-    const pa = a.pass(T + 300);                                          // A waits at its ping, no hook
+    const pa = a.pass(T + 300);                                          // A waits at its ping (its last step), no hook
     await Bun.sleep(10);
-    const pb = b.pass(T + 300);                                          // B starts meanwhile, with its hook
-    await Bun.sleep(10);
+    await b.pass(T + 300);                                               // B runs whole meanwhile, with its hook
+    expect(existsSync(b.p.alarmed)).toBe(true);                          // B's own hook applied
+    expect(pingedB).toBe(false);                                         // its removal is owed, so no heartbeat yet
     goA(true);
-    await pa;                                                            // A finishes while B is still at its await
+    await pa;
     expect(existsSync(a.p.alarmed)).toBe(false);                         // A's removal ran without B's hook
-    goB(true);
-    await pb;
-    expect(existsSync(b.p.alarmed)).toBe(true);                          // B's own hook still applies after A ended
   });
 });

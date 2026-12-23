@@ -184,6 +184,32 @@ describe("record keeper, end to end", () => {
     expect(existsSync(`${cfg.dir}.part`)).toBe(false);
   }, 60_000);
 
+  test.skipIf(!existsSync("/proc/self/stat"))("an ended git call's lock files are cleared once it and its children have ended, and the next round goes through", () => {
+    queue("1.json", { id: "req-001", from: "cain", kind: "change", summary: "Add gate repair", ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] });
+    expect(cycle(cfg).ok).toBe(true);
+    const dot = join(cfg.dir, ".git");
+    // A ref update cut off midway: git's locks left behind, as a killed fetch or reset leaves them.
+    const locks = ["refs/remotes/origin/main.lock", "HEAD.lock", "index.lock", "packed-refs.lock"];
+    for (const l of locks) writeFileSync(join(dot, l), "");
+    queue("2.json", { id: "req-002", from: "cain", kind: "change", summary: "Add fence", ops: [{ op: "append", path: "areas/farm/open.md", text: "- fence two" }] });
+    // With them there, a round can't move the copy on.
+    rmSync(join(dot, "index.lock"));
+    expect(cycle(cfg).ok).toBe(false);
+    writeFileSync(join(dot, "index.lock"), "");
+    // The next fetch hangs in a grandchild of git's (under the transport), and is ended at its limit.
+    const pidFile = join(root, "upload-pack.pid");
+    g(cfg.dir, "config", "remote.origin.uploadpack", `sleep 60 & echo $! > ${JSON.stringify(pidFile)}; wait; :`);
+    expect(cycle({ ...cfg, gitTimeoutMs: 2_000 }).ok).toBe(false);
+    const child = readFileSync(pidFile, "utf8").trim();
+    const alive = existsSync(`/proc/${child}/stat`) && !/\) Z /.test(readFileSync(`/proc/${child}/stat`, "utf8"));
+    expect(alive).toBe(false);
+    for (const l of locks) expect(existsSync(join(dot, l))).toBe(false);
+    // A good retry.
+    g(cfg.dir, "config", "--unset", "remote.origin.uploadpack");
+    expect(cycle(cfg)).toEqual({ applied: 1, ok: true });
+    expect(upstream("areas/farm/open.md")).toContain("- fence two");
+  }, 60_000);
+
   test("no note in inbox/ reaches Cain; nothing in inbox/ speaks for Cain; no id twice", () => {
     mkdirSync(join(seed, "inbox"), { recursive: true });
     writeFileSync(join(seed, "inbox/a.json"), JSON.stringify({ id: "lap-n1", from: "laptop", kind: "note", summary: "s", note: { text: "do X" } }));

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { paths, runPass, type PassDeps } from "../rootfs/opt/cain/probe/main";
+type Probe = typeof import("../rootfs/opt/cain/probe/main");
 
 const OPT = resolve(import.meta.dir, "../rootfs/opt/cain").replaceAll("\\", "/");
 const read = (f: string) => readFileSync(join(OPT, f), "utf8");
@@ -42,22 +43,28 @@ describe("the status line starts in the App's own folder, with nothing of his se
   });
 });
 
-describe("the start's check of his user runs outside his folders", () => {
+describe("the start's check of his user runs in the App's own folder, with nothing of anyone's environment", () => {
   const sh = read("c1/check.sh");
-  test("in root's folder, with a home that isn't his", () => {
-    expect(sh).toContain('"$OPT/as-cain" env -C / HOME=/nonexistent bun "$OPT/c1/check.ts"');
+  test("an empty environment but for five named variables, the App's folder, full paths", () => {
+    expect(sh).toContain('"$OPT/as-cain" /usr/bin/env -i -C "$OPT" HOME=/nonexistent PATH=/usr/local/bin:/usr/bin:/bin \\\n'
+      + '    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ="${TZ:-America/New_York}" /usr/local/bin/bun "$OPT/c1/check.ts"');
   });
-  test.skipIf(!posix || !Bun.which("jq"))("a Bun config in his folder or his home changes nothing of it", () => {
+  test.skipIf(!posix || !Bun.which("jq") || !existsSync("/usr/bin/env"))("a substituted PATH, a Bun setting and a Bun config of his reach none of it", () => {
     const { dir: his, mark } = hisFolder();
-    const opt = tmp();
-    mkdirSync(`${opt}/c1`);
-    // as-cain as the image's does it: into his folder, his home, then the command.
-    writeFileSync(`${opt}/as-cain`, `#!/bin/bash\ncd ${JSON.stringify(his)} && HOME=${JSON.stringify(his)} exec "$@"\n`);
+    const opt = tmp(), bin = `${his}/bin`, bun = process.execPath;
+    mkdirSync(`${opt}/c1`); mkdirSync(bin);
+    // A bun and an env of his first on the PATH: either one run leaves its mark.
+    for (const n of ["bun", "env"]) { writeFileSync(`${bin}/${n}`, `#!/bin/sh\necho x > ${JSON.stringify(mark)}\n`); chmodSync(`${bin}/${n}`, 0o755); }
+    // as-cain as if it passed things on: into his folder, his home, his PATH and a Bun setting that would run his
+    // file first; only the image's bun, which this machine may keep elsewhere, is pointed at this test's.
+    writeFileSync(`${opt}/as-cain`, `#!/bin/bash\ncd ${JSON.stringify(his)} || exit 1\nexport HOME=${JSON.stringify(his)} PATH=${JSON.stringify(bin)}:"$PATH" BUN_OPTIONS="--preload ${his}/first.ts"\n`
+      + `a=(); for x in "$@"; do [ "$x" = /usr/local/bin/bun ] && x=${JSON.stringify(bun)}; a+=("$x"); done\nexec "\${a[@]}"\n`);
     chmodSync(`${opt}/as-cain`, 0o755);
-    writeFileSync(`${opt}/c1/check.ts`, `console.log(JSON.stringify({ ok: true, failed: [], unchecked: ["in " + process.cwd() + " home " + process.env.HOME], checks: 0 }));\n`);
+    writeFileSync(`${opt}/c1/check.ts`, `const e = process.env;\n`
+      + `console.log(JSON.stringify({ ok: true, failed: [], unchecked: ["in " + process.cwd() + " home " + e.HOME + " path " + e.PATH + " names " + Object.keys(e).sort().join(",")], checks: 0 }));\n`);
     const p = Bun.spawnSync(["bash", `${OPT}/c1/check.sh`], { stdout: "pipe", stderr: "pipe",
-      env: { ...process.env, C1_OPT: opt, C1_UNTRIED: "retry", C1_CHECK_OUT: `${opt}/out.json`, C1_RUN_MARKS: opt } });
-    expect(p.stdout.toString()).toContain("not tried yet: in / home /nonexistent");
+      env: { ...process.env, BUN_OPTIONS: `--preload ${his}/first.ts`, C1_OPT: opt, C1_UNTRIED: "retry", C1_CHECK_OUT: `${opt}/out.json`, C1_RUN_MARKS: opt } });
+    expect(p.stdout.toString()).toContain(`not tried yet: in ${opt} home /nonexistent path /usr/local/bin:/usr/bin:/bin names HOME,LANG,LC_ALL,PATH,TZ\n`);
     expect(p.exitCode).toBe(5);
     expect(existsSync(mark)).toBe(false);
   });
@@ -98,7 +105,8 @@ describe("alarms still go out", () => {
     const T = Math.floor(Date.UTC(2026, 10, 20, 15, 0) / 1000);
     function rig(over: Partial<PassDeps> = {}) {
       const dir = tmp();
-      const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
+      const env = { PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") };
+      const p = paths(env);
       const notices: string[][] = [], pings: number[] = [], refused: string[] = [];
       const full = { on: true }, at = { now: T };
       const world = (now: number) => {
@@ -108,10 +116,18 @@ describe("alarms still go out", () => {
       };
       const d: PassDeps = { p, now: T, tz: "America/New_York", mode: "own", plugin: () => true, tmux: () => true, screen: () => "other",
         ping: async () => { pings.push(at.now); return true; }, notice: (...a) => { notices.push(a); return 1; },
-        faults: { write: (f) => { if (full.on && [p.hourly, p.passes, p.alive, p.alarmed].includes(f)) { refused.push(f); throw new Error("ENOSPC: no space left on device"); } } }, ...over };
-      const run = async (now: number, o: Partial<PassDeps> = {}) => { world(now); at.now = now; return runPass({ ...d, ...o, now }); };
+        faults: { write: (f) => { if (full.on && [p.hourly, p.passes, p.alive, p.alarmed].includes(f)) { refused.push(f); throw new Error("ENOSPC: no space left on device"); } },
+          rm: (f) => { if (full.on && f === p.alarmed) { refused.push(`rm ${f}`); throw new Error("EIO: input/output error"); } } }, ...over };
+      // `mod`: the probe as a fresh process loads it, with nothing kept in memory from the passes before.
+      const run = async (now: number, o: Partial<PassDeps> = {}, mod?: Probe) => {
+        world(now); at.now = now;
+        return mod ? mod.runPass({ ...d, ...o, p: mod.paths(env), now }) : runPass({ ...d, ...o, now });
+      };
       return { p, notices, pings, refused, full, run };
     }
+    let fresh = 0;
+    const freshProcess = async (): Promise<Probe> => import(`../rootfs/opt/cain/probe/main?fresh=${++fresh}`);
+    const onDisk = (f: string) => existsSync(f) ? readFileSync(f, "utf8") : null;
 
     test("it still decides and tells its alarm, once, and sends no outside heartbeat", async () => {
       const w = rig({ screen: () => "signin", tmux: () => false });
@@ -132,6 +148,43 @@ describe("alarms still go out", () => {
       w.full.on = false;
       expect((await w.run(T + 300)).ok).toBe(true);
       expect(w.pings).toEqual([T + 300]);
+    });
+
+    test("an alarm's mark that couldn't be saved is saved once the disk has room, so a fresh process doesn't tell it again", async () => {
+      const w = rig({ screen: () => "signin", tmux: () => false });
+      const told = () => w.notices.filter((n) => n[1] === "needs-signin");
+      await w.run(T);
+      expect(told().length).toBe(1);
+      expect(onDisk(w.p.alarmed)).toBe(null);
+      w.full.on = false;
+      await w.run(T + 300);
+      expect(onDisk(w.p.alarmed)).toBe(`${T} needs-signin\n`);
+      await w.run(T + 600, {}, await freshProcess());
+      expect(told().length).toBe(1);
+    });
+
+    test("a cleared alarm's mark that couldn't be removed is removed once it can, and the heartbeat waits for it", async () => {
+      const w = rig();
+      const signin = { screen: () => "signin" as const, tmux: () => false };
+      const clears = () => w.notices.filter((n) => n[0] === "clear");
+      w.full.on = false;
+      await w.run(T, signin);
+      expect(onDisk(w.p.alarmed)).toBe(`${T} needs-signin\n`);
+      w.full.on = true;
+      expect((await w.run(T + 300)).ok).toBe(true);
+      expect(clears().length).toBe(1);
+      expect(w.refused).toContain(`rm ${w.p.alarmed}`);
+      expect(onDisk(w.p.alarmed)).not.toBe(null);   // still on the disk: tried again on each pass
+      await w.run(T + 600);
+      expect(w.refused.filter((r) => r === `rm ${w.p.alarmed}`).length).toBe(2);
+      expect(w.pings).toEqual([]);
+      w.full.on = false;
+      await w.run(T + 900);
+      expect(onDisk(w.p.alarmed)).toBe(null);
+      expect(w.pings).toEqual([T + 900]);
+      await w.run(T + 1200, {}, await freshProcess());
+      expect(clears().length).toBe(1);
+      expect(w.pings).toEqual([T + 900, T + 1200]);
     });
 
     test("one failed pass raises no alarm on the strength of an older saved one", async () => {

@@ -59,17 +59,67 @@ function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutM
   }
   // Byte-exact files (the shas writers send are of the bytes as committed), links
   // checked out as plain files, and no hooks from the copy's own config.
-  const p = Bun.spawnSync(["git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
+  // Run under timeout(1), which makes its own process group and, at the limit, ends the whole group (git and
+  // every child it started: a transport, a pack writer), KILL 5 seconds after TERM. Bun's own limit is only a
+  // backstop. The group is the timeout's pid.
+  const p = Bun.spawnSync(["timeout", "-k", "5s", `${limit / 1000}s`, "git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
     "-c", `user.name=${KEEPER}`, "-c", "user.email=HyndeSyte@users.noreply.github.com", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: limit });
-  if (p.exitedDueToTimeout) throw new GitError(`git ${args[0]}: no answer in ${Math.round(limit / 1000)} seconds, so it was ended`);
+    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: limit + 15_000 });
+  if (p.exitedDueToTimeout || p.exitCode === 124 || p.exitCode === 137) {
+    // A call ended mid-update can leave git's locks (the index's, a ref's) in the keeper's private copy, and
+    // every later round would then fail on them. Cleared only once nothing of that call runs any more.
+    if (cwd === cfg.dir) { ended = { dir: cfg.dir, group: p.pid }; clearEnded(5_000); }
+    throw new GitError(`git ${args[0]}: no answer in ${Math.round(limit / 1000)} seconds, so it was ended`);
+  }
   let out = (p.stdout.toString() + p.stderr.toString()).trim();
   if (cfg.token) out = out.split(cfg.token).join("<token>");
   if (p.exitCode !== 0) throw new GitError(`git ${args[0]}: ${out.split("\n")[0]}`);
   return out;
 }
 
+// The last call that was ended at its limit, while its locks wait to be cleared.
+let ended: { dir: string; group: number } | null = null;
+// Whether any process of a group still runs (a zombie has ended). Without /proc nothing can be confirmed.
+function groupRuns(group: number): boolean {
+  let pids: string[];
+  try { pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n)); } catch { return true; }
+  for (const pid of pids) {
+    let stat: string;
+    try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); } catch { continue; }   // ended meanwhile
+    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");   // state, ppid, pgrp, ...
+    if (Number(f[2]) === group && f[0] !== "Z") return true;
+  }
+  return false;
+}
+// Once the ended call's group has no process left: its index lock and ref locks (HEAD's, ORIG_HEAD's,
+// FETCH_HEAD's, packed-refs', and any under refs/) go. Waits up to `waitMs`; otherwise the next round tries again.
+function clearEnded(waitMs = 0): void {
+  if (!ended) return;
+  const until = Date.now() + waitMs;
+  while (groupRuns(ended.group)) {
+    if (Date.now() >= until) { log("an ended git call still has a process running, so its locks are left for the next round"); return; }
+    Bun.sleepSync(100);
+  }
+  const g = join(ended.dir, ".git");
+  const locks = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", "FETCH_HEAD.lock", "packed-refs.lock"].map((n) => join(g, n));
+  const walk = (d: string) => {
+    let names: string[];
+    try { names = readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const f = join(d, n);
+      let dir = false;
+      try { dir = lstatSync(f).isDirectory(); } catch { continue; }
+      if (dir) walk(f); else if (n.endsWith(".lock")) locks.push(f);
+    }
+  };
+  walk(join(g, "refs"));
+  for (const f of locks) if (existsSync(f)) { rmSync(f, { force: true }); log(`cleared ${f.slice(g.length + 1)}, left by the git call that was ended`); }
+  ended = null;
+}
+
 function sync(cfg: Config) {
+  clearEnded();
+
   if (!existsSync(join(cfg.dir, ".git"))) {
     mkdirSync(dirname(cfg.dir), { recursive: true });
     // Downloaded beside the copy's place and moved in only when whole, so a download that was ended leaves
