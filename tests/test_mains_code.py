@@ -12,12 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 from mains_code import APP, ROOT, Unchanged, baseline  # noqa: E402
 
 
-def _git(cwd, *args):
+def _git(cwd, *args, exits=0, stdin=b""):
+    """git with an identity of its own and none of this machine's settings: a runner has no name to commit under."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                           "-c", "core.autocrlf=false", *args], cwd=cwd, env=env, capture_output=True, text=True)
-    assert done.returncode == 0, (args, done.stderr)
-    return done.stdout.strip()
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, env=env,
+                          input=stdin, capture_output=True)
+    assert done.returncode == exits, (args, done.stdout, done.stderr)
+    return done.stdout.decode().strip()
 
 
 def _write(repo, path, text):
@@ -143,7 +145,7 @@ def _lose(repo, commit):
         for f in list(pack.parent.iterdir()):
             f.chmod(0o600)
             f.unlink()
-        subprocess.run(["git", "unpack-objects", "-q"], cwd=repo, input=data, check=True)
+        _git(repo, "unpack-objects", "-q", stdin=data)
     lost = repo / ".git/objects" / commit[:2] / commit[2:]
     lost.chmod(0o600)
     lost.unlink()
@@ -164,7 +166,8 @@ def test_odd_states_of_a_repository_stop_the_run(repo, tmp_path):
         baseline(repo, "harness/gone")
     _commit(repo, app="mine")
     _main_moves(repo, app="three")
-    subprocess.run(["git", "merge", "origin/main"], cwd=repo, capture_output=True)            # a conflict, left there
+    _git(repo, "merge", "origin/main", exits=1)                          # a conflict, left there
+    assert _git(repo, "rev-parse", "--verify", "MERGE_HEAD") == _tip(repo)
     with pytest.raises(RuntimeError, match="a merge is half done"):
         baseline(repo)
     _git(repo, "merge", "--abort")
