@@ -614,7 +614,7 @@ def concert(day="2026-12-10", time="", **kw):
     ("The winter concert is cancelled.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
      item("Winter concert rehearsal", "2026-12-10", cancelled=True), "Winter concert rehearsal\n")])
-@pytest.mark.parametrize("kw", [{"frm": "x@other.example"}, {"proven": False}])     # the school's own: test_school_moves.py
+@pytest.mark.parametrize("kw", [{"frm": "x@other.example"}, {"proven": False}])
 def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it, says, kw):
     with_concert(s)
     get(s, "Winter concert news", text, it, **kw)

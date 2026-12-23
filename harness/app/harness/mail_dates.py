@@ -990,7 +990,6 @@ class MailDates:
         # Puts one date on Family as a calendar change, at his tap (controller._mail_to_family):
         # True once it's handed over. None: Family can't be written from here.
         self.to_family: Callable | None = None
-        self.change_family: Callable | None = None
         # Whether Family can be written now (the calendar_changes option): no Add button otherwise.
         self.family_on: Callable[[], bool] = lambda: self.to_family is not None
         self._stale_at: float | None = None   # 0.28.10: the last check of live Family cards against his calendars

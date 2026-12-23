@@ -219,7 +219,7 @@ class Controller:
             self.calendar_change.after_fast = self._newer_since
         if self.mail_dates is not None:
             self.mail_dates.to_family = self._mail_to_family if self.calendar_change is not None else None
-            self.mail_dates.change_family = self._mail_change if self.calendar_change is not None else None
+            self.mail_dates.school.change = self._mail_change
             cc = self.calendar_change
             self.mail_dates.family_on = (lambda: cc.on()) if cc is not None else (lambda: False)
         self.canary = daily.Canary(self.ledger, self.config, self.engines, self.executor,

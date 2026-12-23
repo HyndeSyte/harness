@@ -5,8 +5,8 @@ asks for a proven sender (proof) he trusts (_trusted), a day and time the email 
 already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being done, then done), fam_theirs
 (changed by someone), fam_done (over).
 
-0.29.5: a later mail that moves or calls one off (says) gets one card when it can only mean one event (_meant). His tap
-(fam_tap) hands it to calendar_change.py, which writes over the version it read, reads that back, and has the Undo.
+0.29.5: a later mail that moves or calls one off (says) gets one card when it can only mean one event (_meant); his tap
+(fam_tap) hands it to calendar_change.py, with its receipt and Undo.
 """
 from __future__ import annotations
 
@@ -265,6 +265,8 @@ def _title(row: dict) -> str:
 
 
 class SchoolDates:
+    change = None                                 # controller._mail_change: whether it took this change to Family
+
     def __init__(self, md):
         self.md, self.ledger = md, md.ledger      # mail_dates.MailDates
         self.tried: dict[str, datetime] = {}      # each row's last try
@@ -435,49 +437,41 @@ class SchoolDates:
 
     def _family(self) -> list | None:
         """[(day, HH:MM or "", item)] on Family from today, a year on; None when it can't be read."""
-        out, start = [], self.local.replace(hour=0, minute=0, second=0, microsecond=0)
-        try:
-            read = self.md.family.items_between(start, start + mail_dates.AHEAD, self.md.tz)
-        except Exception as e:                 # noqa: BLE001
-            log.warning("school dates: Family read failed: %s", type(e).__name__)
-            return None
+        start, out = self.local.replace(hour=0, minute=0, second=0, microsecond=0), []
+        read = self.md.family.items_between(start, start + mail_dates.AHEAD, self.md.tz)
         for item in read.items if read else []:
-            when, timed = item.occ.start, not item.occ.all_day
-            when = when.astimezone(start.tzinfo) if timed else when
-            out.append((date(when.year, when.month, when.day), f"{when:%H:%M}" * timed, item))
+            timed, at = not item.occ.all_day, item.occ.start
+            at = at.astimezone(start.tzinfo) if timed else at
+            out.append((str(at)[:10], f"{at:%H:%M}" * timed, item))
         return out if read else None
 
     def _meant(self, row: dict, family: list) -> dict | None:
         """The one event this change can only mean, put on by this code from the same school's mail; None when no event
         or more than one could be meant."""
-        e = row["shown"]
-        if not e.get("says"):
+        e, new = row["shown"], row["day"]
+        text, near = e.get("says") or "", _NEARBY.search(_DATE.sub(" ", e.get("says") or ""))     # "tomorrow", "Friday"
+        if not text or near and not e["old"]:
             return None
-        text, new, moved = e["says"], date.fromisoformat(row["day"]), e["moved"]
-        mine, words, dates = self._names(row["what"]), self._names(text), list(_DATE.finditer(text))
-        near = _NEARBY.search(_DATE.sub(" ", text))       # "tomorrow", "Friday": only the model says which day
-        could, there = [], False
-        for day, at, item in family:
-            names = self._names(item.occ.summary)
-            there = there or moved and day == new != e["old"] and names == mine
-            if names & mine and (names <= mine or mine <= names or names <= words) and all(
-                    _on(m, day) or moved and _on(m, new) for m in dates) and (
-                    e["old"] == str(day) or not near and not e["old"]):
-                could.append((day, at, item, names))
-        could = [c for c in could if near or any(_on(m, c[0]) for m in dates)] or could
+        moved, mine, words = e["moved"], self._names(row["what"]), self._names(text)
+        days = (e["old"], new) if moved else (e["old"],)
+        could = [(day, at, item) for day, at, item in family if (names := self._names(item.occ.summary)) & mine
+                 and (names <= mine or mine <= names or names <= words) and (moved and day == new or (
+                     not near or day in days) and all(_on(m, date.fromisoformat(day)) or moved and _on(
+                         m, date.fromisoformat(new)) for m in _DATE.finditer(text)))]
         times = _times(re.sub(r"(?i) ?[-\u2013] ?\d{1,2}(?::\d\d)? ?([ap]m)", r" \1", text)) - {"?", moved and row["at"]}
-        if len(could) != 1 or could[0][3] != mine or (times and could[0][1] and could[0][1] not in times) or (
-                there and could[0][0] != new):
+        if len(could) != 1 or e["old"] and could[0][0] not in days:
             return None
-        [(day, at, item, _)] = could
+        [(day, at, item)] = could
         occ, uids = item.occ, caldav._uids(item.data)
         put = [r for r in self._rows("state IN ('fam_live','family')") if _same_school(r["sender"], row["sender"]) and (
-            "hm-" + r["key"] in uids or (r["state"], r["day"], _title(r)) == ("family", str(day), occ.summary))]
+            "hm-" + r["key"] in uids or (r["state"], r["day"], _title(r)) == ("family", day, occ.summary))]
+        if not put or self._names(occ.summary) != mine or times and at and at not in times:
+            return None
         as_put = occ.end - occ.start in (timedelta(hours=1), timedelta(days=1)) and any(
-            (_title(r), r["day"]) == (occ.summary, str(day)) and at in (r["at"] or "", "") for r in put) and caldav._as_sent(
+            (_title(r), r["day"]) == (occ.summary, day) and at in (r["at"] or "", "") for r in put) and caldav._as_sent(
             item.data, ics_edit.build(min(uids), occ.summary, occ.start, occ.end, "", "", self.md.tz, self.ledger.now()))
         return {"day": day, "at": at, "item": item, "row": put[-1], "edited": not as_put,
-                "same": moved and day == new and row["at"] in (None, "", at)} if put else None
+                "same": moved and day == new and row["at"] in (None, "", at)}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
         """One card for each change that can only mean one event. The rest, to be said."""
@@ -493,7 +487,7 @@ class SchoolDates:
             if got["same"] or (_batch(row), href) in done or self._rows("told_batch=? AND created_at>?", sign, iso(
                     self.ledger.now() - timedelta(seconds=mail_dates.ASK_TTL_S))):
                 self._set(row["key"], state="known")      # so already, or asked already
-            elif not self._quiet([row, {"day": str(got["day"])}]):
+            elif not self._quiet([row, got]):
                 done.add((_batch(row), href))
                 self._card(row, got, sign)
         return left
@@ -502,7 +496,7 @@ class SchoolDates:
         """The card, and with it the change as calendar_change.py takes it: a move is one write, never off both days."""
         e, item, at, old = row["shown"], got["item"], row["at"] or got["at"], got["row"]
         title, quote, moved = render.escape(item.occ.summary), render.escape(e["says"][:300]), e["moved"]
-        now = f"{_day(str(got['day']))}{mail_dates._clock(got['at'])}: {title}\n"
+        now = f"{_day(got['day'])}{mail_dates._clock(got['at'])}: {title}\n"
         first = last = row["day"] if moved else ""
         if moved:
             text = (f"<b>A school mail moves this. Move it on Family?</b>\nNow: {now}New: {_day(row['day'])}"
@@ -519,7 +513,7 @@ class SchoolDates:
         if not render.has_link(quote):
             text += f"The email says: \u201c{quote}\u201d\n"
         ask = {**dict.fromkeys(("days", "until", "location", "kind", "every"), ""), "calendar": "family", "start": first,
-               "end": last, "op": "move" if moved else "remove", "title": item.occ.summary, "dates": str(got["day"])}
+               "end": last, "op": "move" if moved else "remove", "title": item.occ.summary, "dates": got["day"]}
         # Once moved, a later mail finds it on its new day.
         then = {"state": "family", "what": old["what"], "kind": old["kind"], "at": at} if moved else {"state": "fam_done"}
         with self.ledger.tx() as db:
@@ -534,7 +528,7 @@ class SchoolDates:
         family = self._family() if rows else None
         for row in rows if family is not None else []:
             e = json.loads(row["shown"])
-            sent = e["card"] in [[x[2].href, x[2].etag] for x in family] and self.md.change_family(
+            sent = e["card"] in [[x[2].href, x[2].etag] for x in family] and self.change(
                 e["ask"], f"From his mail, on the Family calendar: {e['ask']['title']}")
             with self.ledger.tx() as db:
                 self._set(row["key"], db, **(e["then"] if sent else {"state": "fam_done"}))
