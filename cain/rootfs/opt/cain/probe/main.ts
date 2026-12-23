@@ -67,6 +67,7 @@ import {
 } from "./core";
 import { signedOut, transcriptSays } from "./core";
 import type { SigninState } from "../c1/signin-facts";
+import { type SigninKept, signinWarn } from "./signin-ends";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -234,8 +235,11 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
   return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out };
 }
 // His sign-in file (c1/signin-facts.ts signinState), looked at as his user in his session's config folder: one word comes
-// back, nothing of the file. A look that failed is "unread", which says nothing.
-export function signinLook(word: string): SigninState { return word === "ok" || word === "out" ? word : "unread"; }
+// back with the time it ends, nothing else of the file. A look that failed is "unread", which says nothing.
+export function signinLook(line: string): SigninState {
+  const [, state, end] = /^(ok|out|unread) (\d{1,12}|-)$/.exec(line) ?? ["", "unread"];
+  return { state: state as SigninState["state"], end: Number(end) || null };
+}
 function signinNow(): SigninState { return signinLook(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim()); }
 // ready, at work, a sign-in, an API error, or other.
 function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
@@ -326,7 +330,8 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
   // stopped him nothing could show it works. After either the wait starts anew.
   if (!own) { delete h.out; delete h.first; }
-  const out = own ? signedOut(h, now, transcriptSays(tx?.tail ?? "", now), d.signin?.() ?? "unread", had === "needs-signin", run?.at ?? null) : undefined;
+  const file = own ? d.signin?.() : undefined;
+  const out = own ? signedOut(h, now, transcriptSays(tx?.tail ?? "", now), file?.state ?? "unread", had === "needs-signin", run?.at ?? null) : undefined;
   const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
   // is judged before a new one replaces it: a limit raises at once, whatever the mode; frozen only where
@@ -454,6 +459,8 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had && (own || had !== "needs-signin")) {   // the old way shows nothing of this sign-in
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  const f = join(p.dir, "signin.json"), kept = file ? signinWarn(json<SigninKept>(f) ?? {}, file, now, d.tz, d.notice) : null;
+  if (kept) io.write(f, JSON.stringify(kept));
   return result;
 }
 

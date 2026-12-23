@@ -276,7 +276,7 @@ export const SIGNIN_STAND_S = 10 * 60;
 export const SIGNIN_CAP_S = 30 * 60;
 // Takes this pass's evidence in. told: the owner was told and it isn't over. runAt: when his session's run started.
 // "open": not told yet; "proven": tell (or told); neither: signed in as far as is known.
-export function signedOut(h: Hourly, now: number, says: { refused: number; worked: number }, file: SigninState, told: boolean, runAt: number | null): "open" | "proven" | undefined {
+export function signedOut(h: Hourly, now: number, says: { refused: number; worked: number }, file: SigninState["state"], told: boolean, runAt: number | null): "open" | "proven" | undefined {
   // Never ahead of the clock: a time kept while it ran fast would hide what comes after.
   const newest = (...t: number[]) => Math.min(Math.max(...t), now * 1000);
   if (file === "out") h.gone = Math.min(h.gone ?? now, now);

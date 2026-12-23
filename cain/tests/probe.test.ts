@@ -767,7 +767,7 @@ describe("notice.sh", () => {
   const NOTICE = join(ROOT, "rootfs/opt/cain/notice.sh");
   const t = (k: string, c = "") => Bun.spawnSync(["bash", NOTICE, "text", k, c]).stdout.toString();
   test("each 0.14.0 alarm has a title and a text with no em dash, named by what it measures", () => {
-    for (const k of ["probe", "needs-signin", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
+    for (const k of ["probe", "needs-signin", "signin-ends", "signin-unread", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
       const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"]);
       expect(r.exitCode).toBe(0);
       const [title, msg] = r.stdout.toString().split("\n");

@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "signin-unread", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {

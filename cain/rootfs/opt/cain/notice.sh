@@ -199,9 +199,11 @@ group_of() {
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
+    signin-ends|signin-unread) echo signinend ;;
     *) return 1 ;;
   esac
 }
+GROUPS_ALL+=" signinend"   # probe/signin-ends.ts
 alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for no such alarm
   local c="${2:+ (${2})}"
   case "$1" in
@@ -336,11 +338,16 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
         [ "${r[6]}" = 0 ] && [ "${r[7]}" = 0 ] || x=" Of those going up, ${r[6]} pass only because of the large word list and ${r[7]} only through your allow list."
         M="Your site is paused for a new filter: of ${r[2]} rows, ${r[5]} would go up and $(( 10#${r[3]} + 10#${r[4]} )) stay home (${r[3]} for a private term, ${r[4]} for an unknown or name-like word).${x} It stays paused until this filter (${r[1]}) is turned on.${a}"
       else M="Site dry run ${2:-failed}. Nothing is uploaded; the App runs it again when its filter changes."; fi ;;
+    signin-ends) T="Cain's sign-in ends soon"
+      M="Cain's Claude sign-in ends ${2:-soon}. After that he can't answer you until you sign him in again. Only you can, and any time before then is fine. On the Cain page in Home Assistant, type /login in the box and send it, use the sign-in link it shows, and put the code it gives you in the same box." ;;
+    signin-unread) T="Cain's sign-in end date can't be read"
+      M="The App can't tell when Cain's Claude sign-in ends${c}, so it can't warn you ahead of that day. If he gets signed out, you still hear it then. Nothing for you to do: the App looks again every day." ;;
     *) return 1 ;;
   esac
 }
 cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
   case "$1" in switch) CT="Cain moved to his own user"; CM="Cain now runs as his own user, the safer setup in his update." ;;
+    signinend) CT="Cain's sign-in warning is over"; CM="The warning about when Cain's sign-in ends is over: he is signed in anew, its date reads again, or it has passed." ;;
     screen) CT="Cain is back"; CM="Cain is answering again: nothing waits on his screen." ;;
     deliver) CT="Cain is getting messages again"; CM="Cain is getting messages again: what the App types goes in." ;;
     phone) CT="Cain's alarms reach your phone again"; CM="Cain's alarms to your phone through Home Assistant passed their test again." ;;
@@ -468,7 +475,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-*|usage-limit|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -667,6 +674,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
+    signinend) groups="signinend" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
