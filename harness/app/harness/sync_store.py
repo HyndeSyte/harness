@@ -37,6 +37,7 @@ UNKNOWN = "unknown"
 # the read back leaves it so). Each is read by its exact id before anything for its key is tried
 # again, never written again.
 UNRESOLVED = (PLANNED, SENT, UNKNOWN, CONFIRMED)
+CONNECTION = "connection"           # a health item's why: no answer, the connection lost
 
 # Modes and meta keys.
 OFF = "off"
@@ -128,6 +129,9 @@ class HealthRow:
     due: str
     told_at: str | None
     cleared_at: str | None
+    told_by: str = "sync"
+    told_outbox: int | None = None
+    why: str = ""                   # why it failed: CONNECTION (no answer), or what was refused
 
 
 def _owned(r) -> OwnedRow:
@@ -155,7 +159,8 @@ def _journal(r) -> JournalRow:
 
 def _health(r) -> HealthRow:
     return HealthRow(key=r["key"], kind=r["kind"], detail=r["detail"], first_at=r["first_at"], due=r["due"],
-                     told_at=r["told_at"], cleared_at=r["cleared_at"])
+                     told_at=r["told_at"], cleared_at=r["cleared_at"], told_by=r["told_by"],
+                     told_outbox=r["told_outbox"], why=r["why"])
 
 
 class SyncStore:
@@ -316,17 +321,33 @@ class SyncStore:
         """An Issue, or anything with key, kind, detail and due (a datetime). One still open keeps its
         first time, whether he was told, and its earliest deadline: raising it again never moves the
         deadline later (else a problem raised each cycle would never come due). One raised again after
-        it cleared starts over."""
+        it cleared starts over, unless he was told and his "working again" still waits: then it's open again, as
+        told."""
         now = self._now()
         due = iso(issue.due) if isinstance(issue.due, datetime) else str(issue.due)
         with self._w(db) as conn:
-            r = conn.execute("SELECT cleared_at, due FROM sync_health WHERE key=?", (issue.key,)).fetchone()
-            if r is None or r["cleared_at"]:
+            r = conn.execute("SELECT cleared_at, due, told_at FROM sync_health WHERE key=?", (issue.key,)).fetchone()
+            if r is None or r["cleared_at"] and not (r["told_at"] and issue.kind in ("read", "write", "switch")):
                 conn.execute("INSERT OR REPLACE INTO sync_health(key, kind, detail, first_at, due, told_at, cleared_at)"
                              " VALUES(?, ?, ?, ?, ?, NULL, NULL)", (issue.key, issue.kind, issue.detail, now, due))
             else:
-                conn.execute("UPDATE sync_health SET kind=?, detail=?, due=? WHERE key=?",
-                             (issue.kind, issue.detail, _earlier(r["due"], due), issue.key))
+                conn.execute("UPDATE sync_health SET kind=?, detail=?, due=?, cleared_at=NULL WHERE key=?", (
+                    issue.kind, issue.detail, due if r["cleared_at"] else _earlier(r["due"], due), issue.key))
+
+    def note_why(self, key: str, why: str, due: datetime, db=None) -> None:
+        """Why an open item failed this time. A failure with a cause of its own, on an item so far only the lost
+        connection, makes it its own from now: an untold one starts its clock and deadline over, so it is told for
+        itself and never folded into the outage (SyncEngine._follows). Once its own, it stays so while open."""
+        now = self._now()
+        with self._w(db) as conn:
+            r = conn.execute("SELECT why, told_at FROM sync_health WHERE key=? AND cleared_at IS NULL",
+                             (key,)).fetchone()
+            if r is None or r["why"] == why or r["why"] and r["why"] != CONNECTION:
+                return
+            if r["why"] == CONNECTION and r["told_at"] is None:
+                conn.execute("UPDATE sync_health SET why=?, first_at=?, due=? WHERE key=?", (why, now, iso(due), key))
+            else:
+                conn.execute("UPDATE sync_health SET why=? WHERE key=?", (why, key))
 
     def clear_health(self, key: str, db=None) -> None:
         """Cleared. One he was never told about is just dropped; one he was told about waits for its
@@ -348,9 +369,11 @@ class SyncStore:
         """Open, past due, and not told yet."""
         return [h for h in self.open_health() if h.told_at is None and datetime.fromisoformat(h.due) <= now]
 
-    def told(self, key: str, db=None) -> None:
+    def told(self, key: str, db=None, *, by: str = "sync", outbox: int | None = None) -> None:
+        """Told: by the sync's own line (its outbox row), by the input watch, or said nowhere ("quiet")."""
         with self._w(db) as conn:
-            conn.execute("UPDATE sync_health SET told_at=? WHERE key=?", (self._now(), key))
+            conn.execute("UPDATE sync_health SET told_at=?, told_by=?, told_outbox=? WHERE key=?",
+                         (self._now(), by, outbox, key))
 
     def cleared_told(self) -> list[HealthRow]:
         """Told while open, cleared since: each owes him one line saying so."""

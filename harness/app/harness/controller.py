@@ -43,6 +43,8 @@ from .engines import Engine
 from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAborted, iso
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
+from .sync_engine import ABOUT
+from .sync_model import night
 from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
@@ -51,6 +53,9 @@ SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
 NAMED_FRESH_S = 30 * 60    # a message Cain names, or one his suggestion rests on, this new
 DIGEST_WAIT_S = 40 * 60    # Cain has this long to fold the digest into his morning update
+DIGEST_AGAIN = timedelta(minutes=5)     # one that couldn't be written is tried again; after DIGEST_TRIES he is told
+DIGEST_TRIES = 3
+NO_DIGEST = "Harness tried several times and couldn't write this morning's calendar digest, so today has none."
 PROBE_S = 5                # the watch's check of Cain and its message: short, never a stuck loop
 HEARD_FLOOR_S = 1_420_070_400   # 2015-01-01: an older "last heard from Discord" is nonsense
 # 0.24.0, fourth round: the fast path's re-check measures his message's age from the time inside its
@@ -173,6 +178,7 @@ class Controller:
         self.family = family               # Family pushes from Home Assistant, or None
         self.mirror = mirror               # MirrorShadow (computes, never writes), or None
         self.outbox = Outbox(ledger, api, sleep=sleep, tz=base_config.timezone)
+        self.outbox.stands = self._still_so
         self.config: Config | None = None
         self.runner: Runner | None = None
         self.canary: daily.Canary | None = None
@@ -183,6 +189,7 @@ class Controller:
         self.discord = None
         self.discord_chat = None
         self.handovers = None
+        self._digest_tries = (0, None)            # (times writing today's failed, when to try again)
         scrub.set_provider("controller", self._secrets)   # twenty-sixth round: its keys, for every sink's scrub
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
@@ -343,12 +350,30 @@ class Controller:
         else:
             self.notes.pop("family_add", None)
 
-    def sync_notice(self, text: str) -> None:
-        """One line from the one sync (a calendar stuck past its deadline, or working again), to him."""
+    def sync_notice(self, text: str, kind: str = "notice", db=None) -> int | None:
+        """One line from the one sync (a calendar stuck past its deadline, or working again), to him: in the
+        caller's transaction when it passes one, so the line and the record that he was told are one write. Returns
+        its outbox id, or None when nothing was queued."""
         if self.config is None or not text:
-            return
+            return None
+        if db is not None:
+            return self.ledger.enqueue(chat_id=self.config.owner_user_id, kind=kind, db=db, text=render.fit(text))
         with self.ledger.tx() as db:
-            self.ledger.enqueue(chat_id=self.config.owner_user_id, kind="notice", db=db, text=render.fit(text))
+            return self.ledger.enqueue(chat_id=self.config.owner_user_id, kind=kind, db=db, text=render.fit(text))
+
+    def _still_so(self, row, db) -> bool:
+        """As a "sync" line goes (Outbox._sync_now): whether what it says is still so. The missing digest is about its
+        own day; the sync's lines are the sync's to judge. A line with no record of what it's about always is."""
+        got = db.execute("SELECT value FROM meta WHERE key=?", (f"{ABOUT}{row['id']}",)).fetchone()
+        try:
+            about = json.loads(got[0]) if got else None
+        except ValueError:
+            about = None
+        if not isinstance(about, dict):
+            return True
+        if "digest" in about:
+            return self.config is None or about["digest"] == daily.local_date(self.ledger.now(), self.config.timezone)
+        return self.sync is None or self.sync.stands(about, row["id"], db)
 
     def _budget_ok(self, provider: str) -> bool:
         budget = self.base_config.monthly_budget_usd.get(provider)
@@ -509,9 +534,10 @@ class Controller:
             self.calendar.collect()
         self._beat()
         # 0.28.0: the one sync. While it's on (or testing itself) the old copiers stand aside.
-        held = False
+        held, fault = False, None
         if self.sync is not None and not commands.is_paused(self.ledger):
             self.sync.tick()
+            fault = getattr(self.sync, "unsaid", None)     # raised once the rest of the pass has run
             held = self.sync.holds_old()
             self._beat()
         if self.family_copy is not None and not held:
@@ -545,6 +571,8 @@ class Controller:
         self.outbox.flush()
         self._count_unshown()
         self._publish()
+        if fault is not None:
+            raise fault
 
     def _clarify_timeouts(self, *, restart: bool = False) -> None:
         """A question that went to Cain (runner._on_clarify) and that no note from him has answered
@@ -4008,9 +4036,27 @@ class Controller:
                                                            daily.later(cfg.digest_time, 5),
                                                            self.ledger.get_meta("digest_date")):
                     return      # a fresh read is on its way; give it up to 5 minutes
-            self.ledger.set_meta("digest_date", daily.local_date(now, cfg.timezone))
-            d = self._compose_digest(paused)
-            if daily.deliver(self.ledger, cfg, d, hold=self._discord_mode()):
+            tries, again = self._digest_tries
+            if tries and timedelta(0) <= again - now <= DIGEST_AGAIN:
+                return              # writing it failed a moment ago
+            try:
+                d = self._compose_digest(paused)
+                sent = daily.deliver(self.ledger, cfg, d, hold=self._discord_mode())
+            except Exception as e:             # noqa: BLE001
+                log.exception("the morning message couldn't be written: %s", type(e).__name__)
+                self._digest_tries = (tries + 1, now + DIGEST_AGAIN)
+                # Before 7 AM, and after 10 PM, it is only tried on.
+                if tries + 1 >= DIGEST_TRIES and not night(now.astimezone(ZoneInfo(cfg.timezone)).time()):
+                    today = daily.local_date(now, cfg.timezone)
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta("digest_date", today, db)
+                        if self._proactive_ok():
+                            oid = self.ledger.enqueue(chat_id=cfg.owner_user_id, kind="sync", db=db, text=NO_DIGEST)
+                            self.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"digest": today}), db)
+                    self._digest_tries = (0, None)
+                return
+            self._digest_tries = (0, None)
+            if sent:
                 if self.inputs is not None:
                     try:                               # what it named is known to him now
                         self.inputs.digest_sent(d.named)

@@ -177,6 +177,7 @@ class Watch:
         self.active = active or {}
         self.feeds = feeds
         self.account = account
+        self.elsewhere = lambda: set()             # inputs the sync told him it can't read, set by the caller
         self._quarter: datetime | None = None      # the quarter hour anything else was last looked at
 
     def drain(self) -> None:
@@ -206,6 +207,10 @@ class Watch:
             return []
         watched = self.watched()
         return [(r, watched[r["name"]]) for r in rows if r["name"] in watched]
+
+    def said(self, name: str) -> bool:
+        """He was told this input stopped, and it still is."""
+        return any(r["name"] == name and told(r) for r, _ in self._down())
 
     def key_changed(self, field: str) -> None:
         """A new key for an input: what he was told about the old one no longer counts, so a refusal
@@ -243,7 +248,8 @@ class Watch:
         still waiting is said again for what's down now (refresh). Returns how many went."""
         now = self.ledger.now()
         sent = 0
-        rows = self._down()
+        rows = [(r, label) for r, label in self._down()
+                if r["kind"] in NEEDS_HIM or r["name"] not in self.elsewhere()]
         due = []
         for row, label in rows:
             kinds = self._told(row)

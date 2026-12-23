@@ -4,7 +4,7 @@ Pure data. Nothing here reads a calendar, the ledger or the clock."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from . import ical
 
@@ -36,6 +36,13 @@ UNPLACED = "unplaced"
 IMPOSSIBLE = "impossible"
 UNCLASSIFIED = "unclassified"
 RUN_OFF = "run_off"               # a school run left off for another one: he is told, once
+QUIET = (time(22, 0), time(7, 0))     # his night: a health line waits for the morning
+SENDING = "sync_sending:"              # + an outbox id: a sync line on its way to him now, since when (Outbox._sync_now)
+
+
+def night(t: time) -> bool:
+    """A local time of day inside his night (QUIET)."""
+    return not (QUIET[1] <= t < QUIET[0])
 
 
 @dataclass(frozen=True)

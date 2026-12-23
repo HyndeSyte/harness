@@ -322,6 +322,7 @@ def deliver(ledger: Ledger, config: Config, d: digest.Digest, *, hold: bool = Fa
     now = ledger.now()
     allowed = now.astimezone(ZoneInfo(config.timezone)).date() >= config.proactive_from
     with ledger.tx() as db:
+        ledger.set_meta("digest_date", local_date(now, config.timezone), db)   # done for today only once it is
         ledger.set_meta("last_digest_at", iso(now), db)
         # Kept for the add-on page, so a silent (pre-launch) digest can be
         # read there and checked against the real calendar.

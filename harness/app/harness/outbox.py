@@ -25,6 +25,7 @@ from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .chat import ChatError
 from .ledger import Ledger, LedgerError, iso
+from .sync_model import QUIET, SENDING, night
 
 log = logging.getLogger("harness.outbox")
 
@@ -229,6 +230,9 @@ class Outbox:
         # another run is taken back at the start anyway, and one with no reading here falls back to the ledger's time.
         self._inflight: dict[str, float] = {}
         self.record = None               # 0.29.0: the outward record (outward.py), set at the start; None: none kept
+        # 0.29.4: whether what a "sync" line says is still so as it goes (row, db) -> bool, letting go of what it
+        # was about when not; set by the controller. None: it always is.
+        self.stands: Callable | None = None
 
     # Twentieth round: the fixed card for a refusal: fixed words only, no quoted message and nothing the model or a
     # calendar wrote, checked in tests against every label the link knows (refused_spans), so it can't be refused.
@@ -788,6 +792,24 @@ class Outbox:
     def _send(self, row) -> bool:
         if row["kind"] in ("unbutton", "rebutton"):
             return self._unbutton(row)
+        if row["kind"] == "sync":
+            if not self._sync_now(row):
+                return False
+            try:
+                return self._send_line(row)
+            finally:
+                self._sent_line(row)
+        return self._send_line(row)
+
+    def _sent_line(self, row) -> None:
+        """A sync line's attempt is over, landed or not: no longer marked on its way."""
+        try:
+            with self.ledger.outbox_tx() as db:
+                db.execute("DELETE FROM meta WHERE key=?", (f"{SENDING}{row['id']}",))
+        except Exception as e:               # noqa: BLE001: the mark lapses by itself (sync_engine.GOING)
+            log.warning("couldn't clear a sync line's on-its-way mark: %s", type(e).__name__)
+
+    def _send_line(self, row) -> bool:
         buttons = json.loads(row["buttons_json"]) if row["buttons_json"] else None
         if buttons:
             buttons = [[tuple(b) for b in r] for r in buttons]
@@ -943,6 +965,33 @@ class Outbox:
             except Exception as e:           # noqa: BLE001: due() reads the post time from the outbox instead
                 log.warning("couldn't record the school-runs card's post: %s", type(e).__name__)
         return True
+
+    def _sync_now(self, row) -> bool:
+        """0.29.4: a line about the sync goes only outside his night, a retry included: in it, it waits for 7 AM. And
+        only while what it says is still so (stands); one that no longer is goes nowhere."""
+        local = self.ledger.now().astimezone(self.tz)
+        if night(local.time()):
+            morning = local.replace(hour=QUIET[1].hour, minute=QUIET[1].minute, second=0, microsecond=0)
+            if morning <= local:
+                morning = (local + timedelta(days=1)).replace(hour=QUIET[1].hour, minute=QUIET[1].minute, second=0,
+                                                              microsecond=0)
+            with self.ledger.outbox_tx() as db:
+                db.execute("UPDATE outbox SET not_before=? WHERE id=?", (iso(morning), row["id"]))
+            return False
+        if self.stands is None:
+            return True
+        if self.ledger.fenced:
+            return False                     # it waits for the records to take writes again
+        with self.ledger.tx() as db:
+            if self.stands(row, db):
+                # On its way: the sync decides nothing that hangs on it until it has landed or come back (_send).
+                self.ledger.set_meta(f"{SENDING}{row['id']}", iso(self.ledger.now()), db)
+                return True
+            db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=? AND state='queued'",
+                       ("no longer so when it was to go", row["id"]))
+            self.ledger.event("sync_line_dropped", {"outbox": row["id"]}, db=db)
+        log.info("a sync line no longer so was not sent")
+        return False
 
     def _unbutton(self, row) -> bool:
         """A card replaced by a newer one (approvals.supersede_open): its buttons come off. Its

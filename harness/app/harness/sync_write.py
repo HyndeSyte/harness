@@ -279,7 +279,14 @@ class _Writer:
         return self._fail(j.id, j.ext_id, "that id holds an event that isn't ours")
 
 
+# A write that got no answer at all (no status: the connection, not a refusal): the cause a failed write shares with a
+# read outage (sync_engine._write_why).
+NOT_REACHED = ("Google couldn't be reached", "iCloud couldn't be reached")
+
+
 def _google_why(out: google_cal.Outcome) -> str:
+    if out.kind == "failed" and out.status is None:
+        return NOT_REACHED[0]
     return {"auth": "Google refused the key", "no_key": "no Google key is set",
             "denied": "Google says the calendar isn't shared with Harness",
             "unknown": "Google didn't answer", "gone": "it was already removed"}.get(
@@ -429,6 +436,8 @@ class GoogleWriter(_Writer):
 
 
 def _caldav_why(out: caldav.Outcome) -> str:
+    if out.kind == "failed" and out.status is None:
+        return NOT_REACHED[1]
     return {"auth": "iCloud refused the app-specific password", "no_credentials": "iCloud isn't set up",
             "mismatch": "the saved address isn't the Family calendar", "unknown": "iCloud didn't answer",
             "gone": "it was already removed"}.get(out.kind, "iCloud refused the change")

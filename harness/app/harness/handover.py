@@ -102,6 +102,7 @@ def site_press_problem(press: dict) -> str:
 ROUTES = ("/handover", "/digest", "/press", "/morning-posted", "/meanings", "/places", "/fastpath", "/waiting")
 BIG = ("/meanings", "/places")
 STUCK_S = 10 * 60
+FAILING = 3                          # passes failed in a row, before /health says so
 
 
 def _message_id(value) -> str:
@@ -497,6 +498,8 @@ class Inbox:
         # hears it through the link's answer route; never queued.
         self.refusing = refusing
         self.beat_at: float | None = None    # the controller loop's last turn; None: not yet
+        self.failures = 0                    # its passes failed in a row (passed): for "stuck" only
+        self.good = False                    # a pass has gone through since the start (passed)
         self.reporter = report.Reporter()    # 0.29.0: GET /report, for the Keeper App (report.py)
         self.migration: dict = {}            # twelfth round: the ledger waiting for its move (migrate.waiting_summary)
         self.degraded = ""                   # thirteenth round: why it started without its records, or ""
@@ -516,6 +519,11 @@ class Inbox:
     def beat(self) -> None:
         self.beat_at = time.monotonic()
 
+    def passed(self, failures: int) -> None:
+        """After each pass. Kept in no record, so a full disk can't hide it."""
+        self.failures = failures
+        self.good = self.good or failures == 0
+
     def health(self) -> dict:
         extra = {"migration": dict(self.migration)} if self.migration else {}
         if self.storage or self.lock_storage or self.write_storage:
@@ -530,9 +538,18 @@ class Inbox:
             extra["owner_unreachable"] = self.owner_unreachable   # his line about them didn't reach him either
         if self.degraded:
             return {"status": "degraded", "why": self.degraded, "loop_age_s": None, **extra}
+        if self.failures >= FAILING:
+            # "stuck" is the word Cain's watch (link/watch.ts) and Keeper know: he is told once, and when it's over.
+            return {"status": "stuck", "failing": self.failures, "loop_age_s": None, **extra}
         if self.beat_at is None:
             return {"status": "starting", "loop_age_s": None, **extra}
         age = time.monotonic() - self.beat_at
+        if not self.good:
+            # A loop that has turned is not yet one that works: "starting" until a whole pass has gone through. One
+            # that beat and then hung in its first pass is stuck once its beat is STUCK_S old, as ever (round 2).
+            if age >= STUCK_S:
+                return {"status": "stuck", "loop_age_s": int(age), **extra}
+            return {"status": "starting", "loop_age_s": None, **extra}
         # Fifteenth round: while a staged restore fences the records the loop still turns and is judged by its own
         # beat, marked fenced beside it, so a stall or a dead loop never passes for a staged restore.
         fenced = {"fenced": True} if self.fenced else {}

@@ -158,6 +158,23 @@ def copies(ic: FakeICloud, title=None) -> dict[str, tuple[str, datetime, datetim
 
 # -- the world -------------------------------------------------------------------------------------
 
+def delivered(ledger, out: list):
+    """The sync's own lines as the app sends them (straight to him, through the outbox), each delivered at once: its
+    text appended to `out`, its outbox id returned (round 2 of 0.29.4: only a delivered line earns "working again")."""
+    def alert(text, db=None):
+        out.append(text)
+        if db is None:
+            with ledger.tx() as db:
+                return alert_in(text, db)
+        return alert_in(text, db)
+
+    def alert_in(text, db):
+        oid = ledger.enqueue(chat_id=1, kind="sync", text=text, db=db)
+        db.execute("UPDATE outbox SET state='sent' WHERE id=?", (oid,))
+        return oid
+    return alert
+
+
 @pytest.fixture
 def w(ledger, clock, monkeypatch):
     clock.t = START
@@ -178,7 +195,7 @@ def w(ledger, clock, monkeypatch):
         e = sync_engine.SyncEngine(ledger, gc, cc, tz=TZ, address_fn=lambda: ADDRESS,
                                    name_fn=lambda: opt["name"], home_fn=lambda: "", school_fn=lambda: "",
                                    work_fn=lambda: None, option_fn=lambda: opt["mode"], notify=told.append,
-                                   build_fn=lambda: opt["build"])
+                                   build_fn=lambda: opt["build"], alert=delivered(ledger, told))
         e.proof = Proof(e, build_fn=lambda: opt["build"])
         return e
     world.make = make
@@ -570,7 +587,7 @@ def test_failed_writes_in_the_first_day_roll_back_then_a_new_build_starts_over(w
     tick(w, 180)
     assert store(w).mode() == ss.ROLLED_BACK
     assert w.told[1:] == ["The new calendar sync handed back to the old one: several changes failed in its first "
-                          "day. Nothing for you to do; I'm fixing it."]
+                          "day. The old one takes over from here."]
     assert a_id in w.g.live() and w.g.events[a_id]["summary"] == "Lunch"     # his edit stays
     assert b_id not in w.g.live() and copies(w.ic) == {}
     # Only the old copiers' live rows go; a row in any other state (his doing) stays.
