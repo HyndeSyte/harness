@@ -95,22 +95,13 @@ describe("one bad row never stops an upload", () => {
   const BAD = ["Cafe\u200d\u0301 plan", "Cafe\u00ad\u0301", "\u0301x", "a\u0007b", "x\u0085y", "\ufeffTitle", "\ufdfa\ufdfa\ufdfa\ufdfa", "a\u2028b", "\u202eabc", "\ud800", "\u1100\u00ad\u1161",
     "+275760-09-12T00:00:00Z", "-000001-01-01", "0000-00-00", "Feb 31", "__proto__", "x".repeat(5000), "#private", "$5", "|", "\\"];
   const signs = (dir: string, w = waiting([{ item: "P206", days: 9 }])) => signSnapshot(buildSnapshot(dir, policy, NOW, null, undefined, null, parseWaiting(w)).snapshot, pk, policy) as SignedV7;
-  test("a bad text in any cell of an open row, its line or a put-off row: it signs, and every other row is there", () => {
-    const lists: [string, string, (s: SignedV7) => string[]][] = [
-      ["PENDING.md", "P206", (s) => s.items.map((i) => i.id)], ["surface.md", "P206", (s) => s.items.map((i) => i.id)], ["later.md", "L002", (s) => s.later!.list.map((r) => r.title)],
-    ];
-    for (const [file, id, shown] of lists) {
-      const dir = record(`${HEAD}| L001 | farm | Second gate |  | 2026-12-05 |\n| L002 | home | Sort the garage | Nov 20 | 2026-12-05 |\n| L003 | home | Paint |  | 2026-12-05 |\n`);
-      const path = join(dir, "state", file), text = readFileSync(path, "utf8"), all = shown(signs(dir));
-      const line = text.split("\n").find((l) => l.startsWith(`| ${id} `))!, cells = line.split("|");
-      const others = all.filter((x) => x !== "P206" && x !== "Sort the garage");
-      expect(all.length).toBe(others.length + 1);
-      for (let n = 1; n < cells.length - 1; n++) for (const bad of BAD) {
-        writeFileSync(path, text.replace(line, () => cells.map((c, i) => (i === n ? ` ${bad} ` : c)).join("|")));
-        let got: string[] | string;
-        try { got = shown(signs(dir)); } catch (e) { got = String(e); }
-        expect([file, n, bad, Array.isArray(got) ? others.filter((x) => !got.includes(x)) : got]).toEqual([file, n, bad, []]);
-      }
+  test("a bad text in any cell of a put-off row: it signs, and the rows beside it are there (an open row's: v4.test.ts)", () => {
+    for (const n of [0, 1, 2, 3, 4]) for (const bad of BAD) {
+      const cells = ["L002", "home", "Sort the garage", "Nov 20", "2026-12-05"].map((c, i) => (i === n ? bad : c));
+      let got: unknown;
+      try { got = signs(record(`${HEAD}| L001 | farm | Second gate |  |  |\n| ${cells.join(" | ")} |\n| L003 | home | Paint |  |  |\n`)).later!.list.map((r) => r.title).filter((x) => x === "Second gate" || x === "Paint"); }
+      catch (e) { got = String(e); }
+      expect([n, bad, got]).toEqual([n, bad, ["Second gate", "Paint"]]);
     }
   }, 60_000);
   test("nor a bad text on what waits on his tap, an answer's button, why an answer didn't go, or a device's name", () => {

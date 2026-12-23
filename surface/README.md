@@ -561,9 +561,9 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
   the held ones by line. No file, or not exactly one such table, is null, and never stops the rest of the upload.
-- **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each open item and
-  each put-off row meets the same checks alone first (`alone`), and one that fails is left out and counted. What waits
-  on his tap, an answer's buttons, why an answer didn't go and a device's name are each tried alone too, and held.
+- **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
+  open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
+  is tried alone as the list is built, and one that fails is left out or held, and counted.
 - **Deploying.** In any order. The feed hands `overdue` on, and so the exporter makes version 8, only while the Worker's
   `x-surface-reads` names 8 at the link's last poll (`overdue-live`), and **this Worker never does**, since no app reads
   version 8 yet. At one record revision versions 7 and 8 stand side by side in the Worker's order, so either can be put

@@ -1739,10 +1739,9 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 // A row counted by theme sends no text at all (only a count), so only the private marker leaves it out.
 // Version 3 is unchanged: its rows still pass isExcluded, generic stems included.
 
-// What is put off (version 8): the record's state/later.md, one table, a row per idea. A title passes every gate an
-// open item's does (itemOf). One that doesn't, or a row with no fixed Area, is only counted (`held`: its line, for
-// the dry run); so is a row with no Title yet. An Asked or Written that isn't a day is none. No file, or not exactly
-// one such table, is null, never an empty list, and never stops the rest.
+// What is put off (version 8): the record's state/later.md, one table, a row per idea. A title that doesn't pass every
+// gate an open item's does, or a row with no fixed Area, is only counted (`held`: its line, for the dry run); so is one
+// with no Title yet. No file, or not exactly one such table, is null, never an empty list, and never stops the rest.
 export const LATER_FILE = "state/later.md";
 export const LATER_COLUMNS = ["id", "area", "title", "asked", "written"] as const;
 export interface ExportLater extends Later {
@@ -1760,8 +1759,7 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
       return t === null ? null : gateTime(t);
     };
     const area = c("area").toLowerCase(), title = c("title");
-    const cells = Object.values(r.cells);
-    if (cells.some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
+    if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (!(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
       later.excluded++;
       held.push(r.line);
     } else if (empty(title)) later.unwritten++;
@@ -2064,8 +2062,7 @@ export interface WaitingRowIn { message: string; text: string | null; posted: nu
 export interface LateIn { item: string; days: number }
 export interface WaitingInput {
   live: number;
-  // The overdue promises from root's feed (feed/core.ts lateOf), null when there is no current count. Given only once
-  // the Worker reads version 8, and then a version 7 becomes a version 8, with what is put off beside it.
+  // The overdue promises from root's feed (feed/core.ts lateOf), null with no current count: a version 7 is then an 8.
   overdue?: LateIn[] | null;
   dm: string;
   run?: string;   // fix round 1 of 0.28.2: the run root wrote it in (shared/v5.ts isRunId), checked against its records copy
@@ -3234,8 +3231,7 @@ function checkV7(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   if (new TextEncoder().encode(JSON.stringify(s.talk)).byteLength > TALK_MAX_BYTES) throw new Error(`snapshot.talk: over ${TALK_MAX_BYTES} bytes`);
 }
 
-// Version 8: version 7's copy and gate, then `overdue` and `later`: each field read once, held to its shape, and
-// every put-off title through the privacy gates again.
+// Version 8: version 7's copy and gate, then `overdue` and `later`, every put-off title through the gates again.
 function v7Part(src: Record<string, unknown>): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   for (const k of Object.getOwnPropertyNames(src)) if (k !== "overdue" && k !== "later") o[k] = dataValue(src, k, `snapshot.${k}`);

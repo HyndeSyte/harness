@@ -5,12 +5,12 @@
 - Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
 - An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
 - When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
-- One item or idea whose text can't be sent as it is written is left out by itself, and no longer stops the whole site from updating.
 - An edit to your list of saved ideas reaches the site by itself, like the other lists do.
 
 ## 0.35.7
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
 
 ## 0.35.6
 
