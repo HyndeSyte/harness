@@ -1137,10 +1137,17 @@ export const REVIEW_EARLIER = "The review was of an earlier head of this change,
 // Instead of it, when this head also carries the one version step a clean review may be followed by (merge.ts, a step
 // added after the review): no review saw it, so its release notes follow, whole and word for word.
 export const addedLines = (a: AddedStep): string[] => ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
-  `Added after the review, ${a.app} ${a.version}'s release notes, word for word:`, a.notes];
-// A Reviewed line (review/core.ts reviewedLine) in which every reviewer approved, with changes or without. Whether
-// what they asked for is serious stays Cain's to sort, as for every card.
-const approved = (line: string) => /^Reviewed: [A-Za-z ]+, approve(?: with changes)?(?: \(not independent\))?(?:; [A-Za-z ]+, approve(?: with changes)?(?: \(not independent\))?)*\.$/.test(line);
+  `Added after the review, ${a.app} ${a.version}'s release notes, word for word:`, a.notes, ADDED_END];
+export const ADDED_END = "End of the notes added after the review.";
+// Whether a Reviewed line (review/core.ts reviewedLine) is clean enough for a step to follow: every reviewer approved,
+// with changes or without (whether what they asked for is serious stays Cain's to sort, as for every card), and OpenAI
+// or Gemini, each answering as itself, is among them. "Claude standing in for OpenAI" says OpenAI didn't answer, so
+// that isn't clean. The line leaves out a reviewer that failed with no stand-in, so that one can't be told here.
+const SAID = /^(OpenAI|Gemini|Perplexity|Claude), approve(?: with changes)?( \(not independent\))?$/;
+export function cleanFor(line: string): boolean {
+  const seats = /^Reviewed: (.+)\.$/.exec(line)?.[1].split("; ").map((s) => SAID.exec(s)) ?? [];
+  return seats.every(Boolean) && seats.some((m) => /^(OpenAI|Gemini)$/.test(m![1]) && !m![2]);
+}
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
@@ -3065,8 +3072,10 @@ export class Link {
           throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
         if (only?.result !== "yes")
           throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
-        if (only.added && !approved(rev.line))
-          throw new Refusal(`review ${review} wasn't clean (a reviewer didn't approve), and this head adds a version step no review saw: get a review of this head as it is now`);
+        // Every review on record of that head, not the named one alone: an older clean one can't stand for a newer reject.
+        const unclean = only.added && list.find((x) => x.head === rev!.head && !(x.cut ? x.cut.pass : cleanFor(x.line)));
+        if (unclean)
+          throw new Refusal(`review ${unclean.id} wasn't clean (every reviewer must approve, OpenAI or Gemini among them, with none stood in for), and this head adds a version step no review saw: get a review of this head as it is now`);
         earlier = rev.head;
         added = only.added;
       }

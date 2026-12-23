@@ -264,12 +264,17 @@ App only, and only this: that App's version exactly one patch step above the new
 own `main` when it merged none), the same on its Dockerfile's label, and one new section headed with it on
 top of that `main`'s `CHANGELOG.md`, every byte below unchanged. It may sit in its own commit or in the merge, and a later `main`
 asks for a new number the same way. Every other file is held to the rules above, so an App whose version is
-also written elsewhere (Harness's `__init__.py` and replay tests) needs a review of its stepped head. No review
-read the section, so it must be one to 8 lines, each `- ` and plain words: unaccented letters, digits, spaces
-and `.,;:!?'"()/%+$-`, no link, web address or file name, at most 700 characters. The Ship card says it was
-added after the review and shows it whole, word for word; if it can't, there is no card. Nor is there one
-when a reviewer in that last review didn't approve, or on a cut check: only a clean review may be followed
-by a step. Two Apps that both lack one need a review.
+also written elsewhere (Harness's `__init__.py` and replay tests) needs a review of its stepped head; the
+refusal names the file. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
+unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name or `:emoji:`, at most
+1000 characters, and none of the words Cain's own line on a Ship card can't hold (checks, tests, results,
+reviews, reviewers' names), nor "ship" or "safe": the refusal names them. The Ship card says it was added
+after the review and shows it whole, word for word, between a line that opens it and one that ends it; if it
+can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI or
+Gemini among them, none stood in for by Claude, and the same for every review on record of that head; never a
+cut check. The record keeps no trace of a reviewer that failed with no stand-in, of a review that ended
+incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one need a
+review.
 A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
 is judged the same way against the `main` it landed on, never against `main` now or its history (a
 fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the

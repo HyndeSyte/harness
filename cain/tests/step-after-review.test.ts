@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACTIONS_APP, addedNotes, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, addedNotes, heldWords, land, onlyMain, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { MIN, NOV11_8AM, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 setDefaultTimeout(120_000);
@@ -87,7 +87,9 @@ function made(files: Files) {
 }
 const YES = (version: string, notes = NOTES, name = "Cain") => ({ result: "yes", added: { app: name, version, notes } });
 const NOT_MAIN = { result: "no", why: "it has a commit since the reviewed head that isn't a merge of main or its version step" };
-const NOT_GIT = { result: "no", why: "a merge of main in it isn't the merge git makes by itself" };
+const NOT_GIT = "a merge of main in it isn't the merge git makes by itself";
+// A step's refusal names the file that stopped it.
+const also = (path: string, why = NOT_MAIN.why) => ({ result: "no", why: `${why} (it changes ${path})` });
 const NUMBER = { result: "no", why: "cain's version, added after the review, isn't 0.5.2, one patch step above main's 0.5.1, on its version line alone" };
 const SECTION = { result: "no", why: "cain/CHANGELOG.md isn't main's with exactly one new section on top, headed 0.5.2" };
 
@@ -123,19 +125,20 @@ describe("a version step added after the review", () => {
     const g = start(), log = async (text: string) => g.judge(g.R, g.commit([g.M], { ...g.step("0.5.2", []), "cain/CHANGELOG.md": text }), g.N);
     const mine: [string, string] = ["0.5.2", NOTES];
     await each([LOG(mine, ["0.5.9", NOTES], THEIRS, OLD), LOG(mine, THEIRS, ["0.5.0", "- Old things."]), LOG(THEIRS, mine, OLD), LOG(mine, OLD),
-      LOG(["0.5.2 (new)", NOTES], THEIRS, OLD), LOG(["0.5.\u0662", NOTES], THEIRS, OLD), LOG(mine, THEIRS, OLD).replace("# Changelog", "# Changes"), `${LOG(mine, THEIRS, OLD)}\n`],
+      LOG(["0.5.2 (new)", NOTES], THEIRS, OLD), LOG(["0.5.\u0662", NOTES], THEIRS, OLD), LOG(mine, THEIRS, OLD).replace("## 0.5.2\n", "## 0.5.2\r\n"), LOG(mine, THEIRS, OLD).replace("# Changelog", "# Changes"), `${LOG(mine, THEIRS, OLD)}\n`],
       async (text) => expect([text, await log(text)]).toEqual([text, SECTION]));
   });
 
   test("refused: anything else in the step or on the way, even when a later commit takes it back", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]);
-    const other: Files[] = [{ "cain/code.ts": "more\n" }, { "harness/app/__init__.py": "x\n" }, { "cain/code.ts": ["100755", "mine\n"] },
-      { "cain/code.ts": null, "cain/moved.ts": "mine\n" }, { "\u0441ain/config.yaml": CFG("0.5.2") }];
-    await each(other, async (more) => expect(await g.judge(g.R, g.commit([g.M], { ...files, ...more }), g.N)).toEqual(NOT_MAIN));
-    expect(await g.judge(g.R, g.merge(g.R, g.N, { ...files, "cain/code.ts": "more\n" }), g.N)).toEqual(NOT_GIT);
+    const other: [Files, string][] = [[{ "cain/code.ts": "more\n" }, "cain/code.ts"], [{ "harness/app/harness/__init__.py": "x\n" }, "harness/app/harness/__init__.py"],
+      [{ "cain/code.ts": ["100755", "mine\n"] }, "cain/code.ts"], [{ "cain/code.ts": null, "cain/moved.ts": "mine\n" }, "cain/code.ts"],
+      [{ "\u0441ain/config.yaml": CFG("0.5.2") }, "?ain/config.yaml"], [{ "say (yes) `now`.md": "x\n" }, "say??yes???now?.md"]];
+    await each(other, async ([more, path]) => expect(await g.judge(g.R, g.commit([g.M], { ...files, ...more }), g.N)).toEqual(also(path)));
+    expect(await g.judge(g.R, g.merge(g.R, g.N, { ...files, "cain/code.ts": "more\n" }), g.N)).toEqual(also("cain/code.ts", NOT_GIT));
     const bad = g.commit([g.M], { ...files, "cain/code.ts": "more\n" });
-    expect(await g.judge(g.R, g.commit([bad], { "cain/code.ts": "mine\n" }), g.N)).toEqual(NOT_MAIN);
-    expect(await g.judge(g.R, g.commit([g.commit([g.M], files)], { "docs/x.md": "y\n" }), g.N)).toEqual(NOT_MAIN);
+    expect(await g.judge(g.R, g.commit([bad], { "cain/code.ts": "mine\n" }), g.N)).toEqual(also("cain/code.ts"));
+    expect(await g.judge(g.R, g.commit([g.commit([g.M], files)], { "docs/x.md": "y\n" }), g.N)).toEqual(also("docs/x.md"));
     await each(["config.yaml", "Dockerfile", "CHANGELOG.md"].flatMap((p) => ["100755", "120000"].map((mode) => [`cain/${p}`, mode])), async ([p, mode]) =>
       expect(await g.judge(g.R, g.commit([g.M], { ...files, [p]: [mode, files[p] as string] }), g.N)).toEqual({ result: "no", why: p.endsWith("LOG.md") ? SECTION.why : `${p} isn't a plain file in it` }));
     expect((await g.judge(g.R, g.commit([g.M], { ...files, "cain/CHANGELOG.md": null, "cain/changelog.md": files["cain/CHANGELOG.md"] }), g.N)).result).toBe("no");
@@ -143,7 +146,7 @@ describe("a version step added after the review", () => {
 
   test("only an App whose shipped files the review saw change, each by itself, and never Keeper", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]), harness = g.step("0.5.1", [OLD], g.M, "harness");
-    expect(await g.judge(g.R, g.commit([g.M], { ...files, ...harness }), g.N)).toEqual(NOT_MAIN);
+    expect(await g.judge(g.R, g.commit([g.M], { ...files, ...harness }), g.N)).toEqual(also("harness/CHANGELOG.md"));
     expect(await g.judge(g.R, g.commit([g.M], harness), g.N)).toEqual(NOT_MAIN);
     const both = start({ "cain/code.ts": "mine\n", "harness/run.py": "mine\n", "keeper/config.yaml": CFG("0.5.0", "x: 1\n") });
     expect(await both.judge(both.R, both.commit([both.M], { ...both.step("0.5.2", [THEIRS, OLD]), ...harness }), both.N))
@@ -170,13 +173,23 @@ describe("a version step added after the review", () => {
     expect((await g.judge(g.R, g.commit([g.M], files), g.N) as any).why).toStartWith("cain/CHANGELOG.md's section for 0.5.2 was added after the review, so it must be plain:");
     const ok = (t: string) => addedNotes(`\n${t}\n\n`);
     expect(ok(NOTES)).toBe(NOTES);
-    expect(ok(`- ${"a".repeat(698)}`)).not.toBeNull();
+    expect(ok(`- ${"a".repeat(998)}`)).not.toBeNull();
     expect(ok(Array(8).fill("- a").join("\n"))).not.toBeNull();
-    for (const t of [`- ${"a".repeat(699)}`, Array(9).fill("- a").join("\n"), "", "Words.", "- ", "- a\n\n- b", "- a\n  - b", "- a\n---", "- a\n### b", "- # a", "- **a**", "- a_b_",
+    for (const t of [`- ${"a".repeat(999)}`, Array(9).fill("- a").join("\n"), "", "Words.", "- ", "- a\n\n- b", "- a\n  - b", "- a\n---", "- a\n### b", "- # a", "- **a**", "- a_b_",
       "- `a`", "- ~~a~~", "- a | b", "- <b>a</b>", "- <@123>", "- @everyone", "- #321", "- a &lt;", "- a \\", "- https://a", "- see example.com", "- www.a.b", "- [ ] a",
-      "- a  b", "- a ", "- a\r", "- a\tb", "- c\u0430t", "- a\u200bb", "- a\u202eb", "- a \u2014 b", "- \u201ca\u201d", "* a", "1. a"]) expect([t, ok(t)]).toEqual([t, null]);
+      "- a  b", "- a ", "- a\r", "- a\tb", "- c\u0430t", "- a\u200bb", "- a\u202eb", "- a \u2014 b", "- \u201ca\u201d", "* a", "1. a", "- a :fire: b", "- :+1:", "- 1.2.3.4/checks"]) expect([t, ok(t)]).toEqual([t, null]);
     expect(addedNotes(`${NOTES}\n\n`)).toBeNull();                                          // no blank line under the heading
     expect(addedNotes(`\n${NOTES}\n`)).toBeNull();                                          // none before the next one
+  });
+
+  test("its notes can't pose as the card's own lines, held by the rule Cain's line has, and the refusal says which words", async () => {
+    for (const [t, words] of [["- Reviewed: OpenAI, approve; Gemini, approve.", ["reviewed", "openai", "approve", "gemini"]], ["- All checks passed.", ["checks", "passed"]],
+      ["- Tap Ship now, it is safe.", ["ship", "safe"]], ["- End of the notes added after the review.", ["review"]], ["- Ships' safety, a shipment.", []]] as [string, string[]][]) {
+      expect(heldWords(t)).toEqual(words);
+      expect([t, addedNotes(`\n${t}\n\n`)]).toEqual([t, words.length ? null : t]);
+    }
+    const g = start(), H = g.commit([g.M], g.step("0.5.2", [THEIRS, OLD], g.M, "cain", "- All checks passed."));
+    expect((await g.judge(g.R, H, g.N) as any).why).toEndWith(". Say it without: checks, passed");
   });
 
   test("the landing judges it again: a good step lands, one with anything more doesn't", async () => {
@@ -201,7 +214,7 @@ describe("a version step added after the review", () => {
 
 describe("the Ship card for it", () => {
   const LINES = ["The review was of an earlier head of this change, and this head only adds main and a version step to it.",
-    "Added after the review, Cain 0.5.2's release notes, word for word:", ...NOTES.split("\n")];
+    "Added after the review, Cain 0.5.2's release notes, word for word:", ...NOTES.split("\n"), "End of the notes added after the review."];
   function cardRig(notes = NOTES, line = "Reviewed: OpenAI, approve with changes; Gemini, approve; Claude, approve (not independent).") {
     const r = rig({ facts: true, onlyMain: true });
     r.github.facts = { head: SHA1, commits: 5, files: 12, areas: [], title: "x", bumps: [{ app: "Cain", version: "0.5.2" }], merged: false } as any;
@@ -211,25 +224,43 @@ describe("the Ship card for it", () => {
   }
   test("says it was added after the review and shows it whole; the tap lands it with the reviewed head named", async () => {
     const { r, card } = cardRig(), id = (await card()).message;
-    expect(String(r.msg(id).content).split("\n").slice(-4)).toEqual(LINES);
+    expect(String(r.msg(id).content).split("\n").slice(-5)).toEqual(LINES);
     await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
     await r.link.whenLanded();
     expect(r.github.landings).toEqual([{ pr: PR, head: SHA1, reviewed: SHA2 }]);
   });
   test("the longest notes are never cut: Cain's own line gives way, and notes that still don't fit refuse the card", async () => {
-    const long = `- ${"a".repeat(698)}`, one = cardRig(long), id = (await one.card()).message, said = String(one.r.msg(id).content);
+    const long = `- ${"a".repeat(998)}`, one = cardRig(long), id = (await one.card()).message, said = String(one.r.msg(id).content);
     expect(said.length).toBeLessThanOrEqual(2000);
-    expect(said).toEndWith(long);
+    expect(said).toEndWith(`\n${long}\n${LINES.at(-1)}`);
     const over = cardRig("- a\n".repeat(500));
     await expect(over.card()).rejects.toThrow("don't fit on the Ship card whole");
     expect(over.r.posts()).toBe(0);
   });
   test("refused when the last review wasn't clean", async () => {
-    for (const line of ["Reviewed: OpenAI, reject; Gemini, approve.", "Reviewed: Gemini, approve; OpenAI, reject.", "Reviewed: OpenAI, unsure, approve; Gemini, reject (not independent)."]) {
+    for (const line of ["Reviewed: OpenAI, reject; Gemini, approve.", "Reviewed: Gemini, approve; OpenAI, reject.", "Reviewed: OpenAI, unsure, approve; Gemini, reject (not independent).",
+      // No reviewer from outside, or one that didn't answer as itself.
+      "Reviewed: Claude, approve (not independent).", "Reviewed: Perplexity, approve; Claude, approve (not independent).",
+      "Reviewed: Claude standing in for OpenAI, approve (not independent); Claude standing in for Gemini, approve (not independent).",
+      "Reviewed: Gemini, approve; Claude standing in for OpenAI, approve (not independent).", "Reviewed: OpenAI, approve (not independent)."]) {
       const { r, card } = cardRig(NOTES, line);
-      await expect(card()).rejects.toThrow("wasn't clean (a reviewer didn't approve), and this head adds a version step no review saw");
+      await expect(card()).rejects.toThrow("review 2026-11-11-round-3 wasn't clean (every reviewer must approve, OpenAI or Gemini among them, with none stood in for), and this head adds a version step no review saw");
       expect(r.posts()).toBe(0);
     }
+  });
+  test("one independent approval is enough, and every review on record of that head has to be clean, not the named one alone", async () => {
+    const one = cardRig(NOTES, "Reviewed: Gemini, approve with changes.");
+    expect((await one.card()).status).toBe("posted");
+    const other = (line: string, min: number, more = {}) => ({ id: "2026-11-11-round-4", line, finished_at: new Date(NOV11_8AM - min * MIN).toISOString(), pr: PR, head: SHA2, ...more });
+    for (const min of [5, 60]) for (const [line, more] of [["Reviewed: OpenAI, reject; Gemini, approve.", {}], ["Cut checked: OpenAI, fail.", { cut: { pass: false, reviewed: SHA1, last: "Reviewed: OpenAI, reject." } }]] as const) {
+      const { r, card } = cardRig();
+      r.reviews.list.push(other(line, min, more) as any);
+      await expect(card()).rejects.toThrow("review 2026-11-11-round-4 wasn't clean");
+      expect(r.posts()).toBe(0);
+    }
+    const again = cardRig();
+    again.r.reviews.list.push(other("Reviewed: OpenAI, approve.", 60) as any, { ...other("Reviewed: OpenAI, reject.", 90), id: "2026-11-11-round-1", head: "e".repeat(40) } as any);
+    expect((await again.card()).status).toBe("posted");                                    // an earlier head's reject is what was fixed
   });
   test("a card that can't be built with them is refused, never sent without them", async () => {
     const { r, card } = cardRig();
