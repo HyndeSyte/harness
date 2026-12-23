@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.4
+
+- **A date from your mail that you tapped Apply on is never left hanging.** You're told it moved, that nothing moved, or that Harness can't tell and what your calendar shows now. If Google refuses the change, Harness tries again, every 5 minutes at first and then less often, for up to a day before it tells you.
+- **A move that landed counts as moved even when Google's answer was lost**, and Undo works on it. A move you made yourself is never taken for Harness's.
+- **A date from your mail whose answer from Google was lost is checked for up to a day**, while the rest go on. If it still can't be checked, you're told and nothing more is written.
+- **Moving something from a set time to a whole day now goes through.**
+- **A copy on Family that Harness had lost track of is followed again.** If its time no longer matches your Gmail calendar, or its kind is no longer copied, or it turns up during a trip, it's left alone and named in the morning list.
+
 ## 0.29.3
 
 - **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.

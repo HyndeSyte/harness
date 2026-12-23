@@ -19,6 +19,9 @@ What keeps that safe without a tap:
     the Gmail read looks odd: a harness copy comes back by itself, and his can't.
   * If Gmail or Family can't be read, nothing happens.
 
+A new copy is saved as "lost" before it is written, and as live once iCloud says it landed. One still
+lost whose own id is on Family did land, with its answer lost: it is followed like any other.
+
 A copy removed from Family, with its source still on Gmail, stays removed. Two removed
 of a kind and it stops copying that kind.
 
@@ -120,7 +123,8 @@ CAPPED = ("Copies from Gmail: today's limit of changes is reached, so some wait 
           "may be wrong until then.")
 _WHY = {"edited": "changed on Family", "changed": "changed on Family",
         "not listed": "Family's list leaves it out", "gone": "no longer on Family",
-        "off": "its time doesn't match Gmail", "earlier": "stopped following earlier"}
+        "off": "its time doesn't match Gmail", "earlier": "stopped following earlier",
+        "stopped": "its kind isn't copied any more", "trip": "found during a trip"}
 
 # The word on Family, by what the title says. Checked in order.
 _WORDS = (("PT", r"pt|physical therapy|physio"),
@@ -380,6 +384,7 @@ class FamilyCopy:
         self.deleted: set[str] = set()     # his copies removed this read: not there to match
         self._revive(family, now, until)
         self._tell_once(family)
+        self._found_again(family)
         occ = feed.ahead.occurrences
         planned = plan(occ, name, self.tz)
         wants = {k: w for k, w in planned.items() if self._ends(w) > now}
@@ -391,6 +396,19 @@ class FamilyCopy:
         problems = [self._follow(wants, family, now, feed.ahead.unreadable == 0, until, odd)]
         problems.append(self._add_new(wants, sources, family.items, name))
         self._problem(next((p for p in problems if p), ""))
+
+    def _found_again(self, family: caldav.Read) -> None:
+        """A copy whose write had no clear yes, and is on Family by its own id with our mark: it landed, so its row
+        goes on as written, and the look that follows moves it, takes it off or leaves it to whoever changed it, as for
+        any copy. Without our mark someone made it theirs. One that isn't there is written again (_add_new)."""
+        on = {i.occ.uid: caldav.is_ours(i) for i in family.items}
+        for row in self.ledger.db.execute("SELECT * FROM family_copies WHERE state='lost' AND hand=0").fetchall():
+            if row["uid"] not in on or in_flight(self.ledger, row["key"]):
+                continue                   # not there, or a calendar change holds it right now: the next read looks
+            if not on[row["uid"]]:
+                self._leave(row, "edited")
+            elif self._update(row, state="live", missing=0):
+                self._log("family_copy_added", row["key"])
 
     def _thin(self, total: int, rest: int) -> bool:
         """Gmail holds more than what copies, so the rest of it doesn't suddenly halve, and it's
@@ -638,20 +656,24 @@ class FamilyCopy:
         else:
             etag, data = item.etag, item.data
         uid = _uid(row["key"]) if row["hand"] else row["uid"]
+        if row["hand"] and not self._insert(row["key"], want, uid, "", hand=0, state="lost"):
+            return ""                      # a calendar change holds its record right now: nothing is written
         out = self.client.put_copy(uid, want.title, want.start, want.end, now, etag=etag, data=data)
         if out.kind == "changed":
+            if row["hand"]:                # review fix: the record goes back to his copy, as it was read
+                self._update(row, uid=row["uid"], href=row["href"], hand=row["hand"], seen=row["seen"],
+                             title=row["title"], start=row["start"], end=row["end"], state=row["state"],
+                             missing=row["missing"])
             self._leave(row, "changed")
             return ""
         if out.kind != "ok":
-            if row["hand"]:
-                self._set(row, "lost")     # his copy is gone and ours isn't there: try anew
             return self._write_problem(out)
         self._moved(row, uid, want)
         return ""
 
     def _moved(self, row, uid: str, want: Want) -> None:
         self._update(row, uid=uid, hand=0, href="", seen="", title=want.title,
-                     start=_text(want.start), end=_text(want.end), missing=0)
+                     start=_text(want.start), end=_text(want.end), missing=0, state="live")
         self._log("family_copy_moved", row["key"])
         self.writes += 1
 
@@ -666,11 +688,32 @@ class FamilyCopy:
         for key, want in sorted(wants.items(), key=lambda kv: _text(kv[1].start)):
             if in_flight(self.ledger, key):
                 continue                   # 0.26.3: a calendar change holds its record right now (mark_inflight)
-            row = self.ledger.db.execute("SELECT state, start FROM family_copies WHERE key=?",
+            row = self.ledger.db.execute("SELECT state, start, uid, hand FROM family_copies WHERE key=?",
                                          (key,)).fetchone()
             again = row is not None and row["state"] == "done" and row["start"] != _text(want.start)
-            if want.word in stopped or want.quiet or (
-                    row is not None and not again and row["state"] not in ("cancelled", "lost")):
+            if row is not None and not again and row["state"] not in ("cancelled", "lost"):
+                continue
+            # A finished copy is still on Family, so its event needs a new one; a lost one keeps the id it was sent by.
+            uid = _uid(f"{key}:{_text(want.start)}") if again else \
+                row["uid"] if row is not None and row["state"] == "lost" and not row["hand"] else _uid(key)
+            ours = next((i for i in free if i.occ.uid == uid), None)
+            if ours is not None and (want.word in stopped or want.quiet):
+                # Review fix: a kind no longer copied, or a trip: never followed again, only named.
+                if self._insert(key, replace(want, start=ours.occ.start, end=ours.occ.end), uid, "", hand=0):
+                    self._leave(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
+                                "stopped" if want.word in stopped else "trip")
+                continue
+            if ours is not None:
+                # Its id, with no row to say what was written. With our mark and at Gmail's times it is followed again
+                # (one that is over is finished). Without the mark it is someone's now. At any other time, either Gmail
+                # moved or someone changed it here. Those two are left alone, and said.
+                self._insert(key, replace(want, start=ours.occ.start, end=ours.occ.end), uid, "", hand=0)
+                marked = caldav.is_ours(ours)
+                if self._moment(ours.occ.end) > now and not (marked and self._landed(ours.occ, want)):
+                    self._leave(self.ledger.db.execute("SELECT * FROM family_copies WHERE key=?", (key,)).fetchone(),
+                                "off" if marked else "edited")
+                continue
+            if want.word in stopped or want.quiet:
                 continue
             match = match_on_family(want, sources.get(key, ""), free, name)
             if match is not None:
@@ -689,8 +732,8 @@ class FamilyCopy:
                 continue
             if not self._room():
                 return CAPPED
-            # A finished copy is still on Family, so its event needs a new one.
-            uid = _uid(f"{key}:{_text(want.start)}") if again else _uid(key)
+            if not self._insert(key, want, uid, "", hand=0, state="lost"):   # saved first: nothing goes untracked
+                continue
             out = self.client.put_copy(uid, want.title, want.start, want.end, now)
             if out.kind != "ok":
                 return self._write_problem(out)
@@ -706,21 +749,23 @@ class FamilyCopy:
 
     # -- the record ----------------------------------------------------------------------
     def _insert(self, key: str, want: Want, uid: str, href: str, *, hand: int,
-                seen: str = "") -> None:
+                seen: str = "", state: str = "live") -> bool:
+        """Whether it was written."""
         if in_flight(self.ledger, key):
-            return                         # 0.26.3: a calendar change holds its record right now (mark_inflight)
+            return False                   # 0.26.3: a calendar change holds its record right now (mark_inflight)
         now = iso(self.ledger.now())
         with self.ledger.tx() as db:
             db.execute(
                 "INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end,"
-                " state, missing, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,'live',0,?,?)"
+                " state, missing, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?)"
                 " ON CONFLICT(key) DO UPDATE SET uid=excluded.uid, href=excluded.href,"
                 " hand=excluded.hand, seen=excluded.seen, title=excluded.title,"
-                " start=excluded.start, end=excluded.end, state='live', missing=0,"
+                " start=excluded.start, end=excluded.end, state=excluded.state, missing=0,"
                 " updated_at=excluded.updated_at",
                 (key, uid, href, hand, seen, want.word, want.title, _text(want.start),
-                 _text(want.end),
+                 _text(want.end), state,
                  now, now))
+        return True
 
     def _set(self, row, state: str) -> None:
         self._update(row, state=state)
@@ -811,13 +856,15 @@ class FamilyCopy:
             log.info("family copy: %s %s %s missing=%s", r["word"], r["start"][:10], r["state"], r["missing"])
         log.info("family copy: read %d events, %d unreadable", len(family.items), family.unreadable)
 
-    def _update(self, row, **fields) -> None:
+    def _update(self, row, **fields) -> bool:
+        """Whether it was written."""
         if in_flight(self.ledger, row["key"]):
-            return                         # 0.26.3: a calendar change holds this record right now (mark_inflight)
+            return False                   # 0.26.3: a calendar change holds this record right now (mark_inflight)
         cols = ", ".join(f"{name}=?" for name in fields)
         with self.ledger.tx() as db:
             db.execute(f"UPDATE family_copies SET {cols}, updated_at=? WHERE key=?",
                        (*fields.values(), iso(self.ledger.now()), row["key"]))
+        return True
 
     def _log(self, kind: str, key: str) -> None:
         with self.ledger.tx() as db:

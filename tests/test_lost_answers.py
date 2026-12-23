@@ -5,10 +5,11 @@ import json
 
 import pytest
 
-from harness import google_cal, imip, mail_dates, outward
+from harness import caldav, family_copy, google_cal, imip, mail_dates, outward
 from harness.net import HttpResponse
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_family_add import on, rig  # noqa: F401
+from test_family_copy import copy, occ, on_family, read as gmail_read, starts, titles, when  # noqa: F401
 from test_family_gmail import FakeGoogle, g  # noqa: F401
 from test_mail_dates import Box, msg, read, rig_mail
 from test_outward_report import Answer, lines
@@ -27,14 +28,6 @@ class Google(FakeGoogle):
         return HttpResponse(200, {}, json.dumps({"items": items}).encode())
 
     def _one(self, method, uid, headers, body):
-        if method == "PATCH":                  # a time or a date it isn't told to clear stays, and both are refused
-            fields = json.loads(body)
-            for side in {"start", "end"} & set(fields):
-                both = {**self.events[uid][side], **fields[side]}
-                fields[side] = {k: v for k, v in both.items() if v is not None}
-                if {"date", "dateTime"} <= set(fields[side]):
-                    return HttpResponse(400, {}, b"{}")
-            body = json.dumps(fields).encode()
         answer = super()._one(method, uid, headers, body)
         return self._maybe_lost(answer) if method == "DELETE" else answer
 
@@ -133,8 +126,10 @@ def test_one_that_landed_with_its_answer_lost_is_written_once_and_what_shows_is_
 @pytest.mark.parametrize("how", ["drop", 401, 408, 412, 429, 500])
 def test_one_that_never_landed_goes_again_to_the_same_version(mail, raw, word, how):
     start(mail, {1: raw})
-    lost(mail, how)
-    lost(mail, how)
+    for _ in range(2):
+        lost(mail, how)
+        if how == 429:                         # "slow down": Google may be left alone for a while before the next try
+            mail.advance(minutes=5)
     read(mail)
     read(mail)
     assert len(mail.google.wrote()) == 3 and (event(mail)["status"], event(mail)["location"]) in (
@@ -529,3 +524,142 @@ def test_only_a_calendar_write_is_noted_unknown_on_a_time_out(tmp_path, monkeypa
     monkeypatch.setattr(outward, "KINDS", outward.KINDS + ("other",))
     outward.recorded(rec, "other", "PATCH", "https://x.example/x", b"{}", lambda: Answer(status))
     assert [x["state"] for x in lines(path)] == ["pending", "refused"]
+
+
+# -- Family copies ----------------------------------------------------------------------------------------------------
+
+def test_a_new_copy_whose_answer_was_lost_follows_its_event(copy):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert len(on_family(copy)) == 1
+    before = starts(copy)
+    for _ in range(2):                                                   # moved: found, then in step
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert len(on_family(copy)) == 1 and starts(copy) != before
+    for _ in range(3):
+        gmail_read(copy)
+    assert on_family(copy) == {}
+
+
+def test_a_copy_left_untracked_by_an_earlier_version_is_followed_again(copy):  # noqa: F811
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    copy.ledger.db.execute("DELETE FROM family_copies")
+    before = starts(copy)
+    for day in (5, 7):
+        gmail_read(copy, occ(uid="u1", start=when(copy, day)))
+    assert len(on_family(copy)) == 1 and starts(copy) != before
+
+
+def test_a_copy_with_no_row_at_another_time_is_left_and_named(copy):  # noqa: F811
+    """Someone moved it on Family by hand, or Gmail moved: nothing here can tell, so it is never written over."""
+    gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    copy.ledger.db.execute("DELETE FROM family_copies")
+    before = starts(copy)
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert starts(copy) == before and "its time doesn't match Gmail" in copy.copy.digest_line()
+
+
+def test_a_lost_copy_someone_renamed_is_theirs(copy):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    [path] = on_family(copy)
+    copy.icloud.seed(path, on_family(copy)[path].replace("Sam - PT", "Sam - PT with Lee"))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert titles(copy) == ["Sam - PT with Lee"]
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+def test_the_second_copy_of_an_event_that_moved_on_is_found_again_after_another_move(copy):  # noqa: F811
+    gmail_read(copy, occ(uid="u1", start=when(copy, 1)))
+    copy.advance(days=3)
+    gmail_read(copy, occ(uid="u1", start=when(copy, -2)))                # over: finished
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 4)))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 6)))
+    assert len(on_family(copy)) == 2                                     # the finished one, and one more
+
+
+@pytest.mark.parametrize("status", [401, 403, 409, 412])
+def test_a_new_copy_refused_outright_is_not_taken_for_one_that_landed(copy, status):  # noqa: F811
+    copy.icloud.force_status = status
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert on_family(copy) == {}
+    for _ in range(3):                                                   # its event moved meanwhile: written as it is now
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert len(on_family(copy)) == 1
+    [row] = copy.ledger.db.execute("SELECT state, start FROM family_copies").fetchall()
+    assert row["state"] == "live" and row["start"].startswith(f"{when(copy, 7):%Y-%m-%d}")
+    assert copy.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='family_copy_added'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("row", ["lost", "none"])
+def test_an_event_at_a_copys_id_without_our_mark_is_someone_elses(copy, row):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    [path] = on_family(copy)
+    copy.icloud.seed(path, on_family(copy)[path].replace(f"{caldav.MARKER}:1\r\n", ""))
+    if row == "none":
+        copy.ledger.db.execute("DELETE FROM family_copies")
+    left = on_family(copy)
+    for day in (5, 7, 7):
+        gmail_read(copy, occ(uid="u1", start=when(copy, day)))
+    for _ in range(3):
+        gmail_read(copy)
+    assert on_family(copy) == left
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_lost_copy_a_calendar_change_holds_is_neither_changed_nor_logged(copy, marked):  # noqa: F811
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    if not marked:
+        [path] = on_family(copy)
+        copy.icloud.seed(path, on_family(copy)[path].replace(f"{caldav.MARKER}:1\r\n", ""))
+    logged = "SELECT COUNT(*) FROM events WHERE kind IN ('family_copy_added','family_copy_left_alone')"
+    key = copy.ledger.db.execute("SELECT key FROM family_copies").fetchone()[0]
+    with copy.ledger.tx() as db:
+        family_copy.mark_inflight(copy.ledger, key, "a-change", db)
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "lost"
+    assert copy.ledger.db.execute(logged).fetchone()[0] == 0
+    family_copy.clear_inflight(copy.ledger, key)
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == ("live" if marked else "hands_off")
+    assert copy.ledger.db.execute(logged).fetchone()[0] == 1
+
+
+def test_his_copy_stays_on_record_when_ours_cant_take_its_place(copy, monkeypatch):  # noqa: F811
+    """Review fix: his copy taken over as Gmail moves, and the write of ours answered "changed": the record is his
+    copy again, as it was read, and it is left alone and named."""
+    from test_family_copy import seed
+    seed(copy, "Sam - PT", when(copy, 5))
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    cols = "uid, href, hand, seen, start, end"
+    before = tuple(copy.ledger.db.execute(f"SELECT {cols} FROM family_copies").fetchone())
+    assert before[2] == 1
+    monkeypatch.setattr(copy.fa.client, "put_copy", lambda *a, **k: caldav.Outcome("changed", 412))
+    gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert tuple(copy.ledger.db.execute(f"SELECT {cols} FROM family_copies").fetchone()) == before
+    assert copy.ledger.db.execute("SELECT state FROM family_copies").fetchone()[0] == "hands_off"
+
+
+def test_a_copy_found_by_its_id_of_a_kind_no_longer_copied_is_only_named(copy):  # noqa: F811
+    """Review fix: a kind that stopped is checked before a copy found by its own id is followed again."""
+    copy.icloud.drop_response_next = True
+    gmail_read(copy, occ(uid="u1", start=when(copy, 5)))
+    before = starts(copy)
+    with copy.ledger.tx() as db:
+        db.execute("DELETE FROM family_copies")
+        for n in range(family_copy.STOP_AFTER_REMOVED):
+            db.execute("INSERT INTO family_copies(key, uid, href, hand, seen, word, title, start, end, state, missing,"
+                       " created_at, updated_at) VALUES(?, ?, '', 0, '', 'PT', 'Sam - PT', '2026-10-01T09:00:00',"
+                       " '2026-10-01T10:00:00', 'removed', 0, '2026-10-01', '2026-10-01')", (f"gone{n}", f"g{n}"))
+    for _ in range(3):
+        gmail_read(copy, occ(uid="u1", start=when(copy, 7)))
+    assert starts(copy) == before and copy.icloud.methods().count("PUT") == 1
+    assert copy.ledger.db.execute("SELECT state FROM family_copies WHERE state<>'removed'").fetchone()[0] == "hands_off"
+    assert "its kind isn't copied any more" in copy.copy.digest_line()

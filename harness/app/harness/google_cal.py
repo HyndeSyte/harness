@@ -245,6 +245,26 @@ def note_span(day: date, start: datetime | None = None) -> dict:
     return span
 
 
+def note_moved(day: date, start: datetime | None = None) -> dict:
+    """note_span for a change to an event already there. The other kind is cleared: Google keeps what a change doesn't
+    name, and refuses a time and a date together."""
+    clear = {"dateTime": None, "timeZone": None} if start is None else {"date": None}
+    return {side: {**clear, **part} for side, part in note_span(day, start).items()}
+
+
+NOTE_MOVE = "move"                     # review fix: in a guarded move's mark, that one move's own id
+
+
+def note_move_mark(op: str) -> dict:
+    """The note's mark with one move's id: only that move's write puts it there, so a version that carries it is ours."""
+    return {"extendedProperties": {"private": {**NOTE_MARK, NOTE_MOVE: op}}}
+
+
+def moved_by(event: dict, op: str) -> bool:
+    private = (event.get("extendedProperties") or {}).get("private") or {}
+    return bool(op) and private.get(NOTE_MOVE) == op
+
+
 def note_placed(event: dict, day: date, start: datetime | None = None) -> bool:
     """Still where we put it: the same day, or the same start."""
     s = event.get("start") or {}
