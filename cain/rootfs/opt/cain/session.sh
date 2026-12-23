@@ -26,7 +26,17 @@ unset hb_xtrace
 exec 2>>/data/session.log
 echo "$(date -Is) session.sh starting (${CAIN_MODE:-old})" >&2
 cd /data/work || { echo "no /data/work" >&2; exit 1; }
-claude --permission-mode auto --channels plugin:discord@claude-plugins-official
+# The new way, his session gets an id of its own (Cain 0.35.4), kept where the probe reads it: its transcript alone
+# tells the probe of his sign-in (probe/main.ts watchedTail). With none kept, he starts without one.
+sid=()
+if [ "${CAIN_MODE:-}" = own ]; then
+  id="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)"
+  rm -f /run/cain/tmux/claude.sid 2>/dev/null
+  if [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && printf '%s\n' "$id" > /run/cain/tmux/claude.sid 2>/dev/null; then
+    sid=(--session-id "$id")
+  fi
+fi
+claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official
 rc=$?
 echo "$(date -Is) claude exited ($rc): the App starts his session again, and checks it first" >&2
 # Its exit code, for the run script's count of early exits (Cain 0.14.0, probe/core.ts endKind):

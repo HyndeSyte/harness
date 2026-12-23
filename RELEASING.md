@@ -5,8 +5,8 @@ Cain starts. Three Home Assistant Apps live here:
 
 - `harness/` is the calendar specialist (Python). Slug `0fcc2575_harness`.
 - `cain/` is Cain, Dane's chief of staff (bash and Bun/TypeScript). Slug `0fcc2575_cain`.
-- `keeper/` is the keeper of installs (Bun/TypeScript, Keeper 0.1.16): a check after every install of a
-  watched App, with automatic rollback (`keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
+- `keeper/` is the keeper of installs (Bun/TypeScript): it tells Dane when a new Harness version doesn't come
+  up working, and can roll back a watched App's registered install (none today; `keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
   `bun test keeper/tests`.
 
 Home Assistant offers an update when `version` in an App's `config.yaml` changes on
@@ -73,6 +73,15 @@ branch is up to date with `main` and these checks passed on it:
     replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
+
+A newer push to a pull request ends the older push's `tests` jobs, all but two: `pcjobs-windows`
+(a cancelled one refuses its commit for good, below) and `secrets` (a commit a force push replaced
+is scanned only by its own run) always finish. The groups are on the jobs, one per job and pull
+request, never on the workflow; `check_pr.py` refuses one that could end those two. An ended check
+never counts as passed. When a branch goes back to an earlier commit, that commit's checks run
+again and the newest run of `pytest` and `bun` counts. If the newest one on the head was itself
+ended (two runs started at once), re-run that job. Never cancel a `tests` run by hand: that ends
+its Windows job too.
 
 `pcjobs-windows` is not a required check in the rulesets (making it one needs the
 repository's rulesets, which take admin rights no session has). The link enforces it
@@ -361,6 +370,9 @@ above, which is off.
    its style. Keep the change to the job. Plan it in pieces of at most 40,000 characters that affect
    a release, and measure as you go ("Size before build" above); a laptop session follows the
    same rule as a Build.
+   A test that needs a made-up key, token or secret takes it from `cain/tests/fake-secrets.ts`
+   or `tests/fake_secrets.py` (`FAKE_KEY`, `fakeSecret("...")`) instead of writing one: a
+   key-like literal fails the `secrets` check.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
@@ -368,6 +380,13 @@ above, which is off.
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
+   - Secrets: `.github/scripts/secrets-scan.sh` before every push, the `secrets` check's own
+     scan over the branch's commits not in main. The laptop's pre-push hook runs it by itself
+     (with the gitleaks already there; with none it says the scan did not run); a Build runs
+     it by hand. A finding names the file and line, never the value. In a commit not yet
+     pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
+     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
+     only for a value already pushed, under the owner's Nov 19 rule.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the
@@ -401,6 +420,31 @@ above, which is off.
    change's own section, word for word, on top of `main`'s new ones with its heading renamed to
    that version. No other edit, not even a typo. Then refresh the description's round line
    (step 6: the heading is part of its hash) and wait for the checks.
+11. When several reviewed changes wait to land, a laptop session prepares them ahead:
+   `bun cain/tools/ship-queue.ts <list>`, the list holding `<pull request> <reviewed head>` a line in the
+   order they became clean. It does step 10 for each, on the change before it instead of on `main`, and
+   says which are ready, which conflict (by file) and which need review again (those two go back to a
+   builder and a review). Only `--push` changes anything: pushes of up to 8 ready heads, each only
+   forward. Run that again after each landing: the next one's `pr` check then runs again, its other
+   checks done. Until its turn its `pr` check may be red and the link refuses its card.
+   - It never edits a description. For each ready head it prints the lines the builder puts in that
+     pull request's description (step 6, with the public text check): any `Changelog:` line main's check
+     asks for, and `Caught up with main: <12 hex>` for the first, `Stacked on: #<n>` (the one ahead of
+     it) for the rest. A row whose `Changelog:` line isn't of that shape is refused on its own.
+   - The list holds reviewed heads only: an entry that carries the tool's own catch-up merges or a
+     `Stacked on:` marker beyond `main` is refused. Never send a stacked head for a fresh review: it
+     holds the changes ahead of it.
+   - A change that drops out strands the pushed ones after it. No branch is put back: each goes on from
+     its reviewed head on a new branch and pull request.
+   - The landing it needs: each pull request's own head lands in `main` as it is, by fast-forward (the
+     link's way) or a merge commit, since the next head stands on that exact commit. `--push` refuses
+     while the repository allows squash or rebase merging; main's recent landings are only reported.
+   - github.com only: gh's repository and origin's one push URL must be the same github.com repository,
+     `GH_HOST` must be unset, and every gh api call names github.com. A push must descend from the head
+     the tool judged, leases it and publishes no tag, so a branch moved either way stops the run. A head
+     with any commit since its review but the tool's own merges (by parents and tree) is refused.
+   - Its first real use is a dry run (no `--push`), its output checked by hand against the pull requests
+     before anything is pushed.
 
 ## Ship (only after Dane's go)
 

@@ -4,14 +4,14 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
-import { BOX_NOTE_KEY, SENT_KEY, type Sent } from "../src/conversation";
+import { BOX_NOTE_KEY, SENDING_MS, SENT_KEY, type Sent } from "../src/conversation";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { NOT_SAVED, OUT_PREFIX, putOut, readOut } from "../src/outbox";
 import { toBoard, type Board } from "../src/snapshot";
-import { boxRetryMs, postTimed, TALK_TIMING } from "../src/talking";
+import { boxRetryMs, postTimed, TALK_POST_MS, TALK_TIMING } from "../src/talking";
 
 // Talking to Cain on the site, as he sees it in the Talk sheet: the conversation opened with this device's box
 // key, then the box; Send seals and posts from a device he added whose box key home confirmed, and each line
@@ -219,7 +219,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(await verifyDeviceSig(d.raw, messageBytes(m), env.sig)).toBe(true);
     expect(JSON.stringify(env)).not.toContain("dentist");
     expect(await openMessage(inbox.privateKey, m)).toEqual({ about: null, text: "Book the dentist" });
-    expect(text(`talk-sent-${m.nonce}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${m.nonce}-status`)).toBe("Sent. On its way to Cain.");
     expect(text(`talk-sent-${m.nonce}-text`)).toBe("Book the dentist");
     expect(outbox(ls)[m.nonce]).toMatchObject({ nonce: m.nonce, text: "Book the dentist", state: "sent" });
     // Home took it: his entry, carrying this message's nonce, is in the thread.
@@ -281,7 +281,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
     await open();
-    expect(text(`talk-sent-${slow}-status`)).toBe("Home hasn't picked this up yet");
+    expect(text(`talk-sent-${slow}-status`)).toBe("Sent. No word back yet.");
     expect(screen.queryByTestId(`talk-sent-${slow}-again`)).toBeNull();
     expect(text(`talk-sent-${lost}-status`)).toBe("Not confirmed yet");
     expect(text(`talk-sent-${lost}`)).toContain("About Bike tune-up");
@@ -292,7 +292,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(env.kind).toBe("message");
     expect(env.message.nonce).toBe(lost);
     expect(await openMessage(inbox.privateKey, env.message)).toEqual({ about: "Bike tune-up", text: "Lost one" });
-    expect(text(`talk-sent-${lost}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${lost}-status`)).toBe("Sent. On its way to Cain.");
     expect(outbox(ls)[lost]).toMatchObject({ nonce: lost, text: "Lost one", state: "sent" });
   });
 
@@ -413,7 +413,7 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
     await flush();
     expect(bodies()[1].message.nonce).toBe(nonce);
-    expect(text(`talk-sent-${nonce}-status`)).toBe("Sending");
+    expect(text(`talk-sent-${nonce}-status`)).toBe("Sent. On its way to Cain.");
   });
 
   test("a post with no answer in time shows Not confirmed yet, not Not delivered", async () => {
@@ -438,6 +438,12 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postTimed(async () => ({ ok: false, failure: "busy" }), e, 1000)).toEqual({ ok: false, failure: "busy" });
     expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
+    // With no connection at the tap it is a plain failure, and nothing is posted.
+    const post = jest.fn();
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    expect(await postTimed(post, e, 1000)).toEqual({ ok: false, failure: "offline" });
+    line.mockRestore();
+    expect(post).not.toHaveBeenCalled();
   });
 
   test("a second tap while a send is in flight sends nothing more; Send and Send again wait until it settles", async () => {
@@ -500,6 +506,26 @@ describe("review round 1, point 3: the outbox, and the draft cleared only after 
       window.dispatchEvent(new StorageEvent("storage", { key: OUT_PREFIX + nonce }));
     });
     expect(text(`talk-sent-${nonce}-text`)).toBe("From the other tab");
+  });
+
+  test("a message another tab is still posting says Sending, with no Send again; one whose page closed says Not confirmed yet", async () => {
+    expect(SENDING_MS).toBeGreaterThan(TALK_POST_MS);
+    const d = await storedDevice();
+    const ls = memoryStorage();
+    live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
+    await flush();
+    await open();
+    const [posting, left] = ["c".repeat(32), "d".repeat(32)];
+    for (const [nonce, ago] of [[posting, 0], [left, 2 * SENDING_MS]] as const) {
+      putOut(ls, { nonce, about: null, text: "From the other tab", sent: new Date(Date.now() - ago).toISOString(), state: "sending" });
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: OUT_PREFIX + nonce }));
+      });
+    }
+    expect(text(`talk-sent-${posting}-status`)).toBe("Sending");
+    expect(screen.queryByTestId(`talk-sent-${posting}-again`)).toBeNull();
+    expect(text(`talk-sent-${left}-status`)).toBe("Not confirmed yet");
+    expect(screen.getByTestId(`talk-sent-${left}-again`)).toBeTruthy();
   });
 
   test("when the outbox record can't be written, nothing is posted, his words stay in the box, and the sheet says why", async () => {

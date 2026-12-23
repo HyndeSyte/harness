@@ -9,10 +9,13 @@ if (typeof g.TextDecoder === "undefined") g.TextDecoder = TextDecoder;
 // jsdom's crypto has no subtle; every browser the site runs in has WebCrypto, and Node's stands in for it
 // (answering from the site signs with it: src/answers.ts, shared/answer.ts).
 if (!(g.crypto as Crypto | undefined)?.subtle) Object.defineProperty(globalThis, "crypto", { configurable: true, value: require("crypto").webcrypto });
-// jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it).
+// jsdom has no matchMedia (react-native-web reads the colour scheme and reduced motion through it). A test that
+// sets globalThis.mockDark is on a dark phone.
 if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   window.matchMedia = (query: string): MediaQueryList => ({
-    matches: false,
+    get matches() {
+      return !!g.mockDark && /prefers-color-scheme: dark/.test(query);
+    },
     media: query,
     onchange: null,
     addListener: () => {},
@@ -34,29 +37,25 @@ jest.mock("expo-haptics", () => ({
 }));
 jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn(async () => true) }));
 jest.mock("expo-blur", () => ({ BlurView: () => null }));
-// The bottom sheet: its children always render (the published mock's way), and dismiss() calls onDismiss
-// as the real sheet does once its close animation ends. Whether the modal is up shows as data-presented
-// on it; a test that sets globalThis.mockSheetSilent gets a sheet whose dismiss() never calls onDismiss,
-// and one that sets globalThis.mockSheetLate gets one that keeps each onDismiss in mockLateDismiss for the
-// test to send later (a close animation still running).
+// The bottom sheet: there while it is mounted; its close() slides out at once and says so (onClose), or does
+// nothing while globalThis.mockSheetStuck is set. globalThis.mockSheets holds each sheet's onClose in the order
+// they opened: a test calls one for a swipe down, or for a close that comes late.
 jest.mock("@gorhom/bottom-sheet", () => {
   const React = require("react");
   const { View, TextInput } = require("react-native");
-  const BottomSheetModal = React.forwardRef((props: { children: unknown; onDismiss?: () => void }, ref: unknown) => {
-    const [presented, setPresented] = React.useState(false);
-    const dismiss = () => {
-      setPresented(false);
-      const g = globalThis as { mockSheetSilent?: boolean; mockSheetLate?: boolean; mockLateDismiss?: (() => void)[] };
-      if (g.mockSheetLate) (g.mockLateDismiss ??= []).push(() => props.onDismiss?.());
-      else if (!g.mockSheetSilent) props.onDismiss?.();
-    };
-    React.useImperativeHandle(ref, () => ({ present: () => setPresented(true), dismiss, close: dismiss }));
-    return React.createElement(View, { testID: "bottom-sheet", dataSet: { presented: String(presented) } }, props.children);
+  const g = globalThis as { mockSheets?: (() => void)[]; mockSheetStuck?: boolean };
+  const BottomSheet = React.forwardRef((props: { children: unknown; onClose?: () => void }, ref: unknown) => {
+    const latest = React.useRef(props);
+    latest.current = props;
+    const closed = () => latest.current.onClose?.();
+    React.useImperativeHandle(ref, () => ({ close: () => void (g.mockSheetStuck || closed()) }));
+    React.useEffect(() => void (g.mockSheets ??= []).push(closed), []);
+    return React.createElement(View, { testID: "bottom-sheet" }, props.children);
   });
   const Pass = ({ children }: { children: unknown }) => children;
   return {
     __esModule: true,
-    BottomSheetModal,
+    default: BottomSheet,
     BottomSheetModalProvider: Pass,
     BottomSheetBackdrop: () => null,
     BottomSheetScrollView: View,

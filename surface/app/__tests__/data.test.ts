@@ -1,6 +1,6 @@
 import { dehydrate, QueryClient } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { BOARD_KEY, LoadError, persistOptions, useNow } from "../src/data";
+import { BOARD_KEY, LoadError, makeQueryClient, persistOptions, useNow } from "../src/data";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard } from "../src/snapshot";
 
@@ -28,6 +28,11 @@ describe("the saved cache keeps the last good board", () => {
     await c.fetchQuery({ queryKey: BOARD_KEY, queryFn: () => Promise.reject(new LoadError("offline")) }).catch(() => {});
     expect(save(c)).toEqual([]);
   });
+});
+
+test("a read that took too long is not tried again on its own, so its wait is never tripled; a lost network is", () => {
+  const retry = makeQueryClient().getDefaultOptions().queries!.retry as (n: number, e: unknown) => boolean;
+  expect([retry(0, new LoadError("slow")), retry(0, new LoadError("offline"))]).toEqual([false, true]);
 });
 
 describe("the clock catches up when the app comes back", () => {

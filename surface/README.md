@@ -901,13 +901,13 @@ rows, never motion.
   sheet clears itself when its item leaves the board. `instant()` checks every part of the clock and the
   offset itself.
 - **Third follow-ups (Dec 20).** With more than five asks the state line still says the unknown count when
-  nothing is known to stand still. A late close from the modal, for a sheet already cleared because its item
-  left, leaves a sheet opened since. A parked item whose step can't be told is listed under "Can't be
+  nothing is known to stand still. A close counts only for the opening it names (`sheet.tsx`), so a late one
+  leaves a sheet opened since, and a closed one is always taken off the screen, whatever the library does. A parked item whose step can't be told is listed under "Can't be
   checked" on In motion (its chip still Parked), as Home counts it with the unknown ones. A row reads only
-  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` keeps
-  every row it used to (any time `Date.parse` reads): an item whose last move has no offset or an impossible
-  date stays on the board as can't be checked, never dropped and counted as hidden, and a waiting row whose
-  posted time has no offset still shows. Only the proof reads times with `instant()`. `instant()` refuses years 0000 to 0099 on
+  the shared clock (`useNow`), never `useBoard`, so a list of rows opens no board query each. `toBoard` never
+  drops an item for its last move: one with no offset, an impossible date or no time at all stays on the board as
+  can't be checked, and a waiting row whose posted time has no offset still shows. Only the proof reads times with
+  `instant()` (`shared/instant.ts`, which the exporter's tests hold its signed times to). `instant()` refuses years 0000 to 0099 on
   purpose: nothing written is that old, so such a time reads as can't be checked.
 - **The line agrees with the section.** The day count is whole elapsed days, floored ("within the hour",
   "5 hours ago", "a day ago", "2 days ago", "3 days ago" at exactly three days), and anything past exactly
@@ -983,12 +983,51 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   the word beside the mark says it too. What is his move or moving sits raised; what is not lies flat
   on the page.
 - **Home** reads top to bottom as what needs him, what Cain is doing (Next from Cain, In motion) and his
-  life. On a desktop the first two run down the left column and his life down the right.
+  life. On a desktop the first two run down the left column and his life down the right; with more cards than
+  Home shows on a phone (3), what Cain is doing goes under his life instead, so the columns stay even.
 - **One order in every piece**: what it is, where it stands, then its state and proof on the last line.
   The text always has the full width.
 - When it was updated, at the top of Home, is also the control that updates it (a desktop has no pull).
   Its mark is a filled green dot when the read is good and a grey ring when it isn't, and the line keeps
-  its full strength while it updates.
+  its full strength. While it updates it adds "Updating…" beside the age of what is on screen; with no whole
+  answer in 20 seconds it stops, and one line says the site is taking too long to answer, with Retry.
+- **Control edges** (`edge`): the message box, the talk bar and a notice's button are set off by their outline
+  alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
+- **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
+
+### Opening with no signal
+
+With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
+view was updated. The view is where it always was, in the app's own saved cache (`app/src/data.ts`, at most 7
+days old). The page, its code and its fonts come from a service worker, `app/public/sw.js`:
+
+- **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
+  hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
+  the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
+- **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
+  version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
+  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. With no kept
+  page and no network, a plain page says there's no signal.
+- **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
+  one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
+  version when he comes back to it after 5 minutes away, unless there are typed words on it
+  (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
+- **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
+  send", and only his tap sends it again.
+- **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
+  opens offline until he signs in again. An expired sign-in doesn't: offline, the phone can't know, and the
+  last view still opens. The saved view itself stays in the browser's storage, as before.
+
+**If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
+new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
+--off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+**Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
+Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
+(offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
+files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
+in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
 
 ### Areas
 
@@ -1313,12 +1352,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's four routes, exactly `<app hostname>/snapshot`, `<app
-  hostname>/snapshot/digest`, `<app hostname>/answers` and `<app hostname>/devices`, so the app reads
+  served by Pages, and the Worker's five routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices` and `<app
+  hostname>/outages`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
-  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, and the site's POST `/answers`
-  and POST `/devices`: The answer queue, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
+  and POST `/devices`: The answer queue, below, and GET `/outages`: Outages, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1335,14 +1375,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers` and POST `/devices`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices` and GET `/outages`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1366,6 +1406,33 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
   device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
   in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
   contiguous.
+
+**Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
+times the home system was down in the last 30 days. The Worker counts it from what an outside watching
+service, Healthchecks, recorded: nothing at home is asked, nothing is stored, and the snapshot carries
+nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` or
+`{"v":1,"state":"counted","days":30,"count":3,"open":false}`, and no check, time or cause.
+
+- **Off** while `COUNT_FROM` is blank or the Worker has no `OUTAGES_READ_KEY`.
+- **What it reads:** the list of checks, then the stored changes of two: `app` (pinged while the App runs)
+  and `parts` (pinged while the assistant answers). A good answer is kept in memory 5 minutes, an unknown one 1.
+- **What counts:** down times of either check that overlap or sit under 10 minutes apart are one outage, and
+  it counts when some stretch of it lasted 10 minutes without a break. So short stops close together never add
+  up to one. The service doesn't tell a pause from a stop, so the number is of times nothing was heard from
+  home for that long, whatever the reason: a planned stop of 10 minutes or more counts too.
+- **Unknown, never a lower number**, when anything isn't exactly as expected. The Worker then logs
+  `outages: not counted: <word>`: `setup` (a value missing in the file), `read` (no 200 within 5 seconds),
+  `shape` (an answer it can't read), `key` (the key can write), `names` (a check missing, or two of one name),
+  `settings` (another period or grace, a schedule, or pings ignored after a pause), `paused`, `new` (never
+  pinged), `history` (the check was made again, a change is missing from its list, or it was already down when
+  counting began: then set a later `COUNT_FROM`), `status` (its status and its changes disagree).
+- **How far back it can see:** the service's API page says it stores every change of this month and the two full
+  months before it, so an empty list is a check that stayed up. It stores a pause as going down and doesn't say
+  which it was. The next ping ends a pause, so only one with no ping for 10 minutes can count.
+- **Its settings** are in the file: for each check its exact `name`, `id`, `periodS` and `graceS` (`name`,
+  the first 8 characters of `unique_key`, `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
+  and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
+  value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1454,7 +1521,7 @@ revision).
    ```sh
    (cd surface/app && EXPO_OFFLINE=1 EXPO_PUBLIC_SURFACE_TALK_URL=<talk link> \
      EXPO_PUBLIC_SURFACE_PUBLIC_KEY="$(bun ../check-keys.ts --line --require-active)" bunx expo export --platform web \
-     && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
+     && bun scripts/make-sw.mjs && echo "$SHA" > dist/build-id.txt && bun scripts/check-dist.mjs)
    "$W" pages deploy surface/app/dist --branch main --project-name surface --commit-hash "$SHA"
    ```
 
@@ -1493,9 +1560,10 @@ It prints one plain line per check:
 
 1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
    own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
-   file and to the digest below, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   file, the digest and the outage count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
-   the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4);
+   the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
+   GET `/outages` there is one of the Worker's three answers (the line prints which);
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
@@ -1667,6 +1735,8 @@ repository or GitHub.
   (`bun surface/worker/rotation.ts 2026-12-08T12:00:00Z | wrangler secret put EXPORTER_ROTATION`; all
   with `wrangler secret put`); switch the Pi's `SURFACE_PUBLISHER_TOKEN` to the new value; after
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
+- `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
+  (Outages, above). Without it the answer is `off`.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the

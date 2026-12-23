@@ -100,6 +100,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bunx expo export --platform web
+      - run: bun scripts/make-sw.mjs
       # No inline script in any .html file, and the headers file with its content policy, parsed.
       - name: Web export checks
         run: bun scripts/check-dist.mjs

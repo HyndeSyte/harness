@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.35.7
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
+
+## 0.35.6
+
+- Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
+- Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing. If it can't even keep its daily note of when it last ran, Cain hears that once, and again after every 30 days it lasts.
+
+## 0.35.5
+
+- A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
+- The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
+- A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
+- Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
+
+## 0.35.4
+
+- An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
+- A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- A reply names the promise it answers when two could match, and the overdue list shows the day it was recorded.
+- The record keeper checks that it can read its promises file back before it accepts any change to it.
+
 ## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
