@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.5
+
+- When Cain hands Harness a calendar change with a note on where it came from, the note can help settle which event you mean once you were asked, but never by the new day or time it moves to. A note on a request that is already done is answered, not dropped.
+
 ## 0.35.4
 
 - An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
