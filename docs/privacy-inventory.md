@@ -1,14 +1,14 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.6 and Harness 0.29.2 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.7 and Harness 0.29.2 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
 names, mail content (sender, subject, body), the owner's messages, and tokens and keys.
 
 Retention outside this repository is unknown for every part: the Supervisor's and the host's App
-logs, Home Assistant backups (each App's `/data` travels in them; nightly and encrypted, kept in OneDrive
+logs, Home Assistant backups (each App's `/data` travels in them, but for what its `config.yaml` `backup_exclude` leaves out: for Cain since 0.35.6 the keys, the surface feed's copies of the record, the link's git copy and tool caches; nightly and encrypted, kept in OneDrive
 and Home Assistant's cloud copy, `RECOVERY.md`; how many are kept: unknown), and what Anthropic, OpenAI, Google,
 Discord, Cloudflare, GitHub and the map services keep.
 
@@ -45,7 +45,7 @@ session's transcript.
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.6 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.7 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -58,13 +58,13 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.6) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.6) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.7) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.7) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | The record keeper's state: holds, and the overdue count with the oldest overdue promises' words and, since Cain 0.35.4, who each waits on and when they replied | `/data/record-holds.json` | Rewritten each round with the current count and list; the words are the record's own | `record.sh overdue` and the check-in |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.6) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.7) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
@@ -87,7 +87,7 @@ drives those paths with invented names and titles and fails if any reaches the l
 | PC job queue copy: site, start address, his quoted reuse answer | `/data/pc-jobs-queue`, `/data/pc-jobs-outcomes` | No expiry found (git history of the queue repository) | PC jobs |
 | Spent reuse taps | `/data/pc-jobs-reuse-used.jsonl` | No expiry found (append only) | One tap, one job |
 | Store price reads | `/data/work/link-hosts.txt` and the store list | No expiry found (hosts, no personal text) | Store prices |
-| Copy of the record for the surface feed (since Cain 0.21.0): the open list, notes and holds | `/data/surface-feed/mirror` and `/data/surface-feed/run/record` (root's) | Mirrors the record repository; the run copy is made again for each upload | Fills his site after each change |
+| Copy of the record for the surface feed (since Cain 0.21.0): the open list, notes and holds | `/data/surface-feed/mirror` and `/data/surface-feed/run/record` (root's) | Mirrors the record repository; the run copy is made again for each upload. Both left out of backups since Cain 0.35.6 | Fills his site after each change |
 | Private terms for the surface feed's filter, and terms Cain proposes | `/data/surface-policy`, `/data/surface-feed/run/policy`, `/data/cain/surface/pending-terms.txt` | Kept on purpose (terms are only ever added); pending terms leave once taken | Keeps names and private words off his site |
 | The feed's list of what it left out: words of rows held by the filter, including held Discord questions since Cain 0.27.0 | `/data/surface-feed/left-out.txt` (root's alone) | Overwritten at each upload; no expiry found | Shows the owner what stayed off his site |
 | The feed's dry-run report of left-out words | `/data/surface-feed/key/report.txt` | Deleted right after each check reads it | The check before an upload |
