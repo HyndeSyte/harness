@@ -356,7 +356,7 @@ class Message:
     subject: str
     sent: datetime
     text: str = ""
-    proven: str = ""                      # the address Gmail proves (school_dates.py)
+    proven: str = ""                      # school_dates.proof
 
 
 @dataclass(frozen=True)
@@ -367,10 +367,10 @@ class Found:
     moved: bool = False                   # the email says it was rescheduled from another day
     at: str = ""                          # HH:MM when it has a time of day, else ""
     place: str = ""                       # an appointment's street address, when the email gave one
-    school: bool = False                  # the kids' school's or a teacher's own
-    direct: bool = False                  # and may go on Family with no tap
+    school: bool = False                  # the kids' own
+    direct: bool = False                  # no tap
     cancelled: bool = False
-    was: str = ""                         # the day it was moved from
+    was: str = ""                         # the old day
 
 
 def whose(sender: str, subject: str, what: str) -> str:
@@ -997,11 +997,10 @@ class MailDates:
                 self._start()
             elif not paused and self.configured() and self._future is None and self.writes_on():
                 self._start_again()
+            self.school.run(on=not paused and self.writes_on())
             if not paused and self.writes_on():
                 self._retime()
                 self._stale_cards()
-            self.school.run(on=not paused and self.writes_on())
-            if not paused and self.writes_on():
                 self._ask_calendar()
                 self._send_to_family()
                 self._write_found()

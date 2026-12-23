@@ -29,8 +29,8 @@ _PASSED_ON = re.compile(r"(?i)^\s*(re|fwd?|aw)\s*:")
 _QUOTED = re.compile(r"(?i)\bon .{4,120}? wrote:|\b(original|forwarded) message\b|"
                      r"\bfrom: .{3,120}? (sent|date|to|subject): ")
 _REPEATS = re.compile(r"(?i)\b(every|each|(mon|tues|wednes|thurs|fri)days|weekly(?! (news|update|note|e-?mail)))\b")
-_ODD_TITLE = re.compile(r"\d[\d\s().-]{5,}\d|@|www\.")          # a phone number or an address
-_WEAK = frozenset({"school", "class", "clas", "grade", "student", "kid"})   # too common to tell
+_ODD_TITLE = re.compile(r"\d[\d\s().-]{5,}\d|@|www\.")  # a phone number, an address
+_WEAK = frozenset({"school", "class", "clas", "grade", "student", "kid"})
 _HEAD = {"added": "From school mail, now on Family", "moved": "Moved on Family, by a later school mail",
          "cancelled": "Off Family now, called off by a later school mail",
          "there": "Already on your calendars",
@@ -90,8 +90,8 @@ def _title(row: dict) -> str:
 
 class SchoolDates:
     def __init__(self, md):
-        self.md, self.ledger = md, md.ledger      # mail_dates.MailDates: its table, calendars and chat
-        self.tried: dict[str, datetime] = {}      # each row's last try: a minute apart
+        self.md, self.ledger = md, md.ledger      # mail_dates.MailDates
+        self.tried: dict[str, datetime] = {}      # each row's last try
 
     def option_on(self) -> bool:
         """On unless he turned it off."""
@@ -116,12 +116,12 @@ class SchoolDates:
         db.execute(f"UPDATE mail_dates SET {', '.join(c + '=?' for c in cols)} WHERE key=?", (*cols.values(), key))
 
     def keep(self, key: str, f, db) -> None:
-        """A date just read that may go on by itself. A move keeps the day it was, if the email said, in `shown`."""
+        """A date just read that may go on by itself. `shown` keeps the day a move was on."""
         if self.option_on() and self.md.family_on():
             db.execute("UPDATE mail_dates SET state=?, shown=? WHERE key=? AND state='found'",
                        ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new", f.was * f.moved, key))
         elif f.cancelled:
-            self._set(key, db, state="skipped")        # never a card for it
+            self._set(key, db, state="skipped")
 
     def run(self, *, on: bool) -> None:
         """Not `on` (stopped, or mail dates off): only his Undo."""
@@ -136,7 +136,7 @@ class SchoolDates:
         self._tell()
 
     def _names(self, text: str) -> frozenset[str]:
-        """The words that say which thing, and any number: "Grade 2 concert" isn't "Grade 3 concert"."""
+        """The words that say which thing, and any number (Grade 2 isn't Grade 3)."""
         return (mail_dates._slot_names(text, self.md._name_option()) - _WEAK) | set(re.findall(r"\d+", text))
 
     def _plan(self) -> None:
@@ -147,13 +147,13 @@ class SchoolDates:
             elif row["state"] != "fam_new":
                 self._change(row, row["state"] == "fam_moved")
             elif rows and row["message_id"] != rows[0]["message_id"]:
-                continue                               # next tick, compared with this email's
+                continue                               # next tick
             elif (seen := self._seen(row)) == "clear":
                 rows.append(row)
             elif seen == "there":
                 self._set(row["key"], state="known")
             elif seen or now - datetime.fromisoformat(row["created_at"]) >= mail_dates.CHECK_WAIT:
-                self._set(row["key"], state="found")   # a card
+                self._set(row["key"], state="found")
         if not rows:
             return
         midnight = iso(self.local.replace(hour=0, minute=0, second=0, microsecond=0))
@@ -204,7 +204,7 @@ class SchoolDates:
                                       row["sender"], self.today, row["key"])
                 if self._names(r["what"]) & mine and day in ("", r["day"])]
         if any(r["state"] == "fam_new" or r["state"] in DONE for r in same):
-            return                                     # still being settled: next tick
+            return                                     # next tick
         old = same[0] if len(same) == 1 and same[0]["state"] == "fam_live" else None
         if old and not (self._names(old["what"]) <= mine or mine <= self._names(old["what"])):
             old = None
@@ -219,7 +219,7 @@ class SchoolDates:
             both = {"told_batch": _batch(row), "wrote_at": iso(self.ledger.now())}
             self._set(old["key"], db, state="fam_off", told="" if moved else "school_cancelled", shown=row["key"],
                       reads=0, **both)
-            if moved:                                  # on once the old one is off (_work)
+            if moved:
                 self._set(row["key"], db, state="fam_add", what=old["what"], kind=old["kind"], at=at,
                           batch=old["batch"], told="school_moved", shown=old["key"], **both)
 
@@ -242,7 +242,7 @@ class SchoolDates:
     def _step(self, row: dict) -> str:
         """The event put on or taken off, read before and after: "done", "there" (already), "theirs" (edited), "removed"
         (by someone: nothing to say) or "unsure"."""
-        # One address for each date, so a lost answer never makes a second event. "hm-": ordinary, as his Apply makes.
+        # One address for each date, so a lost answer never makes a second event.
         uid, day = "hm-" + row["key"], date.fromisoformat(row["day"])
         start = self.md._start_at(row, day)
         end = start + timedelta(hours=1) if start else day + timedelta(days=1)
@@ -264,7 +264,7 @@ class SchoolDates:
                 client.put_new(href, ics)
             elif not caldav._as_sent(body, ics):
                 return "theirs"
-            elif out.etag:                             # only the very version just read
+            elif out.etag:
                 self._set(row["key"], reads=1)
                 client.remove_at(href, out.etag)
         return "unsure"
@@ -278,7 +278,7 @@ class SchoolDates:
         return f"{_day(row['day'])}{mail_dates._clock(at)}: {render.escape(_title(row))}{was}"
 
     def _tell(self) -> None:
-        """One message for each email, once all its dates are settled; at night only if it's about the next day."""
+        """One message for each email, once all its dates are settled; at night only for the next day."""
         late = self.local.hour >= 22
         next_day = (self.local + timedelta(days=late)).date().isoformat()
         for batch in {r["told_batch"]: 1 for r in self._rows("told LIKE 'school_%' AND state<>'fam_ask'")}:
