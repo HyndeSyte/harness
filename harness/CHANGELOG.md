@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.3
+
+- **Nothing changes unless you switch it on.** A new option, `mail_keeper`, is off. Set to `shadow` (with `mail_judge` on), it watches which new routine mail it could file out of your inbox: orders, receipts, newsletters and promotions. It only watches: no email is labelled, moved, archived or marked read.
+- **What you'll see with it on.** After the morning digest, one plain line, "Would have filed N yesterday", with the count by kind, and nothing on a day with none. Today's counts are on Harness's status page, and so is a note if it can't look at your mail.
+
 ## 0.29.2
 
 - **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
