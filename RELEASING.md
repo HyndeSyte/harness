@@ -5,8 +5,8 @@ Cain starts. Three Home Assistant Apps live here:
 
 - `harness/` is the calendar specialist (Python). Slug `0fcc2575_harness`.
 - `cain/` is Cain, Dane's chief of staff (bash and Bun/TypeScript). Slug `0fcc2575_cain`.
-- `keeper/` is the keeper of installs (Bun/TypeScript, Keeper 0.1.16): a check after every install of a
-  watched App, with automatic rollback (`keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
+- `keeper/` is the keeper of installs (Bun/TypeScript): it tells Dane when a new Harness version doesn't come
+  up working, and can roll back a watched App's registered install (none today; `keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
   `bun test keeper/tests`.
 
 Home Assistant offers an update when `version` in an App's `config.yaml` changes on
@@ -361,6 +361,9 @@ above, which is off.
    its style. Keep the change to the job. Plan it in pieces of at most 40,000 characters that affect
    a release, and measure as you go ("Size before build" above); a laptop session follows the
    same rule as a Build.
+   A test that needs a made-up key, token or secret takes it from `cain/tests/fake-secrets.ts`
+   or `tests/fake_secrets.py` (`FAKE_KEY`, `fakeSecret("...")`) instead of writing one: a
+   key-like literal fails the `secrets` check.
 3. Bump the App's `version` in its `config.yaml` (patch for fixes, minor for new
    behavior) and add a section at the top of its `CHANGELOG.md`: what Dane will notice,
    in plain words, a few bullets, no em dashes. The CHANGELOG is shown in Home Assistant.
@@ -368,6 +371,13 @@ above, which is off.
    - Python: `python -m pytest -q -p no:cacheprovider` from the repo root.
    - Cain: `bun test cain/tests` (install Bun if missing).
    - Keeper: `bun test keeper/tests`.
+   - Secrets: `.github/scripts/secrets-scan.sh` before every push, the `secrets` check's own
+     scan over the branch's commits not in main. The laptop's pre-push hook runs it by itself
+     (with the gitleaks already there; with none it says the scan did not run); a Build runs
+     it by hand. A finding names the file and line, never the value. In a commit not yet
+     pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
+     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
+     only for a value already pushed, under the owner's Nov 19 rule.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the

@@ -291,8 +291,9 @@ upload due. (surface/README.md, Answering from the site.)
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
 `/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.
-Cain's replies to it are read back from Discord and join the conversation, sealed for each device you added (at most
-the last 40 messages, 30 days and 128 KB). Only a reply to that message joins it. If Cain's session has had it 10 minutes
+Cain's replies to it are read back from Discord and join the conversation, sealed for each device you added (your site
+shows at most the last 40 messages and 128 KB; the file keeps the last 200, or more while more of yours wait on Cain
+or an answer, each until 30 days after Cain had it or said it). Only a reply to that message joins it. If Cain's session has had it 10 minutes
 and no answer is threaded to it, the link reminds Cain once, naming the copy to reply to, and your site says "No answer here
 yet. Cain has been reminded; it may be in Discord." until one joins; still none 10 minutes later, one alarm reaches your
 phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
@@ -306,7 +307,7 @@ waiting from what the link sends it, so tap Add it only when the two match. Only
 device waits at a time, and the card closes after 30 minutes. A device unused for 120 days is dropped. To remove
 one, ask Cain ("forget my iPad"): he finds the one you name, and a card in Discord asks "Remove Safari on iPad so
 it can't answer your cards from your site any more?" Only your Remove it tap there removes it, once.
-The link reads your site's answers every 5 seconds while something waits on you (every minute otherwise),
+The link reads your site's answers every 5 seconds while something waits on you (every 10 seconds otherwise),
 with the feed's own Access token, and checks each one before anything happens: the device and its signature,
 its time within 10 minutes, that it was never sent before, that the card is still open and unchanged since your
 site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it (an answer's time
@@ -823,6 +824,26 @@ and each open change's round count.
 
 The sign-in, token and allowlist live in this add-on's private storage (`/data`),
 which is included in Home Assistant backups.
+
+### What a backup leaves out
+
+A backup takes all of `/data` but `config.yaml`'s `backup_exclude`. The folders it leaves out are ones their tools build
+again when they need them; nothing here checks that they do:
+
+| Left out of `/data` | Built again by |
+|---|---|
+| the two keys and the drill flags | new keys are made by hand (RELEASING.md, "If the deploy key is remade"); no drill is armed |
+| `surface-feed/mirror` | the site feed, which clones the record when it has no copy |
+| `surface-feed/run` | the site feed, before each check and upload |
+| `link/repo.git` | the link, at its first git step; it only holds what GitHub has |
+| `codex/.tmp` | Codex, which downloads its plugins when it needs them |
+| `.cache`, `cain/.cache` | each tool, into its own cache |
+| `.bun/install/cache`, `cain/.bun/install/cache` | Bun, which fetches and compiles again |
+
+Once a day `data-upkeep.ts` clears Bun's compiled copies over 30 days old and Codex's half-made downloads over 7 days old,
+and logs one `[data]` line: how much `/data` holds and its biggest folders, with the count of failed days in a row. After 3 failed days in a row Cain hears, and again after each 30 more.
+If neither `/data` nor `/run` can keep its mark, nothing runs and Cain hears that once, then again after each 30 days while it lasts
+(a small stamp in `/run` keeps a restart from telling him twice).
 
 ### Your Claude sign-in across restarts (since 0.27.2)
 
