@@ -1305,15 +1305,6 @@ def _which(why: Unclear, op: str, c: dict | None = None) -> Unclear:
     return why
 
 
-def _same_ask(which: str, asked) -> bool:
-    """Review round 1: `which` was asked, by its whole key; an older key (operation and events) still matches."""
-    try:
-        new = json.loads(which)
-        return any(x == which or json.loads(x) == new[:2] for x in asked)
-    except (ValueError, TypeError):
-        return False
-
-
 # 0.26.3: an ended copy's step that found its record changed since the plan: Family is left as it is, the rest of
 # its part (the Gmail removal) stands, and the receipt says so (_ended_still, _left_copy).
 COPY_LEFT = "copy_left"
@@ -1361,6 +1352,9 @@ def _ident(f) -> str:
 # Review round 1: a note of Cain's that picked the event puts it on a card (runner._offer).
 BY_NOTE = "which event this is came from a note of Cain's, not your words, so it waits for your tap."
 # Review round 1: an answer's words besides what names the event.
+# Review round 2: an answer is cut into clauses at these, and one that hedges or offers another settles nothing.
+_PARTS = re.compile(r",|\b(?:or|maybe|and)\b")
+_HEDGE = re.compile(r"\b(?:or|maybe|perhaps|either|might|probably|possibly|think|guess|unsure)\b|\?")
 _ANSWER = frozenset({"i", "he", "she", "said", "say", "says", "mean", "means", "meant", "one", "it", "is", "was"})
 NOTE_SENT = re.compile(r"^ \(sent (\d{4}-\d{2}-\d{2})\)")   # round 2: the day a note came, in its fence (controller)
 CLARIFY_MARK_S = 24 * 3600              # round 2: how long "asked" and "told" stand for one request
@@ -2212,17 +2206,19 @@ class CalendarChange:
         with self.ledger.tx() as db:
             root = self._root(job["id"], db)
             asked, told = self._clarify_marks(root)
-            again = bool(which) and _same_ask(which, asked)
-            if which:                    # review round 1: kept, newest last, asked or not
+            again = bool(which) and which in asked
+            if which:                    # review round 2: kept in the order first asked; asking again never moves it
                 self.ledger.set_meta(f"clarify_asked:{root}", json.dumps(
-                    {"at": iso(self.ledger.now()), "asked": [x for x in asked if x != which] + [which]}), db)
+                    {"at": iso(self.ledger.now()), "asked": asked + ([] if again else [which])}), db)
             kept = {**receipt, "reason": "calendar_change_unclear_again" if again else "calendar_change_unclear"}
             if again:
                 kept["status"] = "already asked"
             self.ledger.transition(job["id"], "needs_clarification", db=db, receipt=json.dumps(kept))
             if not again:
-                self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"],
-                                    text=render.fit(_safe(question)), db=db)
+                card = self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"],
+                                           text=render.fit(_safe(question)), db=db)
+                if which:                # review round 2: a reply to this card answers this question only
+                    self.ledger.set_meta(f"clarify_q:{card}", which, db)
             elif not told:
                 self.ledger.set_meta(f"clarify_told:{root}", iso(self.ledger.now()), db)
                 self.ledger.enqueue(chat_id=job["chat_id"], kind="answer", job_id=job["id"], text=render.fit(_safe(
@@ -2248,7 +2244,24 @@ class CalendarChange:
             got = {}
         asked = [str(x) for x in got.get("asked", [])] if isinstance(got, dict) and fresh(got.get("at")) and \
             isinstance(got.get("asked"), list) else []
+        asked = list(dict.fromkeys(k for k in (self._full(root, x) for x in asked) if k))
         return asked, fresh(self.ledger.get_meta(f"clarify_told:{root}"))
+
+    def _full(self, root: str, key: str) -> str | None:
+        """Review round 2: an older key (operation and events) stands only for the one change of the stored request
+        with that operation, by its calendar, dates and where it goes; with none or several it is dropped, so the
+        question is asked again and nothing rests on it."""
+        try:
+            old = json.loads(key)
+            if len(old) != 2 or old[0] == "two":
+                return key
+            changes = json.loads(self.ledger.get_meta(f"{ASKED}{root}") or "{}").get("changes", [])
+            got = {json.dumps([*old, [c["calendar"], c["dates"], *(c.get(k) and _moment(_when(c[k]))
+                                                                   for k in ("start", "end"))]])
+                   for c in changes if c["op"] == old[0]}
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+        return got.pop() if len(got) == 1 else None
 
     def clarify_clear(self, job_id: str, db) -> None:
         """Round 2: the request closed (a card went out for it, or nothing it asks is possible): its question may be
@@ -7085,31 +7098,46 @@ class CalendarChange:
         root = self._root(job_id)
         msg = self.ledger.get_meta(f"job_parent:{job_id}") or job_id
         texts = [["his", self.ledger.job_text(root).split(NOTE_HEAD, 1)[0], self._sent_day(root)]]
+        new = []                         # review round 2: each answer by its identity, and the card it replies to
         if msg != root:
             texts.append(["reply", self.ledger.job_text(msg).split(NOTE_HEAD, 1)[0], self._sent_day(msg)])
+            it = self.ledger.job(msg)
+            new.append((msg, it and it["reply_to_message_id"] and (it["chat_id"], it["reply_to_message_id"]),
+                        texts[-1]))
         for jid in dict.fromkeys([job_id, msg, root]):
             text = self.ledger.job_text(jid)
             if NOTE_HEAD in text:
                 body, day = note_parts(text.rsplit(NOTE_HEAD, 1)[1])
                 texts.append(["note", body, day])
+                new.append((f"{jid}#{text.count(NOTE_HEAD)}", None, texts[-1]))
                 break
         if not any(t for _, t, _ in texts):
             return {}
-        got = self._answers(root, texts)
+        got = self._answers(root, new)
         return {"texts": texts, **({"answers": got} if got else {})}
 
-    def _answers(self, root: str, texts: list) -> dict:
-        """Review round 1: each reply or note answers only the question newest when it first came; none before one."""
+    def _answers(self, root: str, new: list) -> dict:
+        """Review round 2: each reply or note, kept once by its identity (never its words) in the order it came,
+        answers one question: a reply to a question's card that one only, another reply to a card none, and any
+        other text the newest question asked when it came. None before a question."""
         asked = self._clarify_marks(root)[0]
         try:
             kept = json.loads(self.ledger.get_meta(f"clarify_answers:{root}") or "{}") if asked else {}
-        except ValueError:
+            kept = {self._full(root, k): [r for r in v if len(r) == 4] for k, v in kept.items()}
+        except (ValueError, AttributeError, TypeError):
             kept = {}
-        new = [t for t in texts if t[0] in ("reply", "note") and t[1] and t not in sum(kept.values(), [])]
-        if new:
-            kept.setdefault(asked[-1] if asked else "", []).extend(new)
-            self.ledger.set_meta(f"clarify_answers:{root}", json.dumps(kept))
-        return {k: v for k, v in kept.items() if k in asked}
+        seen = {r[0] for v in kept.values() for r in v}
+        fresh = [(i, card, row) for i, card, row in new if row[1] and i not in seen] if asked else []
+        for ident, card, row in fresh:
+            got = card and self.ledger.db.execute("SELECT id FROM outbox WHERE chat_id=? AND message_id=?",
+                                                  card).fetchone()
+            key = self._full(root, self.ledger.get_meta(f"clarify_q:{got['id']}") or "") if got else \
+                None if card else asked[-1]
+            if key:
+                kept.setdefault(key, []).append([ident, *row])
+        if fresh:
+            self.ledger.set_meta(f"clarify_answers:{root}", json.dumps({k: v for k, v in kept.items() if k}))
+        return {k: [r[1:] for r in v] for k, v in kept.items() if k in asked}
 
     @staticmethod
     def _settle_texts(settle: dict | None, kinds: tuple[str, ...]) -> list[tuple[str, str | None]]:
@@ -7186,7 +7214,7 @@ class CalendarChange:
         around it; each of the others must fit the one event that is left, and so must one that is both. Review
         round 1: only a plain choice: a clause naming one with anything else ("or maybe") settles nothing."""
         events = {_ident(f): f for f in why.found}
-        rows = [r for k, rs in (settle or {}).get("answers", {}).items() if _same_ask(why.which, [k]) for r in rs]
+        rows = (settle or {}).get("answers", {}).get(why.which, [])
         if len(events) < 2:
             return [], False
         goes = [w.astimezone(ZoneInfo(self.tz)) if isinstance(w, datetime) else w
@@ -7205,7 +7233,9 @@ class CalendarChange:
             left, also, hit = set(events), [], bool(ids)
             if ids:
                 left &= {i for i, f in events.items() if (f.calendar, f.series) in ids}
-            for clause in (p for whole in _clauses(text) for p in whole.split(",")):
+            if _HEDGE.search(text.casefold()):
+                return [], False
+            for clause in (p for whole in _clauses(text) for p in _PARTS.split(whole)):
                 words, times = said(clause)
                 fits = [(any(isinstance(w, datetime) and self._same_clock(w, t) for w in goes),
                          {i for i, f in events.items() if self._at(f, [t])}) for t in times]
@@ -7216,7 +7246,7 @@ class CalendarChange:
                 by_word = [{i for i, f in events.items() if w in title_words(f.title)} for w in words - _FILLER]
                 fits += [(False, got) for got in by_word if got and len(got) < len(events)]
                 rest = title_words(_DAY_WORD.sub(" ", _CLOCK.sub(" ", clause)))
-                if (fits or rest & idw) and (_NEGATING.search(clause) or rest - plain):
+                if _NEGATING.search(clause) or rest - plain:   # review round 2: every clause, not only those naming one
                     return [], False
                 hit = hit or bool(fits)
                 for there, got in fits:

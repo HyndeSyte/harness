@@ -203,7 +203,10 @@ def test_words_about_one_change_never_pick_another_ones_event(m, how):
         _, out = hand(m, "the 8:00 one, and class is off", pt, lesson)
     else:
         _, out = hand(m, "class and PT are off", lesson, pt, note="PT is the 8:00 one")
-    assert out["status"] == "needs_clarification" and "Class" in asked(m)[-1]
+    if how == "answer":                  # review round 2: its other words leave PT's question open too
+        assert out["status"] == "already asked", out
+    else:
+        assert out["status"] == "needs_clarification" and "Class" in asked(m)[-1]
     assert all(e["status"] == "confirmed" for e in m.gmail.events.values())
 
 
@@ -278,7 +281,7 @@ def test_an_answer_settles_only_the_question_open_when_it_came(m):
     before = json.dumps(m.gmail.events, sort_keys=True)
     _, out = hand(m, "the 8:00 one", pt, lesson, message_reference={"message_id": "777002"})
     assert out["status"] == "already asked" and json.dumps(m.gmail.events, sort_keys=True) == before, out
-    _, out = hand(m, "the 4:00 one", pt, lesson, message_reference={"message_id": "777002"})
+    _, out = hand(m, "the 4:00 one", pt, lesson, message_reference={"message_id": "777001"})
     assert out["status"] == "executed", out
     assert "T14:00" in m.gmail.events["classone1"]["start"]["dateTime"]
     assert "T10:00" in m.gmail.events["pttwo1111"]["start"]["dateTime"]
@@ -342,3 +345,120 @@ def test_a_note_for_a_finished_request_says_it_is_done(m):
     mid, _ = hand(m, "add the dentist at 3", item("gmail", "add", "Dentist", at(15), at(16)))
     _, out = hand(m, "", note="Bring the card", message=mid)
     assert "already done" in out["said"] and "new, different change" in out["said"], out
+
+
+# -- review round 2 -------------------------------------------------------------------------------
+def test_a_hedge_anywhere_settles_nothing(m):
+    two(m, "names")
+    pt = item("gmail", "move", "PT", at(10), at(11))
+    hand(m, "PT to 10", pt)
+    refused(m, pt, "Stretch, or maybe something else")
+
+
+def class_too(m):
+    """PT's question on the first card, then the class's on the second, both of one request."""
+    two(m, "times")
+    gmail_event(m, "classone1", "Class", at(8), at(9))
+    gmail_event(m, "classtwo1", "Class", at(17), at(18))
+    pt, lesson = item("gmail", "move", "PT", at(10), at(11)), item("gmail", "move", "Class", at(14), at(15))
+    _, first = hand(m, "PT to 10", pt)
+    m.link.shown_as["777001"] = first["cards"][-1]
+    _, second = hand(m, "class to 2 as well", lesson, message_reference={"message_id": "777001"})
+    assert second["status"] == "needs_clarification" and "Class" in asked(m)[-1], second
+    m.link.shown_as["777002"] = second["cards"][-1]
+    return pt, lesson
+
+
+def test_a_second_reply_to_the_first_card_does_not_settle_the_second_question(m):
+    pt, lesson = class_too(m)
+    before = json.dumps(m.gmail.events, sort_keys=True)
+    _, out = hand(m, "the 8:00 one", pt, lesson, message_reference={"message_id": "777001"})
+    assert out["status"] == "already asked" and json.dumps(m.gmail.events, sort_keys=True) == before, out
+    _, out = hand(m, "the 5:00 one", pt, lesson, message_reference={"message_id": "777002"})
+    assert out["status"] == "executed", out
+    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+    assert "T14:00" in m.gmail.events["classtwo1"]["start"]["dateTime"]
+    assert "T08:00" in m.gmail.events["classone1"]["start"]["dateTime"]
+
+
+def test_the_same_words_answer_each_question_they_reply_to(m):
+    pt, lesson = class_too(m)
+    assert hand(m, "the 8:00 one", pt, lesson, message_reference={"message_id": "777001"})[1]["status"] \
+        == "already asked"
+    _, out = hand(m, "the 8:00 one", pt, lesson, message_reference={"message_id": "777002"})
+    assert out["status"] == "executed", out
+    assert "T10:00" in m.gmail.events["ptone1111"]["start"]["dateTime"]
+    assert "T14:00" in m.gmail.events["classone1"]["start"]["dateTime"]
+
+
+def test_a_correction_ends_at_its_last_word(m):
+    """Stretch, then clinic, then stretch again: each answer by its identity, so the last one stands."""
+    two(m, "names")
+    c = item("gmail", "remove", "PT")
+    mid, _ = hand(m, "PT is off", c)
+    root = m.ledger.db.execute("SELECT id FROM jobs ORDER BY created_at LIMIT 1").fetchone()["id"]
+    for n, words in enumerate(["the stretch one", "the clinic one", "the stretch one"]):
+        got = m.cc._answers(root, [(f"note{n}", None, ["note", words, None])])
+    got = json.loads(json.dumps(got))                 # as kept, after the JSON round trip
+    assert m.cc._answers(root, [(f"note{n}", None, ["note", "the clinic one", None])]) == got
+    assert "stretch" in m.cc._plan(c, "k", settle={"answers": got})[0][0].will
+
+
+def test_an_old_key_for_a_changed_move_settles_nothing(m):
+    """A key from before (operation and events) stands only for the move it was asked about, to 10."""
+    two(m, "names")
+    _, first = hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    with m.ledger.tx() as db:
+        for r in list(db.execute("SELECT key, value FROM meta WHERE key LIKE 'clarify_asked:%'"
+                                 " OR key LIKE 'clarify_q:%'")):
+            kept = json.loads(r["value"])
+            if isinstance(kept, dict):
+                kept["asked"] = [json.dumps(json.loads(x)[:2]) for x in kept["asked"]]
+            m.ledger.set_meta(r["key"], json.dumps(kept if isinstance(kept, dict) else kept[:2]), db)
+    m.link.shown_as["777001"] = first["cards"][-1]
+    before = json.dumps(m.gmail.events, sort_keys=True)
+    _, out = hand(m, "the stretch one", item("gmail", "move", "PT", at(14), at(15)),
+                  message_reference={"message_id": "777001"})
+    assert out["status"] == "needs_clarification" and len(asked(m)) == 2, out
+    assert json.dumps(m.gmail.events, sort_keys=True) == before
+
+
+def note_while(m, state, *, race=False):
+    """PT's question is open; its request is shown as `state` while Cain's note comes (as `race`: it looked
+    unclaimed, then was claimed before the note went in)."""
+    two(m, "names")
+    mid, _ = hand(m, "PT to 10", item("gmail", "move", "PT", at(10), at(11)))
+    root = m.ledger.db.execute("SELECT id FROM jobs ORDER BY created_at LIMIT 1").fetchone()["id"]
+    with m.ledger.tx() as db:
+        db.execute("UPDATE jobs SET state=? WHERE id=?", (state, root))
+    real, pend, kept = m.ledger.job, m.c._pend, []
+    looks = [2 if race else 0]
+    m.c._pend = lambda *a: kept.append(a) or pend(*a)
+
+    def job(jid):
+        row = real(jid)
+        if jid == root and looks[0] > 0:
+            looks[0] -= 1
+            return {**dict(row), "state": "received"}
+        return row
+    m.ledger.job = job
+    out = hand(m, "", note="He means the stretch one", message=mid)[1]
+    m.ledger.job = real
+    assert len(kept) == 1, out
+    if race:                                     # nothing runs: taken at once, never "Done" with nothing kept
+        assert out["status"] == "waiting for his tap", out
+    assert (m.ledger.get_meta(f"note_pending:{root}") is not None) is not race
+    with m.ledger.tx() as db:
+        db.execute("UPDATE jobs SET state='needs_clarification' WHERE id=?", (root,))
+    for _ in range(6):
+        m.c.tick()
+    assert m.ledger.get_meta(f"note_pending:{root}") is None
+    assert "stretch one" in m.ledger.job_text(root) and "Approve" in m.labels()
+
+
+def test_a_note_while_its_request_runs_is_taken_after(m):
+    note_while(m, "running")
+
+
+def test_a_note_that_loses_the_claim_is_taken_after(m):
+    note_while(m, "needs_clarification", race=True)

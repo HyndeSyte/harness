@@ -3546,10 +3546,10 @@ class Controller:
                     was = json.loads(self.ledger.get_meta(f"job_flags:{due}") or "[]")
                     self.ledger.set_meta(f"job_flags:{due}", json.dumps(sorted(set(was + flags))), db)
                     return ""
-            states = {j: (self.ledger.job(j) or {"state": ""})["state"] for j in family}
+            return self._pend(job_id, note, flags)    # review round 2: claimed meanwhile: it waits for that request
         if not in_place and not beside and not self._all_closed(family):
             if "running" in states.values():
-                return ""                  # review round 1: it waits for that request, then reads how it went
+                return self._pend(job_id, note, flags)
             # a card he saw (a rule, a refusal) isn't sent again
             return ("Nothing was done with that note: that message's request is "
                     + ("already done" if "executed" in states.values() else "closed")
@@ -3584,6 +3584,32 @@ class Controller:
         log.info("handover: a note for job %s: it runs again%s", render.short(job_id),
                  "" if in_place else " beside its open cards")
         return ""
+
+    def _pend(self, job_id: str, note: str, flags: list[str]) -> str:
+        """Review round 2: a note for a request being done is kept, and taken once it ends (_pending_notes); one
+        that can't be kept is said not taken, never left for nothing."""
+        try:
+            with self.ledger.tx() as db:
+                was = json.loads(self.ledger.get_meta(f"note_pending:{job_id}") or "[]")
+                self.ledger.set_meta(f"note_pending:{job_id}", json.dumps(was + [[note, flags]]), db)
+            return ""
+        except (sqlite3.Error, ValueError, LedgerBusy, LedgerFenced, TransactionAborted):
+            return "Nothing was done with that note: it couldn't be kept while that request is being done. Send it again."
+
+    def _pending_notes(self) -> None:
+        """Review round 2: each kept note is taken once nothing of its request is being done; one that then changes
+        nothing is said to Cain."""
+        for r in self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'note_pending:%'").fetchall():
+            job_id = r["key"].split(":", 1)[1]
+            family = [job_id] + json.loads(self.ledger.get_meta(f"job_parts:{job_id}") or "[]")
+            if any((self.ledger.job(j) or {"state": ""})["state"] == "running" for j in family):
+                continue
+            with self.ledger.tx() as db:
+                db.execute("DELETE FROM meta WHERE key=?", (r["key"],))
+            for note, flags in json.loads(r["value"]):
+                unused = self._note_for_question(job_id, note, flags)
+                for h in self._handover_jobs.pop(job_id, []) if unused else []:
+                    h.finish("already", unused)
 
     def _all_closed(self, family: list[str]) -> bool:
         """Every card of this message was declined or ran out, and nothing of it was done: a note
@@ -3864,6 +3890,7 @@ class Controller:
 
     def _finish_handovers(self) -> None:
         """Answer Cain once the request has settled and its cards are with him."""
+        self._pending_notes()
         for job_id, waiting in list(self._handover_jobs.items()):
             job = self.ledger.job(job_id)
             if job is None:
