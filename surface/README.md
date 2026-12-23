@@ -564,14 +564,17 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
   the held ones by line. No file, or not exactly one such table, is null, and never stops the rest of the upload.
-- **Deploying.** As version 7: the site first, then the Worker, then the App. The feed hands `overdue` on, and so the
-  exporter makes version 8, only once its link has seen the Worker's `x-surface-reads` name 8 (`overdue-live`), so an
-  App installed early changes nothing. At one record revision versions 7 and 8 stand side by side in the Worker's
-  order, so an App put back to version 7 still uploads.
-- **A page left open on an older build** can't read version 8. The app says on every read, in the same
-  `x-surface-reads` header, the newest version it reads, and the Worker answers a page that can't read the stored
-  one (8 or later) with a 401. Every build answers that with "Sign in again", which reloads the page onto today's
-  build: one tap, no sign-in.
+- **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
+  open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
+  is tried alone as the list is built, and one that fails is left out or held, and counted.
+- **Deploying.** In any order, and either can be put back. Each page says on every read, in `x-surface-reads`, the newest
+  version it reads. The Worker keeps what the last one said (`page:reads`) and names 8 to the link only after a page that
+  reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
+  (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
+- **A page that can't read version 8** (one left open on an older build, or an older app put back) gets a 401 for a
+  stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. The refusal also
+  stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
+  that reads 8 turns it on again, so with an old one left open the overdue row can be missing for a few minutes.
 
 ### Privacy: it fails closed
 

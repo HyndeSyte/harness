@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { canonical, SCHEMA_V8, wellFormed } from "../shared/canonical";
 import { keyList, verifyVerdict } from "../shared/snapshot";
 import { SIGNED_FIELDS_V8 } from "../shared/v8";
-import { buildSnapshot, checkSigned, laterOf, makeKeyPair, makePolicy, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
+import { buildSnapshot, checkSigned, laterOf, makeKeyPair, makePolicy, parseSite, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
 
 const FIX = join(import.meta.dir, "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -87,6 +87,38 @@ describe("version 8 built, signed and checked", () => {
   test("the waiting file's overdue is null or a list of items and days late; anything else is null, and holds nothing up", () => {
     expect([parseWaiting(waiting(null)).overdue, parseWaiting(waiting([{ item: "P1", days: 2, text: "x" }])).overdue, "overdue" in parseWaiting(waiting(undefined))]).toEqual([null, [{ item: "P1", days: 2 }], false]);
     for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }]]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
+  });
+});
+
+// Signing refuses the whole snapshot over one text it can't take, so a bad row in any list must be left out alone.
+describe("one bad row never stops an upload", () => {
+  const BAD = ["Cafe\u200d\u0301 plan", "Cafe\u00ad\u0301", "\u0301x", "a\u0007b", "x\u0085y", "\ufeffTitle", "\ufdfa\ufdfa\ufdfa\ufdfa", "a\u2028b", "\u202eabc", "\ud800", "\u1100\u00ad\u1161",
+    "+275760-09-12T00:00:00Z", "-000001-01-01", "0000-00-00", "Feb 31", "__proto__", "x".repeat(5000), "#private", "$5", "|", "\\"];
+  const signs = (dir: string, w = waiting([{ item: "P206", days: 9 }])) => signSnapshot(buildSnapshot(dir, policy, NOW, null, undefined, null, parseWaiting(w)).snapshot, pk, policy) as SignedV7;
+  test("a bad text in any cell of a put-off row: it signs, and the rows beside it are there (an open row's: v4.test.ts)", () => {
+    for (const n of [0, 1, 2, 3, 4]) for (const bad of BAD) {
+      const cells = ["L002", "home", "Sort the garage", "Nov 20", "2026-12-05"].map((c, i) => (i === n ? bad : c));
+      let got: unknown;
+      try { got = signs(record(`${HEAD}| L001 | farm | Second gate |  |  |\n| ${cells.join(" | ")} |\n| L003 | home | Paint |  |  |\n`)).later!.list.map((r) => r.title).filter((x) => x === "Second gate" || x === "Paint"); }
+      catch (e) { got = String(e); }
+      expect([n, bad, got]).toEqual([n, bad, ["Second gate", "Paint"]]);
+    }
+  }, 60_000);
+  test("nor a bad text on what waits on his tap, an answer's button, why an answer didn't go, or a device's name", () => {
+    const m = (n: number) => `10000000000000000${n}`, offer = (label: string) => ({ rev: "0".repeat(16), choices: [{ label, strong: false }] });
+    for (const bad of BAD) {
+      let site: object = { v: 1, seq: 3, offers: { [m(2)]: offer(bad), [m(3)]: offer("Yes") }, pending: null, talk: { inbox, thread: [] },
+        answers: [{ nonce: "0".repeat(32), state: "refused", why: bad }], devices: [{ id: "0".repeat(16), label: bad }, { id: "1".repeat(16), label: "Phone" }] };
+      // The feed reads the link's own file strictly: with a text there that is no line at all it goes on with an empty one (readSite).
+      try { parseSite(site); } catch { site = { v: 1, seq: 3, offers: {}, answers: [], devices: [{ id: "1".repeat(16), label: "Phone" }], pending: null, talk: { inbox, thread: [] } }; }
+      const rows = [bad, "Is this one?", "And this one?"].map((text, i) => ({ message: m(i + 1), text, posted: NOW.getTime() - i * 1000, item: null }));
+      let got: unknown;
+      try {
+        const s = signs(record(null), JSON.stringify({ live: 7, dm: "100000000000000001", rows, overdue: [], site }));
+        got = [s.waiting.length, s.waiting.slice(1).map((r) => r.text), s.devices.some((d) => d.label === "Phone")];
+      } catch (e) { got = String(e); }
+      expect([bad, got]).toEqual([bad, [3, ["Is this one?", "And this one?"], true]]);
+    }
   });
 });
 

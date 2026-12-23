@@ -724,6 +724,18 @@ describe("the times the exporter writes are ones the app reads", () => {
     }
   });
 
+  // Signing refuses the whole snapshot over one text it can't take: an invisible character before an accent did it.
+  test("a bad text in any cell of one open row or its line leaves out that row alone, and the rest still signs", () => {
+    const bad = ["Cafe\u200d\u0301 plan", "\u0301x", "a\u0007b", "x\u0085y", "\ufeffTitle", "\ufdfa\ufdfa\ufdfa\ufdfa", "a\u2028b", "\ud800", "\u1100\u00ad\u1161", "+275760-09-12T00:00:00Z", "-000001-01-01", "Feb 31", "x".repeat(5000), "|"];
+    const good = [row("P301"), line("P301")], other = [row("P302"), line("P302")];
+    for (const which of [0, 1]) for (let n = 1; n < good[which].split("|").length - 1; n++) for (const b of bad) {
+      const cut = good.map((l, i) => (i === which ? l.split("|").map((c, j) => (j === n ? ` ${b} ` : c)).join("|") : l));
+      let got: unknown;
+      try { got = signSnapshot(one([cut[0], other[0]], [cut[1], other[1]]).snapshot, pk, policy).items.some((i) => i.id === "P302"); } catch (e) { got = String(e); }
+      expect([which, n, b, got]).toEqual([which, n, b, true]);
+    }
+  }, 60_000);
+
   // Dec 20. The rule when a time is missing: an item with no recorded step (no note, no hold, no change
   // seen) takes its Since as its last move, so last_moved is never missing; a row with no readable Since
   // is skipped and counted, never sent without a time. Every time is written as UTC with milliseconds

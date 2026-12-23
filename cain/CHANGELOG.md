@@ -1,15 +1,21 @@
 # Changelog
 
-## 0.35.7
+## 0.35.8
 
 - Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
 - An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
 - When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
 - An edit to your list of saved ideas reaches the site by itself, like the other lists do.
 
-## 0.35.6
+## 0.35.7
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
+
+## 0.35.6
+
+- Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.
+- Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing. If it can't even keep its daily note of when it last ran, Cain hears that once, and again after every 30 days it lasts.
 
 ## 0.35.5
 
