@@ -10,8 +10,9 @@ that event, its organizer. So it is applied with no card, but only when every on
 - an event with that UID is already on his Gmail calendar, not repeating;
 - the email's From address is exactly the ORGANIZER the update names, and exactly the organizer of the event already on
   his calendar (the addresses compared whole, ignoring case; never by domain);
-- the email is authentic: Gmail's own verdict (the topmost Authentication-Results header from mx.google.com) shows
-  dmarc=pass for the From address's domain, or dkim=pass signed by that domain or a parent of it. Both From and
+- the email is authentic: Gmail's own verdict (the one Authentication-Results header from mx.google.com, where Gmail
+  puts it, in the plain form Gmail writes) shows dmarc=pass for exactly the From address's domain or, with no dmarc
+  result at all, dkim=pass signed by that domain or a parent of it. Anything unusual is not proof. Both From and
   ORGANIZER are written by the sender, and Gmail lets a forged From reach the inbox when the domain doesn't enforce
   DMARC, so without this anyone could move his events;
 - its SEQUENCE is higher than the event's own;
@@ -41,7 +42,7 @@ log = logging.getLogger(__name__)
 METHODS = ("REQUEST", "CANCEL")
 MAX_PARTS = 4
 MAX_ICS = 100_000
-AUTHSERV = "mx.google.com"         # whose Authentication-Results are believed: Gmail's own, the topmost
+AUTHSERV = "mx.google.com"         # whose Authentication-Results are believed: Gmail's own
 SEEN = "imip_seen:"                    # + a hash of the email's Message-ID: applied (or turned down) once
 
 
@@ -64,105 +65,100 @@ def _address(value: str) -> str:
     return v.strip().lower()
 
 
-def _uncomment(text: str) -> str:
-    """An Authentication-Results value with its (comments) taken out, nested ones too; quoted strings kept."""
-    out, depth, quoted, escaped = [], 0, False, False
-    for ch in text:
-        if escaped:
-            escaped = False
-            if depth == 0:
-                out.append(ch)
-            continue
-        if ch == "\\":
-            escaped = True
-            if depth == 0:
-                out.append(ch)
-            continue
-        if quoted:
-            quoted = ch != '"'
-            out.append(ch)
-        elif ch == '"' and depth == 0:
-            quoted = True
-            out.append(ch)
-        elif ch == "(":
-            depth += 1
-        elif ch == ")" and depth:
-            depth -= 1
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out)
+# What Gmail itself writes above its verdict when it takes an email in. Any other header there is not its own.
+_ABOVE = ("delivered-to", "received", "x-received", "return-path", "received-spf")
+_ABOVE_START = ("arc-", "x-google-", "x-gm-")
+_COMMENT = re.compile(r'\([^()";\\]*\)')                # one plain (comment): nothing nested, quoted or split in it
+_RESULT = re.compile(r"([a-z0-9-]+)=([a-z]+)")
+_PROP = re.compile(r'([a-z0-9]+\.[a-z0-9._-]+)=(?:([^\s;"()\\]*)|"([a-z0-9+/=._@-]*)")')
+_DOMAIN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+_ADDRESS = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@" + _DOMAIN.pattern)
+_FROM = re.compile(r"(?:[^<>]*<([^<>\s]+)>|([^<>\s]+))")
 
 
-def _split(text: str) -> list[str]:
-    """Split at each ; outside a quoted string, so a quoted value (an envelope sender, say) can't add a result."""
-    out, cur, quoted, escaped = [], [], False, False
-    for ch in text:
-        if escaped:
-            escaped = False
-        elif ch == "\\" and quoted:
-            escaped = True
-        elif ch == '"':
-            quoted = not quoted
-        elif ch == ";" and not quoted:
-            out.append("".join(cur))
-            cur = []
+def _flat(value) -> str:
+    return " ".join(str(value).split()).lower()
+
+
+def _verdict(msg) -> str | None:
+    """Gmail's own Authentication-Results value, lower case on one line, or None: the first header that isn't one of
+    Gmail's delivery lines, naming mx.google.com, with no second one naming it beside it. No other is ever read."""
+    items = msg.items()
+    for n, (name, value) in enumerate(items):
+        name = name.lower()
+        if name in _ABOVE or name.startswith(_ABOVE_START):
             continue
-        cur.append(ch)
-    out.append("".join(cur))
+        if name != "authentication-results":
+            return None
+        for other, more in items[n + 1:]:
+            if other.lower() != "authentication-results":
+                break
+            if _flat(more).startswith(AUTHSERV):
+                return None
+        return _flat(value)
+    return None
+
+
+def _results(text: str) -> list[tuple[str, str, dict[str, str]]] | None:
+    """Each result of Gmail's verdict as (method, result, {property: value}), or None when it isn't in the plain form
+    Gmail writes: "mx.google.com", then method=result with property=value pairs, a ";" between results. A (comment)
+    holds no bracket, quote, backslash or ";"; a value is one bare word, or a quoted one of letters, digits and
+    + / = . _ @ - only. So it reads one way only."""
+    if "\\" in text or not (text.isascii() and text.isprintable()):
+        return None
+    text = _COMMENT.sub(" ", text)
+    if "(" in text or ")" in text:
+        return None
+    head, *pieces = [" ".join(p.split()) for p in text.split(";")]
+    if head != AUTHSERV:
+        return None
+    if pieces and not pieces[-1]:
+        pieces.pop()
+    out = []
+    for piece in pieces:
+        first, *rest = piece.split(" ")
+        found, props = _RESULT.fullmatch(first), {}
+        for word in rest:
+            prop = _PROP.fullmatch(word)
+            if prop is None or prop[1] in props:
+                return None
+            props[prop[1]] = prop[2] if prop[3] is None else prop[3]
+        if found is None:
+            return None
+        out.append((found[1], found[2], props))
     return out
 
 
-_TOKEN = re.compile(r'([A-Za-z0-9_.\-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s;"]*)')
-
-
-def _results(value: str) -> tuple[str, list[tuple[str, str, dict[str, str]]]]:
-    """(the authserv-id, lower case; each result as (method, result, {property: value})), from one
-    Authentication-Results header (RFC 8601)."""
-    pieces = _split(_uncomment(" ".join(str(value).split())))
-    head = pieces[0].split()
-    authserv = head[0].strip().lower() if head else ""
-    out = []
-    for piece in pieces[1:]:
-        found = [(k.lower(), v.strip('"').strip()) for k, v in _TOKEN.findall(piece)]
-        if not found:
-            continue
-        (method, result), props = found[0], {k: v.lower() for k, v in found[1:]}
-        out.append((method, result.lower(), props))
-    return authserv, out
-
-
 def _authentic(msg, addr: str) -> bool:
-    """Whether Gmail vouches for the From address's domain: the topmost Authentication-Results header whose
-    authserv-id is mx.google.com shows dmarc=pass with header.from that domain, or dkim=pass with header.d (or, when
-    Gmail names no header.d, the domain of header.i, which is always header.d or under it) that domain or a parent of
-    it. Any header further down, or from anyone else, could have been written by the sender, so it is never read."""
-    domain = addr.rpartition("@")[2].strip().lower().rstrip(".")
-    if not addr or not domain:
+    """Whether Gmail vouches for the From address's domain: its verdict holds exactly one dmarc result, a pass whose
+    only property is header.from, that very domain. With no dmarc result at all (no policy published), a dkim=pass
+    signed by that domain or a parent of it (header.d, or the domain of header.i) counts. Anything else is not proof."""
+    domain = addr.rpartition("@")[2]
+    verdict = _verdict(msg) if _DOMAIN.fullmatch(domain) else None
+    results = _results(verdict) if verdict else None
+    if not results:
         return False
-    for value in msg.get_all("Authentication-Results", []):
-        authserv, results = _results(value)
-        if authserv != AUTHSERV:
-            continue
-        for method, result, props in results:
-            if result != "pass":
-                continue
-            if method == "dmarc" and props.get("header.from", "").rstrip(".") == domain:
-                return True
-            if method == "dkim":
-                signer = props.get("header.d") or props.get("header.i", "").rpartition("@")[2]
-                signer = signer.rstrip(".")
-                if signer and (domain == signer or domain.endswith("." + signer)):
-                    return True
-        return False
+    dmarc = [(result, props) for method, result, props in results if method == "dmarc"]
+    if dmarc:
+        return dmarc == [("pass", {"header.from": domain})]
+    for method, result, props in results:
+        signer = props.get("header.d") or props.get("header.i", "").rpartition("@")[2]
+        if method == "dkim" and result == "pass" and _DOMAIN.fullmatch(signer) \
+                and (domain == signer or domain.endswith("." + signer)):
+            return True
     return False
 
 
 def sender(raw: bytes) -> tuple[str, str, bool]:
-    """(the From address, lower case, or "" when there isn't exactly one; the Message-ID; whether the email is
-    authentic for that address's domain, by Gmail's own Authentication-Results (_authentic))."""
+    """(the From address, lower case, or "" unless the one From line is plainly `address` or `name <address>` and
+    reads as one ordinary address; the Message-ID; whether the email is authentic for that address's domain)."""
     msg = email.message_from_bytes(raw, policy=email.policy.compat32)
-    froms = getaddresses(msg.get_all("From", []))
-    addr = froms[0][1].strip().lower() if len(froms) == 1 and "@" in froms[0][1] else ""
+    lines = msg.get_all("From", [])
+    froms = getaddresses(lines)
+    plain = _FROM.fullmatch(" ".join(str(lines[0]).split())) if len(lines) == 1 else None
+    addr = (plain[1] or plain[2]).lower() if plain else ""
+    if len(froms) != 1 or froms[0][1].lower() != addr or not _ADDRESS.fullmatch(addr):
+        addr = ""
     return addr, str(msg.get("Message-ID", "") or "").strip(), _authentic(msg, addr)
 
 
