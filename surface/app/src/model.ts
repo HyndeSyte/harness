@@ -59,6 +59,8 @@ export const things = (n: number) => `${word(n)} thing${n === 1 ? "" : "s"}`;
 // the hand-kept lines whose Move is "you", things to do rather than taps (needsYou). An item that also has a
 // live ask shows once, as the ask.
 export const liveAsks = (b: Board) => b.waiting ?? [];
+// A live ask's id: its Discord message's, the last part of its link.
+export const askId = (w: { link: string }) => w.link.split("/").pop()!;
 const asked = (b: Board) => new Set(liveAsks(b).map((w) => w.item).filter((x): x is string => !!x));
 export const needsYou = (b: Board) => {
   const live = asked(b);

@@ -1,0 +1,397 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { clearAlert, look, setNotes, WANTED } from "../src/alerts";
+import { AlertNotes, Alerts, AlertTaps, elsewhereLine, FULL, OVER, useSaw, WORDS } from "../src/components/Alerts";
+import type { BoardState } from "../src/data";
+import { makeFixture } from "../src/dev/fixture";
+import { toBoard } from "../src/snapshot";
+
+let mockPath = "/";
+const mockRouter = { push: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), setParams: jest.fn(), back: jest.fn(), canGoBack: () => true };
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => mockPath, useLocalSearchParams: () => ({}) }));
+let mockState: BoardState;
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
+import Question from "../src/app/question";
+
+// A browser and the Worker, stood in for: what each allows, and every ask of the Worker.
+const URL_HERE = "https://web.push.apple.com/here";
+const KEY = "BAEC";
+type Sub = { endpoint: string; options: { applicationServerKey: ArrayBuffer }; unsubscribe: () => Promise<boolean> };
+const subOf = (key = [4, 1, 2], endpoint = URL_HERE): Sub => ({ endpoint, options: { applicationServerKey: new Uint8Array(key).buffer }, unsubscribe: async () => ((sub = null), true) });
+let sub: Sub | null;
+let made: number;
+let devices: Set<string>;
+let key: string | null;
+let last: string[];
+let failed: object | null;
+let stopped: Record<string, string>;
+let showing: { close: () => void }[];
+let site: "up" | "down" | "old" | "full";
+let permission: string;
+let alertsWorker: boolean;
+let never: boolean;
+let asked: [string, unknown][];
+let hear: ((e: unknown) => void) | undefined;
+const request = jest.fn(async () => (permission = "granted"));
+const agent = (ua: string) => Object.defineProperty(navigator, "userAgent", { configurable: true, value: ua });
+const PC = "Mozilla/5.0 (Windows NT 10.0) Chrome/140 Safari/537.36";
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15";
+
+beforeEach(async () => {
+  sub = null;
+  devices = new Set();
+  key = KEY;
+  last = [];
+  failed = null;
+  stopped = {};
+  showing = [];
+  site = "up";
+  permission = "granted";
+  alertsWorker = true;
+  never = false;
+  asked = [];
+  agent(PC);
+  setNotes(null);
+  jest.clearAllMocks();
+  await AsyncStorage.clear();
+  globalThis.fetch = jest.fn(async (path, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    asked.push([String(path), body]);
+    if (site === "down") throw new TypeError("offline");
+    const res = (type: string, more = {}): object => ({ ok: true, status: 200, headers: { get: () => type }, ...more });
+    if (site === "old") return res("text/html") as Response;
+    if (site === "full" && body?.on) return res("application/json", { ok: false, status: 507 }) as Response;
+    if (body?.on === true) devices.add(body.url);
+    if (body?.on === false) devices.delete(body.url);
+    if (body?.on !== undefined) delete stopped[body.name];
+    return res("application/json", { json: async () => ({ v: 1, key, on: devices.has(body?.url), last, failed, stopped: { ...stopped } }) }) as Response;
+  });
+  AbortSignal.timeout ??= () => new AbortController().signal;
+  const reg = {
+    active: { postMessage: (_: string, [port]: MessagePort[]) => void (alertsWorker && port.postMessage(true)) },
+    pushManager: { getSubscription: async () => sub, subscribe: () => (never ? new Promise(() => {}) : Promise.resolve((sub = subOf(undefined, `${URL_HERE}${++made}`)))) },
+    getNotifications: async ({ tag }: { tag: string }) => (tag === "question" ? showing : []),
+  };
+  made = 0;
+  const serviceWorker = { ready: Promise.resolve(reg), getRegistration: async () => reg, addEventListener: (_: string, f: typeof hear) => (hear = f), removeEventListener: () => (hear = undefined) };
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: serviceWorker });
+  // The page's half and the worker's of a message channel.
+  class Channel {
+    port1: { onmessage?: () => void; close: () => void } = { close: () => {} };
+    port2 = { postMessage: () => this.port1.onmessage?.() };
+  }
+  Object.assign(window, { PushManager: class {}, MessageChannel: Channel, Notification: { get permission() { return permission; }, requestPermission: request } });
+});
+const q = (n: number) => `10000000000000000${n}`;
+const words = () => screen.getByTestId("alerts-line").textContent;
+const button = () => screen.queryByTestId("alerts-change");
+const settle = () => act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
+
+test("one tap turns this device on, one turns it off, and the line says which it is", async () => {
+  permission = "default";
+  render(<Alerts />);
+  await settle();
+  expect([words(), button()?.getAttribute("aria-label")]).toEqual([WORDS.off, "Turn on alerts"]);
+  expect(request).not.toHaveBeenCalled(); // never asked before his tap
+  fireEvent.click(button()!);
+  expect(request).toHaveBeenCalledTimes(1); // straight from it
+  await settle();
+  expect([words(), button()?.getAttribute("aria-label"), [...devices]]).toEqual([WORDS.on, "Turn off alerts", [`${URL_HERE}1`]]);
+  expect(await AsyncStorage.getItem(WANTED)).toBe(`${URL_HERE}1`);
+  expect(asked.at(-1)).toEqual(["/alerts", { url: `${URL_HERE}1`, on: true, name: "Chrome on Windows" }]); // fixed words only
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), sub, devices.size, await AsyncStorage.getItem(WANTED)]).toEqual([WORDS.off, null, 0, null]);
+});
+
+test("on, but its pushes don't get through: it says so in words, and off is still one tap", async () => {
+  sub = subOf();
+  devices.add(URL_HERE);
+  failed = { status: 403, at: "2026-12-22T20:00:00.000Z" };
+  render(<Alerts />);
+  await settle();
+  expect([words(), button()?.getAttribute("aria-label")]).toEqual([WORDS.failing, "Turn off alerts"]);
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), devices.size]).toEqual([WORDS.off, 0]);
+});
+
+test("off works with no signal, since the browser ends it; on doesn't, and says so", async () => {
+  sub = subOf();
+  devices.add(URL_HERE);
+  render(<Alerts />);
+  await settle();
+  site = "down";
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), sub]).toEqual([WORDS.off, null]);
+  fireEvent.click(button()!);
+  await settle();
+  expect(words()).toMatch(/didn't go through/);
+});
+
+test("a browser that lost its address by itself: the Worker is told to drop that one before the new one, so dead ones never fill its list", async () => {
+  devices.add(URL_HERE);
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}1`]]);
+  expect(await AsyncStorage.getItem(WANTED)).toBe(`${URL_HERE}1`);
+  // With no way to tell it, nothing changes, and the old one is still known the next time.
+  sub = null;
+  const real = globalThis.fetch;
+  globalThis.fetch = jest.fn(async (path, init) => (String(init?.body).includes('"on":false') ? Promise.reject(new TypeError("offline")) : real(path, init)));
+  expect([(await look()).state, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual(["stopped", [`${URL_HERE}1`], `${URL_HERE}1`]);
+  globalThis.fetch = real;
+  expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}2`]]);
+});
+
+test("ten devices already on: it says to turn one off first, and the button works again once he has", async () => {
+  site = "full";
+  render(<Alerts />);
+  await settle();
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), button()?.getAttribute("aria-label"), button()?.hasAttribute("disabled")]).toEqual([FULL, "Turn on alerts", false]);
+  site = "up";
+  fireEvent.click(button()!);
+  await settle();
+  expect(words()).toBe(WORDS.on);
+});
+
+test("the sending key gone, or its Worker put back, where he had alerts on: it says they stopped, not that they were never set up", async () => {
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  sub = subOf();
+  for (const make of [() => (key = null), () => (site = "old")]) {
+    await AsyncStorage.removeItem("cain-alerts-said");
+    setNotes(null);
+    make();
+    const { unmount } = render(<><AlertNotes /><Alerts /></>);
+    await settle();
+    expect([words(), screen.getByTestId("alert-stopped").textContent, button()]).toEqual([WORDS.ended, WORDS.ended, null]);
+    unmount();
+  }
+  // A key again: back on by itself, at a new address, and both are news, one after the other.
+  site = "up";
+  key = KEY;
+  const top = async () => {
+    setNotes(null);
+    const { unmount } = render(<><AlertNotes /><Alerts /></>);
+    await settle();
+    const said = screen.queryByTestId("alert-stopped")?.textContent;
+    unmount();
+    return said;
+  };
+  expect(await top()).toBe(WORDS.back);
+  key = null;
+  expect([await top(), await top()]).toEqual([WORDS.ended, undefined]);
+});
+
+test("a browser that never answers the ask ends in words, never a button left waiting", async () => {
+  render(<Alerts />);
+  await settle();
+  never = true;
+  jest.useFakeTimers();
+  fireEvent.click(button()!);
+  expect([words(), button()!.hasAttribute("disabled")]).toEqual(["Turning alerts on…", true]);
+  await act(() => jest.advanceTimersByTimeAsync(31_000));
+  jest.useRealTimers();
+  expect(words()).toMatch(/didn't go through/);
+  expect(button()!.hasAttribute("disabled")).toBe(false);
+});
+
+test("where alerts can't be on it says why, with no dead button", async () => {
+  const cases: [string, () => void][] = [
+    ["notsetup", () => (key = null)],
+    ["notsetup", () => (site = "old")],
+    ["unknown", () => (site = "down")],
+    ["blocked", () => (permission = "denied")],
+    ["homescreen", () => agent(IPHONE)],
+    ["unsupported", () => delete (window as { PushManager?: unknown }).PushManager],
+  ];
+  for (const [state, make] of cases) {
+    key = KEY;
+    site = "up";
+    permission = "granted";
+    agent(PC);
+    make();
+    const { unmount } = render(<Alerts />);
+    await settle();
+    expect([state, words(), button()]).toEqual([state, WORDS[state as keyof typeof WORDS], null]);
+    unmount();
+  }
+});
+
+test("a worker that can't show alerts (the off switch) is never subscribed", async () => {
+  jest.useFakeTimers();
+  alertsWorker = false;
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  const got = look();
+  await jest.advanceTimersByTimeAsync(15_000);
+  expect([(await got).state, sub]).toEqual(["notready", null]);
+  jest.useRealTimers();
+});
+
+test("ones he had on that ended are put back when the browser allows it; otherwise it says they stopped", async () => {
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}1`]]);
+  expect((await look()).state).toBe("on");
+  sub = subOf([4, 9, 9]); // made with a key since replaced
+  expect([(await look()).state, sub?.options.applicationServerKey.byteLength]).toEqual(["back", 3]);
+  expect(new Uint8Array(sub!.options.applicationServerKey)[1]).toBe(1);
+  sub = null;
+  permission = "default";
+  expect((await look()).state).toBe("stopped");
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("an address its push service ended is given up for a new one, and Home says at the top that alerts had stopped", async () => {
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  sub = subOf(); // the browser still has it, the Worker dropped it
+  stopped = { "Chrome on Windows": "2026-12-22T20:00:00.000Z" };
+  const top = () => screen.queryByTestId("alert-stopped")?.textContent;
+  const { rerender } = render(<><AlertNotes /><Alerts key="1" /></>);
+  await settle();
+  expect([[...devices], sub?.endpoint, stopped]).toEqual([[`${URL_HERE}1`], `${URL_HERE}1`, {}]);
+  expect([words(), top()]).toEqual([WORDS.back, WORDS.back]);
+  // Said until he leaves, whatever is asked meanwhile.
+  rerender(<><AlertNotes /><Alerts key="2" /></>);
+  await settle();
+  expect([words(), top()]).toEqual([WORDS.on, WORDS.back]);
+  const shown = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  shown.mockRestore();
+  expect(top()).toBeUndefined();
+});
+
+test("ones that stopped on another device: said at the top once for each time, and in the Alerts line until they are on again", async () => {
+  stopped = { "Safari on iPhone": "2026-12-22T20:00:00.000Z" };
+  const opening = async () => {
+    setNotes(null);
+    const { unmount } = render(<><AlertNotes /><Alerts /></>);
+    await settle();
+    const said = ["alert-stopped", "alerts-elsewhere"].map((id) => screen.queryByTestId(id)?.textContent);
+    unmount();
+    return said;
+  };
+  const line = elsewhereLine(["Safari on iPhone"]);
+  expect([await opening(), await opening()]).toEqual([[line, line], [undefined, line]]);
+  stopped = { "Safari on iPhone": "2026-12-23T20:00:00.000Z" };
+  expect(await opening()).toEqual([line, line]);
+  stopped = {};
+  expect(await opening()).toEqual([undefined, undefined]);
+});
+
+const Shows = ({ ids }: { ids: string[] }) => (useSaw(ids), null);
+const openedOf = () => asked.flatMap(([, b]) => ((b as { opened?: string[] } | undefined)?.opened ? [(b as { opened: string[] }).opened] : []));
+
+test("questions he has on screen are said to be seen, once; one that comes to a page left open waits for a sign of him", async () => {
+  jest.useFakeTimers();
+  const { rerender } = render(<Shows ids={[q(1)]} />);
+  await settle();
+  rerender(<Shows ids={[q(1), q(2)]} />);
+  await settle();
+  rerender(<Shows ids={[q(2)]} />); // nothing new
+  expect(openedOf()).toEqual([[q(1)], [q(1), q(2)]]);
+  jest.advanceTimersByTime(61_000);
+  rerender(<Shows ids={[q(2), q(3)]} />);
+  await settle();
+  expect(openedOf()).toHaveLength(2);
+  // Under another screen, or in a hidden page, it isn't seen; a touch on it says it is.
+  mockPath = "/item";
+  rerender(<Shows ids={[q(2), q(3)]} />);
+  fireEvent.pointerDown(document.body);
+  mockPath = "/";
+  const shown = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  rerender(<Shows ids={[q(2), q(3)]} />);
+  fireEvent.keyDown(document.body);
+  await settle();
+  shown.mockRestore();
+  expect(openedOf()).toHaveLength(2);
+  site = "down";
+  fireEvent.pointerDown(document.body);
+  await settle();
+  site = "up"; // it couldn't be said, so it is said again
+  fireEvent.pointerDown(document.body);
+  await settle();
+  fireEvent.pointerDown(document.body);
+  await settle();
+  expect(openedOf().slice(2)).toEqual([[q(2), q(3)], [q(2), q(3)]]);
+  jest.useRealTimers();
+});
+
+test("an alert still showing goes once he has seen or answered all it was about", async () => {
+  const close = jest.fn();
+  showing = [{ close }];
+  last = [q(4), q(5), q(6)];
+  const { rerender } = render(<Shows ids={[q(4)]} />);
+  await settle();
+  await clearAlert([q(5)]); // answered here
+  expect(close).not.toHaveBeenCalled();
+  rerender(<Shows ids={[q(4), q(6)]} />);
+  await settle();
+  expect(close).toHaveBeenCalledTimes(1);
+  // With none showing, an answer asks nothing of the Worker.
+  showing = [];
+  asked = [];
+  await clearAlert([q(5)]);
+  expect(asked).toEqual([]);
+});
+
+test("a tapped alert with the site open goes to the question, once per tap", () => {
+  const { rerender } = render(<AlertTaps />);
+  hear!({ data: { shell: [] } });
+  expect(mockRouter.push).not.toHaveBeenCalled();
+  const taken = jest.fn();
+  hear!({ data: { question: true }, ports: [{ postMessage: taken }] });
+  expect(taken).toHaveBeenCalledTimes(1); // or the worker opens the question itself
+  expect(mockRouter.push).toHaveBeenCalledWith("/question");
+  mockPath = "/question";
+  rerender(<AlertTaps />);
+  hear!({ data: { question: true } });
+  expect([mockRouter.push.mock.calls.length, mockRouter.setParams.mock.calls.length]).toEqual([1, 1]);
+  mockPath = "/";
+});
+
+const rows = [1, 2].map((n) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${q(0)}/${q(n)}`, posted: new Date().toISOString(), item: null }));
+async function open(over: Partial<BoardState> = {}) {
+  const now = new Date();
+  mockState = { board: toBoard({ ...makeFixture(now), waiting: rows }), condition: "ready", reason: null, refreshing: false, now, refresh: jest.fn(async () => {}), ...over };
+  render(
+    <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } }}>
+      <Question />
+      <AlertNotes />
+    </SafeAreaProvider>,
+  );
+  await settle();
+  await act(async () => new Promise((r) => setTimeout(r, 350)));
+}
+
+test("the question an alert was about opens alone, from a fresh view", async () => {
+  last = [q(2)];
+  const close = jest.fn();
+  showing = [{ close }];
+  await open();
+  expect(close).toHaveBeenCalled();
+  expect(asked).toEqual([["/alerts", { opened: true }]]); // so it isn't told again in the morning
+  expect(mockState.refresh).toHaveBeenCalled();
+  expect(screen.queryAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid"))).toEqual([`wait-${q(2)}`]);
+  expect(screen.getByTestId("question-all")).toBeTruthy();
+  expect([mockRouter.replace.mock.calls, mockRouter.dismissTo.mock.calls]).toEqual([[], []]);
+});
+
+test("one already answered goes to Home, which says so until he leaves", async () => {
+  last = [q(7)];
+  await open();
+  expect(mockRouter.dismissTo).toHaveBeenCalledWith("/");
+  expect(screen.getByTestId("alert-over").textContent).toBe(OVER);
+  const shown = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  shown.mockRestore();
+  expect(screen.queryByTestId("alert-over")).toBeNull();
+});
+
+test("when it can't be checked, everything that needs him opens, and nothing claims it is over", async () => {
+  site = "down";
+  await open({ condition: "offline" });
+  expect([mockRouter.replace.mock.calls, screen.queryByTestId("alert-over")]).toEqual([[["/needs-you"]], null]);
+});

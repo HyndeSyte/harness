@@ -1060,7 +1060,7 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 - **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
   hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
   the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
-  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/alerts` and every
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
@@ -1078,7 +1078,8 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
---off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+--off`: that worker removes everything kept, ends this device's alerts, then removes itself, and the next normal
+deploy turns it on again (alerts he had on come back by themselves where the browser still allows them).
 **Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
 Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
 (offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
@@ -1088,8 +1089,20 @@ in Edge), so every wait in both has a limit and a change must keep it (`app/scri
 ### Alerts
 
 A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
-else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set.
+else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
+last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 
+- **On and off are one tap, per device**, and the line says which this device is. Where alerts can't be on it says
+  why and shows no button: not set up, blocked in the device's settings, a browser without them, or an iPhone
+  or iPad outside the Home Screen app (Apple allows them nowhere else). Alerts the browser or its push service ended
+  are turned back on the next time he opens the site there, at a new push address, and the site says they had stopped.
+  Where the browser doesn't allow that, or the sending key is gone, it says they stopped.
+- **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
+  lose its address by itself while its push service goes on taking pushes for it, so nothing else would ever say it is dead.
+- **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
+  it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
+  are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
+  device until one does.
 - **What sends one**: an upload whose Needs you holds a question posted in Discord after
   the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
   question send none, and nor does a question already waiting when the key was set. Several at once are one
@@ -1101,10 +1114,15 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
   out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
 - **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
   it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
-  alert comes again too.
-- **A push carries no payload**, so neither the push service nor a lock screen
+  alert comes again too. Seen on the site means on Home or Needs you, on screen, within a minute of his opening it,
+  coming back to it, a touch or a key; a page left open says nothing.
+- **A push carries no payload**: the words are in `app/public/sw.js`, so neither the push service nor a lock screen
   is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **A tap** opens `/question`: the question alone, from a fresh view. Already answered, it is Home, saying so.
+  With no signal to check with, it is everything that needs him. A page already open is asked to go there, so
+  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens.
+- **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
 - **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
   never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
   one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
@@ -1114,7 +1132,7 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
   Each device is crossed off as its push is taken, so a send that is cut off is finished for the
   others, not started again.
 - **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
-  and are sent nothing.
+  and are sent nothing; each device turns itself back on the next time he opens the site there.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
 kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
@@ -1124,9 +1142,13 @@ site shows a view newer than that, and only then roll anything back. The older W
 would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
 
+**Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
+browser ends the alerts of a site that does that a few times.
+
 ### Areas
 
-Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
 tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
 and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
@@ -1845,7 +1867,7 @@ repository or GitHub.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
 - `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
-  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+  above). Without it nothing is noted or sent, and the site says alerts aren't set up.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the

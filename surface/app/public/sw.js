@@ -7,8 +7,6 @@
 //
 // Every opening asks the network first, so a sign-in, a new version and the off switch
 // (scripts/make-sw.mjs --off) always reach him; the kept page answers only when the network doesn't.
-//
-// Alerts, when they are built, add their own "push" and "notificationclick" listeners here.
 
 // scripts/make-sw.mjs fills this line in dist after the web export.
 const SHELL = { version: "", scripts: [], files: {} };
@@ -110,6 +108,34 @@ async function open(e, signingIn) {
 
 // These names carry their content's hash: this build's own copy first, then the one before's.
 const file = async (req) => (await kept(req.url, CACHE)) ?? (await kept(req.url)) ?? (await within(LONG_MS, fetch(req))) ?? Response.error();
+
+// Alerts (surface/README.md, Alerts). A push carries nothing: these fixed words are all it ever shows. Safari
+// takes the permission back from a worker that shows nothing for a push, so it is the first thing done.
+self.addEventListener("push", (e) => {
+  e.waitUntil(self.registration.showNotification("Cain has a question for you", { tag: "question", renotify: true, icon: "/icons/icon-192.png" }));
+});
+// A tap opens the question: in the page already open, so nothing typed there is lost, or in a new one.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(toQuestion());
+});
+async function toQuestion() {
+  // Any page of the site, one this worker doesn't control yet included; never Access's own.
+  const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const page = open.find((c) => !new URL(c.url).pathname.startsWith("/cdn-cgi/"));
+  if (!page) return self.clients.openWindow("/question");
+  const { port1, port2 } = new MessageChannel();
+  const taken = new Promise((done) => (port1.onmessage = () => done(true)));
+  page.postMessage({ question: true }, [port2]);
+  await page.focus().catch(() => {});
+  // A page that is still loading, or stuck, doesn't answer: it is sent there, or a new one opens when it can't be (a
+  // browser may have no navigate at all).
+  if (!(await within(STUCK_MS, taken))) await Promise.resolve().then(() => page.navigate("/question")).catch(() => self.clients.openWindow("/question"));
+}
+// The page asks before it turns alerts on: the off switch and a worker from before alerts don't answer.
+self.addEventListener("message", (e) => {
+  if (e.data === "alerts?") e.ports[0]?.postMessage(true);
+});
 
 self.addEventListener("fetch", (e) => {
   const { method, mode, url } = e.request;
