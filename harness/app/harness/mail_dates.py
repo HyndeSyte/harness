@@ -866,6 +866,8 @@ def failure(e: BaseException) -> str:
 
 
 INVITE_RETRY = "imip_retry"                # invitation updates not settled yet, tried again each read
+ODD = "imip_odd"                           # when each update in a row was refused as imip.ODD; "told" once he was
+ODD_MANY, ODD_FOR = 3, timedelta(days=30)  # that many in that time, none proven between: he is told, once
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
 
 
@@ -904,7 +906,7 @@ def _how_old(now: datetime, since) -> str:
 
 def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, since: datetime) -> dict:
     """An invitation update kept for another try: its email's seen key, its From address, the invite itself."""
-    return {"key": key, "from": frm, "authenticated": authenticated, "since": iso(since), "method": inv.method,
+    return {"key": key, "from": frm, "proof": authenticated, "since": iso(since), "method": inv.method,
             "uid": inv.uid, "sequence": inv.sequence, "organizer": inv.organizer,
             "start": inv.start.isoformat() if inv.start is not None else "",
             "end": inv.end.isoformat() if inv.end is not None else "", "summary": inv.summary,
@@ -1184,27 +1186,30 @@ class MailDates:
         now, on = self.ledger.now(), self.writes_on()
         left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
-            inv, late, first, outcome, words = None, True, False, "unknown", ""
+            inv, late, first, outcome, words, why = None, True, False, "unknown", "", ""
             try:
                 inv = _invite_from(p)
                 since = _when(p.get("since"))
                 late = _late(now, since)
                 sent = p.get("sent", {})           # {}: kept by a release before this was saved
-                first = sent is None
-                if sent and (late or not on):
-                    sent = {"name": sent.get("name")}   # tried for its whole time, or off: only looked at now
+                first, old = sent is None, "proof" not in p   # old: kept by a release whose check isn't relied on
+                if sent and (late or old or not on):
+                    sent = {"name": sent.get("name")}   # tried for its whole time, old, or off: only looked at now
 
                 def mark(was: dict, p=p) -> None:
                     p["sent"] = was                # those settled this loop stay off: a stop can't bring them back
                     with self.ledger.tx() as db:
                         self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
-                if applied.get(inv.uid, -1) > inv.sequence or (first and not on):
-                    outcome = "skipped"            # a newer one went, or the option is off: never written
+                if applied.get(inv.uid, -1) > inv.sequence or (first and (old or not on)):
+                    outcome = "skipped"            # a newer one went, or it is old or the option off: never written
+                    why = "kept unchecked by an earlier version" if old else ""
                 elif open_.get(inv.uid, -1) > inv.sequence:
                     continue                       # a newer one may still land: this one waits for it
                 else:
+                    proof = old or p["proof"]      # an old one is here only to be looked at: nothing is written
                     outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
-                                                bool(p.get("authenticated")), sent=sent, mark=mark)
+                                                proof, sent=sent, mark=mark)
+                    why = imip.unproven(inv, p["from"], proof) if outcome == "skipped" else ""
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
@@ -1228,10 +1233,27 @@ class MailDates:
                 self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
                 if isinstance(p.get("key"), str):
                     self.ledger.set_meta(p["key"], iso(now), db)
-                self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else ""}, db=db)
+                self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else "",
+                                                      **({"why": why} if why else {})}, db=db)
+                if why == imip.ODD or (why == "" and p.get("proof") is True):
+                    words = self._odd(why, now, db) or words
                 if words and self.chat_id is not None:
                     self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                         "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
+
+    def _odd(self, why: str, now: datetime, db) -> str:
+        """Keeps count, so a check that no longer reads can't stop every update unseen: a proven update clears it;
+        the ODD_MANYth refused as imip.ODD within ODD_FOR gives the line for him, and no more until one is proven."""
+        kept = (self.ledger.get_meta(ODD) or "").split()
+        if not why:
+            kept = []
+        elif kept != ["told"]:
+            kept = [t for t in kept if (_when(t) or now) > now - ODD_FOR] + [iso(now)]
+            if len(kept) >= ODD_MANY:
+                self.ledger.set_meta(ODD, "told", db)
+                return "Updates like this one aren't being applied to your calendar right now. It's being looked at."
+        self.ledger.set_meta(ODD, " ".join(kept), db)
+        return ""
 
     def _invite_retries(self) -> list[dict]:
         """The invitation updates kept for another try (INVITE_RETRY); [] when there are none or they don't read."""

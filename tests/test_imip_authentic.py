@@ -174,7 +174,7 @@ ORDINARY = {
         "mx.google.com;" + F + "dkim=pass header.i=@club.example.org header.s=s1 header.b=abc12345;"
         + F + 'dkim=pass header.i=@sender.example header.s=s2 header.b="b/c+d123";'
         + F + "spf=pass (google.com: domain of bounces+1234-ab12-owner=example.com@em.club.example.org designates "
-        "198.51.100.9 as permitted sender) smtp.mailfrom=\"bounces+1234-ab12-owner=example.com@em.club.example.org\";"
+        "198.51.100.9 as permitted sender) smtp.mailfrom=\"bounces+1234-ab12-o'neil_x=example.com@em.club.example.org\";"
         + F + "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=club.example.org",
     "forwarded or through a group: the forwarder's spf, a signature that broke, one that held":
         "mx.google.com;" + F + "dkim=neutral (body hash did not verify) header.i=@list.example header.s=l1 "
@@ -223,6 +223,7 @@ def test_a_verdict_not_in_the_plain_form_gmail_writes_is_not_proof():
         "a dmarc result with another property": "dmarc=pass header.from=club.example.org policy.x=y",
         "a quoted word in a comment": spf % ('"a b"@club.example.org', "a@club.example.org") + PASS,
         "a quoted value with a space": spf % ("a@club.example.org", '"a b"@club.example.org') + PASS,
+        "a quoted value with a bracket": spf % ("a@club.example.org", '"a(b"') + PASS,
         "a backslash": spf % ("a@club.example.org", "a\\b@club.example.org") + PASS,
         "a comment in a comment": "dkim=pass (ok (really)) header.i=@club.example.org; " + PASS,
         "a ; in a comment": "dkim=pass (ok; fine) header.i=@club.example.org; " + PASS,
@@ -236,7 +237,8 @@ def test_a_verdict_not_in_the_plain_form_gmail_writes_is_not_proof():
         outcome, _line, google, authenticated = run(mail(["mx.google.com; " + value], above=DELIVERY))
         assert not authenticated, name
         assert outcome == "skipped" and google.writes == [] and google.lookups == 0, name
-    assert run(mail(["mx.google.com; " + PASS], above=DELIVERY))[3]        # the same pass, plainly written
+        assert authenticated is (False if "dmarc result" in name else None), name   # which kind of refusal it is
+    assert run(mail(["mx.google.com; " + PASS], above=DELIVERY))[3] is True  # the same pass, plainly written
 
 
 def test_the_verdict_is_read_only_where_gmail_puts_it():
@@ -267,5 +269,18 @@ def test_a_from_line_that_is_not_one_plain_address_is_nobodys():
 def test_check_names_why_an_unauthenticated_update_is_refused():
     [inv] = imip.invites(mail([]), TZ)
     event = FakeGoogle().event
-    assert "no passing DMARC or DKIM" in imip.check(inv, ORG, event, False)
+    assert imip.check(inv, ORG, event, False) == imip.UNPROVEN and imip.check(inv, ORG, event, None) == imip.ODD
     assert imip.check(inv, ORG, event, True) == ""
+
+
+def test_headers_with_a_line_break_that_is_not_cr_lf_are_not_read_at_all():
+    good = mail(["mx.google.com; " + PASS], above=DELIVERY)
+    assert imip.sender(good)[2] is True and len(imip.invites(good, TZ)) == 1
+    for name, mark in {"a lone CR": b"\r", "a lone LF": b"\n", "a vertical tab": b"\x0b", "a form feed": b"\x0c",
+                       "a NUL": b"\x00", "a separator": b"\x1c", "a lone CR at a line's end": b"\r\r\n"}.items():
+        for where in (b"Subject: Updated", b"X-Received: by"):
+            raw = good.replace(where, where + mark + b" x", 1)
+            assert imip.sender(raw) == ("", "", None), name
+            assert imip.invites(raw, TZ) == [], name                      # the event part: the same reading
+    body = good.replace(b"SUMMARY:Practice", b"SUMMARY:Practice\x0b\rtwo")   # the rule is for the headers only
+    assert imip.sender(body)[2] is True and len(imip.invites(body, TZ)) == 1
