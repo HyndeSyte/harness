@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { livePolicy, readSite, siteInput } from "../rootfs/opt/cain/feed/main.ts";
+import { ITEM } from "../rootfs/opt/cain/record/core.ts";
 import { waitingText, WHY_HELD } from "../rootfs/opt/cain/surface/export/lib.ts";
 import type { SiteFile } from "../rootfs/opt/cain/surface/shared/v6.ts";
 import { makeBoxPair, newContentKey, rawOf, sealEntry, type Talk, talkProblem } from "../rootfs/opt/cain/surface/shared/talk.ts";
@@ -33,6 +34,11 @@ describe("the overdue promises for his site, from the record keeper's status", (
   test("only each one's item and days leave; none is a real empty list", () => {
     expect(C.lateOf(status(good), now)).toEqual([{ item: "P12", days: 9 }, { item: "P7", days: 4 }]);
     expect(C.lateOf(status({ ...good, count: 0, list: [] }), now)).toEqual([]);
+  });
+  test("an item is a code as the record keeper takes one; words in its place are no count, and never leave", () => {
+    expect(String(C.LATE_ITEM)).toBe(String(ITEM));
+    expect(C.lateOf(status({ ...good, list: [row("P12", 9), row("cain-voice.2", 4)] }), now)?.[1]).toEqual({ item: "cain-voice.2", days: 4 });
+    for (const item of ["Call the school about Juniper", "", "P12\n", " P7", "x".repeat(33)]) expect([item, C.lateOf(status({ ...good, list: [row("P12", 9), row(item, 4)] }), now)]).toEqual([item, null]);
   });
   test("anything but a current count is null, never none: unreadable, an error, marked stale, over an hour old, or not adding up", () => {
     for (const bad of [null, "", "{broken", "[]", status(undefined), status({ error: "the store went missing", at: good.at }), status({ ...good, stale: { since: good.at, why: "x" } }),
