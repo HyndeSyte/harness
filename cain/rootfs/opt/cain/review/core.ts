@@ -609,13 +609,13 @@ export function retryLimit(kind: ErrorKind): number {
   return kind === "transient" || kind === "timeout" ? BACKOFF_S.length : kind === "bad_output" || kind === "quota" ? 1 : 0;
 }
 // Cain 0.35.8: how many calls of one seat may cost money for nothing (timed out, unusable, cut off): the first and the
-// three retries above. One the service refused isn't counted.
+// three retries above. One the service refused isn't counted; a server error after a minute is.
 export const PAID_TRIES = BACKOFF_S.length + 1;
 export const outOfTries = (s: Pick<SeatRun, "paid_tries">) => (s.paid_tries ?? 0) >= PAID_TRIES;
 // An outside judge that didn't answer and has no try left: a consequential review can't get its two any more.
 export const judgeOut = (r: Pick<Review, "seats">) => r.seats.some((s) => JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && outOfTries(s));
 export function mayCost(err: { kind: ErrorKind; message: string }, tookS: number): boolean {
-  return !/^HTTP \d/.test(err.message) && (err.kind === "timeout" || err.kind === "bad_output" || tookS >= 60);
+  return !/^HTTP [1-4]/.test(err.message) && (err.kind === "timeout" || err.kind === "bad_output" || tookS >= 60);
 }
 export function backoffMs(attempt: number, rand = Math.random): number {
   const s = BACKOFF_S[Math.min(attempt - 1, BACKOFF_S.length - 1)];
@@ -939,9 +939,9 @@ export function roundLine(r: Review): string | null {
   const g = grantedNote(r);
   const of = r.cap ? ` of ${r.cap}${g ? `, ${g},` : ""}` : "";
   const kind = r.round_kind === "fixes" ? "fix-only" : "full";
-  // Round 2: a round that ended with no seat answering is lost, and still counts.
-  if (r.status === "incomplete" && !r.seats.some((s) => s.state === "done"))
-    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: no seat answered, so it has no result. It still counts.`;
+  // Round 2: a round that ended incomplete is lost, and still counts.
+  if (r.status === "incomplete")
+    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: ${r.seats.some((s) => s.state === "done") ? "it didn't get both outside answers" : "no seat answered"}, so it has no result. It still counts.`;
   if (r.round_kind !== "fixes") return `Round ${r.round}${of} for ${r.change} (${kind}).`;
   const n = seriousLeft(r).length;
   return `Round ${r.round}${of} for ${r.change} (${kind}): ${n} serious finding${n === 1 ? "" : "s"} left.`;

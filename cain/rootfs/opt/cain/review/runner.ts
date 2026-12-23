@@ -656,7 +656,7 @@ export class Runner {
     if (rec) {
       rec.done = true;
       if (r.status === "blocked: privacy") rec.blocked = true;
-      else rec.state = r.seats.some((s) => s.state === "done") ? "answered" : "lost";
+      else rec.state = r.status === "done" ? "answered" : "lost";
       if (r.round_kind === "fixes" && rec.state === "answered") rec.serious = serious.length;
     }
     if (rec && !rec.blocked) {
@@ -754,7 +754,7 @@ export class Runner {
           s.next_at = new Date(this.now().getTime() + backoffMs(Math.max(1, s.attempts), this.rand)).toISOString();
           (s.tries ??= []).push({ at: s.started_at ?? r.updated_at, why: s.error.detail });
           s.paid_tries = (s.paid_tries ?? 0) + 1;           // it may have been answered and billed
-          if (s.attempts > retryLimit("transient") || outOfTries(s)) { s.state = "failed"; delete s.next_at; s.finished_at = this.now().toISOString(); }
+          if (s.attempts > retryLimit("transient")) { s.state = "failed"; delete s.next_at; s.finished_at = this.now().toISOString(); }
         }
         if (r.seats.some((s) => s.state === "failed" && s.error?.detail === "interrupted by a restart")) this.substitute(r);
         await this.advance(r);
@@ -841,6 +841,8 @@ export class Runner {
       delete s.error; delete s.next_at;
       tried("answered");
       r.cost_usd += cost;
+      // Kept now: a restart while the other seat runs would pay for it again.
+      try { saveReview(this.cfg.queueDir, r); } catch { /* saved again after the pass */ }
       this.markHealth(s.seat, null, true, a.auth_version);
     } catch (e) {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
@@ -858,7 +860,7 @@ export class Runner {
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
-    if (!hourly && attempts > 0 && attempts <= retryLimit(kind) && !outOfTries(s)) {
+    if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
       s.state = "queued";
       s.next_at = new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString();
       return;

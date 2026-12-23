@@ -459,7 +459,9 @@ describe("runner", () => {
       await run(t, 11 * 60, 30);
       return gemini.calls.length;
     };
-    expect(await calls("transient", "HTTP 503: the service had an error", 120_000)).toBeGreaterThan(6);
+    expect(await calls("transient", "HTTP 503: the service had an error")).toBeGreaterThan(6);
+    expect(await calls("quota", "HTTP 429: too many calls", 120_000)).toBeGreaterThan(6);
+    expect(await calls("transient", "HTTP 504: the service had an error", 120_000)).toBe(4);     // its own cut-off: maybe billed
     expect(await calls("transient", "network: refused")).toBeGreaterThan(6);
     expect(await calls("transient", "network: closed", 120_000)).toBe(4);
     expect(await calls("bad_output", "the answer ran out of room before it finished")).toBe(4);
@@ -520,6 +522,48 @@ describe("runner", () => {
     expect(gemini.calls).toHaveLength(0);
     expect(t.get(r.id).status).toBe("incomplete");
     expect(gem(t).tries).toEqual([{ at: "2026-11-08T14:59:00.000Z", why: "interrupted by a restart" }]);
+  });
+
+  test("no fifth call when everything was stopped while a stand-in still had tries", async () => {
+    const gemini = spy(HUNG);
+    const t = rig({ openai: spy(), gemini, claude: spy(HUNG) });
+    t.submit(brief({ consequential: true }));
+    for (let i = 0; i < 20 && gemini.calls.length < 4; i++) { await t.runner.tick(); t.advance(5 * 60_000); }
+    expect(t.get("2026-11-08-desk-plan").status).toBe("running");      // Claude's tries aren't over
+    t.advance(2 * 3_600_000);
+    await run(t, 60);
+    expect(gemini.calls).toHaveLength(4);
+    expect(t.get("2026-11-08-desk-plan").status).toBe("incomplete");
+  });
+
+  test("an answer is kept as it comes: a restart while the other seat runs doesn't lose it or pay for it again", async () => {
+    let entered = () => {};
+    const inside = new Promise<void>((ok) => { entered = ok; });
+    let n = 0;
+    const openai = spy();
+    const gemini = spy(async () => { if (n++) return answer(); entered(); return new Promise<SeatAnswer>(() => {}); });   // its first call never ends
+    const t = rig({ openai, gemini, claude: spy() });
+    const { id } = t.submit(brief({ consequential: true }));
+    void t.runner.tick();
+    await inside;
+    for (let i = 0; i < 200 && t.get(id).seats[0].state !== "done"; i++) await new Promise((ok) => setTimeout(ok, 5));
+    expect(t.get(id).seats.slice(0, 2).map((s) => s.state)).toEqual(["done", "running"]);
+    expect(t.get(id).cost_usd).toBeGreaterThan(0);
+    const again = new Runner(t.cfg, { seats: { openai, gemini, claude: spy() }, now: () => new Date("2026-11-08T17:00:00Z"), rand: () => 0.5, log: () => {} });
+    await again.tick();
+    const later = new Runner(t.cfg, { seats: { openai, gemini, claude: spy() }, now: () => new Date("2026-11-08T17:10:00Z"), rand: () => 0.5, log: () => {} });
+    await later.tick();
+    expect(t.get(id).status).toBe("done");
+    expect([openai.calls.length, gemini.calls.length]).toEqual([1, 2]);
+  });
+
+  test("a review that ends in the first look after an hour and a half is told as done, not as waiting too", async () => {
+    const t = rig({ openai: spy(), gemini: spy(), claude: spy() });
+    t.submit(brief());
+    t.advance(2 * WAIT_TELL_MS);
+    await t.runner.tick();
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("Review 2026-11-08-desk-plan done");
   });
 
   test("monthly caps and the per-review limit stop a seat before it spends", async () => {
