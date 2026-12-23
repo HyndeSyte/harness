@@ -1543,12 +1543,14 @@ next day. All of this has to hold, or the date keeps its card:
   address it was sent from and says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
   a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* on a
   card that says so and came after that *Undo*.
-- The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit, and
-  the time as that day's own, in its own sentence: with AM or PM, as noon or midnight, or with neither when
-  school hours leave one reading (8:00 to 11:59 is morning, 12:00 to 3:59 afternoon). With neither, it asks
-  when the event's name or the sentence has an evening, a night, a dinner or a PM in it. It's the only day the
-  sentence gives the event: "Dec 7-11", "Dec 7 and Dec 11", "opens Dec 7 and closes Dec 11" and "the week of
-  Dec 7" ask, and so do "every Monday", "next Friday" and a date with no year more than 180 days off.
+- The email writes the day out as a date ("Nov 9", "11/9"), and every day by it is accounted for. Its own
+  sentence or list line writes that one day and no other. The sentences before and after it, back and on to the
+  next one that writes a date, write only days of other events read from the same email, each in a sentence that
+  names its event. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or
+  count of days next to it ("all week", "three days", "through Friday", "daily") asks. So do a day after "from",
+  "after" or "now", "every Monday", and a date with no year more than 180 days off.
+- Every time in that sentence says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is
+  the afternoon. Any other bare time asks, whatever is near it: "8:00", and the 4:00 in "4:00 to 7:00 PM".
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
