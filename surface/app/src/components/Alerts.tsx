@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import { look, news, onAlertTap, sawQuestions, setNotes, turnOff, turnOn, useNotes, type Alerts as State, type Look } from "../alerts";
+import { look, news, onAlertTap, sawQuestions, setNotes, sinceNow, turnOff, turnOn, useNotes, type Alerts as State, type Look } from "../alerts";
 import { RADII, SPACE, elevate, useTheme } from "../theme";
 import { Section } from "./Parts";
 import { Press } from "./Press";
@@ -37,14 +37,17 @@ export function Alerts() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const check = useCallback(async () => {
+    const still = sinceNow();
     const is = await look().catch((): Look => ({ state: "unknown" }));
+    // He tapped meanwhile: what that did is what shows.
+    if (!still()) return;
     setNow(is);
     setProblem("");
     // Told only while he is there to read it.
     if (document.visibilityState !== "visible") return;
     const fresh = await news(is);
     const lines = [fresh.here && is.state !== "on" ? WORDS[is.state] : "", fresh.elsewhere.length ? elsewhereLine(fresh.elsewhere) : ""].filter(Boolean);
-    if (lines.length) setNotes({ stopped: lines.join(" ") });
+    if (lines.length && still()) setNotes({ stopped: lines.join(" ") });
   }, []);
   useEffect(() => {
     if (Platform.OS !== "web") return;
@@ -134,21 +137,27 @@ export function AlertTaps() {
 // The questions a screen shows, once he has looked: on screen within a minute of a sign of him (opening it, coming
 // back, a touch or a key), never one that came to a page left open. Said once for each.
 const LOOKING_MS = 60_000;
+// After one that couldn't be said, the next try waits this long, twice as long each time.
+const AGAIN_MS = 30_000;
 const SIGNS = ["visibilitychange", "pointerdown", "keydown"];
 export function useSaw(ids: string[]) {
   const path = usePathname();
   const own = useRef(path).current;
   const sign = useRef(Date.now());
   const told = useRef(new Set<string>()).current;
+  const wait = useRef({ until: 0, tries: 0 }).current;
   const all = ids.join();
   useEffect(() => {
     // A screen under another one is still there, but not looked at.
     if (Platform.OS !== "web" || path !== own || !all) return;
     const now = all.split(",");
     const tell = () => {
-      if (document.visibilityState !== "visible" || Date.now() - sign.current > LOOKING_MS || now.every((id) => told.has(id))) return;
+      if (document.visibilityState !== "visible" || Date.now() - sign.current > LOOKING_MS || Date.now() < wait.until || now.every((id) => told.has(id))) return;
       for (const id of now) told.add(id);
-      void sawQuestions(now).then((ok) => ok || now.forEach((id) => told.delete(id)));
+      void sawQuestions(now).then((ok) => {
+        Object.assign(wait, ok ? { until: 0, tries: 0 } : { until: Date.now() + AGAIN_MS * 2 ** Math.min(wait.tries, 6), tries: wait.tries + 1 });
+        if (!ok) for (const id of now) told.delete(id);
+      });
     };
     const seen = () => {
       if (document.visibilityState === "visible") sign.current = Date.now();
@@ -157,7 +166,7 @@ export function useSaw(ids: string[]) {
     tell();
     for (const s of SIGNS) document.addEventListener(s, seen);
     return () => SIGNS.forEach((s) => document.removeEventListener(s, seen));
-  }, [all, own, path, told]);
+  }, [all, own, path, told, wait]);
 }
 
 const styles = StyleSheet.create({

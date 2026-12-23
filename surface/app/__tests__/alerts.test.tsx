@@ -145,6 +145,41 @@ test("a browser that lost its address by itself: the Worker is told to drop that
   expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}2`]]);
 });
 
+test("his tap is the last word: a check still running when he turns them off neither turns them on again nor says they are", async () => {
+  for (const when of ["its first ask", "its ask about this device", "the drop of the old address", "the new address"]) {
+    [sub, devices] = [subOf(), new Set([URL_HERE])];
+    await AsyncStorage.setItem(WANTED, URL_HERE);
+    const { unmount } = render(<><AlertNotes /><Alerts /></>);
+    await settle();
+    expect(words()).toBe(WORDS.on);
+    // Its push service ended it; he comes back to the page, and the check that would put it back is held up.
+    devices.clear();
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    let first = true;
+    const real = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (path, init) => {
+      const body = String(init?.body ?? "");
+      const now = /"on":false/.test(body) ? "the drop of the old address" : /"on":true/.test(body) ? "the new address" : body ? "its ask about this device" : "its first ask";
+      if (first && now === when) {
+        first = false;
+        await held;
+      }
+      return real(path, init);
+    });
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    fireEvent.click(button()!);
+    await settle();
+    go();
+    await settle();
+    await settle();
+    expect([when, first, words(), sub, [...devices], await AsyncStorage.getItem(WANTED), screen.queryByTestId("alert-stopped")]).toEqual([when, false, WORDS.off, null, [], null, null]);
+    globalThis.fetch = real;
+    unmount();
+  }
+});
+
 test("ten devices already on: it says to turn one off first, and the button works again once he has", async () => {
   site = "full";
   render(<Alerts />);
@@ -312,12 +347,19 @@ test("questions he has on screen are said to be seen, once; one that comes to a 
   site = "down";
   fireEvent.pointerDown(document.body);
   await settle();
-  site = "up"; // it couldn't be said, so it is said again
-  fireEvent.pointerDown(document.body);
-  await settle();
-  fireEvent.pointerDown(document.body);
-  await settle();
-  expect(openedOf().slice(2)).toEqual([[q(2), q(3)], [q(2), q(3)]]);
+  // It couldn't be said, so it is said again at a touch, but not at every one: 30 seconds on, then a minute.
+  const touches = async (s: number) => {
+    for (let i = 0; i < s; i += 5) {
+      jest.advanceTimersByTime(5000);
+      fireEvent.pointerDown(document.body);
+      await settle();
+    }
+    return openedOf().length;
+  };
+  expect([await touches(25), await touches(5), await touches(55)]).toEqual([3, 4, 4]);
+  site = "up";
+  expect([await touches(5), await touches(120)]).toEqual([5, 5]);
+  expect(openedOf().at(-1)).toEqual([q(2), q(3)]);
   jest.useRealTimers();
 });
 

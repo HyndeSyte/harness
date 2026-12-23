@@ -68,10 +68,11 @@ const onHomeScreen = () => window.matchMedia("(display-mode: standalone)").match
 const here = () => `${browserOf(navigator.userAgent, navigator.maxTouchPoints, onHomeScreen())} on ${systemOf(navigator.userAgent, navigator.maxTouchPoints)}`;
 
 export async function look(): Promise<Look> {
+  const still = sinceNow();
   const a = await ask();
   if (!a) return { state: "unknown" };
   if (typeof a === "string" || !a.key) return (await AsyncStorage.getItem(WANTED)) ? { state: "ended", elsewhere: {} } : { state: "notsetup" };
-  return { ...(await lookHere(a.key)), elsewhere: Object.fromEntries(Object.entries(a.stopped).filter(([n]) => n !== here())) };
+  return { ...(await lookHere(a.key, still)), elsewhere: Object.fromEntries(Object.entries(a.stopped).filter(([n]) => n !== here())) };
 }
 
 // What this device has already told him at the top of Home, so each stop is news once, though the Alerts line at the
@@ -87,7 +88,23 @@ export async function news({ state, elsewhere }: Look): Promise<{ here: boolean;
   return { here: fresh.includes(mine), elsewhere: Object.keys(elsewhere).filter((n) => fresh.includes(`${n}, ${elsewhere[n]}`)) };
 }
 
-async function lookHere(key: string): Promise<Look> {
+// Each tap of his that turns alerts on or off. What a check finds counts only while `still` holds: no tap since it
+// began, and none under way.
+let taps = 0;
+let tapping = false;
+export function sinceNow(): () => boolean {
+  const at = tapping ? -1 : taps;
+  return () => !tapping && at === taps;
+}
+// A check turning them back on by itself: his tap waits for it to end, so that his is the last word.
+let backOn: Promise<unknown> = Promise.resolve();
+async function his<T>(change: () => Promise<T>): Promise<T> {
+  taps++;
+  tapping = true;
+  return change().finally(() => (tapping = false));
+}
+
+async function lookHere(key: string, still: () => boolean): Promise<Look> {
   if (isApple() && !onHomeScreen()) return { state: "homescreen" };
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return { state: "unsupported" };
   if (Notification.permission === "denied") return { state: "blocked" };
@@ -103,22 +120,30 @@ async function lookHere(key: string): Promise<Look> {
   if (!(await AsyncStorage.getItem(WANTED))) return { state: "off", ready };
   // He had them on here: put back without asking him when the browser allows it, and said, since a question may have
   // come without one.
-  const back = Notification.permission === "granted" ? await turnOn(ready, true) : "off";
+  const back = Notification.permission === "granted" && still() ? await (backOn = putOn(ready, still)) : "off";
   return { state: back === "on" ? "back" : "stopped", ready };
 }
 
-// Called straight from his tap. "failed" and "full": nothing changed. `anew`: the address the browser holds has ended, so
-// it is given up for a new one, or the next alert would end the same way.
-export async function turnOn({ key, reg }: NonNullable<Look["ready"]>, anew = false): Promise<"on" | "off" | "blocked" | "failed" | "full"> {
+// Called straight from his tap. "failed" and "full": nothing changed.
+type Turned = "on" | "off" | "blocked" | "failed" | "full";
+export const turnOn = (ready: NonNullable<Look["ready"]>): Promise<Turned> =>
+  his(async () => {
+    const said = Notification.permission === "granted" ? "granted" : await Notification.requestPermission().catch(() => null);
+    if (said !== "granted") return said === "denied" ? "blocked" : said ? "off" : "failed";
+    await backOn;
+    return putOn(ready);
+  });
+// With `anew`, by a check: the address the browser holds has ended, so it is given up for a new one, or the next alert
+// would end the same way; and it goes no further once he has tapped.
+async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => boolean): Promise<Turned> {
   try {
-    const said = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (said !== "granted") return said === "denied" ? "blocked" : "off";
     let sub = await reg.pushManager.getSubscription();
     const old = sub && (anew || b64url(sub.options.applicationServerKey) !== key) ? sub : null;
     if (old) sub = null;
     // The Worker lets go of every address before this one first. A push service may go on taking pushes for one the
     // browser lost, so it would stay on the Worker's list for good, and enough of them leave no room for a device.
     for (const url of new Set([old?.endpoint, await AsyncStorage.getItem(WANTED)])) if (url && url !== sub?.endpoint && !(await ask({ url, on: false }))) return "failed";
+    if (anew && !anew()) return "failed";
     await old?.unsubscribe();
     // Some browsers never answer this one.
     sub ??= await within(30_000, reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
@@ -135,7 +160,8 @@ export async function turnOn({ key, reg }: NonNullable<Look["ready"]>, anew = fa
 
 // Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker forgets it at
 // the next alert).
-export async function turnOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
+export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(() => backOn.then(() => putOff(ready)));
+async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
   try {
     const sub = await reg.pushManager.getSubscription();
     const a = sub && real(await ask({ url: sub.endpoint, on: false, name: here() }));
