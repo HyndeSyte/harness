@@ -2,10 +2,15 @@
 # One supervisor for one long-running part of the App (Cain 0.35.5): it starts the part, starts it again each
 # time it ends, and nothing else ever starts it.
 #   serve.sh <name> <what it is, in plain words> <seconds before a restart> <command...>
-# One copy only, by two kernel locks (flock) in /run/cain/serve, which go when their holders do:
-#   <name>.sup  this supervisor's alone. A second one waits 30 seconds (the first may be stopping), then leaves.
-#   <name>.run  taken before each start and inherited by the part and all it starts. Whoever holds it 20 seconds
-#               later was left by a dead supervisor, and is killed.
+# One copy only, by two things:
+#   One supervisor: it holds the kernel lock <name>.sup (flock, /run/cain/serve), which goes when it does. A second
+#   one waits 30 seconds (the first may be stopping), then leaves.
+#   A mark on the part: a number of its own as its limit on POSIX message queues (prlimit), which nothing here uses.
+#   The kernel gives it to every process the part starts, theirs too, whatever user, group or session they move to,
+#   and shows it to everyone (/proc/<pid>/limits; other users' open files and environment root can't read here). At
+#   each end of the part, before each start and at a stop, all that carry it get a TERM, 5 seconds, then a KILL, and
+#   nothing starts while one is left. Not found: a process that changed this limit of its own, and work handed to a
+#   program outside the part. Nothing else in the App carries it.
 # The run script starts this under setpriv --pdeathsig TERM, and this starts the part the same way: when either
 # dies, however it dies, the kernel sends what it started a TERM.
 # 3 ends in a row (runs under 10 minutes) or 5 in 4 hours tell him once (notice.sh tell service, tried again at
@@ -16,8 +21,9 @@ set -u
 name="${1:?name}"; label="${2:?label}"; base="${3:?seconds}"; shift 3
 DIR="${SERVE_DIR:-/run/cain/serve}"; NOTICE="${SERVE_NOTICE:-/opt/cain/notice.sh}"
 ROW_MAX=3; WIN_MAX=5; WIN_S="${SERVE_WIN_S:-14400}"; OK_S="${SERVE_OK_S:-600}"; SLOW_S="${SERVE_SLOW_S:-600}"
-STOP_S="${SERVE_STOP_S:-5}"; OLD_S="${SERVE_OLD_S:-20}"; SUP_S="${SERVE_SUP_S:-30}"
-sup="$DIR/$name.sup"; run="$DIR/$name.run"; bad="$DIR/$name.bad"
+STOP_S="${SERVE_STOP_S:-5}"; SUP_S="${SERVE_SUP_S:-30}"
+sup="$DIR/$name.sup"; bad="$DIR/$name.bad"
+mark=$(( 10000 + $(printf %s "$name" | cksum | cut -d ' ' -f 1) % 50000 ))   # lowered from 819200; serve.test.ts: no two parts share one
 say() { echo "[cain] $label: $*"; }
 now() { local u=""; { read -r u _ < /proc/uptime; } 2>/dev/null || u="$SECONDS"; echo "${u%%.*}"; }
 # Started by a run script that died before the kernel could be asked for its death signal: leave.
@@ -25,15 +31,35 @@ now() { local u=""; { read -r u _ < /proc/uptime; } 2>/dev/null || u="$SECONDS";
 unset SERVE_PARENT
 
 child=""; nap=""
+# The living processes of the part (a zombie is gone), its first one even before it has its mark.
+ours() {
+  local f p
+  {
+    for f in $(grep -lsE "^Max msgqueue size +$mark +$mark " /proc/[0-9]*/limits); do
+      p="${f//[!0-9]/}"
+      grep -qs '^State:[[:space:]]*[ZX]' "/proc/$p/status" || echo "$p"
+    done
+    [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null || echo "$child"
+  } | sort -u
+}
+gone() { [ -z "$(ours)" ] && [ -z "$(ours)" ]; }   # twice: one look can miss a process whose parent ends meanwhile
+# Ends them all: 0 once none is left. With a word, what it ends is said in the log.
+end_all() {
+  local pids t0 i
+  gone && return 0
+  pids="$(ours | tr '\n' ' ')"
+  [ -z "${1:-}" ] || say "ending what an earlier copy left running (process ${pids% })"
+  kill -TERM $pids 2>/dev/null
+  t0="$(now)"
+  while [ $(( $(now) - t0 )) -lt "$STOP_S" ]; do sleep 0.2 7<&-; gone && return 0; done
+  for ((i = 0; i < 10; i++)); do kill -KILL $(ours) 2>/dev/null; sleep 0.2 7<&-; gone && return 0; done
+  return 1
+}
 stop() {
-  local i
   trap '' TERM
+  [ -n "$child" ] || child="${!:-}"   # a TERM that came right between a start and its pid being kept
   [ -z "$nap" ] || kill "$nap" 2>/dev/null
-  if [ -n "$child" ]; then
-    kill -TERM "$child" 2>/dev/null
-    for ((i = 0; i < STOP_S * 5; i++)); do kill -0 "$child" 2>/dev/null || break; sleep 0.2; done
-    [ "$i" -lt $(( STOP_S * 5 )) ] || kill -KILL "$child" 2>/dev/null
-  fi
+  end_all
   exit 0
 }
 trap stop TERM
@@ -43,32 +69,25 @@ mkdir -p -m 0700 "$DIR" 2>/dev/null
   || { say "its lock can't be made in $DIR, so it isn't started: nothing else keeps it to one copy"; exit 1; }
 flock -w "$SUP_S" 7 || exit 0
 
-# The .run lock for the next copy; 1 when it can't be had.
-take() {
-  local f p
-  { : >> "$run" && exec 8< "$run"; } 2>/dev/null || return 1
-  flock -w "$OLD_S" 8 && return 0
-  for f in /proc/[0-9]*/fd/*; do
-    [ "$f" -ef "$run" ] || continue
-    p="${f#/proc/}"; p="${p%%/*}"
-    [ "$p" = "$$" ] || { say "ending process $p, left by an earlier copy"; kill -KILL "$p" 2>/dev/null; }
-  done
-  flock -w 5 8 && return 0
-  exec 8<&-
-  return 1
+# notice.sh gets none of the part's environment (its keys are in there), only what it needs.
+tell() {
+  local v keep=()
+  for v in PATH HOME LANG LC_ALL TMPDIR CAIN_AS; do [ -z "${!v:-}" ] || keep+=("$v=${!v}"); done
+  env -i "${keep[@]}" "$NOTICE" tell service "$label" 7<&- < /dev/null
 }
 
 row=0; ends=(); told=""; raised=""
 while :; do
-  rc="no lock"; t0="$(now)"
-  if take; then
-    setpriv --pdeathsig TERM "$@" 7<&- 2>&1 &
+  rc="none: an earlier copy can't be ended, so it wasn't started"; t0="$(now)"
+  if end_all left; then
+    t0="$(now)"
+    prlimit --msgqueue="$mark:$mark" setpriv --pdeathsig TERM "$@" 7<&- 2>&1 &
     child=$!
     wait "$child"; rc=$?
     child=""
-    exec 8<&-
   fi
   t1="$(now)"; ran=$(( t1 - t0 ))
+  end_all left || true
   # The tick took the alarm down (an hour with no end): the counts start over, and it may be raised again.
   if [ -n "$raised" ] && [ ! -e "$bad" ]; then raised=""; told=""; row=0; ends=(); fi
   [ "$ran" -lt "$OK_S" ] || row=0
@@ -80,7 +99,7 @@ while :; do
   say "ended (exit $rc) after $ran seconds, $row in a row, ${#ends[@]} in the last $(( WIN_S / 3600 )) hours; started again in $d seconds"
   if [ "$row" -ge "$ROW_MAX" ] || [ "${#ends[@]}" -ge "$WIN_MAX" ]; then
     touch "$bad" 2>/dev/null && raised=1
-    [ -n "$told" ] || { "$NOTICE" tell service "$label" 7<&- < /dev/null && told=1; } || say "the alarm couldn't be kept yet: raised again at its next end"
+    [ -n "$told" ] || { tell && told=1; } || say "the alarm couldn't be kept yet: raised again at its next end"
   fi
   sleep "$d" 7<&- &
   nap=$!

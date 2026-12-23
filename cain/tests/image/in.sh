@@ -898,29 +898,49 @@ signin-restart)
   note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
   ;;
 serve)
-  # serve.sh with the image's own flock and setpriv, as root: supervisor and run script killed, the part deaf to TERM.
+  # serve.sh and the run script's own serve lines with the image's own tools, as root: a Bun part whose child runs as
+  # discord, in a session of its own, deaf to TERM; the part, its supervisor and the run script killed in turn.
   g=/tmp/serve; rm -rf "$g"; mkdir -p "$g"
-  export SERVE_DIR="$g/locks" SERVE_NOTICE=/bin/true SERVE_SUP_S=10 SERVE_OLD_S=2
-  printf '%s\n' '#!/bin/bash' 'echo $$ >> /tmp/serve/pids' '[ "$1" != deaf ] || trap "" TERM' 'while true; do sleep 0.2 & wait $!; done' > "$g/part"
-  chmod 0755 "$g/part"
+  export SERVE_DIR="$g/locks" SERVE_NOTICE=/bin/true SERVE_SUP_S=15 SERVE_STOP_S=2
+  cat > "$g/part.ts" <<'EOS'
+import { appendFileSync as add, existsSync, readFileSync } from "node:fs";
+const d = "/tmp/serve/", old = (f: string) => (existsSync(d + f) ? readFileSync(d + f, "utf8").trim().split("\n") : []);
+for (const p of [...old("pids"), ...old("kids")]) try { if (!/^State:\s*Z/m.test(readFileSync(`/proc/${p}/status`, "utf8"))) add(d + "double", p + "\n"); } catch { /* gone */ }
+if (process.argv[2] === "deaf") process.on("SIGTERM", () => {});
+const kid = Bun.spawn(["setpriv", "--reuid=discord", "--regid=discord", "--init-groups", "--no-new-privs", "setsid", "bash", "-c", 'trap "" TERM; while :; do sleep 1; done'], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+add(d + "kids", kid.pid + "\n"); add(d + "pids", process.pid + "\n");
+setInterval(() => {}, 1000);
+EOS
+  {
+    echo 'set -euo pipefail; OPT=/opt/cain; how="$1"; echo $$ > /tmp/serve/run.pid'
+    echo 'bashio::log.warning() { echo "$*" >> /tmp/serve/roll; }'
+    sed -n '/^declare -A SERVED/p; /^serve() {/p; /^served() {/p; /^serve_roll() {/,/^}/p' /etc/services.d/cain/run
+    # Two seconds before the supervisor is there, as when the App's options are read.
+    echo 'svc_part() { ( sleep 2; serve part "the test part" 0 bun /tmp/serve/part.ts "$how" ) >> /fp/serve.log 2>&1 & }'
+    echo 'served part; while :; do serve_roll; echo "${SERVED[part]}" > /tmp/serve/sup.pid; sleep 1; done'
+  } > "$g/run"
   up() { kill -0 "$1" 2>/dev/null && ! grep -qs '^State:.*Z' "/proc/$1/status"; }
-  copies() { local n=0 p; for p in $(cat "$g/pids" 2>/dev/null); do ! up "$p" || n=$((n + 1)); done; echo "$n"; }
-  started() { [ "$(cat "$g/pids" 2>/dev/null | wc -l)" = "$1" ] && [ "$(copies)" = 1 ]; }
-  starter() {   # a stand-in run script
-    bash -c 'echo $$ > /tmp/serve/run.pid
-      ( SERVE_PARENT=$$ exec setpriv --pdeathsig TERM /opt/cain/serve.sh part "the test part" 0 /tmp/serve/part "$0" > /tmp/serve/log 2>&1 ) &
-      echo $! > /tmp/serve/sup.pid; while true; do sleep 1; done' "$1" &
-  }
-  never_two() { local i; for i in $(seq 1 "$1"); do [ "$(copies)" -le 1 ] || fail "serve: two copies of the part ran at once"; sleep 0.1; done; }
-  starter deaf; waitfor 10 "serve: the part didn't start" started 1
-  first="$(cat "$g/pids")"
-  kill -KILL "$(cat "$g/sup.pid")"; sleep 0.5
-  up "$first" || fail "serve: the part that ignores the TERM ended with its supervisor"
-  kill -KILL "$(cat "$g/run.pid")"; starter run
-  never_two 40
-  started 2 || fail "serve: the next supervisor didn't end the leftover part and start one copy: $(tail -n 3 "$g/log" | tr '\n' ' ')"
-  kill -KILL "$(cat "$g/run.pid")"
-  note "serve.sh kept the part to one copy across a killed supervisor and run script"
+  count() { local n=0 p; for p in $(cat "$g/pids" "$g/kids" 2>/dev/null); do ! up "$p" || n=$((n + 1)); done; echo "$n"; }
+  started() { [ "$(cat "$g/pids" 2>/dev/null | wc -l)" = "$1" ] && [ "$(count)" = 2 ]; }
+  none() { [ "$(count)" = 0 ]; }
+  setpriv --reuid=discord --regid=discord --init-groups sleep 300 & other=$!
+  bash "$g/run" deaf & waitfor 15 "serve: the part didn't start" started 1
+  sleep 2; started 1 || fail "serve: the part didn't stay at one copy"
+  [ ! -s "$g/roll" ] || fail "serve: a normal start wasn't silent: $(cat "$g/roll")"
+  kid="$(cat "$g/kids")"
+  [ "$(awk '/^Uid:/{print $2}' "/proc/$kid/status")" = 1001 ] && [ "$(awk '{print $6}' "/proc/$kid/stat")" = "$kid" ] || fail "serve: the part's child isn't discord's, in its own session"
+  kill -KILL "$(cat "$g/pids")"; waitfor 15 "serve: the killed part's child wasn't ended and the part started again" started 2
+  [ ! -s "$g/roll" ] || fail "serve: a crash of the part reached the roll call"
+  sleep 1; kill -KILL "$(cat "$g/sup.pid")"; sleep 0.5
+  started 2 || fail "serve: the part that ignores the TERM didn't outlive its supervisor"
+  waitfor 20 "serve: the roll call's supervisor didn't end the leftover part and its child and start one copy" started 3
+  grep -q "Nothing was supervising" "$g/roll" || fail "serve: the roll call didn't say it started a supervisor again"
+  kill -KILL "$(cat "$g/run.pid")"; bash "$g/run" plain &
+  waitfor 25 "serve: the next run script's supervisor didn't end the old copy and start one" started 4
+  sleep 1; kill -KILL "$(cat "$g/run.pid")"; waitfor 10 "serve: the part or its child outlived the run script" none
+  [ ! -s "$g/double" ] || fail "serve: a copy started beside process $(tr '\n' ' ' < "$g/double")of an earlier one"
+  up "$other" || fail "serve: a process that isn't the part's was ended"; kill "$other"
+  note "serve.sh kept the part and its child of another user to one copy across a killed part, supervisor and run script, and a normal start was silent"
   ;;
 *) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart|serve" ;;
 esac

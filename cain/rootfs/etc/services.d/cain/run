@@ -100,21 +100,24 @@ trap 'term_caught=1; link_stop; bg_stop; stop_asked; trap - TERM; kill -TERM $$'
 nap() { sleep "$1" & wait $! 2>/dev/null || true; }
 # A long step of the main loop, waited for as nap is, so a TERM runs the trap at once (Cain 0.34.1).
 bg_wait() { local rc=0; "$@" & bg_pid=$!; wait "$bg_pid" || rc=$?; bg_pid=""; return "$rc"; }
-# An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
 # Each long-running part below runs under a supervisor of its own (serve.sh, Cain 0.35.5): before, one that exited
 # on an error ended its loop under errexit and stayed down. The kernel TERMs the supervisor when this script dies
-# (setpriv --pdeathsig); serve_roll, from the loops below, starts one again where none holds its lock.
-SERVED=""
+# (setpriv --pdeathsig); serve_roll, from the loops below, starts one again where the last one started has ended and
+# none holds its lock. One still reading its options has no lock yet, but its process (the same one all along) is there.
+declare -A SERVED=()
 serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }
-served() { SERVED="$SERVED $1"; "svc_$1"; }
+served() { "svc_$1"; SERVED[$1]=$!; }
 serve_roll() {
-  local s rc
-  for s in $SERVED; do
-    rc=0; flock -n "${SERVE_DIR:-/run/cain/serve}/$s.sup" true 2>/dev/null || rc=$?
-    [ "$rc" != 0 ] || { bashio::log.warning "Nothing was supervising the App's $s part: its supervisor is started again"; "svc_$s"; }
+  local s
+  for s in "${!SERVED[@]}"; do
+    kill -0 "${SERVED[$s]}" 2>/dev/null && continue
+    flock -n "${SERVE_DIR:-/run/cain/serve}/$s.sup" true 2>/dev/null || continue
+    bashio::log.warning "Nothing was supervising the App's $s part: its supervisor is started again"
+    served "$s"
   done
 }
 roll_sleep() { local left="$1"; while [ "$left" -gt 0 ]; do sleep 60; left=$(( left - 60 )); serve_roll; done; }
+# An output file of a main loop step, made empty first; one that can't be made is said in the log (the step then can't run).
 out_file() { : > "$1" 2>/dev/null || bashio::log.warning "Couldn't create a work file in ${TMPDIR:-/run/cain/root-tmp} for the main loop"; }
 
 relay() { printf '%s\n' "$(jq -cn --arg t "$1" '{text: $t}')" >> /data/relay.queue; }

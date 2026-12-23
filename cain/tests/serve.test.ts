@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// serve.sh (Cain 0.35.5) run for real: real processes, real signals. Git Bash has no flock or setpriv: stand-ins
+// serve.sh (Cain 0.35.5) run for real: real processes, real signals. Git Bash has no flock, setpriv or prlimit: stand-ins
 // that always succeed take their place there, and the "Linux" tests (one copy, across kills) run on GitHub only.
 const OPT = join(import.meta.dir, "../rootfs/opt/cain");
 const RUN = readFileSync(join(import.meta.dir, "../rootfs/etc/services.d/cain/run"), "utf8").replace(/\r\n/g, "\n");
@@ -21,9 +21,10 @@ function rig(extra: Record<string, string> = {}) {
     mkdirSync(join(w, "bin"));
     writeFileSync(join(w, "bin/flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(w, "bin/setpriv"), '#!/bin/bash\nshift 2\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(w, "bin/prlimit"), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
     path = `${join(w, "bin")};${path}`;
   }
-  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\nexit "$rc"\n`, { mode: 0o755 });
+  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\necho "\${PART_KEY:-no key} \${HOME:-no home}" >> "${d}/seen"\nexit "$rc"\n`, { mode: 0o755 });
   // A part: notes any earlier copy alive at its start ("double"), its pid and its start, then does what $1 says.
   writeFileSync(join(w, "part"), `#!/bin/bash
 for p in $(cat "${d}/pids" 2>/dev/null); do ${UP("$p")} && echo "$p" >> "${d}/double"; done
@@ -31,11 +32,12 @@ echo $$ >> "${d}/pids"; echo start >> "${d}/starts"
 case "$1" in
   die) exit 1 ;;
   deaf) trap '' TERM ;;
+  family) trap '' TERM; setsid bash -c 'echo $$ >> "${d}/pids"; while :; do sleep 0.2; done' & ;;
   *) trap 'echo term >> "${d}/terms"; exit 0' TERM ;;
 esac
 while true; do sleep 0.2 & wait $!; done
 `, { mode: 0o755 });
-  const env = { ...process.env, PATH: path, SERVE_DIR: `${d}/locks`, SERVE_NOTICE: `${d}/notice`, SERVE_STOP_S: "1", SERVE_OLD_S: "1", SERVE_SUP_S: "1", ...extra } as Record<string, string>;
+  const env = { ...process.env, PATH: path, SERVE_DIR: `${d}/locks`, SERVE_NOTICE: `${d}/notice`, PART_KEY: "a key", HOME: d, SERVE_STOP_S: "1", SERVE_SUP_S: "1", ...extra } as Record<string, string>;
   const lines = (f: string) => (existsSync(join(w, f)) ? readFileSync(join(w, f), "utf8").trim().split("\n").filter(Boolean) : []);
   const sh = (c: string) => Bun.spawn([BASH, "-c", c], { env, stdout: "ignore", stderr: "ignore" }).exited;
   return { d, w, env, lines, sh };
@@ -65,6 +67,8 @@ describe("serve.sh", () => {
       expect(await until(() => r.lines("told").length >= 1)).toBe(true);
       expect(r.lines("starts").length).toBe(3);
       expect(r.lines("told")[0]).toBe("tell service the test part");
+      expect(await until(() => r.lines("seen").length >= 1)).toBe(true);
+      expect(r.lines("seen")[0]).toBe(`no key ${r.d}`);   // none of the part's keys, and what it needs
       writeFileSync(join(r.w, "notice.rc"), "0\n");
       expect(await until(() => r.lines("starts").length >= 6, 20_000)).toBe(true);
       expect(r.lines("told").length).toBe(2);
@@ -131,36 +135,39 @@ describe("serve.sh", () => {
     } finally { a.kill(); await cleanup(r, "a", "b", "c"); }
   }, 60_000);
 
-  test.skipIf(!LINUX)("Linux: a part that outlives its killed supervisor keeps the lock; the next supervisor ends it, then starts one", async () => {
-    const r = rig({ SERVE_OLD_S: "2" });
-    const a = supervise(r, "a", "0", "deaf");
+  test.skipIf(!LINUX)("Linux: a part and its child in a session of its own, both deaf to TERM: ended before the next copy, after a crash and by the next supervisor", async () => {
+    const r = rig({ SERVE_STOP_S: "3" });
+    const a = supervise(r, "a", "0", "family");
+    const up = async (p: string[]) => (await Promise.all(p.map((x) => alive(r, x)))).filter(Boolean).length;
     try {
-      expect(await until(() => r.lines("pids").length === 1)).toBe(true);
+      expect(await until(() => r.lines("pids").length === 2)).toBe(true);
       await Bun.sleep(300);
-      const old = last(r, "pids");
+      kill9(r.lines("pids")[0]);   // the part itself: it notes its pid before it starts its child
+      expect(await until(() => r.lines("pids").length === 4, 10_000)).toBe(true);
+      expect([await up(r.lines("pids").slice(0, 2)), r.lines("double")]).toEqual([0, []]);
       kill9(last(r, "a.pid"));
       supervise(r, "b", "0", "run");
       await Bun.sleep(1_000);
-      expect([await alive(r, old), r.lines("starts").length]).toEqual([true, 1]);
-      expect(await until(() => r.lines("starts").length === 2, 10_000)).toBe(true);
-      expect([await alive(r, old), r.lines("double")]).toEqual([false, []]);
-      expect(readFileSync(join(r.w, "b.log"), "utf8")).toContain(`ending process ${old}, left by an earlier copy`);
+      expect([await up(r.lines("pids").slice(2, 4)), r.lines("starts").length]).toEqual([2, 2]);
+      expect(await until(() => r.lines("starts").length === 3, 10_000)).toBe(true);
+      expect([await up(r.lines("pids").slice(0, 4)), r.lines("double")]).toEqual([0, []]);
+      expect(readFileSync(join(r.w, "b.log"), "utf8")).toContain("ending what an earlier copy left running");
     } finally { a.kill(); await cleanup(r, "a", "b"); }
   }, 60_000);
 
   // A stand-in run script: the real serve, served and serve_roll, under bashio's shell options.
-  const fn = (name: string) => { const m = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}$|^${name}\\(\\) \\{.*\\}$`, "m").exec(RUN); if (!m) throw new Error(`the run script has no ${name}()`); return m[0]; };
+  const fn = (name: string) => { const m = new RegExp(`^${name}\\(\\) \\{.*\\}$|^${name}\\(\\) \\{[\\s\\S]*?^\\}$`, "m").exec(RUN); if (!m) throw new Error(`the run script has no ${name}()`); return m[0]; };
   const runScript = (r: Rig, tag: string, loop: string) => {
     writeFileSync(join(r.w, `${tag}.sh`), `#!/bin/bash
 set -o errexit -o errtrace -o nounset -o pipefail
 echo $$ > "${r.d}/${tag}.pid"
 OPT="${posix(OPT)}"
 bashio::log.warning() { echo "$*" >> "${r.d}/${tag}.log"; }
-SERVED=""
+${/^declare -A SERVED.*$/m.exec(RUN)![0]}
 ${fn("serve")}
 ${fn("served")}
 ${fn("serve_roll")}
-svc_part() { ( serve part "the test part" 0 "${r.d}/part" run ) & }
+svc_part() { ( sleep 1; serve part "the test part" 0 "${r.d}/part" run ) & }   # a second of its own first, as when the options are read
 served part
 while true; do ${loop}; done
 `);
@@ -183,9 +190,9 @@ while true; do ${loop}; done
     } finally { one.kill(); await cleanup(r, "one", "two"); }
   }, 60_000);
 
-  test.skipIf(!LINUX)("Linux: the roll call starts a killed supervisor again, and leaves a living one alone", async () => {
+  test.skipIf(!LINUX)("Linux: the roll call is silent through a normal start, leaves a living supervisor alone and starts a killed one again", async () => {
     const r = rig();
-    const one = runScript(r, "one", "sleep 0.5; serve_roll");
+    const one = runScript(r, "one", "serve_roll; sleep 0.2");
     try {
       expect(await until(() => r.lines("pids").length === 1)).toBe(true);
       await Bun.sleep(2_000);
@@ -196,6 +203,37 @@ while true; do ${loop}; done
       expect(r.lines("one.log").join("\n")).toContain("its supervisor is started again");
     } finally { one.kill(); await cleanup(r, "one"); }
   }, 60_000);
+
+  test("the roll call: silent while a part's process is there, lock or no lock; once it is gone, it is started again, and said", async () => {
+    const r = rig();   // the lock is free all along: here the stand-in flock, on Linux no one takes it
+    mkdirSync(join(r.w, "locks"));
+    writeFileSync(join(r.w, "roll.sh"), `set -euo pipefail
+bashio::log.warning() { echo "$*" >> "${r.d}/said"; }
+${["served", "serve_roll"].map(fn).join("\n")}
+declare -A SERVED=()
+svc_part() { sleep 2 & echo start >> "${r.d}/starts"; }
+serve_roll
+served part
+for i in 1 2 3; do serve_roll; done
+cp "${r.d}/starts" "${r.d}/first"; [ ! -e "${r.d}/said" ]
+wait "\${SERVED[part]}"; serve_roll; serve_roll
+`);
+    try {
+      expect(await r.sh(`bash "${r.d}/roll.sh"`)).toBe(0);
+      expect([r.lines("first").length, r.lines("starts").length]).toEqual([1, 2]);
+      expect(r.lines("said")).toEqual(["Nothing was supervising the App's part part: its supervisor is started again"]);
+    } finally { await cleanup(r); }
+  }, 30_000);
+
+  test("no two parts share a mark", () => {
+    const names = [...RUN.matchAll(/^  serve (\w+) "|\( serve (\w+) "/gm)].map((m) => m[1] ?? m[2]);
+    expect(names.length).toBe(7);
+    const line = /^mark=.*$/m.exec(readFileSync(join(OPT, "serve.sh"), "utf8"))![0];
+    const p = Bun.spawnSync([BASH, "-c", names.map((n) => `name=${n}; ${line.replace(/\s+#.*$/, "")}; echo $mark`).join("; ")]);
+    const marks = p.stdout.toString().trim().split("\n").map(Number);
+    expect(new Set(marks).size).toBe(7);
+    expect(marks.every((m) => m >= 10_000 && m < 60_000)).toBe(true);
+  });
 
   test("the run script: each moved part ends its subshell in serve, and the roll call runs in its loops", () => {
     for (const s of ["record", "feed", "pcjobs", "review", "security", "probe"]) expect(fn(`svc_${s}`) + `\nserved ${s}\n`).toMatch(new RegExp(`\\n  serve ${s} "[a-z A-Z]+" 10 bun [^\\n]+\\n\\) &\\n\\}\\nserved ${s}\\n$`));
