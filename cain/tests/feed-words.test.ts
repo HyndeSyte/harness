@@ -36,25 +36,43 @@ describe("the baseline under a carried approval", () => {
   const w0 = words(line("P7", "Juniper visit")), w1 = words(line("P7", "A visit")), w2 = words(line("P7", "Juniper again"));
   test("a held row let up with the words it was held with is refused: the code let it up, not the record", () => {
     const b = base({ [R]: [w0[R]] });
+    expect(C.baseRefuses(b, rows([S], [R, U]), w0, true)).toBe(REFUSED);
     expect(C.baseRefuses(b, rows([S], [R, U]), w0)).toBe(REFUSED);
-    expect(C.movedUp(b, rows([S], [R, U]), w0)).toBe(0);
   });
-  test("the same row with words never held goes up, as under his own approval; a new row is untouched", () => {
+  test("under a proven carry the same row with words never held goes up, as under his own approval; a new row is untouched", () => {
     const b = base({ [R]: [w0[R]] });
+    expect(C.baseRefuses(b, rows([S], [R, U]), w1, true)).toBeNull();
+    expect(C.baseRefuses(b, rows([R, S], [U]), w0, true)).toBeNull();
+  });
+  test("a new exporter's first upload lets up no baseline row for new words: only one on his site already with these very words", () => {
+    const b = base({ [R]: [w0[R]] });
+    expect(C.baseRefuses(b, rows([S], [R, U]), w1)).toBe(REFUSED);
+    expect(C.baseRefuses(b, rows([S], [R, U]), w1, false)).toBe(REFUSED);
+    // It went up under the proven carry with w1: the next exporter may keep it up with w1, and with nothing else.
+    C.noteUp(b, rows([S], [R, U]), { ...w1, [U]: "f".repeat(16) });
+    expect(b.out).toEqual({ [R]: w1[R] });
     expect(C.baseRefuses(b, rows([S], [R, U]), w1)).toBeNull();
-    expect(C.movedUp(b, rows([S], [R, U]), w1)).toBe(1);
-    expect(C.baseRefuses(b, rows([R, S], [U]), w0)).toBeNull();
+    expect(C.baseRefuses(b, rows([S], [R, U]), w2)).toBe(REFUSED);
+    expect(C.baseRefuses(b, rows([S], [R, U]), w0)).toBe(REFUSED);
+    expect(C.baseRefuses(b, rows([S], [R, U]), {})).toBe(REFUSED);
+    // Held again at a later upload: no longer on his site, so nothing of it is kept as up.
+    C.noteUp(b, rows([R, S], [U]), w1);
+    expect(b.out).toEqual({});
+    expect(C.baseRefuses(b, rows([S], [R, U]), w1)).toBe(REFUSED);
+    C.noteUp(b, rows([S], [R]), {});
+    expect(b.out).toEqual({});
   });
   test("no words kept for the row, none readable now, or a baseline from before 0.35.9: refused as before", () => {
-    expect(C.baseRefuses(base(), rows([S], [R]), w1)).toBe(REFUSED);
-    expect(C.baseRefuses(base({ [S]: ["0".repeat(16)] }), rows([S], [R]), w1)).toBe(REFUSED);
-    expect(C.baseRefuses(base({ [R]: [] }), rows([S], [R]), w1)).toBe(REFUSED);
-    expect(C.baseRefuses(base({ [R]: [w0[R]] }), rows([S], [R]), {})).toBe(REFUSED);
-    expect(C.baseRefuses(base({ [R]: [w0[R]] }), rows([S], [R]))).toBe(REFUSED);
-    expect(C.baseRefuses(base({ [R]: [w0[R]] }), rows([S], [R]), words(line("P7", "One"), line("P7", "Two")))).toBe(REFUSED);
-    expect(C.baseRefuses({ ...base({ [R]: [w0[R]] }), noId: true }, rows([S], []), w1)).toMatch(/no stable id/);
-    expect(C.baseRefuses(base({ [R]: [w0[R]] }), null, w1)).toMatch(/no row digests/);
-    expect(C.baseRefuses(undefined, rows([], []), w1)).not.toBeNull();
+    const no = (bb: C.Base | undefined, r: { held: string[]; up: string[] } | null, now?: C.Texts) => C.baseRefuses(bb, r, now, true);
+    expect(no(base(), rows([S], [R]), w1)).toBe(REFUSED);
+    expect(no(base({ [S]: ["0".repeat(16)] }), rows([S], [R]), w1)).toBe(REFUSED);
+    expect(no(base({ [R]: [] }), rows([S], [R]), w1)).toBe(REFUSED);
+    expect(no(base({ [R]: [w0[R]] }), rows([S], [R]), {})).toBe(REFUSED);
+    expect(no(base({ [R]: [w0[R]] }), rows([S], [R]))).toBe(REFUSED);
+    expect(no(base({ [R]: [w0[R]] }), rows([S], [R]), words(line("P7", "One"), line("P7", "Two")))).toBe(REFUSED);
+    expect(no({ ...base({ [R]: [w0[R]] }), noId: true }, rows([S], []), w1)).toMatch(/no stable id/);
+    expect(no(base({ [R]: [w0[R]] }), null, w1)).toMatch(/no row digests/);
+    expect(no(undefined, rows([], []), w1)).not.toBeNull();
   });
   test("words a later check still held are kept, so the exporter can't let them up afterwards, nor words put back", () => {
     const b = base({ [R]: [w0[R]] });
@@ -63,10 +81,10 @@ describe("the baseline under a carried approval", () => {
     expect(b.texts![R]).toEqual([w0[R], w2[R]]);
     C.noteHeld(b, rows([R, S], [U]), w2);
     expect(b.texts![R]).toHaveLength(2);
-    expect(C.baseRefuses(b, rows([S], [R]), w2)).toBe(REFUSED);
+    expect(C.baseRefuses(b, rows([S], [R]), w2, true)).toBe(REFUSED);
     // Reworded again and let up; then the first words come back and the exporter lets them up: refused.
-    expect(C.baseRefuses(b, rows([S], [R]), w1)).toBeNull();
-    expect(C.baseRefuses(b, rows([S], [R]), w0)).toBe(REFUSED);
+    expect(C.baseRefuses(b, rows([S], [R]), w1, true)).toBeNull();
+    expect(C.baseRefuses(b, rows([S], [R]), w0, true)).toBe(REFUSED);
     // A row up, a row outside the baseline, or a row with no words adds nothing.
     C.noteHeld(b, rows([U], [R]), { ...w1, [U]: "f".repeat(16) });
     C.noteHeld(b, rows([S], []), w1);
@@ -74,7 +92,7 @@ describe("the baseline under a carried approval", () => {
     // A baseline from before 0.35.9 learns a row's words only from a check that held it.
     const old = base();
     C.noteHeld(old, rows([R, S], []), w0);
-    expect([C.baseRefuses(old, rows([S], [R]), w0), C.baseRefuses(old, rows([S], [R]), w1)]).toEqual([REFUSED, null]);
+    expect([C.baseRefuses(old, rows([S], [R]), w0, true), C.baseRefuses(old, rows([S], [R]), w1, true)]).toEqual([REFUSED, null]);
     C.noteHeld(undefined, rows([R], []), w0);
     C.noteHeld({ id: "e", noId: false }, rows([R], []), w0);
   });

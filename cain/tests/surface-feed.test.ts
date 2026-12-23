@@ -2446,7 +2446,8 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     r.commit("state/surface.md", site("A visit"));
     expect(await r.tick()).toBe("uploaded");
     expect([asks(r), r.puts().length, !!st_(r).carry]).toEqual([before, puts + 1, true]);
-    // A second exporter update keeps it up: those words were never held.
+    // A second exporter update keeps it up: it is on his site with these very words. With others, it asks.
+    expect(st_(r).base.out).toEqual({ [P7]: expect.any(String) });
     code(r, "export, updated again");
     expect(await r.tick()).toBe("uploaded");
     // The first words come back and the exporter still lets the row up: the code, not the record.
@@ -2514,8 +2515,11 @@ describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
     expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }]);
     expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
     expect(st(r).card).toBe(id);
+    // Asked again each tick it waits (the link posts only when none is up), so a card the link lost comes again.
+    r.card.answer = "open";
     expect(await r.tick()).toBe(WAITS);
-    expect(r.card.asked.length).toBe(1);
+    expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }, { id, n: [10, 1, 1, 8, 0, 0] }]);
+    expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
     // His tap, as the link keeps it (link/feedtap.ts): another id writes nothing, his own uploads.
     expect(feedEnable(r.e.feed, "0".repeat(16)).ok).toBe(false);
     expect(await r.tick()).toBe(WAITS);
@@ -2526,7 +2530,7 @@ describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
     expect(st(r).card).toBeUndefined();
     expect(feedEnable(r.e.feed, id).ok).toBe(false);
   });
-  test("the link down or stopped: the notice goes as before, and the card is asked for each tick until it is up, for a dry run from before 0.35.9 too", async () => {
+  test("the link down or stopped: the notice goes as before, and the card is asked for each tick, for a dry run from before 0.35.9 too", async () => {
     const r = await rotated();
     expect(await r.tick()).toBe("dry run sent");
     const id = r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2];
@@ -2541,9 +2545,7 @@ describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
     expect(await r.tick()).toBe(WAITS);
     expect(r.card.asked.at(-1)).toEqual({ id, n: [10, 1, 1, 8, 0, 0] });
     expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${id}\n`);
-    const n = r.card.asked.length;
-    expect(await r.tick()).toBe(WAITS);
-    expect(r.card.asked.length).toBe(n);
+    expect(st(r).card).toBe(id);
     expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
   });
   test("a tap for a dry run whose filter has since changed uploads nothing: a new dry run and a new card follow", async () => {

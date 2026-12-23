@@ -373,7 +373,7 @@ back at your approval the App keeps a digest of the words of its line in `state/
 done), read by root from the record itself, and adds the words of every later check that still held it. Under a
 carry such a row goes up only with words never held, as it would under your own approval, and the App log says
 so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
-out, as before. A new exporter's first upload still lets up no row the last upload held, reworded or not.
+out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
 A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),

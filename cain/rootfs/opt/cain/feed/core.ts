@@ -146,19 +146,23 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
 // (id, the enabled id), kept until he approves another; noId when any of them had no stable id, or the report didn't
 // say. Every upload under a carry is refused (null when it may go) when a row about to go up is one of them, or when
 // the baseline, its stable ids or the check's row digests are missing.
-export interface Base { id: string; held?: string[]; noId: boolean; texts?: Record<string, string[]> }
+export interface Base { id: string; held?: string[]; noId: boolean; texts?: Record<string, string[]>; out?: Texts }
 // Cain 0.35.9: what he held back is a row's words, not its number. texts keeps, per baseline row, every digest of its
 // words (feed/main.ts rowTexts) it was held back with: at his approval, and at each later check that still held it
-// (noteHeld). A baseline row may go up only with words never held (wordsMoved): the record changed, not the code, and
-// the exporter judges them as it does a new row's. The same words, words held before, a row with no words kept or none
-// readable now are refused as before, so a new exporter never lets up what the approved one held, at once or later.
+// (noteHeld). out keeps the baseline rows the last upload sent up, with the words they went up with (noteUp).
+// A baseline row may go up when it is on his site already with these very words; and, under a carry that has
+// uploaded before (proven: the same exporter, filter and added terms), with words never held: the record changed,
+// not the code, and the exporter judges them as it does a new row's. So a new exporter's first upload lets up no
+// baseline row that isn't up already, reworded or not. Words held before, a row with no words kept, or none
+// readable now, are refused as before: no exporter lets up what was held, at once or later.
 export type Texts = Record<string, string>;
-const wordsMoved = (base: Base, now: Texts, x: string) => !!now[x] && !!base.texts?.[x]?.length && !base.texts[x].includes(now[x]);
-export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null, now: Texts = {}): string | null {
+const mayGoUp = (base: Base, now: Texts, x: string, proven: boolean) =>
+  !!now[x] && (base.out?.[x] === now[x] || (proven && !!base.texts?.[x]?.length && !base.texts[x].includes(now[x])));
+export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null, now: Texts = {}, proven = false): string | null {
   if (!base?.held) return "no held row digests from the last approved upload";
   if (base.noId) return "a row the last approved upload held back has no stable id";
   if (!rows) return "the new check gave no row digests";
-  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x) && !wordsMoved(base, now, x)).length;
+  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x) && !mayGoUp(base, now, x, proven)).length;
   return out ? `${out} row${out === 1 ? "" : "s"} the last approved upload held back would go up` : null;
 }
 export function noteHeld(base: Base | undefined, rows: { held: string[] } | null, now: Texts): void {
@@ -166,9 +170,11 @@ export function noteHeld(base: Base | undefined, rows: { held: string[] } | null
   const b = new Set(base.held);
   for (const x of rows.held) if (b.has(x) && now[x] && !base.texts?.[x]?.includes(now[x])) (base.texts ??= {})[x] = [...(base.texts[x] ?? []), now[x]];
 }
-// How many baseline rows go up with new words, for the log.
-export const movedUp = (base: Base | undefined, rows: { up: string[] } | null, now: Texts) =>
-  base?.held && rows ? rows.up.filter((x) => base.held!.includes(x) && wordsMoved(base, now, x)).length : 0;
+export function noteUp(base: Base | undefined, rows: { up: string[] } | null, now: Texts): void {
+  if (!base?.held) return;
+  const up = new Set(rows?.up ?? []);
+  base.out = Object.fromEntries(base.held.filter((x) => up.has(x) && now[x]).map((x) => [x, now[x]]));
+}
 // Cain 0.35.9: the dry run his Turn it on card is for (the link's /feed-dry): the newest passing one made under this
 // filter since the last upload, with its six card numbers (rows in, private term, word, up, vocabulary, allow list); a
 // dry run from before 0.35.9 kept none, so they are read from its notice as it was raised. No numbers, no card.

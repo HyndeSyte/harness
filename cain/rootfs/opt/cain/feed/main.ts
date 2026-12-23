@@ -748,8 +748,9 @@ export function makeFeed(e: Env) {
     // and counting it would block that rerun for good.
     const waits = appr ? null : C.standingDry(st.dry, d2.owner, st.last?.at ?? 0);
     if (waits) {
-      // Cain 0.35.9: the card is asked for until the link has it up, for a dry run from before this version too.
-      if (st.card !== waits[0]) askCard(waits[0], waits[1].n ?? C.dryNumbers(st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause, waits[0]));
+      // Cain 0.35.9: asked each tick while it waits (the link posts only when none is up, so a card it lost comes
+      // again), for a dry run from before this version too.
+      askCard(waits[0], waits[1].n ?? C.dryNumbers(st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause, waits[0]));
       return "uploads are off until the owner enables the dry run";
     }
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
@@ -784,17 +785,13 @@ export function makeFeed(e: Env) {
     } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
     // Review round 2: every upload under a carry, the one that makes it and every later one, is checked against the
     // baseline; a refusal ends the carry and the dry run ask goes out.
-    // Cain 0.35.9: by its words (C.baseRefuses): a baseline row goes up only with words never held, read by root from
-    // the pinned commit; the words each is held with at this check are kept in the same state write.
+    // Cain 0.35.9: by its words (C.baseRefuses), read by root from the pinned commit. Only a carry that uploaded before
+    // (no candidate this tick) lets a baseline row up for new words; the words each is held with now are kept.
     const good = !!appr && c.code === 0 && !!c.counts && !!c.approval && !!c.prints;
     const texts = good ? rowTexts(g(mirror, ["show", `${tip}:${SURFACE_FILE}`])) : {};
-    const refuse = !enabledOk && good ? C.baseRefuses(st.base, c.rows, texts) : null;
+    const refuse = !enabledOk && good ? C.baseRefuses(st.base, c.rows, texts, !cand) : null;
     if (refuse) { log(`the carried approval ended: ${refuse}`); st.carry = undefined; cand = undefined; appr = undefined; }
-    else if (good) {
-      const m = enabledOk ? 0 : C.movedUp(st.base, c.rows, texts);
-      if (m) log(`${m} row(s) held at his approval would go up with new words: the record changed, not the exporter`);
-      C.noteHeld(st.base, c.rows, texts);
-    }
+    else if (good) C.noteHeld(st.base, c.rows, texts);
     if (!appr) {
       if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
@@ -853,6 +850,7 @@ export function makeFeed(e: Env) {
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
       ...(c.rows ? { held: c.rows.held } : {}) };
     if (enabledOk && st.base?.id !== enabled) { st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 }; C.noteHeld(st.base, c.rows, texts); }
+    C.noteUp(st.base, c.rows, texts);
     // Cain 0.35.9: nothing waits on his tap now, so the pending id and any card still up are retired.
     rmSync(p("pending"), { force: true });
     if (st.card && (e.card ?? linkCard)({}) !== null) st.card = undefined;
