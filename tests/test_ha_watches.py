@@ -54,6 +54,7 @@ def n(generic):
 
 PHONE = n("notify.owner_phone")
 A, B = n("sensor.line_check_a_packet_loss"), n("sensor.line_check_b_packet_loss")
+A_UP, B_UP = n("binary_sensor.line_check_a_answers"), n("binary_sensor.line_check_b_answers")
 DISK, GOOD = n("sensor.disk_use_percent"), n("sensor.last_good_backup")
 CAIN, HARNESS, KEEPER = APPS = [n(f"binary_sensor.app_{i}_running") for i in ("one", "two", "three")]
 TOLD = [x["use_blueprint"]["input"]["told"] for x in load("notices")]
@@ -85,10 +86,10 @@ def test_it_only_tells_and_only_his_phone():
 
 def test_every_notice_has_a_helper_of_its_own_that_is_watched():
     assert len(set(TOLD)) == len(TOLD) == 7
-    *_, blind = load("helpers")
+    *others, blind = load("helpers")
     watched = set(re.findall(r"'(\w+\.\w+)'", blind["state"]))
     assert set(TOLD) - watched == {"input_select.told_blind"}
-    text = json.dumps([x["use_blueprint"]["input"] for x in load("notices")] + [load("notice")])
+    text = json.dumps([x["use_blueprint"]["input"] for x in load("notices")] + [load("notice"), others])
     read = set(re.findall(r"\b(?:sensor|binary_sensor)\.\w+", text))
     assert read - watched == {"binary_sensor.a_watch_is_blind"}
 
@@ -115,7 +116,7 @@ def name_faults(folder):
 
 def test_a_live_copy_has_the_houses_own_names():
     """Made-up names in a live copy would silence a notice without a sound."""
-    assert len(made_up_names()) == 8
+    assert len(made_up_names()) == 10
     assert name_faults(DIR) == []
 
 
@@ -134,9 +135,10 @@ def live_copy(folder, keep=(), names=True):
     return folder
 
 
-def test_the_name_check_covers_both_ping_sensors(tmp_path):
+def test_the_name_check_covers_the_ping_sensors(tmp_path):
     assert name_faults(live_copy(tmp_path / "all")) == []
-    for ping in ("sensor.line_check_a_packet_loss", "sensor.line_check_b_packet_loss"):
+    for ping in [f"sensor.line_check_{x}_packet_loss" for x in "ab"] + [
+            f"binary_sensor.line_check_{x}_answers" for x in "ab"]:
         faults = name_faults(live_copy(tmp_path / ping, keep=[ping]))
         assert faults == [f"not in names.json: {ping}", f"left as it is: {ping}"]
 
@@ -212,8 +214,15 @@ class House:
         self.hass.states.async_remove(entity_id)
 
     def loss(self, a, b):
-        self.set(A, a)
-        self.set(B, b)
+        for loss, up, value in ((A, A_UP, a), (B, B_UP, b)):
+            self.set(loss, value)
+            self.set(up, value if isinstance(value, str) else "on" if value < 100 else "off")
+
+    def no_way_out(self, loss):
+        """The router is off: nothing answers, but the loss is not read as 100."""
+        self.loss(loss, loss)
+        self.set(A_UP, "off")
+        self.set(B_UP, "off")
 
     async def lossy(self, minutes, share, rng):
         """5 packets to each address every 30 seconds, each lost with the given chance."""
@@ -255,7 +264,7 @@ class House:
         disk.unlink(missing_ok=True)  # a clean goodbye would have written it; a power cut does not
         if kept:
             disk.write_bytes(kept)
-        fresh = [A, B, DISK, GOOD, PHONE, *APPS]
+        fresh = [A, B, A_UP, B_UP, DISK, GOOD, PHONE, *APPS]
         await make(self, self.hass.config.config_dir, {e: ("unavailable", {}) for e in fresh})
         self.selector.clock = jumping
         await self.wait(minutes)
@@ -337,7 +346,7 @@ def play(tmp_path, caplog):
             house = House(selector)
             # A quiet house: every reading in, a good backup overnight.
             good = house.now().replace(hour=5, minute=20).astimezone(ZoneInfo("UTC"))
-            quiet = {A: "0.0", B: "0.0", DISK: "21.7", PHONE: "unknown", GOOD: good.isoformat()}
+            quiet = {A: "0.0", B: "0.0", A_UP: "on", B_UP: "on", DISK: "21.7", PHONE: "unknown", GOOD: good.isoformat()}
             await make(house, tempfile.mkdtemp(dir=tmp_path),
                        {e: (s, {}) for e, s in (quiet | dict.fromkeys(APPS, "on")).items()})
             house.apps = dict.fromkeys(APPS, "on")
@@ -489,6 +498,63 @@ def test_what_starts_in_a_full_outage_is_told_after_it(play):
     house = play("15 10:00", story)
     assert sorted(told(house)) == sorted([stopped("Cain"), FULL.format(90)])
     assert len(house.tries) == 2
+
+
+@engine
+def test_what_ping_reads_when_no_packet_can_be_sent(monkeypatch):
+    """Home Assistant's own Ping code with no route: 0% loss, and only "answers" is off."""
+    from homeassistant.components.ping.helpers import PingDataICMPLib
+    ping = sys.modules["icmplib.ping"]
+
+    class NoRoute:
+        def __init__(self, *_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def send(self, _):
+            raise ping.ICMPLibError("Network is unreachable")
+
+    monkeypatch.setattr(ping, "ICMPv4Socket", NoRoute)
+    monkeypatch.setattr(ping, "AsyncSocket", NoRoute)
+    check = PingDataICMPLib(None, "192.0.2.1", 1, True)
+    asyncio.run(check.async_update())
+    assert (check.is_alive, check.data) == (False, {"loss": 0.0})
+
+
+@engine
+@pytest.mark.parametrize("loss", [0, "unavailable"])  # unavailable: a Ping entry set up by name
+def test_an_app_that_stops_with_the_router_off_is_told_after(play, loss):
+    async def story(h):
+        h.no_way_out(loss)
+        h.answers = ["failed"] * 20
+        h.app(CAIN, "off")
+        await h.wait(180)
+        h.answers = []
+        h.loss(0, 0)
+        await h.wait(60)
+
+    house = play("15 10:00", story)
+    assert told(house) == [stopped("Cain")] and len(house.tries) == 1
+
+
+@engine
+def test_a_router_that_is_off_is_no_good_line(play):
+    """Two good hours count from when packets come back."""
+    async def story(h):
+        h.loss(60, 60)
+        await h.wait(30)
+        h.no_way_out(0)
+        await h.wait(200)
+        h.loss(0, 0)
+        await h.wait(130)
+
+    house = play("15 10:00", story)
+    assert told(house) == [BAD, FINE] and minutes(house, "10:00")[1] >= 350
 
 
 @engine
@@ -842,7 +908,7 @@ SEES = "Everything Home Assistant watches has a reading again."
 
 
 @engine
-@pytest.mark.parametrize("what", [A, DISK, GOOD, KEEPER, "input_select.told_cain", "binary_sensor.line_is_bad",
+@pytest.mark.parametrize("what", [A, A_UP, DISK, GOOD, KEEPER, "input_select.told_cain", "binary_sensor.line_is_bad",
                                   "binary_sensor.line_is_good", "binary_sensor.line_is_down", "binary_sensor.disk_has_room", "binary_sensor.backup_is_late"])
 @pytest.mark.parametrize("how", ["unknown", "unavailable", "gone"])
 def test_a_lost_reading_or_helper_is_told_once(play, what, how):

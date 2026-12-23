@@ -31,9 +31,11 @@ The entity names here are made up, so put the house's own in: a name left as it 
 its notice. Put them in a `names.json` beside the live copies; the tests then refuse a copy that
 still holds a made-up name or whose `names.json` leaves one out, both Ping sensors included. Run
 on a copy elsewhere (`WATCHES_DIR`), they fail if it has no `names.json`.
-`sensor.line_check_a_packet_loss` and `_b_` are the "packet loss"
-sensors of two Ping entries, for two public addresses run by two companies. Those sensors and
-each App's "Running" sensor (Home Assistant Supervisor, the App) are switched off until enabled.
+`sensor.line_check_a_packet_loss` and `binary_sensor.line_check_a_answers` are the "packet loss"
+and the connectivity sensor of one Ping entry, `_b_` those of another: two public addresses run by
+two companies. Give the addresses as numbers: a name can't be looked up in an outage, and then the
+loss has no reading. The loss sensors and each App's "Running" sensor (Home Assistant Supervisor,
+the App) are switched off until enabled.
 
 Each notice needs a dropdown helper of its own: `told_line`, `told_cain`, `told_harness`,
 `told_keeper`, `told_disk`, `told_backup` and `told_blind`. Each has the options clear, telling,
@@ -53,16 +55,19 @@ What to know:
 - A Home Assistant restart starts the waiting times again, two hours at most, or a day for the
   Ping addresses below. It repeats a message only if it came in the middle of that push.
 - The waiting times go by the clock. If it is put forward, a message or an end can come early by
-  as much; if it is put back, late by as much.
+  as much; if it is put back, late by as much. So a Pi that starts with an old clock after a power
+  cut, and is then set right, can say that an App has stopped when it was only starting.
 - A bad line is 15 minutes in which both addresses lose 2 of 5 packets or more and no better spell
   lasts 6 minutes. So it can still be told up to 6 minutes after the line got better. It is over
   after two good hours in one piece, so one that comes and goes stays one message.
 - A bad line is not told while no packet comes back from either address: both read 100% loss or
   have no reading. One address that is gone does not hold it.
-- A full internet outage, 100% loss to both addresses, is neither bad nor good here: the outside
-  check tells it, and that Home Assistant is down. It holds every notice, so none spends its tries
-  on a push that cannot go. If both read 100% for a whole day, it may be that they no longer
-  answer Pings at all, so notices are tried again; in an outage that long they can be lost.
+- A full internet outage, in which neither address answers, is neither bad nor good here: the
+  outside check tells it, and that Home Assistant is down. It holds every notice, so none spends
+  its tries on a push that cannot go. If neither answers for a whole day, it may be that only the
+  Pings are broken, so notices are tried again; in an outage that long they can be lost. Until
+  then Pings broken to both addresses hold every notice and nothing says so, and a restart starts
+  that day again.
 - An App is told after 30 minutes stopped in one piece. One that keeps starting and stopping
   sooner than that is not told. "Running" is trusted: an App that runs but does nothing is for
   that App's own checks.

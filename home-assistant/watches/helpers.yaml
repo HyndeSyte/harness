@@ -11,19 +11,23 @@
     delay_off: {hours: 0, minutes: 6, seconds: 0}
 
 # On only while packets are measured and come back. In a full outage, or with no reading, the line
-# is neither bad nor good: nothing is said and nothing is over.
+# is neither bad nor good: nothing is said and nothing is over. The loss alone won't do: with the
+# router off no packet can be sent, and Home Assistant's Ping then reads 0% loss. Its connectivity
+# sensor ("answers") is on only if a packet came back.
 - name: Line is good
   state: >-
     {{ is_number(states('sensor.line_check_a_packet_loss'))
        and is_number(states('sensor.line_check_b_packet_loss'))
-       and min(states('sensor.line_check_a_packet_loss') | float(100),
-               states('sensor.line_check_b_packet_loss') | float(100)) < 30 }}
+       and (is_state('binary_sensor.line_check_a_answers', 'on')
+            and states('sensor.line_check_a_packet_loss') | float(100) < 30
+            or is_state('binary_sensor.line_check_b_answers', 'on')
+            and states('sensor.line_check_b_packet_loss') | float(100) < 30) }}
 
 # On in a full outage, when no push can go: every notice waits.
 - name: Line is down
   state: >-
-    {{ min(states('sensor.line_check_a_packet_loss') | float(0),
-           states('sensor.line_check_b_packet_loss') | float(0)) >= 100 }}
+    {{ is_state('binary_sensor.line_check_a_answers', 'off')
+       and is_state('binary_sensor.line_check_b_answers', 'off') }}
 
 - name: Disk has room
   state: "{{ states('sensor.disk_use_percent') | float(100) < 80 }}"
@@ -41,7 +45,8 @@
 # unavailable, or a reading that should be a number or a time is not one.
 - name: A watch is blind
   state: >-
-    {{ ['binary_sensor.line_is_bad', 'binary_sensor.line_is_good', 'binary_sensor.line_is_down',
+    {{ ['binary_sensor.line_check_a_answers', 'binary_sensor.line_check_b_answers',
+        'binary_sensor.line_is_bad', 'binary_sensor.line_is_good', 'binary_sensor.line_is_down',
         'binary_sensor.app_one_running', 'binary_sensor.app_two_running',
         'binary_sensor.app_three_running', 'binary_sensor.disk_has_room',
         'sensor.last_good_backup', 'binary_sensor.backup_is_late',
