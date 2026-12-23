@@ -1,11 +1,18 @@
 # Changelog
 
-## 0.35.5
+## 0.35.6
 
 - Cain's Gmail connection can now only read mail and write a new draft. Filing, labels, trash, spam and editing or deleting a draft are switched off for his session, as sending already was.
 - The record keeper no longer takes requests sent as "your page" or notes for Cain, and relays none. Nothing has sent one in two months: your site reaches Cain through its own signed messages, and that is unchanged.
 - Two programs that feed Cain's checks (his status line and the start's check of his user) now start in the App's own folder with a clean environment.
 - Alarms hold up better: a missed alarm about answers from your site is retried. With the disk full, the session check still raises its alarm once and stops its outside heartbeat, so the outside check tells you too. The record keeper ends a stuck git call after two minutes (twenty for the first full download) and tries again.
+
+## 0.35.5
+
+- A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
+- The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
+- A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
+- Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
 
 ## 0.35.4
 

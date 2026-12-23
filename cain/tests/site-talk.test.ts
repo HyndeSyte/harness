@@ -393,7 +393,7 @@ describe("0.29.0: site.json's talk", () => {
       await t.site.bringOwed();
     }
     const kept = t.thread();
-    expect(kept.length).toBe(THREAD_MAX);
+    expect(kept.length).toBe(46);                                       // home keeps more than his site shows
     const talk = t.store.site().talk!;
     expect(talkProblem(talk)).toBeNull();
     expect(Buffer.byteLength(JSON.stringify(talk))).toBeLessThan(TALK_BYTES_MAX);
@@ -1137,7 +1137,7 @@ describe("review round 2: the damage check covers every field the thread's work 
 });
 
 describe("0.30.0 review round 1: a message Cain's session has, with no answer threaded to it", () => {
-  const LATE = "a message you sent from your site has no answer from Cain 20 minutes after he had it, even after a reminder; look in Discord";
+  const LATE = "a message you sent from your site has no answer from Cain after 20 minutes; look in Discord";
   // His message, handed to Cain's session and its receipt in (got), as the broker does it.
   async function had(text = "Can you look at the fence gate before Friday, please?") {
     const t = await setup();
@@ -1192,7 +1192,8 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect(t.relays).toHaveLength(1);
     expect(t.relays[0]).toContain(`reply_to set to ${t.his.id}`);
     expect(t.relays[0]).toContain("«Can you look at the fence gate before...»");
-    expect(t.relays[0]).toContain("If you already answered it without reply_to, answer again as a reply to that id, briefly.");
+    expect(t.relays[0]).toContain("never do again what it asked for");
+    expect(t.relays[0].length).toBeLessThan(900);                      // the add-on cuts a line at 1000
     expect(t.relays[0]).not.toContain("—");
     expect((await t.says())[0]).toMatchObject({ got: true, late: true });
     expect(t.thread()[0]).toMatchObject({ late: true });
@@ -1284,6 +1285,223 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     await t.site.talkTick();
     await t.site.talkTick();
     expect(t.relays).toHaveLength(1);
+  });
+
+  test("the alarm goes though the reminder never could, and clears once answered, across a restart", async () => {
+    const t = await had(), d = (t.site as any).d;
+    d.relay = () => { throw new Error("queue full"); };
+    t.r.later(2 * ANSWER_WAIT_MS);
+    await t.site.talkTick();
+    expect((await t.says())[0]).toMatchObject({ late: false });         // his site never says a reminder went that didn't
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([LATE]);
+    await t.answer(1, { reply_to: t.his.id });
+    const next = new SiteAnswers(d), cleared = t.alarms.cleared;
+    await next.talkTick();
+    await next.talkTick();
+    expect(t.alarms.cleared).toBe(cleared + 1);
+  });
+
+  test("however much is said after it, or how late, a message Cain hasn't taken stays in sight; his answer joins it, and says he has it", async () => {
+    const { KEPT_MAX, pruneTalk } = await import("../rootfs/opt/cain/link/talk");
+    const t = await setup(), d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "First, and slow."));
+    await t.site.tick();
+    const his = t.thread()[0], f = t.store.talk.read();
+    const at = new Date(t.r.t.now).toISOString();
+    for (let i = 0; i < KEPT_MAX + 20; i++) f.entries.push({ id: String(300000000000000000n + BigInt(i)), from: "cain", at, about: null, text: "x", nonce: null, key: his.key });
+    pruneTalk(f, t.r.t.now);
+    expect(f.entries.length).toBe(KEPT_MAX);
+    t.store.talk.save(f);
+    await t.site.talkRefresh();
+    const seen = await t.opened(d);
+    expect(seen.length).toBe(THREAD_MAX);
+    expect(seen[0]).toMatchObject({ text: "First, and slow.", got: false });
+    pruneTalk(f, t.r.t.now + 31 * 24 * 60 * MIN);
+    expect(f.entries.map((e) => e.text)).toEqual(["First, and slow."]);
+    t.store.talk.save(f);
+    const answer = async (n: number, text: string) => {
+      const id = idAt(t.r.t.now, n);
+      t.r.posted[id] = { id, content: text, components: [], author: { id: BOT } };
+      await t.site.captured({ tool: "reply", ids: [id], reply_to: his.id });
+      await t.site.bringOwed();
+      return (await t.opened(d)).map((o) => [o!.text, o!.got]);
+    };
+    expect(await answer(1, "At last.")).toEqual([["First, and slow.", true], ["At last.", null]]);
+    t.store.talk.save({ ...t.store.talk.read(), entries: [] });          // his entry gone: a reply to it still joins
+    expect(await answer(2, "And more.")).toEqual([["And more.", null]]);
+  });
+
+  test("Cain's rules for a fresh start and for the reminder: check whether it was done, never take no reply as not done", () => {
+    const rules = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ");
+    expect(rules).toContain("after a fresh start check if one with no reply of yours to it was already done, then answer it");
+    expect(rules).not.toContain("never reached you, so answer it");
+    expect(rules).toContain("(a sent mail, a calendar change, a merge, an install) that a restart left uncertain is looked up first, never simply repeated.");
+  });
+
+  // Thread entries of his that Cain's session has, none answered.
+  const open = (n: number, at: number, key: string) => Array.from({ length: n }, (_, i) => ({ id: String(300000000000000000n + BigInt(i)), from: "you" as const,
+    at: new Date(at).toISOString(), about: null, text: `Open ${i}`, nonce: i.toString(16).padStart(32, "0"), key, posted: at, answered: false, drop: talkTag("d", "message", `n${i}`), got: true, gotAt: at }));
+
+  test("with more unanswered messages than his site shows, a new one and its answer still show", async () => {
+    const t = await had();
+    const f = t.store.talk.read();
+    t.store.talk.save({ ...f, entries: [...open(THREAD_MAX + 5, t.r.t.now, t.his.key), ...f.entries] });
+    await t.answer(1, { reply_to: t.his.id, text: "Thursday." });
+    const seen = (await t.says()).map((x) => x!.text);
+    expect(seen.length).toBe(THREAD_MAX);
+    expect(seen.slice(-2)).toEqual([t.his.text, "Thursday."]);
+  });
+
+  test("no count of open messages, or of entries after them, takes one out of the file, nor the newest answer", async () => {
+    const { KEPT_MAX, pruneTalk } = await import("../rootfs/opt/cain/link/talk");
+    const now = Date.now(), all = open(KEPT_MAX + 1, now, "k");
+    const answer = { id: "5", from: "cain" as const, at: new Date(now).toISOString(), about: null, text: "x", nonce: null, key: "k", answers: "4" };
+    const f = { v: 1 as const, entries: [...all, answer], said: {} };
+    pruneTalk(f, now);
+    expect(f.entries).toEqual([...all, answer]);
+  });
+
+  test("30 days after Cain took them, every open message is gone from the file; one he never took stays until 30 days after he does", async () => {
+    const t = await had(), DAY = 24 * 60 * MIN;
+    const [last, ...rest] = open(300, t.r.t.now, t.his.key), { got: _g, gotAt: _a, ...waiting } = last;
+    t.store.talk.save({ ...t.store.talk.read(), entries: [waiting, ...rest] });
+    t.r.later(30 * DAY);
+    await t.site.talkRefresh();
+    expect(t.thread().length).toBe(300);
+    t.r.later(1);
+    await t.site.talkRefresh();
+    expect(t.thread().map((e) => e.id)).toEqual([waiting.id]);
+    const f = t.store.talk.read();
+    t.store.talk.save({ ...f, entries: [{ ...f.entries[0], got: true, gotAt: t.r.t.now }] });
+    t.r.later(30 * DAY + 1);
+    await t.site.talkRefresh();
+    expect(t.thread()).toEqual([]);
+  });
+
+  test("one held reply that can't be noted stops only its own conversation, which keeps its order", async () => {
+    const t = await had(), save = t.store.talk.save.bind(t.store.talk);
+    t.q.push(await t.message(t.d, "Another."));
+    await t.site.tick();
+    const other = t.thread()[1].id;
+    let bad = "";
+    t.store.talk.save = (f) => { if (f.owed?.some((o) => o.id === bad)) throw new Error("can't"); save(f); };
+    bad = idAt(t.r.t.now, 1);
+    const first = await t.answer(1, { reply_to: t.his.id, text: "First." });
+    expect(first).toBe(bad);
+    await t.answer(2, { reply_to: t.his.id, text: "Second." });          // the same message: waits its turn
+    await t.answer(3, { reply_to: first, text: "Third." });              // to the held one: would find nothing to join
+    (t.site as any).hold({ tool: "reply", ids: [idAt(t.r.t.now, 4)], reply_to: other });   // held behind it, of another conversation
+    t.r.posted[idAt(t.r.t.now, 4)] = { id: idAt(t.r.t.now, 4), content: "Elsewhere.", components: [], author: { id: BOT } };
+    await t.site.talkTick();
+    const cain = async () => (await t.says()).filter((x) => x!.from === "cain").map((x) => x!.text);
+    expect(await cain()).toEqual(["Elsewhere."]);
+    expect(t.store.state().handoffs!.length).toBe(3);
+    bad = "";
+    await t.site.talkTick();
+    expect(await cain()).toEqual(["Elsewhere.", "First.", "Second.", "Third."]);
+    expect(t.store.state().handoffs).toEqual([]);
+  });
+
+  test("one Cain takes only after 36 days still gets its answer: its id stays as long as it does, and it stays 30 days from then", async () => {
+    const t = await setup(), d = await device();
+    t.pin(d);
+    t.q.push(await t.message(d, "Very slow."));
+    await t.site.tick();
+    const his = t.thread()[0];
+    t.r.later(36 * 24 * 60 * MIN);
+    await t.site.talkRefresh();
+    renameSync(join(t.talkIn, `${his.drop}.json`), join(t.talkIn, `${his.drop}.got`));
+    await t.site.talkTick();
+    await t.site.talkTick();
+    const id = idAt(t.r.t.now, 1);
+    t.r.posted[id] = { id, content: "Sorry, late.", components: [], author: { id: BOT } };
+    await t.site.captured({ tool: "reply", ids: [id], reply_to: his.id });
+    await t.site.bringOwed();
+    expect((await t.opened(d)).map((o) => o!.text)).toEqual(["Very slow.", "Sorry, late."]);
+  });
+
+  test("while the thread can't be written, no reply still to be noted is pushed out, however many come after it", async () => {
+    const t = await had(), save = t.store.talk.save;
+    t.store.talk.save = () => { throw new Error("disk full"); };
+    await t.answer(1, { reply_to: t.his.id, text: "The first." });
+    const hold = (t.site as any), later = Array.from({ length: 99 }, (_, i) => ({ tool: "reply", ids: [String(i + 1)], reply_to: "123", since: t.r.t.now }));
+    hold.keepHandoffs([...hold.handoffs(), ...later]);
+    await t.site.captured({ tool: "reply", ids: [idAt(t.r.t.now, 2)], reply_to: t.his.id });
+    t.store.talk.save = save;
+    await t.site.talkTick();
+    expect((await t.says()).map((x) => x!.text)).toContain("The first.");
+    expect(t.store.state().handoffs).toEqual([]);
+  });
+
+  test("the stuck alarm goes once for each new cause, whole, never because one of two recovered, and clears after both", async () => {
+    const t = await had(), save = t.store.talk.save;
+    const MESSAGE = "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again", ANSWER = "an answer from Cain couldn't be put on your site; look in Discord";
+    t.q.push(await t.message(t.d, "Another."));
+    await t.site.tick();
+    const tag = t.thread()[1].drop;
+    t.r.later(5 * MIN);
+    t.store.talk.save = () => { throw new Error("disk full"); };
+    await t.answer(1, { reply_to: t.his.id });
+    t.r.later(5 * MIN);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([MESSAGE]);
+    t.r.later(5 * MIN);
+    await t.site.talkTick();
+    expect(t.alarms.raised).toEqual([MESSAGE, `${MESSAGE}; ${ANSWER}`]);
+    const said = Bun.spawnSync(["bash", join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "text", "site-answers", t.alarms.raised[1]]).stdout.toString();
+    expect(said.toLowerCase()).toContain(`${MESSAGE}; ${ANSWER}.`.toLowerCase());   // notice.sh cuts a cause at 160: none of it goes
+    t.store.talk.save = save;
+    renameSync(join(t.talkIn, `${tag}.json`), join(t.talkIn, `${tag}.got`));
+    await (t.site as any).receipts();
+    const cleared = t.alarms.cleared;
+    (t.site as any).stuckAlarm();
+    expect([t.alarms.raised.length, t.alarms.cleared]).toEqual([2, cleared]);
+    await t.site.talkTick();
+    await t.site.talkTick();
+    expect([t.alarms.raised.length, t.alarms.cleared]).toEqual([2, cleared + 1]);
+  });
+
+  test("a reply whose ids couldn't be noted is tried again, across a restart, and told after 10 minutes", async () => {
+    const t = await had(), save = t.store.talk.save;
+    t.store.talk.save = () => { throw new Error("disk full"); };
+    await t.answer(1, { reply_to: t.his.id, text: "Thursday." });
+    const next = new SiteAnswers((t.site as any).d);
+    await next.talkTick();
+    expect(t.alarms.raised).toEqual([]);
+    t.r.later(10 * MIN);
+    await next.talkTick();
+    await next.talkTick();
+    expect(t.alarms.raised).toEqual(["an answer from Cain couldn't be put on your site; look in Discord"]);
+    t.store.talk.save = save;
+    const cleared = t.alarms.cleared;
+    await next.talkTick();
+    await next.talkTick();
+    expect((await t.says()).map((x) => x!.text)).toContain("Thursday.");
+    expect([t.thread().length, t.alarms.cleared, t.relays.length]).toEqual([2, cleared + 1, 0]);   // once; nothing to remind him of
+  });
+
+  test("while the thread can't be read, its own alarm is the only one, and only so many replies wait; the first ones join once it reads", async () => {
+    const { KEPT_MAX } = await import("../rootfs/opt/cain/link/talk");
+    const t = await had(), good = readFileSync(t.store.talk.path, "utf8"), before = t.alarms.raised.length;
+    writeFileSync(t.store.talk.path, "{not json");
+    await t.answer(1, { reply_to: t.his.id, text: "Thursday." });
+    const link = t.site as any, other = (i: number) => ({ tool: "reply", ids: [String(i + 1)], reply_to: "123" });
+    link.keepHandoffs([...link.handoffs(), ...Array.from({ length: KEPT_MAX - 2 }, (_, i) => ({ ...other(i), since: t.r.t.now }))]);
+    for (const i of [500, 501, 502]) await t.site.captured(other(i));
+    expect(t.store.state().handoffs!.length).toBe(KEPT_MAX);
+    link.keepHandoffs(link.handoffs().slice(0, 3));                      // the rest say no more, and each takes a disk write
+    for (let i = 0; i < 3; i++) { t.r.later(10 * MIN); await t.site.talkTick(); }
+    // The file is put right: neither the running link nor one just started raises an alarm before it notes them.
+    writeFileSync(t.store.talk.path, good);
+    link.stuckAlarm();
+    t.restart();
+    (t.site as any).stuckAlarm();
+    await t.site.talkTick();
+    expect(t.alarms.raised.slice(before)).toEqual(["the conversation kept for your site can't be read; it is left as it is until it is looked at"]);
+    expect((await t.says()).map((x) => x!.text)).toContain("Thursday.");
+    expect(t.store.state().handoffs).toEqual([]);
   });
 
   test("talk.json's new marks are his alone, and each is checked", () => {
