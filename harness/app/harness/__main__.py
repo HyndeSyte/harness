@@ -134,6 +134,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     listener = family.serve(inbox, port=family_port) if base.family_entity else None
     # What iCloud and Google answer, from any thread, for the watch on inputs (inputs.py).
     seen = inputs.Seen()
+    for engine in (*engines.values(), judge_engine, mail_engine):
+        engine.seen = seen                 # a provider's monthly spending limit, said once
     family_transport = CalDavTransport(lambda: caldav.host_of(vault.get("family_calendar_url")))
     google_transport = GoogleTransport(google_cal.HOSTS)
     family_transport.record = google_transport.record = sent
@@ -220,6 +222,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.FAMILY: client.configured,
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
+        inputs.CLAUDE: lambda: True, inputs.GPT: lambda: True,
         inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
     }, feeds=calendar.inputs, account=google.account)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's

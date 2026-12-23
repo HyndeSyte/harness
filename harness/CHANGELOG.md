@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.6
+
+- **When Claude's monthly spending limit is reached, you're told that, once.** One message says what isn't being done meanwhile and where in the Claude Console to raise it. The morning digest names it, with how many emails wait, and says once when it works again.
+- **Nothing that waited is skipped.** Mail is read afterwards, oldest first, within the same caps, and Family events no longer use up their tries meanwhile. A short rate limit or an overloaded service is just tried again, as before.
+
 ## 0.29.3
 
 - **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.

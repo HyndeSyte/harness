@@ -844,6 +844,8 @@ def store(ledger: Ledger, ev: Ev, item: caldav.Item, tz: str, j: Judgment | None
     prev = stored(ledger, ev.key)
     tries = (prev["tries"] + 1 if prev is not None and prev["fingerprint"] == ev.fingerprint
              and prev["status"] == "failed" else 1) if j is None else 0
+    if failure == "spend_limit":
+        tries = max(0, tries - 1)              # never looked at: not one of its MAX_TRIES
     if j is not None:
         obligations = json.dumps([o.as_dict() for o in j.obligations])
         cites, unsure, good = json.dumps(list(j.cites)), int(j.unsure), 1
@@ -1148,7 +1150,8 @@ class MeaningShadow:
         spec = policy.MODELS[policy.engine_for(PURPOSE)]
         day, used = self._calls_today()
         with self.ledger.tx() as db:
-            self.ledger.set_meta("meaning_calls", f"{day}:{used + len(results)}", db)
+            used += sum(err != "spend_limit" for _, _, err in results)
+            self.ledger.set_meta("meaning_calls", f"{day}:{used}", db)
         ok = bad = 0
         for key, res, err in results:
             ev, item, cand_ids, ver, feats = self._batch[key]
