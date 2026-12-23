@@ -2211,7 +2211,7 @@ export class Link {
     if (r.changed) await this.holdClose(id, CHANGED);
     return "refused";
   }
-  // Stop and Turn back on, once his tap is answered. A Keeper that never answered gets no line.
+  // Stop and Turn back on, once his tap is answered.
   private async keeperToggle(it: any, stop: boolean): Promise<void> {
     const d = this.d.installs;
     if (!d || (!stop && (it.site || this.stopped().stopped))) return;
