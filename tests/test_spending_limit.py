@@ -94,6 +94,7 @@ def test_family_events_do_not_use_up_their_tries(m):  # noqa: F811
     for _ in range(meaning.MAX_TRIES + 2):
         go(m)
     assert m.m._calls_today()[1] == 0
+    assert m.ledger.inputs()["meaning"]["last_error"] == "Claude's spending limit"
     m.judge.script = [judged()]
     go(m)
     assert m.ledger.db.execute("SELECT status FROM meaning_judgments").fetchone()["status"] == "ok"

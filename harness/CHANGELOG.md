@@ -3,7 +3,8 @@
 ## 0.29.6
 
 - **When Claude's monthly spending limit is reached, you're told that, once.** One message says what isn't being done meanwhile and where in the Claude Console to raise it. The morning digest names it, with how many emails wait, and says once when it works again.
-- **Nothing that waited is skipped.** Mail is read afterwards, oldest first, within the same caps, and Family events no longer use up their tries meanwhile. A short rate limit or an overloaded service is just tried again, as before.
+- **Nothing that waited is skipped.** Mail is read afterwards, oldest first, within the same caps, and Family events no longer use up their tries meanwhile; those that had get fresh ones, once. A short rate limit or an overloaded service is just tried again, as before.
+- **One email Claude won't take no longer holds up the rest.** After three refusals of its own, while other emails get answers, it's set aside and counted in the morning digest.
 
 ## 0.29.3
 

@@ -1183,7 +1183,9 @@ class MeaningShadow:
             ok, bad = ok + (j is not None), bad + (j is None)
         if any(err == "budget" or (res is None and err in ("billing", "spend_limit", "auth", "no_key"))
                for _, res, err in results):
-            self.ledger.input_failed("meaning", "Claude turned the request down (key or billing)", "engine")
+            limit = any(err == "spend_limit" for _, _, err in results)
+            self.ledger.input_failed("meaning", "Claude's spending limit" if limit else
+                                     "Claude turned the request down (key or billing)", "engine")
             self._backlog = False
         else:
             self.ledger.input_ok("meaning")
