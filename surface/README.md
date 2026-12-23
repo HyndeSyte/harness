@@ -1147,6 +1147,32 @@ loses the key.
 a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
 browser ends the alerts of a site that does that a few times.
 
+### Listen
+
+The button at the top of Home reads the state line and then each thing that needs him, in Home's order
+(`app/src/speech.ts`). It stops at each decision, so he can answer it, and goes on when he taps Next; Next while it
+speaks moves on, and Stop ends it. The card it is on is scrolled into view and outlined, until the next one or Stop, and
+its line says to answer there; one that isn't on Home is marked at Show all. Its own buttons stay under the bar meanwhile.
+
+- **It is the browser's own speech, with a voice that is on the device**: no service, no cost, and the words go
+  nowhere. A browser may also offer voices made by a service (Edge and Chrome do); those are never used. His language
+  comes first, then any English.
+- **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it.
+- What is read is what the page held at his tap, so an update never changes it midway.
+- A device with no voice of its own shows no button. A voice that fails says so in a line.
+
+### Use counts
+
+Each screen he opens adds one to a count, so it can be seen whether the site is used
+(`app/src/counts.ts`, `worker/src/counts.ts`). A count is a screen's name, a kind of device ("iPhone") and a day, and
+nothing else: no area, item, words, address or time of day. The Worker takes only the names it knows, adds the day
+itself (home's day), and drops each day after 90. Coming back after 5 minutes away counts as opening the screen again.
+The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
+
+The last 7 days' total is GET `/counts`, for the owner only. To go live it needs only the usual deploy:
+until the Worker is up, a count is dropped. Counts are kept in the same Durable Object as the snapshot, never in a
+snapshot or a log.
+
 ### Areas
 
 Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1470,13 +1496,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's seven routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages` and `<app hostname>/alerts`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts` and `<app hostname>/counts`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET and POST `/alerts`: Alerts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts`: Alerts, above, and GET and POST `/counts`: Use counts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1493,14 +1519,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/counts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts` and `/counts`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1560,6 +1586,10 @@ or off, and with no `on` says whether that address is on; `failed` is then its o
 last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
+
+**The counts route.** POST `/counts` `{"screen":<a known screen>,"device":<a known kind>}` answers 202, with the same
+checks (`X-Surface-Reset: counts`); anything else in the body is 400. GET `/counts` answers `{"v":1,"days":7,
+"total":<n>,"screens":{...},"devices":{...}}`.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
