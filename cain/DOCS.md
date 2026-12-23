@@ -406,8 +406,10 @@ none replaces another: "Your site stopped updating" (a failed check or upload, a
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
-status over 15 minutes old, or missing 15 minutes after the App started; it pushes, once for an outage and never in the
-App's first 15 minutes, and it clears once the status is written again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+status over 15 minutes old, or missing 15 minutes after the App started), "Your site isn't being updated" (the feed
+runs, but your site has been behind your list for 2 hours, whatever holds it, a dry run waiting on your OK included).
+Those two push, and only one comes for an outage, none in the App's first 15 minutes, and not the second while "Your
+site stopped updating" stands; one line says when your site is up to date again, not merely when the feed runs again. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1390,13 +1392,21 @@ back anything, it has no Supervisor access, and no switch.
   that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
   every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
   One install's start once sent four messages at once.
+- **The week's plan usage:** every 5 minutes the probe reads the week's figure Claude Code reports (the plan reading,
+  above) and tells you once when 80 percent of the week's allowance is used and once when all of it is, naming when it
+  resets, for each weekly window. Both come only from 9 AM to 9 PM: one reached at night waits for the morning, the higher
+  one alone, and is dropped if the week was reset meanwhile. A figure that is missing, over 2 hours old or past its reset
+  says nothing. His session stopping on a usage limit is an alarm of its own, at any hour and whichever comes first: that
+  limit may be the 5-hour one, and the liveness check, asked every 15 minutes, runs into it even while he is idle. One
+  quiet line comes at the reset, and at an early one: a figure 3 points or more under the highest one seen, or of another
+  window, starts the count again once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the App never repeats it.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
   the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
-  troubles (dropped, empty, lock). The restart counts that can mean Cain keeps crashing push, on his
+  troubles (dropped, empty, lock; one that leaves your site behind for 2 hours pushes). The restart counts that can mean Cain keeps crashing push, on his
   bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
   update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot

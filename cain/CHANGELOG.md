@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.10
+
+- Your phone tells you once when 80 percent of the week's Claude allowance is used and once when all of it is, with the day and time it resets. At night either waits until 9 AM. If Cain then stops on a limit, that is a separate alarm, at any hour.
+- If your allowance is reset early, one quiet line says so and you are told again at 80 percent and at the end.
+- If your site has been behind your list for 2 hours while its feed is running, your phone tells you that too, once per outage. If your site is waiting on your OK for 2 hours, that also brings this alarm.
+
 ## 0.35.9
 
 - If Cain freezes, you hear it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.

@@ -42,7 +42,7 @@ function world() {
     // the fresh mark, and for "end" ends the run, confirms it, and starts a new run 20 seconds later.
     // takes: what each take said; runs: how many runs started (the first included).
     toldAt: null as number | null, runner: true, takes: [] as string[], runs: 1, nextRun: 0, between: undefined as undefined | (() => void),
-    fails: 0, say: undefined as undefined | ((line: string) => number),
+    usage: undefined as undefined | PassDeps["usage"], fails: 0, say: undefined as undefined | ((line: string) => number),
     // Round 3: notice.sh itself (a real run of it) in place of the fake, and a ping the test settles.
     real: undefined as undefined | ((...a: string[]) => number), ping: undefined as undefined | (() => Promise<boolean>),
     // A removal or a write made to fail, handed in through the pass's and the take's own dependencies.
@@ -54,7 +54,7 @@ function world() {
       writeFileSync(join(dir, "delivered"), `${at - 60}\n`);
       writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
       const d: PassDeps = {
-        p, now: at, up: at - w.boot, quick, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
+        p, now: at, up: at - w.boot, quick, usage: w.usage, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
         view: () => w.capture ? { capture: w.view.capture, prompt: w.view.prompt } : null,
         transcript: () => w.transcript ? { sig: w.transcript, tail: w.transcript, at: w.wrote } : null,
         between: w.between, faults: w.faults, ping: w.ping ?? (async () => true), notice: (...a) => {
@@ -374,6 +374,53 @@ describe("restarts (point 5)", () => {
 });
 
 describe("while raised (point 6)", () => {
+  test("the week's allowance all used and his session stopping on a limit are told each on its own, whichever is first", async () => {
+    const pushes = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "tell").map((n) => n[1]);
+    const stop = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" } as View;   // the 5-hour limit's own line
+    for (const [first, want] of [["stop", ["usage-limit", "usage-all"]], ["usage", ["usage-all", "usage-limit"]]] as const) {
+      const w = world(), spent = () => ({ used: 100, resets: T + 86400, at: w.now });
+      await w.pass(T);
+      w.answers = false;
+      if (first === "usage") w.usage = spent; else w.view = stop;
+      await w.pass(T + 300);
+      w.usage = spent; w.view = stop;
+      await run(w, T + 600, T + 7200);
+      expect([first, pushes(w), w.raised()]).toEqual([first, [...want], true]);
+      await w.pass(T + 86400);                                         // the reset's quiet line, whichever came first
+      expect([first, w.notices.filter((n) => n[0] === "clear" && n[1] === "usage").length]).toEqual([first, 1]);
+    }
+    // Only 80 percent used: the stop is another limit (the 5-hour one), and is told.
+    const w = world();
+    w.usage = () => ({ used: 85, resets: T + 86400, at: w.now });
+    await w.pass(T); w.view = stop; await run(w, T + 300, T + 3600);
+    expect(pushes(w)).toEqual(["usage-most", "usage-limit"]);
+  });
+  test("the allowance running out at night: his session's stop is told then, on what the liveness check runs into; the usage line waits for 9 AM", async () => {
+    const line = "You've hit your weekly limit · resets Nov 22, 10am (America/New_York)";
+    const entry = JSON.stringify({ type: "assistant", uuid: "u-week-1", isApiErrorMessage: true, message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text: line }] } });
+    const night = T + 16 * 3600, nine = T + 23 * 3600;                    // Saturday 2 AM and 9 AM
+    for (const seen of ["screen", "transcript"]) {
+      const w = world(), ends: number[] = [];
+      w.boot = night - 86400;
+      w.usage = () => w.now < night + 7200 ? { used: 100, resets: T + 2 * 86400, at: Math.min(w.now, night) } : null;
+      await run(w, night - 1800, night);
+      expect([seen, w.notices.filter((n) => n[0] === "tell")]).toEqual([seen, []]);   // all used, and he sat idle: nothing pushes
+      w.answers = false;                                                  // the next liveness check meets the limit
+      let asked = 0;
+      for (let t = night + 300; t < nine; t += 300) {
+        await w.pass(t);
+        if (!asked && existsSync(w.p.ask)) {
+          asked = t;
+          if (seen === "screen") w.view = { capture: LIMIT_SCREEN.replace("5-hour limit reached ∙ resets 3pm", line), prompt: "ready", screen: "ready" }; else w.transcript = entry;
+        }
+        if (w.toldAt !== null) ends.push(w.toldAt);
+      }
+      expect([seen, w.notices.filter((n) => n[0] === "tell").map((n) => n[1])]).toEqual([seen, ["usage-limit"]]);
+      expect([seen, ends[0] - night <= 20 * 60, ends[0] - asked]).toEqual([seen, true, 300]);
+      await w.pass(nine);
+      expect(w.notices.at(-1)).toEqual(["tell", "usage-all", "on Sunday, November 22 at 10:00 AM"]);
+    }
+  }, 60_000);
   test("frozen is upgraded once to usage-limit when the limit shows, and only once", async () => {
     const w = world();
     w.answers = false;
