@@ -5,7 +5,7 @@ loop with the drive dry run on write to Google exactly what the installed releas
 (method, title, start, end, read by read) and make exactly as many map lookups on the Family path. The
 dry run's own lookups (it looks his drives up) are counted apart and its writes for him are none. Main's
 own run is made now, from git (tests/tools/family_replay.py, mains_code.py): no recording to keep up. When
-harness/app is exactly main's there is nothing to compare, and the test says so as a skip, never a pass.
+harness/app/harness is exactly main's there is nothing to compare, and the test says so as a skip, never a pass.
 """
 import sys
 from pathlib import Path
@@ -29,7 +29,7 @@ def test_the_dry_run_writes_to_google_and_looks_up_exactly_what_the_installed_re
     assert head["own_lookups"] > 0                         # and it does look his drives up
     assert any(w[1] == "Busy (drive there)" for read in head["writes"] for w in read)        # Family's drives
     try:
-        main = mains_code.baseline("harness/app")
+        main = mains_code.baseline()
     except mains_code.Unchanged as same:
         pytest.skip(str(same))
     installed = family_replay.installed(main, tmp_path)
@@ -37,7 +37,7 @@ def test_the_dry_run_writes_to_google_and_looks_up_exactly_what_the_installed_re
     assert head["lookups"] == installed["lookups"], main   # the Family path's map lookups
 
 
-def _same(path):
+def _same():
     raise mains_code.Unchanged("nothing to compare")
 
 

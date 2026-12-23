@@ -12,31 +12,39 @@ passed.
 """
 from __future__ import annotations
 
+import functools
+import importlib.util
+import io
 import os
 import subprocess
+import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = "refs/remotes/origin/main"
+APP = "harness/app/harness"
+_kept: list[tempfile.TemporaryDirectory] = []
 
 
 class Unchanged(Exception):
     """The code under test is exactly main's: there is nothing to compare."""
 
 
-def git(root: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+def git(root: Path, *args: str, ok: tuple[int, ...] = (0,), stdin: bytes = b"") -> subprocess.CompletedProcess:
     """One git command (its output in bytes). An exit code not in `ok` stops the run, with git's own words."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}       # a hook's GIT_DIR is not ours
-    done = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True)
+    done = subprocess.run(["git", *args], cwd=root, env=env, input=stdin, capture_output=True)
     if done.returncode not in ok:
         raise RuntimeError(f"main's code can't be read: git {' '.join(args)} gave {done.returncode}: "
                            f"{done.stderr.decode(errors='replace').strip() or 'no reason'}")
     return done
 
 
-def baseline(path: str, root: Path = ROOT) -> str:
-    """The commit of main to compare `path` (a file or folder in the repository) with. Raises Unchanged when the
-    files here, uncommitted edits included, are the same as that commit's; RuntimeError when git can't tell."""
+def baseline(root: Path = ROOT, folder: str = APP) -> str:
+    """The commit of main to compare the application's code with. Raises Unchanged when the files here, committed or
+    not, are the same as that commit's; RuntimeError when git can't tell."""
     def say(*args, **kw):
         return git(root, *args, **kw).stdout.decode().strip()
 
@@ -49,7 +57,33 @@ def baseline(path: str, root: Path = ROOT) -> str:
     if len(bases) != 1:
         raise RuntimeError(f"main's code can't be chosen: {head} and main ({main}) have {len(bases)} merge bases, "
                            "not one. Merge origin/main first")
-    code = say("rev-parse", "--verify", f"{bases[0]}:{path}")            # git's id for it there; missing stops the run
-    if git(root, "diff", "--quiet", "--no-ext-diff", bases[0], "--", path, ok=(0, 1)).returncode == 0:
-        raise Unchanged(f"{path} is exactly main's at {bases[0]} ({code}): nothing to compare")
+    tree = say("rev-parse", "--verify", f"{bases[0]}:{folder}")          # missing there stops the run
+    mains = {name: about.split()[2] for about, name in
+             (entry.split("\t") for entry in say("ls-tree", "-r", "-z", tree).split("\0") if entry)}
+    # The files themselves, each hashed by git: not the index, which an untracked or assume-unchanged file escapes.
+    here = [f.relative_to(root / folder).as_posix() for f in (root / folder).rglob("*")
+            if not f.is_dir() and "__pycache__" not in f.parts]
+    ids = say("hash-object", "--stdin-paths", stdin="".join(f"{folder}/{f}\n" for f in here).encode()).split()
+    if dict(zip(here, ids, strict=True)) == mains:
+        raise Unchanged(f"{folder} is exactly main's at {bases[0]} ({tree}): nothing to compare")
     return bases[0]
+
+
+def extract(commit: str, into: Path) -> None:
+    """Main's harness/ and tests/ at `commit`, written into a folder."""
+    with tarfile.open(fileobj=io.BytesIO(git(ROOT, "archive", commit, "harness", "tests").stdout)) as archive:
+        archive.extractall(into, filter="data")
+
+
+@functools.cache
+def package(commit: str) -> str:
+    """Main's whole harness package at `commit`, importable here under the name returned. Its modules import each other
+    relatively, so under a name of its own they never meet this branch's."""
+    folder = tempfile.TemporaryDirectory(prefix="mains-harness-")
+    _kept.append(folder)                                                 # until the run ends: some imports come late
+    extract(commit, Path(folder.name))
+    name, home = f"mains_harness_{commit}", Path(folder.name) / APP
+    spec = importlib.util.spec_from_file_location(name, home / "__init__.py", submodule_search_locations=[str(home)])
+    sys.modules[name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules[name])
+    return name

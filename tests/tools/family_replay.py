@@ -18,13 +18,11 @@ map lookups made for his own appointments (drive.Drives.lookups, per path), are 
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -151,10 +149,9 @@ if os.environ.get(OUT_ENV):
 
 def installed(commit: str, tmp: Path) -> dict:
     """What the scenario writes on main's own code at `commit`, run now."""
-    from mains_code import ROOT, git                  # here only: this file's copy in main's tree has no use for it
+    from mains_code import extract                    # here only: this file's copy in main's tree has no use for it
     tree, out = tmp / "main", tmp / "main.json"
-    with tarfile.open(fileobj=io.BytesIO(git(ROOT, "archive", commit, "harness", "tests").stdout)) as archive:
-        archive.extractall(tree, filter="data")
+    extract(commit, tree)
     target = tree / "tests" / "family_replay_case.py"
     shutil.copy(__file__, target)
     env = {**os.environ, OUT_ENV: str(out), "PYTHONHASHSEED": "0"}

@@ -10,7 +10,7 @@ COPY app /opt/harness
 COPY rootfs /
 # The build identifier (ninth round): one hash over every shipped file, this Dockerfile, config.yaml
 # and rootfs included, kept in /opt/harness/BUILD_ID so the install step runs once per build.
-# config.yaml then stays beside BUILD_ID, where the package reads its version; the build fails if it can't.
+# config.yaml then stays beside the package, where the package reads its version; the build fails if it can't.
 COPY Dockerfile config.yaml /tmp/harness-build/
 COPY rootfs /tmp/harness-build/rootfs
 

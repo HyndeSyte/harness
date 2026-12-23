@@ -31,6 +31,6 @@ def test_the_image_compared_must_carry_this_runs_stamp():
 
 
 def test_the_required_jobs_are_untouched():
-    assert "- run: python -m pytest -q -p no:cacheprovider\n" in job("pytest")
+    assert "- run: python -m pytest -q -rs -p no:cacheprovider\n" in job("pytest")
     assert "- run: bun test cain/tests\n" in job("bun") and "--no-cache" not in job("pytest") + job("bun")
     assert "if:" not in job("pytest") + job("bun") and "continue-on-error" not in WF

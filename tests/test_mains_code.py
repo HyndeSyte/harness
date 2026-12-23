@@ -1,5 +1,6 @@
 """Choosing main's code to compare with (tests/tools/mains_code.py), each case in a small throwaway repository."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,9 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
-from mains_code import Unchanged, baseline  # noqa: E402
-
-APP = "harness/app"
+from mains_code import APP, ROOT, Unchanged, baseline  # noqa: E402
 
 
 def _git(cwd, *args):
@@ -27,7 +26,7 @@ def _write(repo, path, text):
 
 
 def _commit(repo, **files):
-    """One commit. app=, version= and other= are the text of a file in harness/app, of config.yaml and outside both."""
+    """One commit. app=, version= and other= are the text of a file of the application, of config.yaml and outside both."""
     names = {"app": APP + "/plan.py", "version": "harness/config.yaml", "other": "cain/x"}
     for name, text in files.items():
         _write(repo, names[name], text)
@@ -64,9 +63,9 @@ def _tip(repo):
 
 def test_a_change_is_compared_with_main_committed_or_not(repo):
     _write(repo, APP + "/plan.py", "mine")
-    assert baseline(APP, repo) == _tip(repo)
+    assert baseline(repo) == _tip(repo)
     _commit(repo, app="mine")
-    assert baseline(APP, repo) == _tip(repo)
+    assert baseline(repo) == _tip(repo)
 
 
 def test_githubs_merge_commit_is_compared_with_mains_tip_even_if_main_moves_again(repo):
@@ -74,16 +73,16 @@ def test_githubs_merge_commit_is_compared_with_mains_tip_even_if_main_moves_agai
     tip = _main_moves(repo, other="landed")
     _git(repo, "checkout", "-q", "--detach", tip)                        # as GitHub makes it: main first, then the head
     _git(repo, "merge", "-q", "--no-ff", "-m", "x", "work")
-    assert baseline(APP, repo) == tip
+    assert baseline(repo) == tip
     _main_moves(repo, app="three")
-    assert baseline(APP, repo) == tip
+    assert baseline(repo) == tip
 
 
 def test_a_branch_behind_main_is_compared_with_the_main_it_was_built_on(repo):
     built_on = _tip(repo)
     _commit(repo, app="mine")
     _main_moves(repo, app="three")
-    assert baseline(APP, repo) == built_on
+    assert baseline(repo) == built_on
 
 
 def test_a_merge_only_catch_up_is_compared_with_the_main_it_merged(repo):
@@ -92,36 +91,48 @@ def test_a_merge_only_catch_up_is_compared_with_the_main_it_merged(repo):
     _commit(repo)
     tip = _main_moves(repo, app="three")
     _git(repo, "merge", "-q", "-m", "x", "origin/main")
-    assert baseline(APP, repo) == tip
+    assert baseline(repo) == tip
 
 
 def test_the_same_code_is_never_compared_nor_swapped_for_an_older_commit(repo):
     with pytest.raises(Unchanged, match=f"{APP} is exactly main's at {_tip(repo)} "):        # main itself, after a push
-        baseline(APP, repo)
+        baseline(repo)
     _commit(repo, other="Cain only")
     with pytest.raises(Unchanged, match="nothing to compare"):
-        baseline(APP, repo)
+        baseline(repo)
 
 
 def test_a_version_only_bump_is_the_same_code(repo):
     _commit(repo, version="3")
     with pytest.raises(Unchanged, match="nothing to compare"):
-        baseline(APP, repo)
+        baseline(repo)
 
 
-def test_a_change_beside_the_file_compared_leaves_that_file_the_same(repo):
-    _write(repo, APP + "/other.py", "mine")
-    _commit(repo)
-    assert baseline(APP, repo) == _tip(repo)
+def test_a_new_file_counts_before_git_knows_it_and_a_cache_never_does(repo):
+    _write(repo, APP + "/__pycache__/plan.pyc", "x")
     with pytest.raises(Unchanged):
-        baseline(APP + "/plan.py", repo)
+        baseline(repo)
+    _write(repo, ".git/info/exclude", "new.py\n")                       # nor is it lost for being ignored
+    _write(repo, APP + "/new.py", "mine")
+    assert baseline(repo) == _tip(repo)
+    (repo / APP / "new.py").rename(repo / APP / "plan.py2")
+    (repo / APP / "plan.py").unlink()
+    assert baseline(repo) == _tip(repo)
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_change_gits_index_was_told_to_overlook_still_counts(repo, flag):
+    _git(repo, "update-index", flag, APP + "/plan.py")
+    _write(repo, APP + "/plan.py", "mine")
+    assert _git(repo, "status", "--porcelain") == ""
+    assert baseline(repo) == _tip(repo)
 
 
 def test_a_shallow_clone_stops_the_run(repo):
     _git(repo.parent, "clone", "-q", "--depth=1", (repo.parent / "up").as_uri(), "shallow")
     _write(repo.parent / "shallow", APP + "/plan.py", "mine")
     with pytest.raises(RuntimeError, match="this clone is shallow. Run: git fetch --unshallow"):
-        baseline(APP, repo.parent / "shallow")
+        baseline(repo.parent / "shallow")
 
 
 def _lose(repo, commit):
@@ -138,33 +149,34 @@ def _lose(repo, commit):
     lost.unlink()
 
 
-@pytest.mark.parametrize("lost", ["HEAD", "HEAD^", "origin/main", "origin/main^{tree}"])
-def test_a_commit_that_cant_be_read_stops_the_run(repo, lost):
+@pytest.mark.parametrize("lost", ["HEAD", "HEAD^", "origin/main", "origin/main^{tree}", "origin/main:" + APP])
+def test_a_commit_or_folder_that_cant_be_read_stops_the_run(repo, lost):
+    """The last one is only met when the code itself is compared: git's failure there is not "it differs"."""
     _commit(repo, app="mine")
     _commit(repo, app="mine too")
     _lose(repo, _git(repo, "rev-parse", lost))
     with pytest.raises(RuntimeError, match=r"main's code can't be read: git .+ gave \d+: .+"):
-        baseline(APP, repo)
+        baseline(repo)
 
 
 def test_odd_states_of_a_repository_stop_the_run(repo, tmp_path):
     with pytest.raises(RuntimeError, match="harness/gone"):              # not on main: never "the same"
-        baseline("harness/gone", repo)
+        baseline(repo, "harness/gone")
     _commit(repo, app="mine")
     _main_moves(repo, app="three")
     subprocess.run(["git", "merge", "origin/main"], cwd=repo, capture_output=True)            # a conflict, left there
     with pytest.raises(RuntimeError, match="a merge is half done"):
-        baseline(APP, repo)
+        baseline(repo)
     _git(repo, "merge", "--abort")
     _git(repo, "checkout", "-q", "--orphan", "apart")
     _commit(repo, app="apart")
     with pytest.raises(RuntimeError, match="have 0 merge bases"):
-        baseline(APP, repo)
+        baseline(repo)
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     with pytest.raises(RuntimeError, match="refs/remotes/origin/main"):
-        baseline(APP, repo)
+        baseline(repo)
     with pytest.raises(RuntimeError, match="not a git repository"):
-        baseline(APP, tmp_path)
+        baseline(tmp_path)
 
 
 def test_two_merge_bases_stop_the_run(repo):
@@ -179,4 +191,11 @@ def test_two_merge_bases_stop_the_run(repo):
     _git(repo, "merge", "-q", "-m", "x", before)
     _commit(repo, app="mine")
     with pytest.raises(RuntimeError, match="have 2 merge bases, not one"):
-        baseline(APP, repo)
+        baseline(repo)
+
+
+def test_the_package_never_imports_itself_by_name():
+    """mains_code.package gives main's copy a name of its own: "import harness" in it would reach this branch's."""
+    named = [f.name for f in (ROOT / APP).rglob("*.py")
+             if re.search(r"^\s*(import|from) harness\b", f.read_text(encoding="utf-8"), re.M)]
+    assert named == []

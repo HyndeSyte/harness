@@ -847,16 +847,19 @@ def _minutes(spans):
 
 
 def _main_and_this(personal, family, classes, drive, now=DEC_14):
-    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one."""
-    from test_sync_plan_fuzz import _main_planner
+    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one,
+    and why they weren't compared when this code is exactly main's (test_sync_plan_fuzz._mains)."""
+    from test_sync_plan_fuzz import _as, _mains
     from harness import sync_plan as this
+    main, _, same = _mains()
     got = []
-    for module in (_main_planner(), this):
-        world = module.World(list(personal), list(family), dict(classes), frozenset(), CFG, now, frozenset())
+    for module in (main, this):
+        world = module.World([_as(module.Src, s) for s in personal], [_as(module.Src, s) for s in family], dict(classes),
+                             frozenset(), _as(module.Cfg, CFG), now, frozenset())
         p = module.plan(world, drive=drive, place=PLACES.get)
         got.append((p, sorted((w.start, w.end) for w in p.wants.values()
                               if w.role in (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK))))
-    return got
+    return *got, same
 
 
 def test_a_run_whose_way_there_is_unknown_keeps_its_drive_home_up_to_something_at_home():
@@ -869,13 +872,15 @@ def test_a_run_whose_way_there_is_unknown_keeps_its_drive_home_up_to_something_a
     one_way = {(SCHOOL, HOME): 30, (HOME, CLINIC): 30, (CLINIC, HOME): 30, (SCHOOL, CLINIC): 20,
                (CLINIC, SCHOOL): 20}
     drive = lambda a, b: one_way.get((a, b))                            # noqa: E731
-    (_, then), (p, now) = _main_and_this([parcel, pt], [school], {school.key: "school"}, drive)
+    (_, then), (p, now), same = _main_and_this([parcel, pt], [school], {school.key: "school"}, drive)
     home = [(parcel.start.astimezone(UTC), parcel.end.astimezone(UTC))]
     assert not _minutes(then) - _minutes(now + home), (then, now)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 8), at(16, 8, 35))
     assert span(p, k(DRIVE_THERE, pt, "there")) == (at(16, 8, 40), at(16, 8, 55))
     assert f"{UNPLACED}|{school.key}" in p.issues                      # no way to the school yet: said
     assert f"{IMPOSSIBLE}|{pt.key}" in p.issues                         # 15 minutes from the delivery, the drive is 30
+    if same:
+        pytest.skip(same)
 
 
 @pytest.mark.parametrize("pickup", [False, True])

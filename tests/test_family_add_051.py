@@ -261,23 +261,24 @@ def test_the_version_agrees_everywhere():
     assert labels == [__version__]                                       # the image's label says the same
 
 
-def _laid_out(package, *configs, marked=False):
-    """A package folder, with a config.yaml (its version as given) in each of `configs`, and the image's marker."""
+def _laid_out(package, *configs):
+    """A package folder, with a config.yaml (its version as given) in each of `configs`."""
     package.mkdir(parents=True)
     for folder, version in configs:
         (folder / "config.yaml").write_text(f'name: X\nversion: "{version}"\n', encoding="utf-8")
-    if marked:
-        (package.parent / "BUILD_ID").write_text("0123456789abcdef\n", encoding="utf-8")
     return package
 
 
-def test_the_image_reads_the_config_its_dockerfile_leaves_beside_the_build_id(tmp_path):
-    from harness import _version
+def test_the_image_reads_the_config_its_dockerfile_leaves_beside_the_package(tmp_path):
+    from harness import _version, buildid
     docker = (ADDON / "Dockerfile").read_text(encoding="utf-8")
     assert docker.index("> /opt/harness/BUILD_ID") < docker.index("mv /tmp/harness-build/config.yaml /opt/harness/config.yaml")
     assert "assert harness.__version__ != 'unknown'" in docker           # an image that can't tell isn't built
+    assert (ADDON / "app" / "SOURCE_TREE").is_file()                     # the source tree's mark, never in the image,
+    assert "app/SOURCE_TREE" in (ADDON / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "SOURCE_TREE" in buildid.SKIP_FILES                           # nor in the build id the two must share
     app = tmp_path / "opt" / "harness"
-    package = _laid_out(app / "harness", (app, "9.8.7"), marked=True)
+    package = _laid_out(app / "harness", (app, "9.8.7"))
     assert _version(package) == "9.8.7"
     for bad in (b'version: "9.8"\n', b'version: "9.8.7"\nversion: "9.8.8"\n', b"name: X\n", b'version: "9.8.7"\n\xff'):
         (app / "config.yaml").write_bytes(bad)
@@ -290,7 +291,7 @@ def test_an_image_never_reads_the_config_of_the_folders_above(tmp_path, where):
     from harness import _version
     package = tmp_path / where
     above = package.parents[1]
-    _laid_out(package, (above, "1.2.3"), marked=True)
+    _laid_out(package, (above, "1.2.3"))
     (above / "Dockerfile").write_text("FROM x\n", encoding="utf-8")
     (above / "app").mkdir(exist_ok=True)
     assert _version(package) == "unknown"                                # its own is missing
@@ -298,15 +299,16 @@ def test_an_image_never_reads_the_config_of_the_folders_above(tmp_path, where):
     assert _version(package) == "1.3.0"
 
 
-def test_a_source_tree_with_no_config_is_unknown_whatever_lies_around_it(tmp_path):
+@pytest.mark.parametrize("name", ["harness", "harness-main"])
+def test_a_source_tree_reads_its_own_config_whatever_it_is_named_and_whatever_lies_around_it(tmp_path, name):
     from harness import _version
-    addon = tmp_path / "harness"
+    addon = tmp_path / name
     package = _laid_out(addon / "app" / "harness", (addon / "app", "1.2.3"), (tmp_path, "1.2.4"))
-    assert _version(package) == "unknown"
+    (addon / "app" / "SOURCE_TREE").write_text("", encoding="utf-8")
+    (addon / "app" / "BUILD_ID").write_text("0123456789abcdef\n", encoding="utf-8")          # left by a local run
+    assert _version(package) == "unknown"                                # its own is missing
     (addon / "config.yaml").write_text('version: "1.2.5"\n', encoding="utf-8")
     assert _version(package) == "1.2.5"
-    neither = tmp_path / "lib" / "harness"                               # no marker and not the source tree's shape
-    assert _version(_laid_out(neither, (neither.parent, "1.2.6"), (tmp_path, "1.2.7"))) == "unknown"
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

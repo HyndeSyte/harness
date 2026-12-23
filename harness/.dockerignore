@@ -4,3 +4,5 @@
 **/*.pyc
 **/*.pyo
 app/BUILD_ID
+# Only the source tree has this: harness/__init__.py then reads the version one folder up.
+app/SOURCE_TREE

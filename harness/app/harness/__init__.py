@@ -14,16 +14,12 @@ import re
 
 
 def _version(package: pathlib.Path) -> str:
-    """The version in this layout's own config.yaml, or "unknown": never another folder's. The image is marked by
-    the BUILD_ID its Dockerfile writes beside the package's folder, and its config.yaml is there too, whatever lies
-    above; the source tree is harness/app/harness, and its config.yaml is harness/'s. The marker, not where a
-    config.yaml happens to be, decides, so a missing one is never made up for by a neighbour's."""
-    if (package.parent / "BUILD_ID").exists():
-        config = package.parent / "config.yaml"
-    elif package.parts[-3:] == ("harness", "app", "harness"):
-        config = package.parents[1] / "config.yaml"
-    else:
-        return "unknown"
+    """The version in this layout's own config.yaml, or "unknown": never another folder's. The source tree alone holds
+    SOURCE_TREE beside the package, which says the config.yaml is one folder up. Anywhere else, the image included,
+    it is the one beside the package's folder (the Dockerfile leaves it there), or none: nothing above is looked at,
+    whatever the folders are named or happen to hold."""
+    beside = package.parent
+    config = (beside.parent if (beside / "SOURCE_TREE").is_file() else beside) / "config.yaml"
     try:
         found = re.findall(r'^version: ?"?(\d+\.\d+\.\d+)"?$', config.read_text("utf-8"), re.M)
     except (OSError, ValueError):

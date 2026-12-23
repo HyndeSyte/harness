@@ -16,7 +16,7 @@ import pathlib
 import sys
 
 SKIP_DIRS = {"__pycache__"}
-SKIP_FILES = {"BUILD_ID"}
+SKIP_FILES = {"BUILD_ID", "SOURCE_TREE"}      # and .dockerignore keeps both out of the image
 
 
 def files(addon: pathlib.Path | None, app: pathlib.Path) -> list[tuple[str, pathlib.Path]]:

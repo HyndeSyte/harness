@@ -1,7 +1,8 @@
 """0.28.9: a seeded fuzz of the drive-block planner against main's (read from git, mains_code.py).
 
-When the planner is exactly main's, every day is still held to the rules below, but nothing was compared: the test then
-ends as a skip that says so, never a pass. If main's planner can't be read the test fails.
+Main's planner runs on main's own helpers. When harness/app/harness is exactly main's, every day is still held to the
+rules below, but nothing was compared: the test then ends as a skip that says so, never a pass. If main's planner
+can't be read the test fails.
 
 A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
 empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
@@ -9,10 +10,11 @@ needs for no drive around something at home (_needed), and what main's drive ran
 Something at home over a gap's edge (from before it, past it, or all day) sends him nowhere: review round 1, 2."""
 from __future__ import annotations
 
+import dataclasses
+import importlib
 import math
 import random
 import sys
-import types
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -26,7 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
 import mains_code  # noqa: E402
 
-PLANNER = "harness/app/harness/sync_plan.py"
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
 HOME, SCHOOL = "10 Home St, Town, VA", "1 School St, Town, VA"
@@ -41,12 +42,24 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner(commit):
-    code = mains_code.git(mains_code.ROOT, "show", f"{commit}:{PLANNER}").stdout.decode("utf-8")
-    mod = types.ModuleType("harness.sync_plan_main")
-    mod.__package__ = "harness"                    # its own imports are relative
-    sys.modules[mod.__name__] = mod
-    exec(compile(code, "sync_plan_main.py", "exec"), mod.__dict__)
-    return mod
+    """Main's planner, on main's own helpers: its whole package, apart from this branch's modules."""
+    return importlib.import_module(mains_code.package(commit) + ".sync_plan")
+
+
+def _mains():
+    """(main's planner, its commit, ""), or when this code is exactly main's (this planner, "", why nothing is
+    compared): the test then checks what it can and ends in that skip."""
+    try:
+        base = mains_code.baseline()
+    except mains_code.Unchanged as same:
+        return new, "", str(same)
+    return _main_planner(base), base, ""
+
+
+def _as(cls, item):
+    """The item as another package's class of it: the fields that class has."""
+    return item if type(item) is cls else cls(**{f.name: getattr(item, f.name) for f in dataclasses.fields(cls)
+                                                 if hasattr(item, f.name)})
 
 
 def _spans(p):
@@ -105,7 +118,8 @@ def _day(rng):
 
 
 def _plan(module, personal, family, drives):
-    world = module.World(list(personal), list(family), {s.key: "school" for s in family}, frozenset(), CFG, NOW,
+    personal, family = ([_as(module.Src, s) for s in found] for found in (personal, family))
+    world = module.World(personal, family, {s.key: "school" for s in family}, frozenset(), _as(module.Cfg, CFG), NOW,
                          frozenset())
     return module.plan(world, drive=lambda a, b: drives.get(frozenset({a, b})), place=lambda x: x)
 
@@ -206,25 +220,33 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
 
 
 def test_a_planner_of_mains_that_cant_be_read_fails_and_never_skips():
-    with pytest.raises(RuntimeError, match="main's code can't be read: git show 0000"):
+    with pytest.raises(RuntimeError, match="main's code can't be read: git archive 0000"):
         _main_planner("0" * 40)
 
 
 def test_the_same_planner_is_reported_as_not_compared_never_as_a_pass(monkeypatch):
-    def same(path):
+    def same():
         raise mains_code.Unchanged("nothing to compare")
     monkeypatch.setattr(mains_code, "baseline", same)
     with pytest.raises(pytest.skip.Exception, match="nothing to compare"):
         test_the_planner_against_mains(0, monkeypatch)
 
 
+def test_a_broken_helper_beside_the_planner_is_caught(monkeypatch):
+    """Review of 9ab19f46: main's planner ran on this branch's drive.same_place, so breaking it broke both alike."""
+    from harness import drive
+    main = _main_planner(mains_code.git(mains_code.ROOT, "rev-parse", "HEAD").stdout.decode().strip())
+    monkeypatch.setattr(drive, "same_place", lambda *a, **kw: False)
+    monkeypatch.setattr(new, "same_place", drive.same_place)
+    assert main.same_place(HOME, HOME) and main.same_place.__module__.startswith("mains_harness_")
+    monkeypatch.setattr(sys.modules[__name__], "_mains", lambda: (main, "HEAD", ""))
+    with pytest.raises(AssertionError, match="days, against main's planner at HEAD"):
+        test_the_planner_against_mains(0, monkeypatch)
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_the_planner_against_mains(seed, monkeypatch):
-    try:
-        base, same = mains_code.baseline(PLANNER), ""
-    except mains_code.Unchanged as unchanged:
-        base, same = "", str(unchanged)
-    old = new if same else _main_planner(base)
+    old, base, same = _mains()
     rng = random.Random(8_289 + seed)
     kept: list[list] = []
     chain = new._chain
@@ -264,7 +286,8 @@ def test_the_planner_against_mains(seed, monkeypatch):
         applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
-            if (p_new.wants, p_new.issues) != (p_old.wants, p_old.issues):
+            if ({k: _as(old.Want, w) for k, w in p_new.wants.items()} != p_old.wants
+                    or {k: _as(old.Issue, i) for k, i in p_new.issues.items()} != p_old.issues):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
             counted["same"] += 1
             continue
