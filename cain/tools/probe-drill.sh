@@ -114,6 +114,12 @@ kill_exact() {
 # session.sh starts it.
 PLUGIN_SERVER=(/usr/local/bin/bun /usr/local/bin/bun /opt/cain/discord/plugin/server.ts)
 CLAUDE_CODE=(/usr/local/bin/claude claude --permission-mode auto --channels plugin:discord@claude-plugins-official)
+# Since 0.35.4 session.sh gives each session an id of its own, kept in his folder: read again before each kill.
+claude_code() {
+  local id
+  id="$(as_cain cat /run/cain/tmux/claude.sid 2>/dev/null | tr -cd '0-9a-f-')"
+  CLAUDE_CODE=(/usr/local/bin/claude claude ${id:+--session-id "$id"} --permission-mode auto --channels plugin:discord@claude-plugins-official)
+}
 say "the Cain container: $C"
 
 alarm_up() { in_c test -s "/data/c1/notice.d/$1" 2>/dev/null && ! in_c grep -q '^clear 1' "/data/c1/notice.d/$1" 2>/dev/null; }
@@ -168,6 +174,7 @@ case "${1:-}" in
       sleep 330
       # Through /proc in the container (the image has no pkill): Claude Code, exactly as session.sh
       # starts it, ended by his own user with SIGKILL (an error exit); refused when not exactly one.
+      claude_code
       killed="$(kill_exact cain 9 "${CLAUDE_CODE[@]}" 2>/dev/null)"
       case "$killed" in killed:*) ;; *) fail "kill $i: Claude Code's process wasn't exactly one (${killed:-no answer}), so nothing was killed" ;; esac
       say "  kill $i: ended process ${killed#killed:}"

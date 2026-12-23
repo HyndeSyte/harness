@@ -20,6 +20,9 @@ export interface Theme {
   faint: string;
   line: string;
   lineRaised: string;
+  // The edge of a control that only its outline sets off (the message box, the talk bar, a notice's button): 3:1
+  // or better on every surface one sits on. The hairlines above are decoration and fall short of that.
+  edge: string;
   soft: string;
   // Never under text (faint and accent fail on it): the skeleton's bars and the sheet's handle only.
   soft2: string;
@@ -50,6 +53,7 @@ export const light: Theme = {
   faint: "#656a70",
   line: "#e6e0d6",
   lineRaised: "#e6e0d6",
+  edge: "#8a8378",
   soft: "#f0ebe3",
   soft2: "#e6dfd4",
   accent: "#a84e28",
@@ -76,6 +80,7 @@ export const dark: Theme = {
   faint: "#a29c94",
   line: "#312e29",
   lineRaised: "#45403a",
+  edge: "#8c857b",
   soft: "#34302c",
   soft2: "#423d37",
   accent: "#e58a5f",
@@ -159,6 +164,8 @@ export const GUTTER = 18;
 // The one spacing scale (points) and the corner sizes: a control, a row, a card, a pill.
 export const SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
 export const RADII = { control: 12, row: 14, card: RADIUS, need: 22, pill: 999 } as const;
+// From this text size up, things that share a row stack instead: a card's answers, and the area tiles sooner.
+export const BIG_TEXT = 1.2;
 // Every control is at least TAP tall; the one answer a card or a sheet asks for is TAP_MAIN.
 export const TAP = 44;
 export const TAP_MAIN = 54;
