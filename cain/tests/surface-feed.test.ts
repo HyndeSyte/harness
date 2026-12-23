@@ -708,7 +708,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   mkdirSync(join(dir, "opt"));
   writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/down" ] && exit 22\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
   const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"),
-    NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+    NOTICE_BOOT: "0", NOTICE_FEED_STATUS: join(dir, "opt", "alert.sh") };
   writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
   const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
   const sent = () => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
@@ -723,6 +723,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   mkdirSync(join(dir, "surface-feed"));
   writeFileSync(join(dir, "surface-feed", "status.txt"), "x\n");
   Bun.spawnSync(["touch", "-d", "20 minutes ago", join(dir, "surface-feed", "status.txt")]);
+  env.NOTICE_FEED_STATUS = join(dir, "surface-feed", "status.txt");
   n("tick");
   expect(sent().at(-1)).toContain("the feed stopped writing its status");
   expect(n("clear", "surface")).toBe(0);
@@ -925,7 +926,7 @@ describe("round 2", () => {
     mkdirSync(join(dir, "opt"), { recursive: true });
     writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
-    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
+    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: "0" };
   };
   const sent = (dir: string) => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
   const state = (dir: string, g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
@@ -966,6 +967,28 @@ describe("round 2", () => {
     expect(state(dir, "surfacewd")).toBe("");
     expect(sent(dir).at(-1)).toContain("site feed is running again");
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
+  });
+
+  test("a stopped feed is told once an outage, on his phone, never in the App's first 15 minutes, and cleared once it writes again", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-stopped-"));
+    const env: Record<string, string | undefined> = { ...process.env, ...home(dir) };
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt");
+    const at = (ago: string) => { writeFileSync(fs, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, fs]); };
+    at("8 hours");
+    env.NOTICE_BOOT = String(Math.floor(Date.now() / 1000) - 600);     // the App was off meanwhile: the feed gets its time
+    n("tick");
+    expect(sent(dir)).toEqual([]);
+    env.NOTICE_BOOT = "0";
+    n("tick");
+    rmSync(fs);                                                        // another cause, the same outage
+    n("tick");
+    expect(sent(dir).length).toBe(1);
+    at("1 minute");
+    n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd")]).toEqual([2, ""]);
+    expect(Bun.spawnSync(["bash", join(OPT, "notice.sh"), "dm", "surface-stopped", "x"], { env }).stdout.toString()).toEndWith("\npush\n");
   });
 
   test("3: a blocked feed keeps its grace clock through another stop and a new reason; the alarm goes once", async () => {

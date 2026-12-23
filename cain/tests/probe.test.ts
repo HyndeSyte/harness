@@ -16,7 +16,7 @@ import {
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
 
 const TZ = "America/New_York";
@@ -743,12 +743,16 @@ describe("the broker's hourly liveness check", () => {
     });
     return { s, toClient, toServer, answered: () => answered };
   }
-  test("handed only after Claude Code's initialize, as a message of his channel", async () => {
+  test("handed only once his session listens on the channel, as a message of it", async () => {
     const t = session();
     expect(t.s.probe("0000123")).toBe(false);
     await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
     t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
-    expect(t.s.probe("0000123")).toBe(true);
+    expect(t.s.probe("0000123", Date.now() + 3_600_000)).toBe(false);   // Claude Code would drop it unseen
+    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }));
+    t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [] } }));
+    expect(t.s.probe("0000123")).toBe(false);
+    expect(t.s.probe("0000123", Date.now() + LISTEN_MS + 1_000)).toBe(true);
     expect(t.toClient.at(-1).params.content).toBe(PROBE_LINE);
     expect(t.toClient.at(-1).params.meta.chat_id).toBe(PROBE_CHAT);
   });

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.6
+
+- If Cain freezes, you hear it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- If your site's feed stops running, your phone tells you, once per outage. One line tells you when it is running again.
+
 ## 0.35.5
 
 - Cain tells you before his Claude sign-in ends: once at 30 days or fewer and once more at 7, each with the date and the steps.

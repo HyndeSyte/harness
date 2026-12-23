@@ -55,9 +55,11 @@
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
+import { uptime } from "node:os";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
+import { across, HEAL_PASS_S, SLACK_S } from "./core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
@@ -257,7 +259,7 @@ export const TAIL_MAX = 64 * TAIL_BYTES;
 export const TX_ENTRIES = 2000;
 export const TX_MS = 1000;
 // only: that file's name, in place of the newest.
-export function transcriptTail(dir: string, only?: string): { sig: string; tail: string } | null {
+export function transcriptTail(dir: string, only?: string): { sig: string; tail: string; at: number } | null {
   const cain = Number(env.CAIN_UID ?? 1000), me = typeof process.getuid === "function" ? process.getuid() : 0;
   const until = Date.now() + TX_MS;
   let best: { name: string; mtime: number } | null = only === undefined ? null : { name: only, mtime: 0 };
@@ -281,7 +283,7 @@ export function transcriptTail(dir: string, only?: string): { sig: string; tail:
       readSync(fd, buf, 0, n, st.size - n);
       const t = buf.toString("utf8"), tail = n < st.size ? t.slice(t.indexOf("\n") + 1) : t;   // a cut first line left out
       const says = transcriptSays(tail, Infinity);
-      if (says.refused || says.worked || n === st.size || max >= TAIL_MAX) return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail };
+      if (says.refused || says.worked || n === st.size || max >= TAIL_MAX) return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail, at: Math.ceil(st.mtimeMs / 1000) };
     }
   } catch { return null; } finally { closeSync(fd); }
 }
@@ -299,11 +301,13 @@ export function gatewayState(p: Paths): Facts["gateway"] {
 
 export interface PassDeps {
   p: Paths; now: number; tz: string; mode: string;
+  up?: number;                                       // the machine's uptime at `now`, which setting the clock doesn't move
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
   view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
-  transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
+  transcript?: () => { sig: string; tail: string; at?: number } | null;   // the active session's transcript (stop signal)
   session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
   signin?: () => SigninState;                        // his sign-in file (signinNow)
+  quick?: boolean;                                   // a look between passes (restOf): the stop signal and its ask only
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
@@ -323,8 +327,26 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // The fresh lock's flock, loadable (round 3, 3): told once when it isn't.
   flockCheck(d.notice);
   const h: Hourly = json<Hourly>(p.hourly) ?? {};
+  // The clock was set when it moved and the machine's uptime didn't move with it (a slow pass moves both). The times
+  // kept then say nothing about his session, so it is asked again and judged afresh, a quiet fresh start too.
+  if (d.up !== undefined) {
+    const off = now - d.up;
+    if (h.off !== undefined && Math.abs(off - h.off) > SLACK_S) {
+      for (const k of ["asked", "answered", "timedOut", "grew"] as const) delete h[k];
+      io.rm(p.answered); io.rm(p.heard);
+      h.since = now;
+      if (h.base !== undefined) h.base = Math.min(h.base, now);
+      // Set back: his run would look started later than any ask, so none of them would be judged.
+      const st = readStuck(p), r = readRun(p);
+      if (r && r.at > now) io.write(p.session, JSON.stringify({ ...r, at: now }));
+      if (st.raised === "frozen" && !stopTold(st)) { drop(p.fresh, io); drop(p.freshTaken, io); drop(p.freshDone, io); keepStuck(p, across(st), io); }
+    }
+    h.off = off;
+  }
   const ans = num(p.answered);
   if (ans && h.asked && ans >= h.asked && !(h.answered && h.answered >= h.asked)) h.answered = ans;
+  // Longer without a look than two rests take: his silence through it counts only against an ask that was open.
+  if (now - (num(p.alive) ?? now) > 2 * PASS_EVERY_S + SLACK_S && (!h.asked || (h.answered ?? 0) >= h.asked)) h.since = now;
   const own = d.mode === "own";
   const facts: Facts = {
     now, plugin: d.plugin(), tmux: d.tmux(), gateway: gatewayState(p),
@@ -347,7 +369,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const ses = own ? d.session?.() ?? null : null;
   if (ses && ses.id !== h.sid) { h.base = h.sid === undefined || !run || run.at > now ? now : run.at; h.sid = ses.id; }
   const says = ses ? transcriptSays(ses.tail, now, h.base ?? now) : { refused: 0, worked: 0 };
-  const file = own ? d.signin?.() : undefined;
+  const file = own && !d.quick ? d.signin?.() : undefined;   // a quick look starts no program for it
   const out = own ? signedOut(h, now, says, file?.state ?? "unread", told, run?.at ?? null) : undefined;
   const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
@@ -368,8 +390,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
   const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
+  const life = Math.max(h.answered ?? 0, Math.min(tx?.at ?? h.grew ?? 0, now), h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
-  const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
+  const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, elsewhere: appStopped || had !== "" || told || (out === "proven" && !d.quick), alive, life, since: h.since,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();
@@ -384,7 +407,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   }
   const tellStop = (kind: string, cause: string, keep: Stuck): boolean => {
     if (d.notice("tell", kind, cause) !== 0) return false;
-    drop(p.fresh, io); drop(p.freshTaken, io);
+    if (kind !== "frozen-unhealed") { drop(p.fresh, io); drop(p.freshTaken, io); }   // that fresh start goes on
     keepStuck(p, keep, io); log(`the session stop signal: ${kind}, ${cause}`);
     return true;
   };
@@ -458,6 +481,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     }
   }
   io.write(p.hourly, JSON.stringify(h));
+  if (d.quick) return result;
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
@@ -482,6 +506,23 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const f = join(p.dir, "signin.json"), kept = file ? signinWarn(json<SigninKept>(f) ?? {}, file, now, d.tz, d.notice) : null;
   if (kept) io.write(f, JSON.stringify(kept));
   return result;
+}
+
+// The rest between two passes: while a quiet fresh start is under way, a quick look every HEAL_PASS_S, so the new
+// session is asked as soon as it is there and the bound of the stop signal holds. Counted from when the pass or the
+// look before it began (from: that pass, by clock), so the time they take adds nothing. Not while another alarm, or the
+// App's own stop, owns the outage (elsewhere): that may last days.
+export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep,
+  clock: () => number = () => performance.now() / 1000, from = clock()): Promise<void> {
+  for (let at = from; ;) {
+    const st = readStuck(p), end = from + PASS_EVERY_S;
+    const heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() !== "none";
+    const next = heal ? Math.min(at + HEAL_PASS_S, end) : end;
+    await sleep(Math.max(0, next - clock()) * 1000);
+    at = clock();
+    if (at >= end - 1) return;
+    await quick();
+  }
 }
 
 // -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------
@@ -712,7 +753,7 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
   const stale = (n: number) => n - t > FRESH_WAIT_S || t - n > 60;
   if (stale(now)) return aside("stale");
   const st = readStuck(p);
-  if (st.raised !== "frozen" || st.told !== false || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
+  if (st.raised !== "frozen" || st.freshRun !== run || st.freshPass !== pass) return aside("no quiet stop asks for it");
   const h = json<Hourly>(p.hourly) ?? {};
   if (Math.max(num(p.answered) ?? 0, h.answered ?? 0) >= t) return aside("he answered since");
   // His transcript and his screen, live: anything moving or waiting on him declines the take.
@@ -738,7 +779,7 @@ function takeOnce(p: Paths, now: number, mem: string, mode: string, io: TakeIO, 
     const n = clock();
     if (stale(n)) return aside("stale by the time the lock was had");
     const now2 = readStuck(p);
-    if (now2.raised !== "frozen" || now2.told !== false || now2.freshRun !== run || now2.freshPass !== pass || now2.fresh !== t) return aside("no quiet stop asks for it now");
+    if (now2.raised !== "frozen" || now2.freshRun !== run || now2.freshPass !== pass || now2.fresh !== t) return aside("no quiet stop asks for it now");
     const h2 = json<Hourly>(p.hourly) ?? {};
     if (Math.max(num(p.answered) ?? 0, h2.answered ?? 0) >= t) return aside("he answered since");
     if ((h2.grew ?? 0) > t) return aside("his transcript moved since");
@@ -1144,7 +1185,7 @@ if (import.meta.main) {
   const mode = () => (text(p.mode) ?? "").trim();
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
-  const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
+  const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), up: uptime(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
     signin: signinNow, session: () => watchedTail(p.transcripts, p.sid),
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
@@ -1155,13 +1196,15 @@ if (import.meta.main) {
       log(`liveness every 5 minutes; its outside heartbeat ${b.kind === "ok" ? "on" : b.kind === "invalid" ? "set but not usable" : "off (probe_heartbeat_url is empty)"}`);
       await Bun.sleep(Number(env.PROBE_FIRST_S ?? 120) * 1000);
       let first = true;
+      const look = async (quick: boolean) => { try { await runPass({ ...deps(), quick }); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); } };
       for (;;) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
-        try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
+        const from = performance.now() / 1000;
+        await look(false);
         try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
-        await Bun.sleep(PASS_EVERY_S * 1000);
+        await restOf(p, () => look(true), undefined, undefined, from);
       }
     } else if (cmd === "pass") {
       const r = await runPass(deps());

@@ -288,8 +288,9 @@ describe("review round 1, fix 1: the restart counts that can mean Cain keeps cra
     const quiet = src.match(/^QUIET_KINDS=" (.*) "$/m)![1].split(" ");
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts"]) expect([k, quiet.includes(k)]).toEqual([k, false]);
     expect(quiet.filter((k) => RESTARTS.includes(k)).sort()).toEqual(["asked-loop", "update-asked"]);
-    for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock", "surface-stopped"])
+    for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock"])
       expect([k, quiet.includes(k)]).toEqual([k, true]);
+    expect(quiet).not.toContain("surface-stopped");
   });
   test("a moment of asked-loop, update-asked, start-loop and update-starts goes as one message without the silent flag", () => {
     const w = realBot({ ha: false });

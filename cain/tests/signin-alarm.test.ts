@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { alarmFor, type Hourly, limitInTranscript, localTime, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
-import { type Faults, paths, runPass, signinLook, TAIL_MAX, transcriptTail, watchedTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { type Faults, paths, restOf, runPass, signinLook, TAIL_MAX, transcriptTail, watchedTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
 import { signinDue, signinJudge, type SigninKept } from "../rootfs/opt/cain/probe/signin-ends";
 import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
 
@@ -35,13 +35,13 @@ function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
   const w = {
     dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState["state"], end: null as number | null, faults: {} as Faults,
     lines: [] as string[] | null, other: null as string[] | null, sid: "s1", capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
-    async pass(at: number) {
+    async pass(at: number, more: Partial<PassDeps> = {}) {
       writeFileSync(join(dir, "delivered"), `${at - 60}\n`); writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
       const tail = w.lines?.join("\n") ?? "", newest = (w.other ?? w.lines)?.join("\n") ?? "", view = { capture: w.capture, prompt: w.prompt };
       const d: PassDeps = { p, now: at, tz: "America/New_York", mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => screenOf(w.capture, w.prompt),
         view: () => view, transcript: () => w.other ?? w.lines ? { sig: String(newest.length), tail: newest } : null,
         session: () => w.lines ? { id: w.sid, tail } : null, signin: () => ({ state: w.file, end: w.file === "ok" ? w.end : null }), faults: w.faults,
-        ping: async () => { w.pings++; return true; }, notice: (...a) => { if (!["fresh-lock", "signin-unread"].includes(a[1])) w.said.push(a.slice(0, 2).join(" ")); return w.code; } };   // fresh-lock: a machine without flock
+        ping: async () => { w.pings++; return true; }, notice: (...a) => { if (!["fresh-lock", "signin-unread"].includes(a[1])) w.said.push(a.slice(0, 2).join(" ")); return w.code; }, ...more };   // fresh-lock: a machine without flock
       const r = await runPass(d);
       if (existsSync(p.ask) && w.claude) {
         rmSync(p.ask);
@@ -559,5 +559,62 @@ describe("notice.sh sends it once and its end once", () => {
     rmSync(join(s.d, "down"));
     expect(s.run("clear", "login")).toBe(0);
     expect(s.lines("bot").length).toBe(2);
+  });
+});
+
+describe("beside a freeze that is being healed (the looks every 30 seconds)", () => {
+  // Frozen at T, and its quiet fresh start under way.
+  const frozen = (w: ReturnType<typeof world>, o: object = {}) => {
+    mkdirSync(w.p.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(w.p.stuck, JSON.stringify({ raised: "frozen", at: T, told: false, life: T, fresh: T, freshRun: "a".repeat(16), freshPass: "b".repeat(16), taken: T + 5, ended: T + 10, restarted: T + 20, freshAt: T + 20, ...o }));
+  };
+  const stuck = (w: ReturnType<typeof world>) => JSON.parse(readFileSync(w.p.stuck, "utf8"));
+  test("a quick look never opens the sign-in file, tells nothing of it and loses nothing of its wait", async () => {
+    const w = world(); w.claude = null; w.file = "out";
+    let read = 0;
+    const signin = () => { read++; return { state: "out" as const, end: null }; };
+    await w.pass(T, { signin });
+    const before = w.hourly();
+    for (let i = 1; i < 10; i++) await w.pass(T + i * 30, { signin, quick: true });
+    expect([read, w.said]).toEqual([1, []]);
+    expect(w.hourly()).toMatchObject({ gone: before.gone, out: before.out, first: before.first });
+    await w.pass(T + 5 * MIN, { signin }); await w.pass(T + 10 * MIN, { signin });
+    expect([read, w.said]).toEqual([3, [TOLD]]);
+  });
+  test("told that he is signed out, he isn't told of a freeze too, and the looks fall back to 5 minutes; told of it if it lasts", async () => {
+    const w = world(); w.claude = null;
+    await w.pass(T);
+    writeFileSync(w.p.signinTold, `${T}\n`);
+    w.lines = [refusal(T + 1)];
+    frozen(w);
+    const looks = async () => { let at = 0, n = 0; await restOf(w.p, async () => { n++; }, async (ms) => { at += ms / 1000; }, () => at); return n; };
+    expect(await looks()).toBe(0);
+    await w.run(T + 5 * MIN, T + 60 * MIN);
+    expect([w.said, stuck(w).told, stuck(w).life]).toEqual([[], false, T + 60 * MIN]);
+    w.lines.push(reply(T + 61 * MIN));                                     // signed in again, still frozen
+    await w.pass(T + 65 * MIN);
+    expect([w.said, await looks()]).toEqual([[OVER], 9]);
+    await w.run(T + 70 * MIN, T + 90 * MIN);
+    expect(w.said).toEqual([OVER]);
+    await w.pass(T + 95 * MIN);
+    expect(w.said).toEqual([OVER, "tell frozen-unhealed"]);
+  });
+  test("both due at one pass: only the sign-in is told", async () => {
+    const w = world(); w.claude = null;
+    await w.pass(T);
+    w.lines!.push(refusal(T + 60));
+    await w.pass(T + 5 * MIN);
+    frozen(w, { life: T - 20 * MIN });
+    await w.pass(T + 15 * MIN);
+    expect([w.said, stuck(w).told]).toEqual([[TOLD], false]);
+  });
+  test("the clock set back: a refusal after it still counts", async () => {
+    const w = world(); w.claude = null;
+    await w.pass(T, { up: 86400 });
+    const to = T - 4 * 3600;
+    await w.pass(to, { up: 86400 });
+    w.lines!.push(refusal(to + 60));
+    await w.pass(to + 5 * MIN, { up: 86400 + 5 * MIN }); await w.pass(to + 15 * MIN, { up: 86400 + 15 * MIN });
+    expect(w.said).toEqual([TOLD]);
   });
 });

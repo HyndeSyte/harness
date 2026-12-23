@@ -405,8 +405,8 @@ none replaces another: "Your site stopped updating" (a failed check or upload, a
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
 "Your site's feed stopped running" (its
-status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
-again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+status over 15 minutes old, or missing 15 minutes after the App started; it pushes, once for an outage and never in the
+App's first 15 minutes, and it clears once the status is written again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1225,10 +1225,12 @@ back anything, it has no Supervisor access, and no switch.
   run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
   his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
   against) and writes a taken marker before it ends the run. The fresh start counts only once the
-  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  replacement run's own start is recorded, and the hour runs from that start; only an
   answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
-  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
-  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
+  step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); the fresh
+  start goes on after that, and one line says when he answers. An alarm you already had for the same outage (his
+  parts down, a sign-in) stands in for it. A clock that was set starts the count again. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
   he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
@@ -1372,7 +1374,7 @@ back anything, it has no Supervisor access, and no switch.
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
   the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
-  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  troubles (dropped, empty, lock). The restart counts that can mean Cain keeps crashing push, on his
   bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
   update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot

@@ -296,7 +296,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     frozen) T="Cain is frozen"
       M="Cain's session didn't answer the App's liveness check in time${c}, and nothing on his screen was moving or waiting on you. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-unhealed) T="Cain is frozen"
-      M="Cain's session froze, and the App started it fresh without telling you, but the fresh start did not bring him back${c}. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
+      M="Cain's session froze and he hasn't answered since${c}, though the App tried to start it fresh by itself first. The App keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-again) T="Cain froze again"
       M="Cain's session froze again within the hour after a fresh start had brought him back${c}, so this time the App tells you instead of starting it fresh once more. It keeps asking him, and says so once he answers again. $WAYBACK $DETAILS" ;;
     frozen-tried) T="Cain is frozen"
@@ -443,13 +443,13 @@ discord_send() {
 # and the documentation, not in his DM, and the title isn't said twice.
 # Quiet alarms are the ones the App heals by itself with nothing waiting on him: stops the Supervisor asked for
 # (asked-loop, update-asked), the App restarting itself, the fresh lock, the long turn, the review cap's holds
-# and the site feed's passing troubles. Each goes to his DM without a push (Discord's silent message) and not
+# and the site feed's passing troubles (but surface-stopped pushes). Each goes to his DM without a push (Discord's silent message) and not
 # to Home Assistant's push at all; a restart count says only its count, not the whole rule. (Round 1, 1) The
 # restart counts that can mean Cain keeps crashing (restarts, self-loop, unseen-loop, boots, start-loop and
 # their update lines) push, as before 0.27.2. (The quiet heals' own alarm, heals-unsaid, isn't quiet: Home Assistant is its way round a bot
 # that didn't take the count.) Every other alarm (Cain stopped or not answering, a sign-in, the Watchdog switch, the site
 # stopped or waiting on him, a safety check) pushes as before. Clears and the keeper's lines are quiet too.
-QUIET_KINDS=" asked-loop update-asked restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock surface-stopped "
+QUIET_KINDS=" asked-loop update-asked restart switch-restart self-restart fresh-lock turn-long review-holds surface-dropped surface-empty surface-lock "
 quiet() { case "$QUIET_KINDS" in *" $1 "*) return 0 ;; esac; return 1; }
 qarg() { [ "$1" = quiet ] && echo quiet || true; }   # a held mode as discord_send's second argument
 cap1() { local x="$1"; printf '%s' "${x^}"; }
@@ -758,6 +758,7 @@ check_readback() {
   esac
   return 0
 }
+stands() { load "$1" && [ "$clear" != 1 ]; }   # a group's alarm is up
 tick() {
   local rc=0 last fp="" fp_last g h
   last="$(head -n 1 "$PROBED" 2>/dev/null | cut -d' ' -f1 | tr -cd '0-9' || true)"
@@ -768,13 +769,14 @@ tick() {
   check_readback || rc=1
   # The site feed's catch-all (0.21.0): its status, written every minute and touched before each long step
   # (at most 6 minutes each), over FEED_STALE_S old; or none at all once the App has run that long (round 1).
-  # Its own kind and group (round 2), cleared here once the status is fresh again.
-  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" boot
-  boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
-  if [ -f "$fs" ]; then
-    if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
-    else clear_groups surfacewd || rc=1; fi
-  elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
+  # Its own kind and group (round 2), cleared here once the status is fresh again. One alarm an outage, and none until
+  # the App has run FEED_STALE_S, the time it was off being no fault of the feed.
+  local fs="${NOTICE_FEED_STATUS:-$D/surface-feed/status.txt}" now boot
+  now="$(date +%s)"; boot="${NOTICE_BOOT:-$(stat -c %Y /proc/1 2>/dev/null || echo 0)}"
+  if [ $((now - boot)) -le "$FEED_STALE_S" ]; then :
+  elif [ ! -f "$fs" ]; then stands surfacewd || tell surface-stopped "the feed has written no status since the App started" || rc=1
+  elif [ $((now - $(stat -c %Y "$fs"))) -gt "$FEED_STALE_S" ]; then stands surfacewd || tell surface-stopped "the feed stopped writing its status" || rc=1
+  else clear_groups surfacewd || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi
