@@ -1,10 +1,21 @@
 # Changelog
 
-## 0.29.6
+## 0.29.5
 
 - **When Claude's monthly spending limit is reached, you're told that, once.** One message says what isn't being done meanwhile and where in the Claude Console to raise it. The morning digest names it, with how many emails wait, and says once when it works again.
 - **Nothing that waited is skipped.** Mail is read afterwards, oldest first, within the same caps, and Family events no longer use up their tries meanwhile; those that had get fresh ones, once. A short rate limit or an overloaded service is just tried again, as before.
 - **One email Claude won't take no longer holds up the rest.** After three refusals of its own, while other emails get answers, it's set aside and counted in the morning digest.
+
+## 0.29.4
+
+- **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.
+- **A school's dates go on by themselves once its address is in the list.** The new `school_senders` setting holds exact addresses, or a school's own whole domain. Mail services many people share need the exact address.
+- **Any other sender asks every time.** The card covers the whole email and shows the address it was sent from. Apply puts that card's dates on Family and never trusts the sender. Undo takes the dates off and changes nothing else.
+- **A later school email that moves or cancels a date changes nothing by itself.** You get a message saying what changed, with the new day, and the old one when the email gives it. Apply on a move puts the new day on Family; an old one that's there stays until you take it off.
+- **Two children's times on one day are both kept.** Each goes on, or a card asks. An event asks too when a day by it in the list isn't accounted for, like the last day of a book fair, or when its time has no AM or PM. In "4:00 to 7:00 PM" the end's PM counts for both, and a bare 12:00 to 3:59 counts as afternoon.
+- **One email adds at most ten dates and one day at most fifteen.** Past that, you get one card for the whole email.
+- **At night it keeps quiet.** From 10 PM to 7 AM the date still goes on Family and only the message to you waits until 7:00, unless it's about the next day.
+- **To turn it off,** switch off `school_dates` in Harness's settings (Configuration tab). Each date then asks first, as before.
 
 ## 0.29.3
 

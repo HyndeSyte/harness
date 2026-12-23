@@ -1,4 +1,4 @@
-"""0.29.6: a provider's monthly spending limit is named once, and nothing that waited is skipped. Names invented."""
+"""0.29.5: a provider's monthly spending limit is named once, and nothing that waited is skipped. Names invented."""
 import json
 
 import pytest
@@ -14,6 +14,7 @@ from test_family_gmail import g  # noqa: F401
 from test_input_alerts import flushed, readable, sent, watch
 from test_mail_dates import again, msg, read, rig_mail
 from test_meaning import go, judged, m, seed, when  # noqa: F401
+from test_school_dates import CONCERT, CONCERT_TEXT, PUT, family, get, item, s, tick as run, told  # noqa: F401
 
 LIMIT = (400, {"type": "invalid_request_error", "message": "You have reached your specified API usage limits. You "
                "will regain access on 2027-01-01 at 00:00 UTC."})
@@ -144,7 +145,7 @@ def test_another_refusal_ends_the_limit_and_is_told_itself(g, error):
 
 def test_events_the_limit_used_up_before_get_fresh_tries_once(m):  # noqa: F811
     seed(m, "Book club", when(m, days=2))
-    m.judge.script = [EngineError("fatal", "http_400")] * 20           # how 0.29.3 read the limit
+    m.judge.script = [EngineError("fatal", "http_400")] * 20           # how 0.29.4 read the limit
     for _ in range(meaning.MAX_TRIES + 1):
         go(m)
     assert len(m.judge.calls) == meaning.MAX_TRIES
@@ -157,6 +158,7 @@ def test_events_the_limit_used_up_before_get_fresh_tries_once(m):  # noqa: F811
 @pytest.mark.parametrize("said, reason", [
     (" You've reached your specified  API usage limits.", "spend_limit"),
     ("This workspace has reached its API usage limits.", "spend_limit"),
+    ("You have reached your specified workspace API usage limits.", "spend_limit"),
     ("prompt is too long: 250000 tokens > 200000 maximum", "http_400"),
     ("messages.0.content: you have reached your specified API usage limits", "http_400")])
 def test_the_limit_is_known_a_little_wider_but_never_from_the_request(said, reason):
@@ -205,3 +207,23 @@ def test_nothing_is_set_aside_while_every_request_is_refused_or_the_limit_is_on(
     for _ in range(5):
         tick(g, w)
     assert aside(g) == [] and g.ledger.get_meta("mail_last_uid") == "0"
+
+
+def test_school_mail_that_waited_goes_on_family_its_own_way_once_and_oldest_first(s):
+    room, answer = [0], s.engine.complete
+
+    def complete(**k):
+        if not room[0]:
+            raise EngineError("fatal", "spend_limit")
+        room[0] -= 1
+        return answer(**k)
+    s.engine.complete = complete
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    get(s, "A change", "The concert has moved to December 15.", item("Winter concert", "2026-12-15", moved=True))
+    assert s.engine.asked == [] == family(s) == told(s)
+    for room[0], read_so_far in ((1, 1), (9, 2), (9, 2)):              # the limit again in the middle, then raised
+        for _ in range(4):
+            run(s, minutes=6)
+        assert s.engine.asked == ["Winter concert", "A change"][:read_so_far] and family(s) == PUT
+    added, change = told(s)
+    assert added[1] == ["Undo"] and change[1] == ["Apply", "Leave it"] and "moves this" in change[0]

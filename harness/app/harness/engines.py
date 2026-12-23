@@ -11,9 +11,7 @@ Provider facts (verified 2026-10-05):
              Sonnet 5.5 thinks by default (adaptive, effort high), and
              thinking counts toward max_tokens; refusals arrive as HTTP 200
              with stop_reason "refusal" and are billed; low credit has been
-             reported as 400 or 402. A monthly spending limit set in the
-             Console is a 400 known by how its message starts; the tier's
-             own cap is a 429 with error_code enforced_spend_limit_reached.
+             reported as 400 or 402.
   OpenAI     POST /v1/responses with store:false; text.format json_schema
              strict; reasoning.effort floor for gpt-6.1-sol is "low";
              max_output_tokens includes reasoning, and hitting it yields

@@ -202,6 +202,7 @@ RECEIPT_BUILDERS = {
     "drive_cards.py": {"Undo"},
     "family_add.py": {"Undo"},
     "mail_dates.py": {"Undo these"},
+    "school_dates.py": {"Undo", "Undo these"},           # the line for school mail that went on Family: takes it off again
 }
 
 

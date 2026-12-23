@@ -85,8 +85,6 @@ def test_anthropic_cache_tokens_are_priced():
     (429, {"error": {"type": "rate_limit_error", "message": "cap",
                      "details": {"error_code": "enforced_spend_limit_reached"}}}, {},
      "fatal", "spend_limit"),
-    (400, {"error": {"type": "invalid_request_error", "message": "You have reached your specified workspace API "
-                     "usage limits. You will regain access on 2027-01-01."}}, {}, "fatal", "spend_limit"),
     (529, {"error": {"type": "overloaded_error"}}, {}, "retryable", "overloaded"),
     (500, {"error": {"type": "api_error"}}, {}, "retryable", "server_error"),
     (402, {"error": {"type": "billing_error", "message": "pay"}}, {}, "fatal", "billing"),

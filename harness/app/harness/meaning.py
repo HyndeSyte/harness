@@ -1077,7 +1077,7 @@ class MeaningShadow:
         return float(row["s"])
 
     def _fresh_tries(self) -> None:
-        """Once (0.29.6): events whose tries went on a refusal kept as http_400, which is how a spending limit
+        """Once (0.29.5): events whose tries went on a refusal kept as http_400, which is how a spending limit
         read before, get them back."""
         if not self.ledger.get_meta(FRESH_TRIES):
             with self.ledger.tx() as db:

@@ -4,7 +4,7 @@
 # It also listens on 8100 for Family calendar pushes from Home Assistant, on
 # the internal add-on network only (no host port is mapped; see family.py).
 name: Harness
-version: "0.29.6"
+version: "0.29.5"
 slug: harness
 description: >-
   The calendar specialist behind Cain on Discord, with Claude and GPT as engines. A small
@@ -60,6 +60,8 @@ options:
   family_school_address: ""
   calendar_changes: false
   mail_dates: false
+  school_dates: true
+  school_senders: ""
   mail_judge: false
   meaning_shadow: false
   meaning_live: false
@@ -77,6 +79,8 @@ schema:
   family_school_address: str?
   calendar_changes: bool?
   mail_dates: bool?
+  school_dates: bool?
+  school_senders: str?
   mail_judge: bool?
   meaning_shadow: bool?
   meaning_live: bool?
