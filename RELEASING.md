@@ -5,8 +5,8 @@ Cain starts. Three Home Assistant Apps live here:
 
 - `harness/` is the calendar specialist (Python). Slug `0fcc2575_harness`.
 - `cain/` is Cain, Dane's chief of staff (bash and Bun/TypeScript). Slug `0fcc2575_cain`.
-- `keeper/` is the keeper of installs (Bun/TypeScript, Keeper 0.1.16): a check after every install of a
-  watched App, with automatic rollback (`keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
+- `keeper/` is the keeper of installs (Bun/TypeScript): it tells Dane when a new Harness version doesn't come
+  up working, and can roll back a watched App's registered install (none today; `keeper/DOCS.md`). Slug `0fcc2575_keeper`. Its tests:
   `bun test keeper/tests`.
 
 Home Assistant offers an update when `version` in an App's `config.yaml` changes on
