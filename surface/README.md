@@ -562,7 +562,9 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
-  the held ones by line. No file, or not exactly one such table, is null, and never stops the rest of the upload.
+  the held ones by line. At most 300 are listed and the rest counted as held back; over 500 overdue promises are null.
+  An Asked or Written day still to come is null, as one that can't be read is, so no age is made up for it.
+  No file, or not exactly one such table, is null, and never stops the rest of the upload.
 - **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
   open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
   is tried alone as the list is built, and one that fails is left out or held, and counted.
@@ -576,7 +578,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
   overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
   after the upload (Deploy by hand, step 6).
-- **Going back to a Worker from before version 8** (any from before Cain 0.35.7's): put the older app back first, open it
+- **Going back to a Worker from before version 8**: put the older app back first, open it
   once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
   version 8 it finds stored, so nothing Cain sends would go up.
 

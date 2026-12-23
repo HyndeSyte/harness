@@ -131,7 +131,7 @@ describe("Claude Code's auto mode setup offer is off (Nov 16)", () => {
     const session = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/session.sh"), "utf8");
     const off = session.indexOf("export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false");
     expect(off).toBeGreaterThan(-1);
-    expect(off).toBeLessThan(session.indexOf("claude --permission-mode"));   // both ways, before it starts
+    expect(off).toBeLessThan(session.indexOf("claude \"${sid[@]}\" --permission-mode"));   // both ways, before it starts
   });
   test("the new way and the old", () => {
     const legacy = JSON.parse(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/legacy/settings.json"), "utf8"));
