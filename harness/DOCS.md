@@ -1916,6 +1916,16 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## What a new version must do before it is installed (0.29.5)
+
+The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
+keys in a temporary folder, the network shut, the clock and time zone always the same. It must start, turn its loop five
+times and report `ok`. One that doesn't, or isn't done in 5 minutes, fails the build. Home Assistant builds before it
+stops the old version, so that one keeps running, and its Supervisor log says `REHEARSAL FAILED` and why.
+
+Not caught: a version that runs and does the wrong thing, a fault that only your own records or a real answer from
+Google, iCloud or mail bring out, and anything outside the program (`run` is only read for errors, not run).
+
 ## Backups
 
 Backups include `/data` (the ledger, the keys, the app-specific password, the calendar
