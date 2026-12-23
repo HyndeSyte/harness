@@ -56,7 +56,7 @@ async function cleanup(r: Rig, ...tags: string[]) {
   rmSync(r.w, { recursive: true, force: true });
 }
 
-describe("serve.sh: one supervisor per part", () => {
+describe("serve.sh", () => {
   test("dies at once: told once at the third end in a row, the alarm tried again until kept, then a slower pace", async () => {
     const r = rig({ SERVE_SLOW_S: "2" });
     writeFileSync(join(r.w, "notice.rc"), "1\n");   // notice.sh can't keep the alarm yet
