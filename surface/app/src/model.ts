@@ -2,7 +2,7 @@
 // items go where, each area tile's line, and Dry dock's themes. Plain functions, so the tests read the
 // words exactly as he will.
 import type { Area, Move, Theme } from "../../shared/v4";
-import type { Board, Item, Overdue, Reason } from "./snapshot";
+import type { Board, Item, LaterRow, Overdue, Reason } from "./snapshot";
 import { BIG_TEXT, WIDE_AT } from "./theme";
 import { asOf, daysAgo, elapsedAgo, instant, madeWhen, word } from "./time";
 
@@ -171,6 +171,58 @@ export const nextFromCain = (b: Board) => {
   const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
   return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
 };
+// The Roadmap: every item that isn't his move, each in exactly one of three. In motion is what has its proof
+// (isMoving, the same count as everywhere else). Later is what is parked, whatever its last step says. Next is
+// the rest, the ones Cain has but that stand still included. Next and Later run longest on the list first: the
+// open list grows at its end, so that is its own order; two added at one time go by their record codes' numbers, and one whose time can't be read goes last.
+export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
+  const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
+  const at = (i: Item) => (i.since ? Date.parse(i.since) : Infinity);
+  const listed = [...b.items].sort((x, y) => at(x) - at(y) || code(x) - code(y));
+  return {
+    moving: inMotion(b),
+    next: listed.filter((i) => i.move !== "you" && i.move !== "parked" && !isMoving(b, i)),
+    later: listed.filter((i) => i.move === "parked"),
+  };
+}
+// Later by area, in the tiles' fixed order, only the areas with something in them: the parked items, then what is
+// put off and not on the open list (Board.later), in its file's order.
+export const laterByArea = (b: Board) => {
+  const { later } = roadmap(b);
+  const off = b.later?.list ?? [];
+  return AREA_LIST.map((a) => ({ ...a, items: later.filter((i) => i.area === a.id), putOff: off.filter((r) => r.area === a.id) })).filter((a) => a.items.length + a.putOff.length);
+};
+// "2 in motion, 12 next, 18 later."; with an old snapshot, when that was true. Later counts every saved idea, the
+// ones with no title yet and the ones held back too; while the ideas can't be read, it says so instead of a number.
+export function roadmapLine(b: Board, now: Date): string {
+  const { moving, next, later: parked } = roadmap(b);
+  const at = motionAsOf(b, now);
+  const when = at ? `, ${at}.` : ".";
+  const going = `${moving.length} in motion, ${next.length} next`;
+  const some = moving.length + next.length > 0;
+  if (!b.later) return `${some ? going : "Nothing in motion or next"}${when} Can't tell how many are for later.`;
+  const later = parked.length + b.later.list.length + b.later.unwritten + b.later.excluded;
+  return `${some || later ? `${going}, ${later} later` : "Nothing in motion, next or later"}${when}`;
+}
+// What the Roadmap counts but doesn't list: what needs him (Home's own cards) and Cain's own fixes (sent as counts).
+export const needsLine = (b: Board) => {
+  const n = needCount(b);
+  return n ? `${cap(things(n))} ${n === 1 ? "needs" : "need"} you, up top on Home.` : null;
+};
+export const fixesLine = (b: Board) => {
+  const n = fixesTotal(b);
+  return n ? `Cain also has ${n} of his own ${n === 1 ? "fix" : "fixes"} open, counted in Dry dock.` : null;
+};
+// What Later has to say beside its lists: that the put-off ideas can't be shown (a snapshot from before version 8
+// carries none, and a null couldn't be read), never that there are none; else how many aren't listed; else, with
+// nothing for later at all, that.
+export function laterNotes(b: Board): string[] {
+  const l = b.later;
+  if (!l) return [`Ideas saved for later that aren't on the open list can't be shown ${l === null ? "right now" : "yet"}.`];
+  const n = (count: number, one: string, many: string) => (count ? [`${count} more for later ${count === 1 ? one : many}.`] : []);
+  const notes = [...n(l.unwritten, "is being written up", "are being written up"), ...n(l.excluded, "isn't shown here", "aren't shown here")];
+  return notes.length || laterByArea(b).length ? notes : ["Nothing is saved for later."];
+}
 export const inArea = (b: Board, area: Area) => b.items.filter((i) => i.area === area);
 
 // The state line, in Cain's voice, from the data alone. Many asks are not counted out loud: one is
@@ -200,8 +252,8 @@ export function stateLine(b: Board, now?: Date): string {
   const unsure = unknown ? uncheckedLine(unknown) : null;
   // What stands still, and what can't be told beside it.
   const idle = still ? [stalledLine(still), unsure].filter(Boolean).join(" ") : null;
-  const known = (whole: string) =>
-    moving && !parked && !unwritten
+  const known = (whole: string | null) =>
+    moving && whole && !parked && !unwritten
       ? whole
       : moving
         ? `${cap(countWord(moving))} ${moving === 1 ? "is" : "are"} moving.`
@@ -213,10 +265,11 @@ export function stateLine(b: Board, now?: Date): string {
   // Nothing is in hand, and nothing is all clear, while a promise is past its date: that is said instead. With a
   // count this update couldn't make, the words don't vouch for more than they know.
   const broken = late ? `${cap(countWord(late))} ${late === 1 ? "promise is" : "promises are"} overdue.` : null;
-  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? whole) ?? broken;
+  const cant = overdueKnown(b) && !overdueOf(b);
+  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? (cant ? null : whole)) ?? broken;
   if (you === 0) {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
-    return dated(tail ? `Nothing needs you. ${tail}` : overdueKnown(b) && !overdueOf(b) ? "Nothing is open." : "All clear. Nothing is open.");
+    return dated(tail ? `Nothing needs you. ${tail}` : cant ? "Nothing is open." : "All clear. Nothing is open.");
   }
   // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
   // review: it was dropped when nothing was known to stand still).
@@ -377,12 +430,14 @@ export function whenLine(item: Item, now: Date, withMoved = true): string {
 }
 
 // How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
-export function ageLine(item: Item, now: Date): string | null {
+export function ageLine(item: Pick<Item, "asked" | "since">, now: Date, asDay = false): string | null {
   if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
   if (!item.since) return null;
-  const since = daysAgo(item.since, now);
+  const since = daysAgo(item.since, now, asDay);
   return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
 }
+// A put-off idea's: both its times are days, so its day is never shifted by the time zone.
+export const putOffAge = (r: LaterRow, now: Date) => ageLine({ asked: r.asked, since: r.since ?? "" }, now, true);
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
 export function askLine(item: Item, now: Date): string {

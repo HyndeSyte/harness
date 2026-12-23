@@ -15,6 +15,7 @@ import {
   isIsoTime,
   isPlainObject,
   isRevision,
+  laterProblem,
   offerProblem,
   overdueProblem,
   parseKeyEntries,
@@ -43,11 +44,11 @@ import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting 
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
 import { SNAPSHOT_VERSION_7 } from "../../shared/v7";
-import { SNAPSHOT_VERSION_8, type Overdue } from "../../shared/v8";
+import { SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../../shared/v8";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Overdue, Talk, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Later, LaterRow, Move, Offer, Overdue, Talk, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -88,6 +89,9 @@ export interface Board {
   // Version 8 (shared/v8.ts): the overdue promises, as the record's own code counts them. Absent (versions 4 to 7
   // carry none) says nothing at all; null (it couldn't be counted) reads as can't tell, never as none.
   overdue?: Overdue | null;
+  // Version 8 too: what is put off and never reached the open list, titles only. Absent or null (its file couldn't
+  // be read) says so on the Roadmap, never that there is nothing.
+  later?: Later | null;
 }
 
 export interface Ask {
@@ -200,6 +204,7 @@ export function toBoard(raw: {
   pending?: unknown;
   talk?: unknown;
   overdue?: unknown;
+  later?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -269,6 +274,7 @@ export function toBoard(raw: {
     // Only whole; anything else reads as can't tell. A promise on an item this board doesn't draw keeps its place
     // in the count, with no item.
     ...(raw.overdue !== undefined ? { overdue: overdueProblem(raw.overdue, sent) === null ? overdueOn(raw.overdue as Overdue | null, ids) : null } : {}),
+    ...(raw.later !== undefined ? { later: laterProblem(raw.later) === null ? (raw.later as Later | null) : null } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,

@@ -5,11 +5,9 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
-Stage 2 adds the **Roadmap**, one tap from Home (the control beside the state line, top right, on
-every screen size): In motion, then Next, then Later grouped by area and folded, so where anything
-stands is never a question. Home keeps its skeleton (the state line, Needs you, Next, In motion, the
-talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
-code (The roadmap, below).
+The **Roadmap** is one tap from Home (its own row under In motion): In motion, then Next, then Later
+grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
+item goes where is decided by the app's code (The Roadmap screen, below).
 
 Areas are a stage 2 view too: a tile per area of the owner's life on Home, each one tap from that
 area's own page (Areas, below).
@@ -792,9 +790,10 @@ the record; with no `areas` every area is `other`. Each part of a listed name is
 word, so a name part that is also a common word ("Rose", "Van") is replaced in its common use too. Tests use made-up values only
 (`export/fixtures/exporter.json`, `export/fixtures/private-terms.txt`).
 
-### The roadmap
+### The roadmap's phases (snapshot version 3)
 
-Each exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
+Version 4 on carries no `phase`: the app works the Roadmap out itself (The Roadmap screen). In version 3, each
+exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
 cells and the holds file only, never from text an agent writes for display, and after the privacy
 checks: a row left out or skipped has no phase and stays in the counts. The first rule that holds:
 
@@ -808,10 +807,7 @@ checks: a row left out or skipped has no phase and stays in the counts. The firs
    same.
 3. **next**: every other row: the assistant's, free to start, touched within 14 days.
 
-Threads keep the open table's order in the snapshot. The app draws In motion newest move first, as
-before; Next in the table's order, each with what it waits for (Home shows the first 3); Later grouped
-by area (areas in the order they first appear, `other` last), each area folded to its name and count
-until tapped. Every row shows when it last moved. `phase` is one of three fixed words, made only by
+Threads keep the open table's order in the snapshot. `phase` is one of three fixed words, made only by
 `gateFixed` and checked again by the run-time gate on every signing (anything else, a private term
 included, is refused naming the path only), so it adds no free text: no new field carries record text,
 and the excluded and skipped counts are unchanged.
@@ -1019,6 +1015,24 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
 - **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
 
+### The Roadmap screen
+
+`/roadmap` (`app/src/app/roadmap.tsx`) draws what the snapshot already carries (version 4 on), and version 8's
+`later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
+
+- **In motion**: what has its proof (`isMoving`), the same items In motion's own screen calls moving.
+- **Next**: the rest that aren't parked, each with what it waits on and its age. Longest on the list first
+  (`since`, then the number in its code), which is the open list's own order: the snapshot sorts its items
+  by move and last step, so the app sorts them back. Past eight, the rest fold under them with their count.
+- **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
+  tiles' order, each area closed to its name and count until tapped. An idea is a title and its age, with nothing
+  more to open.
+
+What is counted but not listed gets a line each: what needs him, rows still being written up, rows left out,
+and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the
+snapshot, or a null one, Later says the ideas can't be shown, never that there are none. Home's count for later is
+every one of these, listed or not; while the ideas can't be read it says it can't tell, and gives no number.
+
 ### Opening with no signal
 
 With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
@@ -1165,10 +1179,9 @@ key offers set-up again; every new control is at least 44 points tall.
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
 in no phase, the phase refused by the gate as anything but its three words (a private term included,
 the refusal naming the path only), version 3's shape under `wellFormed` and its signature (version 2 now
-refused), the Worker storing and serving it (in Bun and under workerd), and the app drawing Home's
-Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
-(`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
-motion only.
+refused), and the Worker storing and serving it (in Bun and under workerd). The app's own Roadmap: every
+item in exactly one place whatever its move and last step, the open list's order, each row's words and age,
+Later closed until tapped, the counted lines, an empty list and a missing one, and Home's way in.
 
 **Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
 tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
