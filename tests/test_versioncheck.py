@@ -46,6 +46,9 @@ BAD = [
     'version: "1.2.3"\nname: X\nname: Y\n',              # any key twice
     "\tversion: 1.2.3\n",                               # a tab is no indent in YAML
     'version: ["1.2.3"]\n',
+    "version: 1.2.3#draft\n",                          # round 2: one string to YAML, no comment
+    "version: 1.2.3\n  .4\n",                           # round 2: YAML joins it on, "1.2.3 .4"
+    "version: 1.2.3\n\n  4\nname: X\n",
 ]
 
 
@@ -62,6 +65,7 @@ def test_what_yaml_refuses_or_reads_otherwise_is_refused(text):
 
 
 @pytest.mark.parametrize("text", ['version: "1.2.3"\n', "version: 1.2.3\n", 'version: "1.2.3"  # a comment\n',
+                                  "version: 1.2.3 # a comment\n", 'version: "1.2.3"\n# a comment\nname: X\n',
                                   'name: X\ndescription: >-\n  two\n  lines\nversion: "1.2.3"\narch:\n  - aarch64\n'])
 def test_a_clear_version_reads_as_pyyaml_reads_it(text):
     assert versioncheck.version(text) == str(_pyyaml(text)["version"]) == "1.2.3"
@@ -98,3 +102,24 @@ def test_the_build_fails_as_the_dockerfile_runs_it_even_under_python_o(tmp_path)
                                    f"sys.exit(v.check('1.2.3', {config!r}, {docker!r}))"],
                                   cwd=ADDON / "app", capture_output=True, text=True)
             assert done.returncode == 1 and why in done.stderr, (flags, done)
+
+
+@pytest.mark.parametrize("dockerfile, why", [
+    ('FROM x\n# LABEL io.hass.version="1.2.3"\nLABEL io.hass.version=9.9.9\n', "differ"),     # round 2
+    ('FROM x\nLABEL a="b" \\\n#   io.hass.version="1.2.3" \\\n    io.hass.version="9.9.9"\n', "differ"),
+    ('FROM x\nRUN echo io.hass.version="1.2.3"\nLABEL io.hass.version="9.9.9"\n', "differ"),
+    ('FROM x\nLABEL io.hass.version="1.2.3"\nLABEL io.hass.version="1.2.3"\n', "2 times"),
+    ('FROM x\nLABEL io.hass.version="1.2.3" xio.hass.version="9"\n', "2 times"),
+    ('FROM x\n# LABEL io.hass.version="1.2.3"\n', "0 times"),
+])
+def test_only_one_uncommented_label_instruction_sets_the_version(tmp_path, dockerfile, why):
+    config, docker = _files(tmp_path, 'version: "1.2.3"\n', "1.2.3")
+    Path(docker).write_text(dockerfile, encoding="utf-8")
+    if why == "differ":
+        assert "the versions differ" in versioncheck.check("1.2.3", config, docker)
+    else:
+        with pytest.raises(versioncheck.Bad, match=why):
+            versioncheck.check("1.2.3", config, docker)
+    Path(docker).write_text('FROM x\n# LABEL io.hass.version="9.9.9"\nlabel a="b" \\\n  io.hass.version="1.2.3"\n',
+                            encoding="utf-8")
+    assert versioncheck.check("1.2.3", config, docker) == 0
