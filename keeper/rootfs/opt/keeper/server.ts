@@ -129,7 +129,7 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
   }
   if (url.pathname === "/installs" && caller === REGISTRAR && (req.method === "GET" || req.method === "POST")) {
     const q = (n: string) => url.searchParams.get(n) ?? "", r = req.method === "GET" ? k.hold.view(q("app"), q("version"), q("head")) : k.hold.tell(await body(req));
-    return json({ ...r.body, ...k.enrollment() }, r.status);
+    return json({ ...r.body, enrollment: k.enrollment() }, r.status);   // nested: it can't override the answer
   }
   log(`refused ${req.method} ${url.pathname} from ${caller}: no such route`);
   return json({ status: "no such route" }, 404);

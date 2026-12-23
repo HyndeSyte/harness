@@ -875,8 +875,9 @@ export class Keeper {
   }
 
   readonly hold = new InstallHold({ now: () => this.now(), st: () => this.st, save: () => this.save(), log: (l) => this.d.log(l),
-    key: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key && (p.confirmed || p.enrollId === this.st.hold?.enroll) ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId! }; },
-    open: () => this.open().map((a) => a.id) });
+    pin: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId!, fp: keyFp(p!.key), confirmed: !!p!.confirmed }; },
+    open: () => this.open().map((a) => a.id), fault: (l) => this.holdFault(l) });
+  private holdFault(line: string): void { this.owner(this.d.self, "hold mark", line, true); }
   // (0.1.7) Every state write moves the enrollment counter on.
   save(): boolean { this.st.counter++; return this.d.save(this.st) !== false; }
   // (0.1.7) The claim record's lock: claim, cancel and consume (and expiry) run one at a time, in order.
@@ -1158,6 +1159,7 @@ export class Keeper {
     if (!pin) {
       const fp = keyFp(o);
       this.st.pinnedKey = { key: o, fp, at: this.now() };
+      this.hold.keyed();   // (0.4.0)
       this.d.log(`pinned the Ship public key, fingerprint ${fp}, unconfirmed (0.1.5): no registration is accepted until the owner confirms it at the device: key-code for a code (0.1.9: never printed at start), then key-confirm ${fp} <code>`);
       this.notice(this.d.self, "key pinned", `Keeper pinned Cain's link's Ship key, fingerprint ${fp}. It accepts no install until you confirm that fingerprint at the device (key-confirm), checked against cain/SHIP_KEY_FINGERPRINT in the repository.`,
         "Keeper's Ship key notice done.");
@@ -1193,6 +1195,7 @@ export class Keeper {
     const now = this.now();
     this.st.pinnedKey = { key: o, fp: cur, at: p?.key === o ? p.at : now, confirmed: now, enrollId: randomBytes(8).toString("hex") };
     delete this.st.keyChangeSaid; delete this.st.enrollRefused;
+    this.hold.keyed();   // (0.4.0)
     this.d.log(`the owner confirmed the Ship key with fingerprint ${cur} at the device (it replaces ${was}); enrollment ${this.st.pinnedKey.enrollId}, state created ${new Date(this.st.createdAt).toISOString()}`);
     this.save();
     return { ok: true, why: "" };
@@ -1629,6 +1632,7 @@ export class Keeper {
       }
       if (!f.live()) return no("the attestation's step ran out of time");
       this.st.rotation = { id: o.id, attestedAt: now, tried, tok: tid, proof: old ? ROTATION_PROOF_TRIED : ROTATION_PROOF_TAP };
+      this.hold.keyed();   // (0.4.0)
       this.d.log(`the old Healthchecks key ${o.id} is attested as rotated by the owner's tap (the link's signed attestation, enrollment ${pin!.enrollId}; ${old ? `the old key ${tried}` : "no old key was kept: attested by your tap only"})`);
       this.arm();
       this.save();
@@ -1638,7 +1642,6 @@ export class Keeper {
 
   start(): void {
     const now = this.now();
-    this.hold.start();   // (0.4.0) before the rule below
     // (0.1.11) an operation left pending by a restart: its write's outcome is unknown, so it is late (reconciled by name or id)
     for (const [k, o] of Object.entries(this.st.ops ?? {})) if (o.state === "pending" && this.opPut(k, { ...o, state: "late" }, { gen: o.gen ?? 0, id: o.id })) this.d.log(`${o.op} (operation ${o.id}): left pending by a restart: marked late, reconciled by its name or id`);
     if (this.st.heartbeat && now - this.st.heartbeat > REWIND_MS) {
@@ -1651,6 +1654,7 @@ export class Keeper {
       // (0.1.5) and the Ship key must be confirmed again at the device before any registration counts.
       if (this.st.pinnedKey?.confirmed) { delete this.st.pinnedKey.confirmed; this.d.log("the pinned Ship key needs the owner's key-confirm again (a rewound state)"); }
     }
+    this.hold.start();   // (0.4.0) after the rule above: a rewound key isn't taken as confirmed
     // (0.1.7) a drill that ran when Keeper stopped is interrupted: its code no longer counts
     const running = this.drillRunning(now);
     if (running) this.interruptDrill(running, "Keeper restarted");

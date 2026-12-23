@@ -431,11 +431,19 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
-// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already. An old one left could match a restore.
+// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already. An old one left could match a restore. Beside it, what
+// failed, one line each, only ever appended (synced), so a restore or a downgrade of the state can't lose it.
 export function holdMark(dir = DRILL_SPENT_PATH) {
-  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`;
+  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`, failed = join(dir, "hold-failed");
   return { read: (): any => readJson(path), write: (v: unknown): void => {
     try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
+  }, failed: (): unknown[] => {
+    let text = ""; try { text = readFileSync(failed, "utf8"); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } });
+  }, fail: (f: unknown): void => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(failed, FS.O_WRONLY | FS.O_CREAT | FS.O_APPEND, 0o600);
+    try { writeSync(fd, `${JSON.stringify(f)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
   } };
 }
 async function serve(): Promise<void> {

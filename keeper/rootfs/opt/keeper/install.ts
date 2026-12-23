@@ -73,7 +73,7 @@ export interface InstallDeps {
   save: () => void;
   log: (line: string) => void;
   name: (slug: string) => string;
-  hold?: Pick<import("./hold.ts").InstallHold, "saw" | "bad" | "well">;   // (0.4.0)
+  hold?: Pick<import("./hold.ts").InstallHold, "saw" | "unseen" | "bad" | "well">;   // (0.4.0)
 }
 
 export class InstallWatch {
@@ -136,7 +136,7 @@ export class InstallWatch {
     const d = this.d, who = d.name(slug), recs = d.recs();
     const info = await this.within((s) => d.info(slug, s), null);
     // The Supervisor doesn't answer: what is installed isn't known. Nothing is judged, and the reads from before don't count.
-    if (!info || !VERSION.test(info.version)) { this.reads.delete(slug); return; }
+    if (!info || !VERSION.test(info.version)) { this.reads.delete(slug); d.hold?.unseen(slug); return; }
     const mono = d.mono();
     d.hold?.saw(slug);
     let r = recs[slug];
@@ -170,8 +170,8 @@ export class InstallWatch {
     const bad = (age >= WATCH_MS && !!why && row.length === BAD_READS && !row.some(Boolean)) || (age >= 2 * WATCH_MS && failed >= BAD_READS);
     if (!bad) return;
     const what = why || `${failed} of its last ${reads.length} reads failed`;
-    d.hold?.bad(slug, r, what);                               // (0.4.0) also a second bad version, marked
-    if (r.open) return;
+    const held = d.hold?.bad(slug, r, what);                  // (0.4.0) also a second bad version, marked and saved
+    if (r.open) { if (held) d.save(); return; }
     r.open = true; r.to = key;
     (r.out ??= []).push({ to: key, ok: false, line: `${who} ${r.version} isn't working after ${Math.floor(age / 60_000)} minutes of Keeper watching it: ${what}. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` });
     r.out = r.out.slice(-OUT_MAX);
