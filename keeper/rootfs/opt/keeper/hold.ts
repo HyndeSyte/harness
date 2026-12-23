@@ -59,17 +59,17 @@ export class InstallHold {
     if (k) this.h.enroll = k.enroll;
   }
 
-  // From the install watch, which saves. bad: true once per install, so a pause he ended stays ended.
+  // From the install watch, which saves. bad: once per install, so a pause he ended stays ended.
   saw(app: string): void { this.seen[app] = this.mono(); }
   well(app: string, r: Install): void { (this.h.apps[app] ??= {}).well = { version: r.version, since: r.since }; }
-  bad(app: string, r: Install, why: string): boolean {
+  bad(app: string, r: Install, why: string): void {
     const h = this.h, a = (h.apps[app] ??= {});
-    if (same(a.bad, r)) return false;
+    if (same(a.bad, r)) return;
     a.bad = { version: r.version, since: r.since }; delete a.well; delete h.taps?.[app]; delete h.challenges?.[app];
     a.pause = { at: this.d.now(), why: `${r.version} didn't work after its install: ${why}` };
     h.failed.push({ app, version: r.version, head: h.named.find((n) => n.app === app && n.version === r.version)?.head ?? "" });
     this.d.log(`installs: ${app} is paused: ${a.pause.why}`);
-    this.mark(h); return true;
+    this.mark(h);
   }
 
   // GET /installs. why: every reason against that head going in with no tap.

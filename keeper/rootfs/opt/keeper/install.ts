@@ -170,8 +170,8 @@ export class InstallWatch {
     const bad = (age >= WATCH_MS && !!why && row.length === BAD_READS && !row.some(Boolean)) || (age >= 2 * WATCH_MS && failed >= BAD_READS);
     if (!bad) return;
     const what = why || `${failed} of its last ${reads.length} reads failed`;
-    const news = d.hold?.bad(slug, r, what);                  // (0.4.0) also a second bad version
-    if (r.open) { if (news) d.save(); return; }
+    d.hold?.bad(slug, r, what);                               // (0.4.0) also a second bad version; writes its mark
+    if (r.open) return;
     r.open = true; r.to = key;
     (r.out ??= []).push({ to: key, ok: false, line: `${who} ${r.version} isn't working after ${Math.floor(age / 60_000)} minutes of Keeper watching it: ${what}. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` });
     r.out = r.out.slice(-OUT_MAX);

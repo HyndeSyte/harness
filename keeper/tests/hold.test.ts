@@ -51,21 +51,21 @@ const TAPS = ["running", "alone", H];
 async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1"); for (const say of TAPS) await r.tap(say); return r; }
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
-test("from empty all is held; with all of it right it never says yes; asking saves nothing", async () => {
+test("from empty all is held; all right, it never says yes; asking saves nothing", async () => {
   expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", enroll_id: ENROLL });
   const r = await fine(), n = r.f.writes;
   expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
   expect((await r.call(`?app=${CAIN}`)).http).toBe(400); expect((await r.call(`?app=${H}`, undefined, TOK_H)).http).toBe(404);
   for (const what of [...TAPS, "head"]) expect(await r.tell(what, { app: H, version: "0.29.2", head: head(7) })).toBe(400);
-  r.f.info = null; await r.poll(FRESH_MS / POLL_MS + 1); expect((await r.view()).state).toBe("not known");   // the watch reads nothing
+  r.f.info = null; await r.poll(FRESH_MS / POLL_MS + 1); expect((await r.view()).state).toBe("not known");
 });
 test("Stop, then an older Cain: still stopped", async () => {
-  const r = rig(), old = await r.make("running"); expect(await r.send(old)).toBe(200);
+  const r = rig(), old = await r.make("running"); expect(await r.send(old)).toBe(200); expect(await r.send(old)).toBe(409);
   const unsent = await r.make("running"); expect(await r.tell("stop")).toBe(200);
-  for (const word of [old, unsent, null]) expect(await r.send(word)).toBe(409);
+  for (const word of [unsent, null]) expect(await r.send(word)).toBe(409);
   r.boot(); expect((await r.view()).stop).toBe("stopped");
-  const before = await r.make("running"), again = await r.make("stop"); expect(await r.send(again)).toBe(200); expect(await r.send(before)).toBe(409);   // his second Stop
+  const before = await r.make("running"), again = await r.make("stop"); expect(await r.send(again)).toBe(200); expect(await r.send(before)).toBe(409);
   const next = await r.make("running"); expect(await r.send(again)).toBe(409); expect(await r.send(next)).toBe(200);
 });
 test("Cain's token can't void his open tap", async () => {
@@ -90,14 +90,14 @@ test("a bad install pauses until his tap; what failed stays known", async () => 
   r.boot(); await r.install("0.29.3"); expect(await r.view()).toMatchObject({ paused: true, state: "well" });
   await r.tap(H); r.boot(); expect((await r.view()).paused).toBe(false);
   for (const [v, h] of [["0.29.2", 4], ["0.29.4", 2]] as const) expect((await r.view(v, head(h))).offered).toBe("failed");
-  await r.install("0.29.4", null); await r.tap(H); const n = r.f.writes; await r.poll(5); expect(r.f.writes - n).toBe(10);   // heartbeat and checkpoint
+  await r.install("0.29.4", null); await r.tap(H); const n = r.f.writes; await r.poll(5); expect(r.f.writes - n).toBe(10);   // the heartbeat, the checkpoint
   expect((await r.view()).paused).toBe(false); await r.install("0.29.5", null, END + 1); r.boot(); await r.poll();
   expect(await r.view("0.29.5")).toMatchObject({ paused: true, offered: "failed", state: "bad" });
 });
 test("a power cut of any length costs no tap, and his next one counts; a crash between the writes keeps the Stop", async () => {
   const r = await fine(), all = { why: [DRILL_WHY], state: "well" };
   for (let i = 0; i < 2; i++) { r.f.now += 100 * REWIND_MS; r.boot(); await r.poll(); expect(await r.view()).toMatchObject(all); }
-  expect(r.k.st.pinnedKey!.confirmed).toBeUndefined();   // the older rule, as it was
+  expect(r.k.st.pinnedKey!.confirmed).toBeUndefined();   // as before
   await r.tap("stop"); await r.tap("running"); expect(await r.view()).toMatchObject(all);
   r.f.saves = false; await r.tell("stop"); r.f.saves = true; r.boot(); expect(await r.view()).toMatchObject({ stop: "stopped", alone: true, paused: false });
 });
