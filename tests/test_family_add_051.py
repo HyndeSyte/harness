@@ -254,8 +254,11 @@ def test_the_docs_do_not_imply_no_alerts():
 
 def test_the_version_agrees_everywhere():
     from harness import __version__
-    assert f'version: "{__version__}"' in (ADDON / "config.yaml").read_text(encoding="utf-8")
-    assert __version__ == "0.29.4"
+    import re
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+    assert f'\nversion: "{__version__}"\n' in (ADDON / "config.yaml").read_text(encoding="utf-8")
+    assert re.findall(r'io\.hass\.version="([^"]*)"', (ADDON / "Dockerfile").read_text(encoding="utf-8")) == [__version__]
+    assert re.findall(r"^## (\S+)$", (ADDON / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)[0] == __version__
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

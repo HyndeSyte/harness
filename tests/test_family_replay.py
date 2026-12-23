@@ -48,14 +48,16 @@ def test_the_fixture_was_recorded_from_the_installed_release():
     header = json.loads(family_replay.FIXTURE.read_text())["recorded_from"]
     assert header["commit"] == INSTALLED_COMMIT == family_replay.RELEASE_COMMIT
     assert header["tag"] == INSTALLED_TAG == family_replay.RELEASE_TAG
-    # The release named is the one below this branch's newest CHANGELOG section: what main installs now.
+    # The release named is one already out: a section below this branch's newest. It needn't be the last one. Every
+    # release since was held to these same writes by the test above, so a version step alone doesn't touch the fixture;
+    # it is recorded again when a change means to alter Family's writes.
     versions = re.findall(r"^## (\d+\.\d+\.\d+)", (ROOT / "harness" / "CHANGELOG.md").read_text(), re.M)
-    assert header["release"] == f"Harness {versions[1]}"
-    # Where the checkout has them: the newest Harness release tag, and the commit's own config.yaml.
-    tags = [t for t in _git("tag", "--list", "harness-*").stdout.split() if re.fullmatch(r"harness-\d+\.\d+\.\d+", t)]
-    if tags:
-        newest = max(tags, key=lambda t: tuple(int(x) for x in t.split("-")[1].split(".")))
-        assert _git("rev-parse", f"{newest}^{{commit}}").stdout.strip() == header["commit"]
+    named = header["release"].removeprefix("Harness ")
+    assert named in versions[1:] and header["tag"] == f"harness-{named}"
+    # Where the checkout has them: that release's own tag, and the commit's own config.yaml.
+    tagged = _git("rev-parse", "--verify", "--quiet", f"refs/tags/{header['tag']}^{{commit}}")
+    if tagged.returncode == 0:
+        assert tagged.stdout.strip() == header["commit"]
     shown = _git("show", f"{header['commit']}:harness/config.yaml")
     if shown.returncode == 0:
-        assert f'version: "{versions[1]}"' in shown.stdout
+        assert f'version: "{named}"' in shown.stdout
