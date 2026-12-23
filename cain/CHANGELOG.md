@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.5
+
+- Cain's Gmail connection can now only read mail and write a new draft. Filing, labels, trash, spam and editing or deleting a draft are switched off for his session, as sending already was.
+- The record keeper no longer takes requests sent as "your page" or notes for Cain, and relays none. Nothing has sent one in two months: your site reaches Cain through its own signed messages, and that is unchanged.
+- Two programs that feed Cain's checks (his status line and the start's check of his user) now start in the App's own folder with a clean environment.
+- Alarms hold up better: a missed alarm about answers from your site is retried, the session check still raises its alarm when the disk is full, and the record keeper gives up on a stuck download after two minutes and tries again.
+
 ## 0.35.4
 
 - An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.

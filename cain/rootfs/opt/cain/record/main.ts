@@ -25,11 +25,13 @@ export type Config = {
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
   stallKey?: string;   // the stall check's key (core.ts stallMark); default /data/record-stall.key, root's 0600
+  gitTimeoutMs?: number;   // how long one git call may take; default GIT_TIMEOUT_MS
 };
 
 const MAX_RAW = 1_000_000;
 const MAX_NOTE = 2_000;
 const DOWN_AFTER_MS = 5 * 60_000;   // this long between good rounds counts as keeper downtime
+export const GIT_TIMEOUT_MS = 120_000;   // a git call with no answer by then is ended, and the round tried again
 const KEEPER = "Cain's record keeper";   // the name on the keeper's own commits
 const log = (m: string) => console.log(`[record] ${m}`);
 
@@ -57,7 +59,8 @@ function git(cfg: Config, args: string[], cwd = cfg.dir): string {
   // checked out as plain files, and no hooks from the copy's own config.
   const p = Bun.spawnSync(["git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
     "-c", `user.name=${KEEPER}`, "-c", "user.email=HyndeSyte@users.noreply.github.com", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe" });
+    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS });
+  if (p.exitedDueToTimeout) throw new GitError(`git ${args[0]}: no answer in ${Math.round((cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS) / 1000)} seconds, so it was ended`);
   let out = (p.stdout.toString() + p.stderr.toString()).trim();
   if (cfg.token) out = out.split(cfg.token).join("<token>");
   if (p.exitCode !== 0) throw new GitError(`git ${args[0]}: ${out.split("\n")[0]}`);
@@ -205,6 +208,8 @@ export function startStallKey(cfg: Config): string {
   } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); return "failed"; }
 }
 
+const NO_PAGE = "the record takes nothing sent as the page: his words reach Cain through Discord or his site's signed messages";
+const NO_NOTES = "the record takes no notes for Cain: write to an item with the note op, or reach him through Discord";
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
 
 function pending(cfg: Config): Pending[] {
@@ -216,7 +221,7 @@ function pending(cfg: Config): Pending[] {
     const r = readRequest(local);
     // The local queue is Cain's alone: what's in it is from Cain, never a note from Dane.
     if (r.req && r.req.from !== "cain") r.error = "the local queue only takes requests from cain";
-    else if (r.req?.kind === "note") r.error = "notes come only from Dane's page";
+    else if (r.req?.kind === "note") r.error = NO_NOTES;
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
   const inbox = join(cfg.dir, "inbox");
@@ -225,7 +230,10 @@ function pending(cfg: Config): Pending[] {
     const { body, utf8, ...r } = readRequest(join(inbox, name));
     let keyed = false, logId: string | undefined, markBad = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
-    else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
+    // No request speaks for the owner: the sender name "page" and the kind "note" carry no proof of who wrote
+    // them, so both are refused, logged, and never relayed to Cain.
+    else if (r.req?.from === "page") r.error = NO_PAGE;
+    else if (r.req?.kind === "note") r.error = NO_NOTES;
     if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
       // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
       // logged under another id so the check's own request with that id still goes through.
@@ -489,17 +497,11 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
-  } else if (o.state === "relayed" && req?.note) {
-    const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
-    const text = clean(req.note.text, MAX_NOTE);
-    relay(cfg, `Dane's page sent a note${about} (request ${o.id}). His words, as typed: «${text}»`);
   } else if (o.state === "conflict" || o.state === "rejected") {
     if (local) relay(cfg, `Your record change ${o.id} ("${o.summary}") was not applied: ${o.state}, ${o.reason}. Re-read the files and send it again if it's still needed.`);
-    else if (o.from === "page" && !unreadable) relay(cfg, `A change Dane made on his page (${o.id}, "${o.summary}") couldn't be saved: ${o.reason}. Apply what he meant yourself and tell him it's done.`);
     else log(`inbox request ${o.id} from ${o.from} was ${o.state}; recorded in log/requests`);
   } else if (o.state === "refused") {
     if (local) relay(cfg, `Your record change ${o.id} ("${o.summary}") was refused: ${o.reason}. That item has another holder; don't send it again.`);
-    else if (o.from === "page") relay(cfg, `A change Dane made on his page (${o.id}, "${o.summary}") wasn't saved: ${o.reason}. If the item is yours, apply what he meant yourself; if someone else holds it, file his words as a note on it.`);
     else log(`inbox request ${o.id} from ${o.from} was refused; recorded in log/requests`);
   }
 }

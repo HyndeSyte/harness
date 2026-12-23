@@ -1611,7 +1611,7 @@ Words about P33 for whoever holds it, oldest first, filed by the record keeper f
   its held items once; on an item it has just come to hold, all of its notes.
   `record-send.ts` shows any it hasn't seen on the items a request touches and holds
   that request back once, so a holder reads a note before its next write.
-- This op is not the request kind `note`, which is his page's words relayed to Cain.
+- This op is not the request kind `note`: the keeper refuses that kind, and any request sent as `page`, and relays neither.
 
 ### Who a request is from
 

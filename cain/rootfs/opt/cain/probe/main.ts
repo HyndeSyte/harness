@@ -286,6 +286,12 @@ export interface PassDeps {
 // Stop changes none of it: his session runs and answers through a Stop. Only the App's own stopped
 // mode (mode none: the App stopped his session on purpose and has told him) silences the alarm and
 // the ping.
+// The same operations, but one that fails (no room left on the disk) is logged and the pass goes on, so its
+// alarm is still decided and told. A folder that isn't the probe's own still ends the pass.
+function lenient(io: Io): Io {
+  const go = (what: string, f: () => void) => { try { f(); } catch (e) { if (e instanceof FolderTampered) throw e; log(`couldn't ${what}: ${String(e).slice(0, 80)}`); } };
+  return { rm: (f) => go(`remove ${f}`, () => io.rm(f)), write: (f, body, mode) => go(`write ${f}`, () => io.write(f, body, mode)) };
+}
 export async function runPass(d: PassDeps): Promise<Pass> { return passOnce(d, ioOf(d.faults)); }
 async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const { p, now } = d;
@@ -415,6 +421,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
       if (h.turnTold === undefined) delete h.busy;
     }
   }
+  io = lenient(io);
   io.write(p.hourly, JSON.stringify(h));
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");

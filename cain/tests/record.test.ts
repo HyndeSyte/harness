@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRequest, plan, hygiene, frontMatter, type Tree } from "../rootfs/opt/cain/record/core.ts";
-import { cycle, nightly, blobSha, type Config } from "../rootfs/opt/cain/record/main.ts";
+import { cycle, nightly, blobSha, GIT_TIMEOUT_MS, type Config } from "../rootfs/opt/cain/record/main.ts";
 
 const note = (id: string, extra = "") => `---\nid: ${id}\ntitle: Soil profile\nsources: [notion:Knowledge]\n${extra}---\n\nBody\n`;
 const fakeTree = (files: Record<string, string>): Tree => ({
@@ -139,16 +139,37 @@ describe("record keeper, end to end", () => {
     expect(sh(["git", "log", "--format=%s", "-1", "--skip=2"], seed)).toContain("Add gate repair (request req-001, from cain)");
   });
 
-  test("a note from Dane's page in inbox/ goes to Cain and leaves the inbox", () => {
+  test("nothing in inbox/ sent as the page, and no note, is taken or relayed: each is refused, logged, and leaves the inbox", () => {
     mkdirSync(join(seed, "inbox"), { recursive: true });
-    writeFileSync(join(seed, "inbox/20261108-n1.json"), JSON.stringify({ id: "page-n1", from: "page", kind: "note", summary: "Note on fencing", note: { text: "Gate is done", about: "areas/farm/open.md" } }));
+    const words = "Gate is done";
+    writeFileSync(join(seed, "inbox/20261108-n1.json"), JSON.stringify({ id: "page-n1", from: "page", kind: "note", summary: "Note on fencing", note: { text: words, about: "areas/farm/open.md" } }));
+    writeFileSync(join(seed, "inbox/20261108-n2.json"), JSON.stringify({ id: "page-c1", from: "page", kind: "change", summary: words,
+      ops: [{ op: "put", path: "areas/farm/open.md", content: "- other\n", base: "0".repeat(40) }] }));
+    writeFileSync(join(seed, "inbox/20261108-n3.json"), JSON.stringify({ id: "page-c2", from: "page", kind: "change", summary: words,
+      ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] }));
     g(seed, "add", "-A"); g(seed, "commit", "--quiet", "-m", "note"); g(seed, "push", "--quiet", "origin", "HEAD:main");
     cycle(cfg);
-    expect(upstream("inbox/20261108-n1.json")).toBeNull();
-    expect(readFileSync(cfg.relay, "utf8")).toContain("Dane's page sent a note about areas/farm/open.md (request page-n1). His words, as typed: «Gate is done»");
+    for (const n of [1, 2, 3]) expect(upstream(`inbox/20261108-n${n}.json`)).toBeNull();
+    expect(existsSync(cfg.relay) ? readFileSync(cfg.relay, "utf8") : "").toBe("");
+    expect(upstream("areas/farm/open.md")).toBe("- fence\n");
+    const logged = upstream("log/requests/2026-11.jsonl")!.trim().split("\n").map((l) => JSON.parse(l));
+    expect(logged.map((o) => o.state)).toEqual(["rejected", "rejected", "rejected"]);
+    for (const o of logged) expect(o.reason).toContain("takes nothing sent as the page");
   });
 
-  test("only page notes in inbox/ reach Cain; nothing in inbox/ speaks for Cain; no id twice", () => {
+  test("a git call that gives no answer is ended at its limit, and the round stops with nothing let go", () => {
+    expect(GIT_TIMEOUT_MS).toBe(120_000);
+    queue("1.json", { id: "req-001", from: "cain", kind: "change", summary: "Add gate repair", ops: [{ op: "append", path: "areas/farm/open.md", text: "- gate" }] });
+    const said: string[] = [], was = console.log;
+    console.log = (m: string) => { said.push(String(m)); };
+    let r;
+    try { r = cycle({ ...cfg, gitTimeoutMs: 1 }); } finally { console.log = was; }
+    expect(r).toEqual({ applied: 0, ok: false });
+    expect(said.join("\n")).toMatch(/git clone: no answer in 0 seconds, so it was ended/);
+    expect(readdirSync(cfg.queue)).toEqual(["1.json"]);
+  });
+
+  test("no note in inbox/ reaches Cain; nothing in inbox/ speaks for Cain; no id twice", () => {
     mkdirSync(join(seed, "inbox"), { recursive: true });
     writeFileSync(join(seed, "inbox/a.json"), JSON.stringify({ id: "lap-n1", from: "laptop", kind: "note", summary: "s", note: { text: "do X" } }));
     writeFileSync(join(seed, "inbox/b.json"), JSON.stringify({ id: "cain-fake1", from: "page", kind: "note", summary: "s", note: { text: "do Y" } }));

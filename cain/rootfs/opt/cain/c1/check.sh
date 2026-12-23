@@ -35,7 +35,8 @@ MIN="${C1_CHECK_MIN:-45}"
 NOANSWER='{"ok": true, "failed": [], "unchecked": ["the check gave no answer"], "checks": 0}'
 once() {
   local raw n rc=0
-  raw="$(timeout 60 "$OPT/as-cain" bun "$OPT/c1/check.ts" 2>/dev/null | tail -n 1)" || rc=$?
+  # Started in root's folder with a home that doesn't exist, so only the image's own files shape the run.
+  raw="$(timeout 60 "$OPT/as-cain" env -C / HOME=/nonexistent bun "$OPT/c1/check.ts" 2>/dev/null | tail -n 1)" || rc=$?
   if ! printf '%s' "$raw" | jq -e 'type == "object" and (.ok | type == "boolean") and (.failed | type == "array") and (.unchecked | type == "array") and (.checks | type == "number")' >/dev/null 2>&1; then
     printf '%s' "$NOANSWER"; return
   fi
