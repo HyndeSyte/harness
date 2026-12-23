@@ -1181,7 +1181,7 @@ def _asked_move(g, monkeypatch):
 
 def _move_now(g, key, day):
     row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
-    return g.md._move_asked(GMAIL, row, day)
+    return g.md._move_asked(GMAIL, row, day)[0]
 
 
 def test_apply_moves_the_note_its_card_named(g, monkeypatch):

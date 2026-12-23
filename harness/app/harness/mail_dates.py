@@ -219,7 +219,8 @@ MOVED = "moved"                       # a found row's batch while it waits: the 
 MOVE_OK = "move_ok"                   # 0.28.0: its move, after his Apply on the card that asked
 MOVE_ASKED = "mail_move_asked:"       # review fix: + the new row's key: {"old": the note the card named, "etag"}, and
                                       # once tried "since" and "tried" (first and last) and "over" (_move_asked)
-THERE_UNSURE = "mail_there_unsure:"   # review fix: + a found row's key: when a look at its lost add first failed
+THERE_UNSURE = "mail_there_unsure:"   # review fix: + a found row's key: {"since", "at", "looks"} of the read-only
+                                      # recovery of a lost add whose look failed (_recover_add)
 BUSY, HIS = 1, 2                      # mail_dates.busy: written busy; changed by him, so left alone
 RULES = "4"                           # what's found under older rules is found again under these
 AGAIN_EVERY = timedelta(hours=1)      # the look-up of emails behind appointments already written
@@ -871,6 +872,8 @@ INVITE_RETRY = "imip_retry"                # invitation updates not settled yet,
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
 MOVE_TRIES = RETRY_FOR // READ_EVERY       # review fix: a move he applied is sent at most this often, whatever the clock
 MOVE_BACKOFF_AFTER, MOVE_BACKOFF_MAX = 3, 4   # then each wait doubles, up to READ_EVERY * 2**4 (80 minutes)
+LOOK_TRIES = 2 * MOVE_TRIES                # review fix: looks at a lost add or an applied move, at most, whatever the clock
+MOVE_SENDS_PER_DAY = 2 * MAX_WRITES_PER_DAY   # review fix: tries of every applied move together, sent in one day
 
 
 def _when(text):
@@ -1398,11 +1401,11 @@ class MailDates:
                      title(Found(r["what"], date.fromisoformat(r["day"]), r["kind"])))
 
     # -- writing ----------------------------------------------------------------------------
-    def _writes_today(self) -> int:
+    def _writes_today(self, kind: str = "mail_date_added") -> int:
         start = self.ledger.now().astimezone(ZoneInfo(self.tz)).replace(hour=0, minute=0, second=0,
                                                                         microsecond=0)
-        return self.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_date_added'"
-                                      " AND at>=?", (iso(start),)).fetchone()[0]
+        return self.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind=?"
+                                      " AND at>=?", (kind, iso(start))).fetchone()[0]
 
     def _write_found(self) -> None:
         address = self.address()
@@ -1419,15 +1422,24 @@ class MailDates:
         days: dict[date, list[dict] | None] = {}
         for row in rows:
             day = date.fromisoformat(row["day"])
+            unsure = self._unsure(row)
+            if unsure is not None:                 # review fix: a lost add being looked up is only read, whatever else
+                f = self._recover_add(address, row, day, unsure, batch)
+                if f is not None:
+                    landed.append(f)
+                    room -= 1
+                continue
             over = "its new day passed before Google took the change" if day < today else \
                 "it's already on your calendar that day" if self._already(row) else \
                 "it reads as something that isn't happening" if non_event(row["what"]) else ""
             if row["batch"] == MOVE_OK:            # he tapped Apply: never dropped without a word
                 # Review fix: the one path for his Apply, whether a move is still sent or only looked for, so one that
                 # landed is added to what is told, and counted, once.
-                if (over or room > 0) and self._move_asked(address, row, day, over):
+                # Review fix: each try sent is charged to this pass's room; with none left it is only looked at.
+                done, sent = self._move_asked(address, row, day, over, send=room > 0)
+                room -= sent
+                if done:
                     moved.append(Found(row["what"], day, row["kind"]))
-                    room -= 1
                 continue                           # else settled, or tried again later: it holds up nothing
             if over:
                 self._set(row["key"], "skipped")
@@ -1456,8 +1468,11 @@ class MailDates:
                     self._set(row["key"], "skipped")
                     continue
                 state, e = self.google.look(address, row["event_id"])
-                if state == "unknown":
-                    self._there_unsure(row, day)   # looked at again later, for a bounded time; the rest go on
+                if state == "unknown":             # from now on only read, for a bounded time; the rest go on
+                    now = iso(self.ledger.now())
+                    with self.ledger.tx() as db:
+                        self.ledger.set_meta(f"{THERE_UNSURE}{row['key']}",
+                                             json.dumps({"since": now, "at": now, "looks": 1}), db)
                     continue
                 if state != "ok" or e.get("status") == "cancelled" or not google_cal.note_placed(e, day, start):
                     self._set(row["key"], "skipped")
@@ -1469,11 +1484,7 @@ class MailDates:
                 db.execute("UPDATE mail_dates SET wrote_at=? WHERE key=?", (iso(self.ledger.now()), row["key"]))
             out = self.google.add_note(address, row["event_id"], title(f), day, start, place=place, busy=busy)
             if out.kind == "ok":
-                with self.ledger.tx() as db:     # told once a read finds it (_read_back)
-                    db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
-                               " reads=0, wrote_at=? WHERE key=?",
-                               (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
-                    self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
+                self._added(row, batch, busy, place)
                 landed.append(f)
                 room -= 1
             elif out.kind in ("exists", "changed"):
@@ -1483,26 +1494,65 @@ class MailDates:
         if landed or moved:
             self._read_back(now=True)
 
-    def _there_unsure(self, row, day: date) -> None:
-        """Review fix: an add whose answer was lost, with something like it on his calendar and no look at its id that
-        answers. Looked at again at each pass for RETRY_FOR from the first; then it is settled, nothing more is
-        written, and he is told it is unresolved."""
-        key = f"{THERE_UNSURE}{row['key']}"
-        now, since = self.ledger.now(), _when(self.ledger.get_meta(key))
-        if not isinstance(since, datetime) or since > now:
+    def _added(self, row, batch: str, busy: bool, place: str) -> None:
+        with self.ledger.tx() as db:             # told once a read finds it (_read_back)
+            db.execute("UPDATE mail_dates SET state='live', batch=?, busy=?, shown=?, told='added',"
+                       " reads=0, wrote_at=? WHERE key=?",
+                       (batch, BUSY if busy else 0, place, iso(self.ledger.now()), row["key"]))
+            self.ledger.event("mail_date_added", {"day": row["day"]}, db=db)
+
+    def _unsure(self, row) -> dict | None:
+        """The read-only recovery of this row's lost add, or None when it has none."""
+        raw = self.ledger.get_meta(f"{THERE_UNSURE}{row['key']}")
+        if not raw:
+            return None
+        try:
+            got = json.loads(raw)
+        except ValueError:
+            got = None
+        return got if isinstance(got, dict) else {}
+
+    def _recover_add(self, address: str, row, day: date, unsure: dict, batch: str) -> Found | None:
+        """Review fix: an add whose answer was lost, with something like it on his calendar and a look at its id that
+        didn't answer. From then on it is never added again: only its id is looked at, whatever the day's listing
+        shows and whether or not its day has passed, once each READ_EVERY. Found where we put it: it is ours, live,
+        and returned to be told. Gone or changed: settled, nothing written. No answer for RETRY_FOR from the first,
+        or after LOOK_TRIES looks whatever the clock says: settled, and he is told once it is unresolved."""
+        key, now = f"{THERE_UNSURE}{row['key']}", self.ledger.now()
+        since, at = _when(unsure.get("since")), _when(unsure.get("at"))
+        since = min(since, now) if isinstance(since, datetime) else now
+        looks = unsure.get("looks") if isinstance(unsure.get("looks"), int) else 0
+        if isinstance(at, datetime) and at <= now < at + READ_EVERY:
+            return None
+        looks += 1
+        with self.ledger.tx() as db:             # first: counted whatever comes of it
+            self.ledger.set_meta(key, json.dumps({"since": iso(since), "at": iso(now), "looks": looks}), db)
+        start = self._start_at(row, day)
+        state, e = self.google.look(address, row["event_id"]) if row["event_id"] else ("gone", None)
+        if state == "ok" and e.get("status") != "cancelled" and google_cal.note_placed(e, day, start):
+            busy = self._real(row) and start is not None
+            place = self._place_for(row) if busy else ""
+            self._added(row, batch, busy, place)
             with self.ledger.tx() as db:
-                self.ledger.set_meta(key, iso(now), db)
-            return
-        if now - since < RETRY_FOR:
-            return
+                self.ledger.set_meta(key, "", db)
+            return Found(row["what"], day, row["kind"], at=f"{start:%H:%M}" if start else "", place=place)
+        if state != "unknown":
+            self._set(row["key"], "skipped")       # gone, or his now: nothing more is written
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(key, "", db)
+            return None
+        if now - since < RETRY_FOR and looks < LOOK_TRIES:
+            return None
         named = title(Found(row["what"], day, row["kind"]))
         with self.ledger.tx() as db:
             db.execute("UPDATE mail_dates SET state='skipped' WHERE key=?", (row["key"],))
+            self.ledger.set_meta(key, "", db)
             self.ledger.event("mail_date_unresolved", {"day": row["day"]}, db=db)
             if self.chat_id is not None:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(render.escape(
                     f"I couldn't check whether “{named}” on {day:%a %b} {day.day} is the one I added, since Google "
                     "didn't answer, so I left your calendar as it is.")))
+        return None
 
     def _on_day(self, address: str, day: date) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
@@ -1595,10 +1645,10 @@ class MailDates:
                        (MOVE_OK, key))
         return f"Moving {named} now."
 
-    def _move_asked(self, address: str, row, day: date, over: str = "") -> bool:
+    def _move_asked(self, address: str, row, day: date, over: str = "", send: bool = True) -> tuple[bool, bool]:
         """Review fix: his Apply moves only the note its card named, and only the version (etag) of it the card showed:
-        every try is guarded by that etag. True: moved; False: nothing moved, either settled and told, or looked at
-        again after READ_EVERY.
+        every try is guarded by that etag. Moved, or nothing moved: either settled and told, or looked at again after
+        READ_EVERY.
 
         After any answer but a clear yes the note is looked at. Still that version: nothing landed and nobody touched
         it, so it is tried again for RETRY_FOR, then he is told nothing moved, or at once when a try can't work (a 400,
@@ -1609,8 +1659,12 @@ class MailDates:
         Review fix: each try carries this move's own id in the note's mark (google_cal.note_move_mark). A version
         without it is never taken for our move, however it reads: his own move to the same day is his, told as what
         the calendar shows, and never recorded for Undo. Tries are counted ("tries"): after MOVE_TRIES it is given up
-        whatever the clock says. Retries back off rather than count against MAX_WRITES_PER_DAY: each is guarded by
-        the card's version, so at most one of them can ever land."""
+        whatever the clock says. Retries back off; each is guarded by the card's version, so at most one of them can
+        ever land.
+
+        Review fix: (moved, a try was sent). A try is sent only when `send` (the pass has room) and the day's tries of
+        every move together are under MOVE_SENDS_PER_DAY; else the note is only looked at, so one that landed or is
+        over is still settled. Looks are counted too ("looks"): after LOOK_TRIES it is settled, whatever the clock."""
         try:
             asked = json.loads(self.ledger.get_meta(f"{MOVE_ASKED}{row['key']}") or "{}")
         except ValueError:
@@ -1618,29 +1672,35 @@ class MailDates:
         asked = asked if isinstance(asked, dict) else {}
         now, tried = self.ledger.now(), _when(asked.get("tried"))
         tries = asked.get("tries") if isinstance(asked.get("tries"), int) else 0
+        looks = asked.get("looks") if isinstance(asked.get("looks"), int) else 0
         wait = READ_EVERY * 2 ** min(max(0, tries - MOVE_BACKOFF_AFTER), MOVE_BACKOFF_MAX)
         if isinstance(tried, datetime) and tried <= now < tried + wait:   # one later than now: the clock was set back
-            return False
+            return False, False
         since = _when(asked.get("since"))
         since = min(since, now) if isinstance(since, datetime) else now
         op = asked.get("op") if isinstance(asked.get("op"), str) and asked.get("op") else os.urandom(8).hex()
         old = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (asked.get("old") or "",)).fetchone()
         if old is None or old["state"] != "live" or not asked.get("etag"):
             over = over or "I no longer keep the entry its card named"
-        if now - since >= RETRY_FOR or tries >= MOVE_TRIES:
+        if now - since >= RETRY_FOR or tries >= MOVE_TRIES or looks >= LOOK_TRIES:
             over = over or "Google didn't take the change"
 
-        def save() -> None:
-            asked.update(since=iso(since), tried=iso(now), over=asked.get("over") or over, op=op, tries=tries)
+        def save(sent: bool = False) -> None:
+            asked.update(since=iso(since), tried=iso(now), over=asked.get("over") or over, op=op, tries=tries,
+                         looks=looks)
             with self.ledger.tx() as db:
                 self.ledger.set_meta(f"{MOVE_ASKED}{row['key']}", json.dumps(asked), db)
+                if sent:
+                    self.ledger.event("mail_date_move_sent", {"to": row["day"]}, db=db)
         over = asked.get("over") or over
-        tries += not over
-        save()                                 # first: a stop from here on may leave it moved
-        if not over:
+        sending = not over and send and self._writes_today("mail_date_move_sent") < MOVE_SENDS_PER_DAY
+        tries += sending
+        looks += 1                             # each pass from here may look at the note
+        save(sending)                          # first: a stop from here on may leave it moved
+        if sending:
             out = self._write_move(address, row, day, old, asked["etag"], op)
             if out.kind == "ok":
-                return True
+                return True, True
             if out.status == 400:
                 over = "Google didn't take the change"
                 save()
@@ -1649,18 +1709,18 @@ class MailDates:
         if state == "none":
             said = f"I didn't move “{named}”: {over}."
         elif state == "unknown":
-            if now - since < RETRY_FOR and tries < MOVE_TRIES:
-                return False
+            if now - since < RETRY_FOR and tries < MOVE_TRIES and looks < LOOK_TRIES:
+                return False, sending
             said = (f"I couldn't check whether “{named}” moved to {day:%a %b} {day.day}, so Undo can't take it off "
                     "there if it did.")
         elif state == "ok" and e.get("status") != "cancelled" and asked.get("etag") and e.get("etag") == asked["etag"]:
             if not over:
-                return False
+                return False, sending
             said = f"Nothing moved for “{named}”: {over}."
         elif state == "ok" and e.get("status") != "cancelled" and old["state"] == "live" \
                 and google_cal.moved_by(e, asked.get("op", "")) and e.get("summary") == named and google_cal.note_placed(e, day, self._start_at(row, day)):
             self._record_move(row, day, old)
-            return True
+            return True, sending
         else:
             said = f"About moving “{named}” to {day:%a %b} {day.day}: {imip.shown(e, self.tz)}"
         with self.ledger.tx() as db:
@@ -1668,7 +1728,7 @@ class MailDates:
             self.ledger.event("mail_date_move_refused", {"to": row["day"]}, db=db)
             if self.chat_id is not None:
                 self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(render.escape(said)))
-        return False
+        return False, sending
 
     def _new_look(self, row, day: date, old) -> tuple[datetime | None, bool, str]:
         """(start, busy, place) the note `old` takes from this email."""
