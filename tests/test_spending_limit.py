@@ -138,3 +138,15 @@ def test_another_refusal_ends_the_limit_and_is_told_itself(g, error):
     assert sum(tick(g, w, minutes=15) for _ in range(30)) == 1
     assert "Claude turned the request down (key or billing)" in sent(g.ledger)[-1]["text"]
     assert not inputs.down(g.ledger.inputs()[inputs.CLAUDE]) and w.back_line() == ""
+
+
+def test_events_the_limit_used_up_before_get_fresh_tries_once(m):  # noqa: F811
+    seed(m, "Book club", when(m, days=2))
+    m.judge.script = [EngineError("fatal", "http_400")] * 20           # how 0.29.3 read the limit
+    for _ in range(meaning.MAX_TRIES + 1):
+        go(m)
+    assert len(m.judge.calls) == meaning.MAX_TRIES
+    m.ledger.set_meta(meaning.FRESH_TRIES, "")                         # the update to this version
+    for _ in range(meaning.MAX_TRIES + 2):
+        go(m)
+    assert len(m.judge.calls) == 2 * meaning.MAX_TRIES                 # once: not on every read

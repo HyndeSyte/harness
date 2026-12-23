@@ -67,6 +67,7 @@ BACK_DAYS = 60
 AHEAD_DAYS = 60
 MAX_PER_TICK = 10                       # model calls started in one tick
 MAX_PER_DAY = 60                        # and in one local day
+FRESH_TRIES = "meaning_fresh_tries"     # when _fresh_tries was done
 MAX_TRIES = 3                           # a key whose answers keep failing is left until it changes
 MAX_OBLIGATIONS = 8
 MAX_CITES = 8
@@ -1075,7 +1076,16 @@ class MeaningShadow:
                                      ).fetchone()
         return float(row["s"])
 
+    def _fresh_tries(self) -> None:
+        """Once (0.29.6): events whose tries went on a refusal kept as http_400, which is how a spending limit
+        read before, get them back."""
+        if not self.ledger.get_meta(FRESH_TRIES):
+            with self.ledger.tx() as db:
+                db.execute("UPDATE meaning_judgments SET tries=0 WHERE status='failed' AND failure='http_400'")
+                self.ledger.set_meta(FRESH_TRIES, iso(self.ledger.now()), db)
+
     def _start(self) -> None:
+        self._fresh_tries()
         now = self.ledger.now()
         evs = events_of(self._items, self.tz, self.name_fn())
         examples = active_examples(self.ledger)
