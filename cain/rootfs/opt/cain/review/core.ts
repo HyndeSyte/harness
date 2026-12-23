@@ -608,7 +608,7 @@ export const BACKOFF_S = [60, 300, 1_500];
 export function retryLimit(kind: ErrorKind): number {
   return kind === "transient" || kind === "timeout" ? BACKOFF_S.length : kind === "bad_output" || kind === "quota" ? 1 : 0;
 }
-// Cain 0.35.8: how many calls of one seat may cost money for nothing (timed out, unusable, cut off): the first and the
+// Cain 0.35.9: how many calls of one seat may cost money for nothing (timed out, unusable, cut off): the first and the
 // three retries above. One the service refused isn't counted; a server error after a minute is.
 export const PAID_TRIES = BACKOFF_S.length + 1;
 export const outOfTries = (s: Pick<SeatRun, "paid_tries">) => (s.paid_tries ?? 0) >= PAID_TRIES;
@@ -688,7 +688,7 @@ export type SeatRun = {
   model?: string; attempts: number; next_at?: string; started_at?: string; finished_at?: string;
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
-  // Cain 0.35.8: each call, how long it took and how it ended; and how many of the failed ones may have cost.
+  // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
   tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
 };
 export type ReviewStatus = "queued" | "running" | "waiting for seats" | "done" | "incomplete" | "blocked: privacy";
@@ -697,7 +697,7 @@ export type Review = {
   status: ReviewStatus; consequential: boolean; needs_facts: boolean; topic: string;
   seats: SeatRun[]; cost_usd: number; wait_until?: string; finished_at?: string;
   blocked_why?: string[]; record_dir?: string; recorded?: boolean; relayed?: boolean; id_private?: boolean;
-  wait_told?: string;                // Cain 0.35.8: when Cain was told it still waits (waitLine)
+  wait_told?: string;                // Cain 0.35.9: when Cain was told it still waits (waitLine)
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
@@ -896,7 +896,7 @@ export function recordRequest(r: Review): { id: string; from: "cain"; kind: "cha
 }
 
 const CHOICES = "Your choices, by his review rule: act on the answers there are and send the next round if one is left (it counts), or leave the change held. A stand-in never makes up the missing seat.";
-// Cain 0.35.8: the one line he hears when a review still has no full answer (runner.ts WAIT_TELL_MS). Fixed words only.
+// Cain 0.35.9: the one line he hears when a review still has no full answer (runner.ts WAIT_TELL_MS). Fixed words only.
 export function waitLine(r: Review, tz = "America/New_York"): string {
   const time = (at: string) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
   const on = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for))

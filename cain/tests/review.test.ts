@@ -385,7 +385,7 @@ describe("runner", () => {
     r = t.get("2026-11-08-desk-plan");
     expect(r.status).toBe("incomplete");
     expect(gemini.calls.length).toBeLessThanOrEqual(25);
-    expect(t.relays()).toHaveLength(2);                                                // 0.35.8: told once that it waits, then the end
+    expect(t.relays()).toHaveLength(2);                                                // 0.35.9: told once that it waits, then the end
     expect(t.relays()[0]).toContain("still has no full answer. It waits on Gemini (credit, 3 tries, next ");
     const line = t.relays()[1];
     expect(line).toContain("needs two non-Claude families and got 1 within a day");
@@ -408,7 +408,7 @@ describe("runner", () => {
     expect(r.seats.find((s) => s.seat === "gemini")!.state).toBe("done");
   });
 
-  // Cain 0.35.8: a costly-to-undo review hung for up to a day without a word (the big model cut off at 240 s, hourly).
+  // Cain 0.35.9: a costly-to-undo review hung for up to a day without a word (the big model cut off at 240 s, hourly).
   const HUNG = async () => { throw new SeatError("timeout", "no answer within 600 s"); };
   const run = async (t: ReturnType<typeof rig>, minutes: number, step = 5) => { for (let i = 0; i < minutes; i += step) { await t.runner.tick(); t.advance(step * 60_000); } };
   const gem = (t: ReturnType<typeof rig>) => t.get("2026-11-08-desk-plan").seats.find((s) => s.key === "gemini")!;

@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.35.8
+## 0.35.9
 
 - An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
 - A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
 - Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
 - A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
 - Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
+## 0.35.8
+
+- While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
+- "Cain is signed in again" comes once, even when the App couldn't save that it was said.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning.
+- While his bot hasn't said he is signed in again, or may not have, the Home Assistant notification says so in plain words instead of still saying his sign-in is refused. One that may never have been said is let go after a day.
 
 ## 0.35.7
 

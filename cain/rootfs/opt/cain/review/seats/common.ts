@@ -32,7 +32,7 @@ export async function postJson(fetcher: Fetch, url: string, headers: Record<stri
   try {
     r = await fetcher(url, { method: "POST", headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify(body), signal, redirect: "error",
-      // Bun gives up on a connection silent for 5 minutes; a long answer sends nothing until it's done (Cain 0.35.8).
+      // Bun gives up on a connection silent for 5 minutes; a long answer sends nothing until it's done (Cain 0.35.9).
       // The seat's own deadline (signal) is the limit.
       timeout: false } as RequestInit);
   } catch (e) {

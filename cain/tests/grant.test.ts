@@ -167,7 +167,7 @@ describe("the runner honours an earlier grant, and holds again with no card", ()
     expect(capStateFor(PRN(46), t.rounds(), held)).toEqual({ state: "none" });
   });
 
-  test("0.35.8: a granted round of a costly-to-undo review where only one outside seat answers clears nothing", async () => {
+  test("0.35.9: a granted round of a costly-to-undo review where only one outside seat answers clears nothing", async () => {
     const t = runnerRig({ openai: async () => { throw new SeatError("timeout", "no answer within 600 s"); } });
     await threeRounds(t);
     t.grant("pr-46", 2);

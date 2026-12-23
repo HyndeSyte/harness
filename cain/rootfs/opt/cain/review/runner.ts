@@ -73,7 +73,7 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): nu
   return seat === "gemini" ? GEMINI_OUT : cfg.maxOut[seat];
 }
 
-// Cain 0.35.8: how long a call may take. The big Gemini model wrote 23,067 tokens in under 239 s, so its whole budget
+// Cain 0.35.9: how long a call may take. The big Gemini model wrote 23,067 tokens in under 239 s, so its whole budget
 // (GEMINI_OUT) can take about 340 s: it gets 360 s and a second per 200 characters sent, never over 600 s, the most
 // Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS.
 export const BIG_BASE_S = 360, SEAT_MAX_S = 600;
@@ -82,7 +82,7 @@ export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName
   const chars = [b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length;
   return Math.min(SEAT_MAX_S, BIG_BASE_S + Math.ceil(chars / 200));
 }
-// Cain 0.35.8: a review with no full answer this long after it was sent is told to Cain, once.
+// Cain 0.35.9: a review with no full answer this long after it was sent is told to Cain, once.
 export const WAIT_TELL_MS = 90 * 60_000;
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {

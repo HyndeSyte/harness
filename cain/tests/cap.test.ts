@@ -1233,7 +1233,7 @@ describe("round 2, fix 3: a final round with no result owes the card, saying so"
     expect(t.runner.admitAndQueue(brief({ id: "ls-4" }))).toContain("has had 3");
   });
 
-  // Cain 0.35.8: a costly-to-undo review needs both; one clean answer of two is not a round with nothing serious.
+  // Cain 0.35.9: a costly-to-undo review needs both; one clean answer of two is not a round with nothing serious.
   test("round 3 of a costly-to-undo review where only one outside seat answers is lost, still counts, and is held", async () => {
     let hung = false;
     const t = runnerRig({ openai: answerWith(), seat: async () => { if (hung) throw new SeatError("timeout", "no answer within 600 s"); return answerWith("SERIOUS: x")(); } });
