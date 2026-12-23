@@ -88,7 +88,7 @@ def test_every_notice_has_a_helper_of_its_own_that_is_watched():
     *_, blind = load("helpers")
     watched = set(re.findall(r"'(\w+\.\w+)'", blind["state"]))
     assert set(TOLD) - watched == {"input_select.told_blind"}
-    text = json.dumps([x["use_blueprint"]["input"] for x in load("notices")])
+    text = json.dumps([x["use_blueprint"]["input"] for x in load("notices")] + [load("notice")])
     read = set(re.findall(r"\b(?:sensor|binary_sensor)\.\w+", text))
     assert read - watched == {"binary_sensor.a_watch_is_blind"}
 
@@ -97,7 +97,7 @@ def made_up_names():
     """The names here that stand for the house's own: all but the helpers helpers.yaml makes."""
     text = "".join((HERE / f"{f}.yaml").read_text("utf-8") for f in ("notices", "helpers"))
     return {x for x in re.findall(r"\b(?:sensor|binary_sensor|notify)\.\w+", text)
-            if not re.search("line_is|watch_is_blind", x)}
+            if not re.search("line_is|disk_has_room|backup_is_late|watch_is_blind", x)}
 
 
 def name_faults(folder):
@@ -354,7 +354,9 @@ def play(tmp_path, caplog):
         with freezegun.freeze_time(at.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)) as clock:
             try:
                 seen = loop.run_until_complete(main(clock))
-                assert "Error rendering" not in caplog.text  # else a quiet house proves nothing
+                wrong = [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR")
+                         and re.match(r"homeassistant\.(comp|help)", r.name) and "push service:" not in r.getMessage()]
+                assert not wrong  # else a quiet house proves nothing, and his log fills up
                 return seen
             finally:
                 loop.close()
@@ -455,6 +457,45 @@ def test_a_bad_line_that_comes_back_after_a_full_outage_is_told(play):
 
     house = play("15 13:58", story)
     assert told(house) == [BAD] and len(house.tries) == 1
+
+
+@engine
+@pytest.mark.parametrize("a, b, messages", [
+    (100, 60, [BAD]), (60, 100, [BAD]), ("unavailable", "unavailable", []), ("unknown", 100, []),
+])
+def test_a_bad_line_is_held_only_with_no_packet_back_from_either(play, a, b, messages):
+    """One address that no longer answers does not hide a bad line."""
+    story = steps(("loss", 60, 60), 16.5, ("loss", a, b), 30)
+    assert told(play("15 13:58", story)) == messages
+
+
+@engine
+def test_what_starts_in_a_full_outage_is_told_after_it(play):
+    """No try is spent on a push that cannot go, and nothing is said of what came and went."""
+    async def story(h):
+        h.loss(100, 100)
+        await h.wait(2)
+        h.answers = ["failed"] * 9
+        h.app(CAIN, "off")
+        h.app(KEEPER, "off")
+        h.set(DISK, 90)
+        await h.wait(200)
+        h.app(KEEPER, "on")
+        await h.wait(60)
+        h.answers = []
+        h.loss(0, 0)
+        await h.wait(60)
+
+    house = play("15 10:00", story)
+    assert sorted(told(house)) == sorted([stopped("Cain"), FULL.format(90)])
+    assert len(house.tries) == 2
+
+
+@engine
+def test_ping_addresses_that_never_answer_hold_a_notice_for_a_day_only(play):
+    story = steps(("loss", 100, 100), ("app", CAIN, "off"), 1000, ("set", GOOD, "2026-12-16T02:00:00"), 500)
+    house = play("15 10:00", story)
+    assert [(t.day, t.hour, t.minute, m) for t, m in house.told] == [(16, 10, 0, stopped("Cain"))]
 
 
 # -- the phone and the memory
@@ -705,6 +746,12 @@ def test_the_disk_is_told_once_by_day(play):
 
 
 @engine
+def test_a_disk_that_goes_up_and_down_is_told_once(play):
+    story = steps(*(("set", DISK, 90), 7, ("set", DISK, 70), 23) * 8, 60)
+    assert told(play("15 10:00", story)) == [FULL.format(90), ROOM]
+
+
+@engine
 @pytest.mark.parametrize("last, lands, messages", [
     ("14 05:20", None, ["15 09:30"]),            # last night's never came
     ("14 05:20", "15 08:10", []),                # late, but there
@@ -735,7 +782,7 @@ def test_an_old_backup(play, last, lands, messages):
     ("2026-12-14T07:00:00", 1),  # older than 26 hours before the 9:30 look: behind
     ("2026-12-14T11:00:00", 0),  # newer than 26 hours before any look till noon; as UTC, 6 AM: behind
 ])
-def test_a_backup_time_with_no_offset_is_read_as_local(play, caplog, last, messages):
+def test_a_backup_time_with_no_offset_is_read_as_local(play, last, messages):
     async def story(h):
         h.set(GOOD, last)
         await h.until("15 12:00")
@@ -745,15 +792,30 @@ def test_a_backup_time_with_no_offset_is_read_as_local(play, caplog, last, messa
               "Open Settings, System, Backups, tap Backup now and choose Automatic backup.")
     assert told(house) == [behind][:messages]
     assert [(t.day, t.hour, t.minute) for t, _ in house.told] == [(15, 9, 30)][:messages]
-    assert "Error evaluating condition in 'Notice: backups'" not in caplog.text
 
 
 @engine
-@pytest.mark.parametrize("value", ["last Tuesday", "2026-12-14T25:00:00"])
-def test_a_backup_time_that_does_not_read_is_no_reading(play, caplog, value):
-    house = play("15 07:00", steps(("set", GOOD, value), 300))
-    assert not house.tries
-    assert "Error evaluating condition in 'Notice: backups'" not in caplog.text
+@pytest.mark.parametrize("behind", [False, True])
+@pytest.mark.parametrize("value", [
+    "last Tuesday", "2026-12-14T25:00:00", "unknown", "unavailable", "", "21", "1765000000",
+    "0001-01-01T00:00:00+00:00", "2026-12-16T05:20:00+00:00", "2099-01-01T00:00:00",
+])
+def test_a_backup_time_that_does_not_read_is_told_once_as_blind(play, value, behind):
+    """Never as "up to date again", nor as behind."""
+    async def story(h):
+        if behind:
+            h.set(GOOD, "2026-12-14T05:20:00+00:00")
+            await h.wait(10)
+        h.set(GOOD, value)
+        await h.wait(240)
+        assert told(h)[behind:] == [BLIND]
+        h.good(h.now())
+        await h.wait(120)
+
+    house = play("15 10:00", story)
+    assert sorted(told(house)[behind + 1:]) == sorted(["Backups are up to date again."] * behind + [SEES])
+    assert len(house.tries) == 2 + 2 * behind
+    assert 60 <= minutes(house, "10:00")[behind] - 10 * behind <= 65.1
 
 
 @engine
@@ -780,7 +842,8 @@ SEES = "Everything Home Assistant watches has a reading again."
 
 
 @engine
-@pytest.mark.parametrize("what", [A, DISK, GOOD, KEEPER, "input_select.told_cain", "binary_sensor.line_is_bad", "binary_sensor.line_is_good"])
+@pytest.mark.parametrize("what", [A, DISK, GOOD, KEEPER, "input_select.told_cain", "binary_sensor.line_is_bad",
+                                  "binary_sensor.line_is_good", "binary_sensor.line_is_down", "binary_sensor.disk_has_room", "binary_sensor.backup_is_late"])
 @pytest.mark.parametrize("how", ["unknown", "unavailable", "gone"])
 def test_a_lost_reading_or_helper_is_told_once(play, what, how):
     async def story(h):
@@ -794,6 +857,12 @@ def test_a_lost_reading_or_helper_is_told_once(play, what, how):
     house = play("15 10:00", story)
     assert told(house) == [BLIND, SEES]
     assert 70 <= minutes(house, "10:00")[0] <= 75.1
+
+
+@engine
+@pytest.mark.parametrize("what", [A, B, DISK])
+def test_a_reading_that_is_no_number_is_told_as_blind(play, what):
+    assert told(play("15 10:00", steps(("set", what, "error"), 300))) == [BLIND]
 
 
 @engine

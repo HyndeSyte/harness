@@ -1,4 +1,4 @@
-# Three template helpers of the binary sensor kind. The keys are the fields of the helper's form.
+# Six template helpers of the binary sensor kind. The keys are the fields of the helper's form.
 
 # On while BOTH test addresses lose 2 of 5 packets or more, and for 6 minutes after. Nothing at
 # all coming back is a full outage, which the outside check tells, so that is not "bad" here.
@@ -19,15 +19,34 @@
        and min(states('sensor.line_check_a_packet_loss') | float(100),
                states('sensor.line_check_b_packet_loss') | float(100)) < 30 }}
 
+# On in a full outage, when no push can go: every notice waits.
+- name: Line is down
+  state: >-
+    {{ min(states('sensor.line_check_a_packet_loss') | float(0),
+           states('sensor.line_check_b_packet_loss') | float(0)) >= 100 }}
+
+- name: Disk has room
+  state: "{{ states('sensor.disk_use_percent') | float(100) < 80 }}"
+
+# 26 hours, because the nightly backup ends at a slightly different time each night. Anything that
+# is not a time already past is no reading: neither on nor off, so nothing is late and nothing over.
+- name: Backup is late
+  state: >-
+    {% set said = states('sensor.last_good_backup') %}
+    {% set last = as_datetime(said) if said is match('20[0-9]{2}-[0-9]{2}-[0-9]{2}.[0-9]{2}:') else none %}
+    {{ none if last is none or as_local(last) > utcnow()
+       else utcnow() - as_local(last) > timedelta(hours=26) }}
+
 # On while anything a notice reads, or a helper it remembers with, is missing, unknown or
-# unavailable.
+# unavailable, or a reading that should be a number or a time is not one.
 - name: A watch is blind
   state: >-
-    {{ ['sensor.line_check_a_packet_loss', 'sensor.line_check_b_packet_loss',
-        'binary_sensor.line_is_bad', 'binary_sensor.line_is_good',
+    {{ ['binary_sensor.line_is_bad', 'binary_sensor.line_is_good', 'binary_sensor.line_is_down',
         'binary_sensor.app_one_running', 'binary_sensor.app_two_running',
-        'binary_sensor.app_three_running',
-        'sensor.disk_use_percent', 'sensor.last_good_backup',
+        'binary_sensor.app_three_running', 'binary_sensor.disk_has_room',
+        'sensor.last_good_backup', 'binary_sensor.backup_is_late',
         'input_select.told_line', 'input_select.told_cain', 'input_select.told_harness',
         'input_select.told_keeper', 'input_select.told_disk', 'input_select.told_backup']
-       | reject('has_value') | list | count > 0 }}
+       | reject('has_value') | list | count > 0
+       or ['sensor.line_check_a_packet_loss', 'sensor.line_check_b_packet_loss',
+           'sensor.disk_use_percent'] | map('states') | reject('is_number') | list | count > 0 }}

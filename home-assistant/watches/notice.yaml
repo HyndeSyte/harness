@@ -16,6 +16,13 @@ blueprint:
     told:
       name: The dropdown helper of this notice alone
       selector: {entity: {domain: input_select}}
+    reads:
+      name: What its conditions look at (while one of these has no reading, it waits)
+      selector: {entity: {multiple: true}}
+    down:
+      name: The helper that is on in a full internet outage
+      default: binary_sensor.line_is_down
+      selector: {entity: {domain: binary_sensor}}
     trouble:
       name: What must hold to say it
       selector: {condition: {}}
@@ -45,17 +52,23 @@ max_exceeded: silent
 triggers:
   - trigger: time_pattern
     minutes: "/5"
+variables:
+  phone: !input phone
+  down: !input down
+  needs: [!input told, !input reads]
 conditions:
   - condition: time
     after: !input from
     before: !input until
-  # A push to an entity that is unavailable goes nowhere and gives no error. One that is missing
-  # makes this condition an error, which counts as not met. Either way the notice waits.
-  - condition: not
-    conditions:
-      - condition: state
-        entity_id: !input phone
-        state: unavailable
+  # A push to an entity that is unavailable goes nowhere and gives no error, and one in a full
+  # outage fails, so the notice waits. After a day "down" may only mean that the Ping addresses no
+  # longer answer, so then it is tried all the same. Something missing would make the conditions
+  # below an error in the log at every look.
+  - condition: template
+    value_template: >-
+      {{ states[phone] is not none and states(phone) != 'unavailable'
+         and needs | flatten | reject('has_value') | list | count == 0
+         and not (is_state(down, 'on') and now() - states[down].last_changed < timedelta(days=1)) }}
   - condition: or
     conditions:
       - condition: and
