@@ -1,7 +1,7 @@
 // Keeper 0.4.0: hold.ts, with its service, state and watch.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { excludedName, Keeper, keyFp, POLL_MS, REWIND_MS } from "../rootfs/opt/keeper/core.ts";
 import { CHALLENGE_MS, DRILL_WHY, FRESH_MS, NAMED_MAX, NAMED_MS, parseHold } from "../rootfs/opt/keeper/hold.ts";
@@ -57,7 +57,7 @@ async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
 test("from empty all is held; all right, it never says yes; asking saves nothing", async () => {
-  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", mark_ok: true, mark_error: null, journal_ok: true, journal_error: null });
+  expect(await rig().view()).toMatchObject({ ...HELD, http: 200, state: "not known", version: null, offered: "not failed", mark_ok: true, mark_error: null, journal_ok: true, journal_error: null, heads_ok: true, heads_error: null });
   const r = await fine(), n = r.f.writes;
   expect(await r.view()).toMatchObject({ auto: false, why: [DRILL_WHY], stop: "running", alone: true, paused: false, state: "well", version: "0.29.1" });
   expect((await r.view("0.29.9", "x")).offered).toBe("not known"); expect(r.f.writes).toBe(n);
@@ -105,12 +105,13 @@ test("a bad install pauses until his tap; what failed stays known", async () => 
   expect((await r.view()).paused).toBe(false); await r.install("0.29.5", null, END + 1); r.boot(); await r.poll();
   expect(await r.view("0.29.5")).toMatchObject({ paused: true, offered: "failed", state: "failed" });
 });
-test("a power cut of any length costs no tap, and his next one counts once the key is confirmed again; a crash between the writes keeps the Stop", async () => {
+test("a power cut costs no tap, but after one of over 10 minutes his next counts only once the key is confirmed again; a crash between the writes keeps the Stop", async () => {
   const r = await fine(), all = { why: [DRILL_WHY], state: "well" };
   for (let i = 0; i < 2; i++) { r.f.now += 100 * REWIND_MS; r.boot(); await r.poll(); expect(await r.view()).toMatchObject(all); }
   expect(r.k.st.pinnedKey!.confirmed).toBeUndefined();   // as before
   // round 2, 3: the rewind cleared the confirmation, so the mark's key signs nothing looser until it is confirmed again
-  expect(await r.tell("challenge", { say: "running" })).toBe(409); expect(await r.send(await r.make("alone"))).toBe(409);
+  expect(await r.call("", { do: "challenge", say: "running" })).toMatchObject({ http: 409, why: "the Ship key isn't confirmed: confirm it again at the device" });
+  expect(await r.send(await r.make("alone"))).toBe(409);
   r.confirm(); await r.tap("stop"); await r.tap("running"); expect(await r.view()).toMatchObject(all);
   r.f.saves = false; await r.tell("stop"); r.f.saves = true; r.boot(); expect(await r.view()).toMatchObject({ stop: "stopped", alone: true, paused: false });
 });
@@ -266,8 +267,40 @@ test("the failed list's health is its own: a line not whole or a failed append i
   for (let i = 0; i < 60; i++) for (let j = 0; j < 2; j++) r.k.hold.file!.fail!({ app: H, version: `0.40.${i}`, head: "" });
   r.boot(); expect(r.k.st.hold!.failed.filter((f) => f.version.startsWith("0.40.")).length).toBe(60);   // the oldest too, once each
   expect(await r.view()).toMatchObject({ journal_ok: true, mark_ok: true }); expect(pages()).toBe(0);
-  appendFileSync(`${r.dir}/hold-failed`, "{not whole\n"); r.boot(); r.boot();
-  expect(await r.view()).toMatchObject({ journal_ok: false, journal_error: "1 line(s) not whole", mark_ok: true }); expect(pages()).toBe(1);
-  r = await fine(); r.k.hold.file!.fail = () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+  // round 3: a line never read whole is paged once, and the file is written again whole from every failed one
+  appendFileSync(`${r.dir}/hold-failed`, "{not whole\n"); r.boot(); expect(r.logs).toContain("installs: journalErr: 1 line(s) not whole"); r.boot();
+  expect(await r.view()).toMatchObject({ journal_ok: true, mark_ok: true }); expect(pages()).toBe(1);
+  expect(r.k.hold.file!.failed!()).toEqual(r.k.st.hold!.failed);
+  const full = () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+  r = await fine(); r.k.hold.file!.fail = full;
   await r.install("0.29.2", null); expect(await r.view()).toMatchObject({ journal_ok: false, journal_error: `${H} 0.29.2 not appended: ENOSPC` }); expect(pages()).toBe(1);
+  // round 3: through a restart, the state's failed one goes back into the file; until it does, it isn't ok
+  const file = r.k.hold.file!; file.put = full; r.k.hold.start(); expect(await r.view()).toMatchObject({ journal_ok: false, journal_error: "not written again: ENOSPC" });
+  r.boot(); expect(await r.view()).toMatchObject({ journal_ok: true, journal_error: null }); expect(pages()).toBe(1);
+  expect(r.k.hold.file!.failed!()).toContainEqual({ app: H, version: "0.29.2", head: "" });
+});
+
+// Round 3 of its review: the bindings are verified, or nothing is taken from them.
+test("bindings missing, not whole or not read: paged once and shown, no name taken, no head not failed; an evicted version's head comes back", async () => {
+  for (const how of ["missing", "not whole", "not read"]) {
+    const r = await fine(), name = async (v: string, n: number) => r.send(await r.make("head", { app: H, version: v, head: head(n) })), file = `${r.dir}/hold-heads`;
+    const pages = () => r.k.st.queue.filter((q) => q.kind === "hold heads").length, failed = () => r.k.st.hold!.failed.filter((f) => f.version === "0.30.0");
+    expect(await name("0.30.0", 100)).toBe(200); await r.install("0.30.0");
+    for (let i = 0; i < NAMED_MAX; i++) expect(await name(`0.31.${i}`, 100 + i + 1)).toBe(200);
+    expect(r.k.st.hold!.named.map((n) => n.version)).not.toContain("0.30.0");   // evicted
+    const whole = readFileSync(file, "utf8"); rmSync(file);
+    if (how === "not whole") writeFileSync(file, `${whole}{"app":\n`); if (how === "not read") mkdirSync(file);
+    r.boot(); expect(await r.view("0.32.0", head(97))).toMatchObject({ heads_ok: false, offered: "not known", auto: false }); expect(pages()).toBe(1);
+    for (const [v, n] of [["0.30.0", 98], ["0.32.0", 97]] as const) expect(await name(v, n)).toBe(503);
+    await r.install("0.29.9"); await r.install("0.30.0", null); expect((await r.view()).state).toBe("failed");
+    expect(failed().map((f) => f.head)).toEqual(how === "not whole" ? [head(100)] : [""]);   // only the heads it knows
+    rmSync(file, { recursive: true, force: true }); writeFileSync(file, whole); r.boot();
+    expect(await r.view("0.33.0", head(100))).toMatchObject({ heads_ok: true, heads_error: null, offered: "failed" }); expect(pages()).toBe(1);
+    expect(failed().map((f) => f.head)).toContain(head(100));
+  }
+});
+test("a line torn by a crash doesn't swallow the next one, in either list", () => {
+  const dir = mkdtempSync(`${tmpdir()}/keeper-hold-`), m = holdMark(dir), f = { app: H, version: "0.29.2", head: head(1) };
+  m.init(); writeFileSync(`${dir}/hold-failed`, '{"app":'); writeFileSync(`${dir}/hold-heads`, '{"app":');
+  m.fail(f); m.bind(f); expect(m.failed()).toEqual([null, f]); expect(m.heads()).toEqual([null, f]);
 });

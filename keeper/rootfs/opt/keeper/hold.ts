@@ -5,9 +5,9 @@
 //   attestRotation), bound to the enrollment and a single-use challenge, which every tightening of its slot voids.
 //   The mark tells a restore from a restart: at each taking back, each spent challenge and each change of the key, a new id
 //   and a higher gen, written with the record to a file Keeper's backups leave out (main.ts holdMark), then to the state.
-//   Same id and gen: the same disk, however long it was off. The one before it: a crash between the writes, so the file's
-//   record counts. Else a restore. The key counts only as the file names it (enrollment and fingerprint), and while confirmed;
-//   with no mark file (a first start or a restore alike) no key is taken until it is confirmed again.
+//   Same id and gen: the same disk. The one before it: a crash between the writes, so the file's record counts. Else a restore.
+//   The key counts only as the file names it (enrollment and fingerprint), and while confirmed: with no mark file, and after a
+//   stop of over 10 minutes (core.ts's rewind rule), no key is taken until it is confirmed again.
 import { type KeyObject, randomBytes, verify as edVerify } from "node:crypto";
 import type { InstallRec } from "./install.ts";
 import { REPORT_APPS } from "./report.ts";
@@ -23,21 +23,21 @@ interface AppHold { pause?: { at: number; why: string }; bad?: Install; well?: I
 export interface Head { app: string; version: string; head: string; well?: true; at?: number }
 // taps: when he loosened each slot. gen: up at each mark. enroll, fp: the key confirmed on this disk. failed: never dropped.
 // named: work only, the newest first, at most NAMED_MAX (the bindings are in the file beside the mark). markErr: the last mark
-// not written, paged once. journalErr: the failed list beside the mark wasn't read or written whole, paged once.
+// not written; journalErr: the failed list beside it isn't whole; headsErr: the bindings aren't. Each paged once.
 export interface Hold { taps?: Record<string, number>; stopped?: number; apps: Record<string, AppHold>; failed: Head[]; named: Head[];
-  mark?: string; gen?: number; enroll?: string; fp?: string; markErr?: string; journalErr?: string; challenges?: Record<string, { value: string; at: number }> }
+  mark?: string; gen?: number; enroll?: string; fp?: string; markErr?: string; journalErr?: string; headsErr?: string; challenges?: Record<string, { value: string; at: number }> }
 const emptyHold = (): Hold => ({ apps: {}, failed: [], named: [] });
 const ms = (v: any) => Number.isFinite(v) && v > 0, is = (re: RegExp, v: any) => typeof v === "string" && re.test(v), opt = (v: any, ok: (v: any) => boolean) => v === undefined || ok(v);
 const isInstall = (v: any) => is(VERSION, v?.version) && ms(v.since), isId = (v: any) => is(B64URL, v);
 const isHead = (v: any) => REPORT_APPS.has(v?.app) && is(VERSION, v.version) && (v.head === "" || is(HEAD, v.head));
 const isNamed = (v: any) => isHead(v) && opt(v.well, (w) => w === true) && opt(v.at, ms);
-const isErr = (e: any) => typeof e === "string" && e.length <= 200;
+const isErr = (e: any) => typeof e === "string" && e.length <= 200, err = (e: any) => `${e?.code ?? e?.message ?? e}`;
 const all = (ok: (v: any) => boolean) => (o: any) => o?.constructor === Object && Object.entries(o).every(([k, v]) => SLOTS.includes(k) && ok(v));
 // Not whole: only what failed is kept.
 export function parseHold(raw: any): Hold {
   const failed = Array.isArray(raw?.failed) ? raw.failed.filter(isHead) : [];
   const whole = failed.length === raw?.failed?.length && Array.isArray(raw.named) && raw.named.every(isNamed) && opt(raw.taps, all(ms)) && opt(raw.stopped, ms) && opt(raw.mark, isId) && opt(raw.enroll, isId)
-    && opt(raw.gen, (g) => Number.isSafeInteger(g) && g >= 0) && opt(raw.fp, (f) => is(FP, f)) && opt(raw.markErr, isErr) && opt(raw.journalErr, isErr)
+    && opt(raw.gen, (g) => Number.isSafeInteger(g) && g >= 0) && opt(raw.fp, (f) => is(FP, f)) && opt(raw.markErr, isErr) && opt(raw.journalErr, isErr) && opt(raw.headsErr, isErr)
     && opt(raw.challenges, all((c) => isId(c?.value) && ms(c.at))) && all((a) => !!a && opt(a.pause, (p) => ms(p?.at) && typeof p.why === "string") && opt(a.bad, isInstall) && opt(a.well, isInstall))(raw.apps);
   return whole ? raw : { ...emptyHold(), failed };
 }
@@ -55,11 +55,11 @@ const sameHead = (a: Head, b: Head) => a.app === b.app && a.version === b.versio
 export class InstallHold {
   private seen: Record<string, number> = {};   // when the watch last read each
   private voids: Record<string, number[]> = {}; private voidSaid: Record<string, number> = {};   // challenges an unsigned hold voided
-  private bound?: Map<string, string>;   // (app, version) to the head first named for it, read once from the file
+  private bound?: { m: Map<string, string>; ok: boolean };   // (app, version) to the head first named for it
   // main.ts holdMark: the mark, and beside it (append only, a line each) the failed list, the head bindings and the marker of
   // this disk's first start.
   file?: { read: () => any; write: (v: unknown) => void; failed?: () => unknown[]; fail?: (f: Head) => void;
-    heads?: () => unknown[]; bind?: (f: Head) => void; inited?: () => boolean; init?: () => void };
+    heads?: () => unknown[]; bind?: (f: Head) => void; put?: (l: Head[]) => void; inited?: () => boolean; init?: () => void };
   constructor(private d: HoldDeps, public mono = () => performance.now()) {}
   private get h(): Hold { return (this.d.st().hold ??= emptyHold()); }
   private no(why: string, status = 409): HoldAnswer { this.d.log(`installs: refused: ${why}`); return { status, body: { status: "refused", why } }; }
@@ -71,7 +71,7 @@ export class InstallHold {
       this.file.write({ was, next: h });
       if (had) this.d.log("installs: the mark is written again");
     } catch (e: any) {
-      h.markErr = `${e?.code ?? e?.message ?? e}`.slice(0, 120);
+      h.markErr = err(e).slice(0, 120);
       this.d.log(`installs: no mark written (${h.markErr}): held at the next start`);
       if (!had && this.file) this.d.fault(`Keeper couldn't write its install hold's mark (${h.markErr}). At its next start it holds every install as if restored, until your taps.`, "hold mark");
     }
@@ -81,38 +81,43 @@ export class InstallHold {
     const p = this.d.pin(), m = (() => { try { return this.file?.read()?.next; } catch { return null; } })();
     return p?.confirmed && m?.enroll === p.enroll && m.fp === p.fp ? p : null;
   }
-  // The failed list beside the mark: a read, an append or a line that isn't whole is paged once and shown (GET /installs).
+  // A list beside the mark not whole: paged once, shown in GET /installs until it is.
+  private told(k: "journalErr" | "headsErr", why: string | null, page: string): void {
+    const h = this.h, had = h[k];
+    if (!why) { if (had) { delete h[k]; this.d.log(`installs: ${k} cleared`); } return; }
+    h[k] = why.slice(0, 120); this.d.log(`installs: ${k}: ${h[k]}`);
+    if (!had) this.d.fault(page.replace("%", h[k]!), `hold ${k.slice(0, -3)}`);
+  }
   private journal(why: string | null): void {
-    const h = this.h, had = h.journalErr;
-    if (!why) { if (had) { delete h.journalErr; this.d.log("installs: the failed list beside the mark is read whole again"); } return; }
-    h.journalErr = why.slice(0, 120); this.d.log(`installs: the failed list beside the mark: ${h.journalErr}`);
-    if (!had) this.d.fault(`Keeper's list of failed installs beside its hold mark has a fault (${h.journalErr}). What failed is still kept in its state; a restore may not bring it back.`, "hold journal");
+    this.told("journalErr", why, "Keeper's list of failed installs beside its hold mark has a fault (%). What failed is still kept in its state; a restore may not bring it back.");
   }
-  // The head first named for (app, version), kept for good beside the mark; "" when none. null: the bindings can't be read.
-  private binds(): Map<string, string> | null {
-    if (this.bound) return this.bound;
+  // The head first named for each (app, version), kept for good. Missing once set up, a line not whole or not read: not ok.
+  private binds(): { m: Map<string, string>; ok: boolean } {
+    if (this.bound?.ok) return this.bound;
+    const m = new Map<string, string>(); let why: string | null = null;
     try {
-      const m = new Map<string, string>();
-      for (const f of this.file?.heads?.() ?? []) if (isHead(f) && (f as Head).head) { const { app, version, head } = f as Head; if (!m.has(`${app} ${version}`)) m.set(`${app} ${version}`, head); }
-      return (this.bound = m);
-    } catch { this.d.log("installs: the head bindings beside the mark can't be read"); return null; }
+      for (const f of this.file?.heads?.() ?? []) if (!isHead(f) || !(f as Head).head) why = "a line not whole"; else { const { app, version, head } = f as Head; if (!m.has(`${app} ${version}`)) m.set(`${app} ${version}`, head); }
+    } catch (e: any) { why = `not read: ${err(e)}`; }
+    this.told("headsErr", why, "Keeper can't verify the code each version was named with (%). It takes no new name until it can.");
+    return (this.bound = { m, ok: !why });
   }
-  private headOf(app: string, version: string): string {
-    return this.binds()?.get(`${app} ${version}`) ?? this.h.named.find((n) => n.app === app && n.version === version)?.head ?? "";
+  // Every head named for (app, version): its binding and its names.
+  private heads(app: string, version: string, named = this.h.named): string[] {
+    return [...new Set([this.binds().m.get(`${app} ${version}`), ...named.filter((n) => n.app === app && n.version === version).map((n) => n.head)])].filter((x): x is string => !!x);
   }
+  private fails(app: string, version: string, named?: Head[]): Head[] { const hs = this.heads(app, version, named); return (hs.length ? hs : [""]).map((head) => ({ app, version, head })); }
   private addFailed(list: unknown[]): number {
     const h = this.h; let n = 0;
     for (const f of list) if (isHead(f) && !h.failed.some((g) => sameHead(g, f as Head))) { const { app, version, head } = f as Head; h.failed.push({ app, version, head }); n++; }
     return n;
   }
-  // The failed list kept beside the mark: every distinct one in the whole file.
-  private filed(): Head[] {
+  // The failed list kept beside the mark: every distinct one in the whole file, and the lines not whole. null: not read.
+  private filed(): [Head[], number] | null {
     let raw: unknown[] = [];
-    try { raw = this.file?.failed?.() ?? []; } catch (e: any) { this.journal(`not read: ${e?.code ?? e?.message ?? e}`); return []; }
+    try { raw = this.file?.failed?.() ?? []; } catch (e: any) { this.journal(`not read: ${err(e)}`); return null; }
     const ok = raw.filter(isHead) as Head[], out: Head[] = [];
     for (const { app, version, head } of ok) if (!out.some((g) => sameHead(g, { app, version, head }))) out.push({ app, version, head });
-    this.journal(ok.length < raw.length ? `${raw.length - ok.length} line(s) not whole` : null);
-    return out;
+    return [out, raw.length - ok.length];
   }
   // At Keeper's start, after core.ts's rewind rule; the start saves.
   start(): void {
@@ -130,19 +135,26 @@ export class InstallHold {
       h.gen = Math.max(h.gen ?? 0, filedGen);
     }
     // What failed after a backup stays failed: the mark's failed list and each App's bad record, and the list beside it.
-    let back = this.addFailed([...(Array.isArray(next?.failed) ? next.failed : []), ...this.filed()]);
+    const got = this.filed();
+    let back = this.addFailed([...(Array.isArray(next?.failed) ? next.failed : []), ...got?.[0] ?? []]);
     for (const x of [next, h]) {
       const named = Array.isArray(x?.named) ? x.named.filter(isHead) as Head[] : [];
       for (const [app, a] of Object.entries(x?.apps ?? {}) as [string, any][]) {
         if (!REPORT_APPS.has(app) || !isInstall(a?.bad)) continue;
-        const heads = new Set([this.headOf(app, a.bad.version), ...named.filter((n) => n.app === app && n.version === a.bad.version).map((n) => n.head)].filter(Boolean));
-        back += this.addFailed((heads.size ? [...heads] : [""]).map((head) => ({ app, version: a.bad.version, head })));
+        back += this.addFailed(this.fails(app, a.bad.version, named));
       }
     }
+    back += this.addFailed(this.h.failed.flatMap((f) => this.fails(f.app, f.version, [])));   // a head read whole again
+    // The file holds every failed one, whole, or is written again from them all.
+    if (got) try {
+      if (got[1]) this.journal(`${got[1]} line(s) not whole`);
+      if (got[1] || h.failed.some((f) => !got[0].some((g) => sameHead(f, g)))) this.file?.put?.(h.failed);
+      this.journal(null);
+    } catch (e: any) { this.journal(`not written again: ${err(e)}`); }
     if (back) this.d.log(`installs: ${back} failed version(s) from the mark or the list beside it that the state didn't hold`);
     this.expire();
     if (restored) this.mark(h);
-    if (!inited) try { this.file?.init?.(); } catch (e: any) { this.d.log(`installs: the marker of this disk's first start isn't written (${e?.code ?? e?.message ?? e})`); }
+    if (!inited) try { this.file?.init?.(); } catch (e: any) { this.d.log(`installs: the marker of this disk's first start isn't written (${err(e)})`); }
   }
   // core.ts, when the pinned key or its enrollment changes, or a rotation is attested: no challenge outlives it.
   keyed(): void {
@@ -164,9 +176,10 @@ export class InstallHold {
     if (same(a.bad, r)) return false;
     a.bad = { version: r.version, since: r.since }; delete a.well; delete h.taps?.[app]; delete h.challenges?.[app];
     a.pause = { at: this.d.now(), why: `${r.version} didn't work after its install: ${why}` };
-    const f = { app, version: r.version, head: this.headOf(app, r.version) };   // its binding, though its name was made room for
-    this.addFailed([f]);
-    try { this.file?.fail?.(f); } catch (e: any) { this.journal(`${app} ${r.version} not appended: ${e?.code ?? e?.message ?? e}`); }
+    for (const f of this.fails(app, r.version)) {   // its binding too, though its name was made room for
+      this.addFailed([f]);
+      try { this.file?.fail?.(f); } catch (e: any) { this.journal(`${app} ${r.version} not appended: ${err(e)}`); }
+    }
     this.d.log(`installs: ${app} is paused: ${a.pause.why}`);
     this.mark(h);
     return true;
@@ -175,18 +188,18 @@ export class InstallHold {
   // GET /installs. why: every reason against that head going in with no tap.
   view(app: string, version: string, head: string): HoldAnswer {
     if (!REPORT_APPS.has(app)) return this.no("no install of that App is watched", 400);
-    const h = this.h, a = h.apps[app] ?? {}, r = this.d.st().installs?.[app], known = !!r && this.mono() - this.seen[app] <= FRESH_MS, open = this.d.open();
+    const h = this.h, a = h.apps[app] ?? {}, r = this.d.st().installs?.[app], known = !!r && this.mono() - this.seen[app] <= FRESH_MS, open = this.d.open(), ok = this.binds().ok;
     // a version failed, or a head named for it did: whatever came after, it never counts as well
-    const failed = (v: string) => { const bh = this.headOf(app, v); return h.failed.some((f) => f.app === app && (f.version === v || (!!f.head && f.head === bh))); };
+    const failed = (v: string) => { const hs = this.heads(app, v); return h.failed.some((f) => f.app === app && (f.version === v || hs.includes(f.head))); };
     const state = !known ? "not known" : failed(r.version) ? "failed" : same(a.well, r) ? "well" : r.watching ? "watching" : "not known";
     const stop = h.stopped ? "stopped" : h.taps?.running ? "running" : "not known", alone = !!h.taps?.alone;
     const paused_why = a.pause?.why ?? (h.taps?.[app] ? "" : "no tap on record"), paused = !!paused_why;
-    const offered = !VERSION.test(version) || !HEAD.test(head) ? "not known" : h.failed.some((f) => f.app === app && (f.version === version || f.head === head)) ? "failed" : "not failed";
+    const offered = !VERSION.test(version) || !HEAD.test(head) ? "not known" : h.failed.some((f) => f.app === app && (f.version === version || f.head === head)) ? "failed" : ok ? "not failed" : "not known";
     const why = [stop !== "running" && `the owner's Stop: ${stop}`, !alone && "his switch: off", paused && `paused: ${paused_why}`,
       state === "failed" ? `the installed version: failed (${r!.version} didn't work after an install, so it never counts as well)` : state !== "well" && `the installed version: ${state}`,
-      open.length && `an install is open: ${open.join(", ")}`, offered !== "not failed" && `that head: ${offered}`, DRILL_WHY].filter(Boolean);
+      open.length && `an install is open: ${open.join(", ")}`, !ok && `the head bindings: ${h.headsErr}`, offered !== "not failed" && `that head: ${offered}`, DRILL_WHY].filter(Boolean);
     return { status: 200, body: { app, auto: !why.length, why, stop, alone, paused, paused_why, state, version: known ? r.version : null, offered, mark_ok: !h.markErr, mark_error: h.markErr ?? null,
-      journal_ok: !h.journalErr, journal_error: h.journalErr ?? null } };
+      journal_ok: !h.journalErr, journal_error: h.journalErr ?? null, heads_ok: ok, heads_error: h.headsErr ?? null } };
   }
 
   // Not saved: a stricter one holds in memory, a looser one is taken back (before).
@@ -221,7 +234,7 @@ export class InstallHold {
     if (what === "word") return this.word(b.word);
     if (what !== "challenge" || !SLOTS.includes(slot)) return this.no("not a hold Keeper keeps", 400);
     const k = this.key(), c = (this.h.challenges ??= {}), at = this.d.now();
-    if (!k) return this.no("no enrolled Ship key");
+    if (!k) return this.no(this.d.pin() ? "the Ship key isn't confirmed: confirm it again at the device" : "no enrolled Ship key");
     // asking never voids one still open
     if (!(at >= c[slot]?.at && at - c[slot].at <= CHALLENGE_MS)) c[slot] = { value: randomBytes(12).toString("hex"), at };
     return this.commit({ status: "challenge", challenge: c[slot].value, enroll: k.enroll });
@@ -235,9 +248,9 @@ export class InstallHold {
   // beside the mark): the same word again changes nothing, even once its name is gone, and another head is refused. The
   // list of names is made room for by expiry, or once a version was judged.
   private name(c: any): HoldAnswer {
-    const h = this.h, binds = this.binds();
+    const h = this.h, { m: binds, ok } = this.binds();
     if (!isHead(c) || !c.head) return this.no("it doesn't name a head");
-    if (!binds) return this.no("the head bindings can't be read", 503);
+    if (!ok) return this.no("the head bindings can't be verified", 503);
     const was = binds.get(`${c.app} ${c.version}`), mine = h.named.filter((n) => n.app === c.app && n.version === c.version);
     if (was === c.head || (!was && mine.some((n) => n.head === c.head))) return { status: 200, body: { status: "named" } };
     if (was || mine.length) return this.no("that version is named with another head already");
@@ -251,7 +264,7 @@ export class InstallHold {
       h.named.splice(i, 1);
     }
     const f = { app: c.app, version: c.version, head: c.head };
-    try { this.file?.bind?.(f); } catch (e: any) { return this.no(`its binding isn't written (${e?.code ?? e?.message ?? e})`, 503); }
+    try { this.file?.bind?.(f); } catch (e: any) { return this.no(`its binding isn't written (${err(e)})`, 503); }
     binds.set(`${c.app} ${c.version}`, c.head);
     h.named.unshift({ ...f, at: this.d.now() });
     return this.commit({ status: "named" });

@@ -20,7 +20,7 @@
 // The owner's commands go to the loopback listener (127.0.0.1:8096), never the App network's (0.1.6).
 //   bun main.ts selftest              the image's own check (CI): the code loads and the version reads
 // Its state is /data/state.json, written whole (temp file, fsync, rename). Nothing of it is in /share.
-import { closeSync, constants as FS, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants as FS, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { appName, BACKUP_CHECK_BUSY, BACKUP_KEY_SENTINEL, inWords, BACKUP_KEY_TMP_PREFIX, BACKUP_KEYS_DIR, CHECK_CONTROL_FILE, DRILL_SPENT_DIR, DRILL_SPENT_SENTINEL, HEARTBEAT_MS, type HcCheck, KEY_FILE, KEY_TMP_PREFIX, Keeper, LEGACY_KEY_TMP, OLD_KEY_FILE, POLL_MS, type State } from "./core.ts";
@@ -431,24 +431,25 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
-// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already. An old one left could match a restore. Beside it, what
-// failed and each version's head binding, one line each, only ever appended (synced), so a restore or a downgrade of the state
-// can't lose them (a line not whole reads as null); and hold-init, written once at this disk's first start.
+// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out. Beside it, what failed and each version's head binding, a line
+// each, appended (synced; a line not whole reads as null, the next starts on its own line); and hold-init, written once at
+// this disk's first start with an empty hold-heads, which is then never missing.
 export function holdMark(dir = DRILL_SPENT_PATH) {
   const path = join(dir, "hold-mark"), tmp = `${path}.tmp`, failed = join(dir, "hold-failed"), heads = join(dir, "hold-heads"), init = join(dir, "hold-init");
-  const lines = (file: string): unknown[] => {
-    let text = ""; try { text = readFileSync(file, "utf8"); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+  const lines = (file: string, need = false): unknown[] => {
+    let text = ""; try { text = readFileSync(file, "utf8"); } catch (e: any) { if (need || e?.code !== "ENOENT") throw e; }
     return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return [null]; } });
   };
-  const append = (file: string, v: unknown): void => {
+  const append = (file: string, v?: unknown): void => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const fd = openSync(file, FS.O_WRONLY | FS.O_CREAT | FS.O_APPEND, 0o600);
-    try { writeSync(fd, `${JSON.stringify(v)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+    const fd = openSync(file, FS.O_RDWR | FS.O_CREAT | FS.O_APPEND, 0o600), n = fstatSync(fd).size, b = Buffer.alloc(1);
+    try { if (n) readSync(fd, b, 0, 1, n - 1); if (v) writeSync(fd, `${n && b[0] !== 10 ? "\n" : ""}${JSON.stringify(v)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
   };
   return { read: (): any => readJson(path), write: (v: unknown): void => {
     try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
-  }, failed: () => lines(failed), fail: (f: unknown) => append(failed, f), heads: () => lines(heads), bind: (f: unknown) => append(heads, f),
-  inited: (): boolean => existsSync(init), init: (): void => append(init, { at: Date.now() }) };
+  }, failed: () => lines(failed), fail: (f: unknown) => append(failed, f), heads: () => lines(heads, existsSync(init)), bind: (f: unknown) => append(heads, f),
+  put: (l: unknown[]): void => { rmSync(`${failed}.tmp`, { force: true }); writeWhole(failed, l.map((f) => `${JSON.stringify(f)}\n`).join(""), undefined, `${failed}.tmp`); },
+  inited: (): boolean => existsSync(init), init: (): void => { append(heads); append(init, { at: Date.now() }); } };
 }
 async function serve(): Promise<void> {
   const token = process.env.SUPERVISOR_TOKEN ?? "";
