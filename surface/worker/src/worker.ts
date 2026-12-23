@@ -386,13 +386,22 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
   }
   if (path === "/answers/list") {
     if (!isCount(body.after)) return Response.json({ result: "failed" });
-    return Response.json(await listEntries(state, body.after, now));
+    return Response.json({ ...(await listEntries(state, body.after, now)), reads: await pageReads(state.storage) });
   }
   if (path === "/answers/ack") {
     if (!isCount(body.through)) return Response.json({ result: "failed" });
     return Response.json(await ackEntries(state, body.through, now));
   }
   return new Response(null, { status: 404 });
+}
+
+// The newest snapshot version his page last said it reads (its x-surface-reads), 7 until one says more. The Worker names
+// 8 to the link only after such a page, so version 8 never comes before the app that shows it, whichever is deployed
+// first or put back. A page refused the stored snapshot lowers it, and Cain's next upload is one that page reads.
+const PAGE_READS = "page:reads";
+const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
+async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
+  if ((reads > 7 || version > reads) && (await pageReads(storage)) !== reads) await storage.put(PAGE_READS, reads);
 }
 
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
@@ -410,6 +419,9 @@ export class SnapshotStore {
       } catch {
         return Response.json({ result: "failed" });
       }
+      // Only his page's own read says it. A note that can't be kept never keeps the page from its snapshot.
+      const reads = Number(request.headers.get(READS_HEADER));
+      if (reads) await notePage(this.state.storage, reads, isStored(held) ? Number(versionOf(held)) : 0).catch(() => {});
       if (held === undefined) return Response.json({ result: "empty" });
       return Response.json(isStored(held) ? { result: "held", stored: held } : { result: "unreadable" });
     }
@@ -803,8 +815,8 @@ async function askStore(env: Env, request: Request): Promise<StoreAnswer | null>
   }
 }
 
-async function readStored(env: Env): Promise<Stored | null> {
-  const r = await askStore(env, new Request("https://store/latest", { method: "GET" }));
+async function readStored(env: Env, reads?: number): Promise<Stored | null> {
+  const r = await askStore(env, new Request("https://store/latest", { method: "GET", headers: reads ? { [READS_HEADER]: String(reads) } : {} }));
   if (r?.result === "empty") return null;
   if (r?.result === "held" && isStored(r.stored)) return r.stored;
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; ${RECOVER}`);
@@ -922,12 +934,12 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const current = await readStored(env);
+  const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
+  const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
-  // Version 8 on goes only to a page that says it reads it. One left open on an older build can't, and its Retry
-  // can't help; every build answers a 401 with "Sign in again", which reloads it.
-  if (Number(versionOf(current)) > Math.max(7, Number(request.headers.get(READS_HEADER)) || 0))
-    return json(401, { error: "this page can't read the stored snapshot: reload it" });
+  // Its Retry can't help a page that doesn't read this version; every build answers a 401 with "Sign in again", which
+  // reloads it.
+  if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
@@ -1106,7 +1118,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.join(",") });
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v <= Number(r.reads)).join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }
