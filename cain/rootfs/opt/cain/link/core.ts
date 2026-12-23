@@ -94,7 +94,7 @@ import { holdLine, labelOf, logLine, type Label, type Verdict } from "../guard";
 import { countedRounds, decisionOf, type DecisionRec, type Rounds } from "../review/rounds";
 import { claimFor, type Claim, SHIP_REPOS } from "../ship-token";
 import { ROTATION_ID } from "./rotation";
-import { cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdLine, holdOnShip, type Holds, type KeeperTalk, loosen, type Loosened, nameHead, readHolds, shows, tellStop } from "./installs";
+import { cannot, CHANGED, failed, HOLD_ASK, HOLD_PREFIX, holdLabel, holdOnShip, type Held, type KeeperTalk, loosen, type Loosened, nameHead, pauseLine, readHolds, shows, tellStop } from "./installs";
 import { type DrillMode, type DrillPage, isDrillMode, VERSION as DRILL_VERSION } from "./drill";
 import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
@@ -2142,10 +2142,10 @@ export class Link {
   }
 
   // -- what Keeper holds against an install with no tap (0.35.7, installs.ts) --
-  private holds: Holds | null = null;   // Keeper's last answer
+  private holds: Held | null = null;
   private holdTaps = 0;                 // his taps being told to Keeper now
   private holdGen = 0;                  // moves with each: a look that overlapped one is dropped
-  naming: Promise<unknown> = Promise.resolve();
+  headTold: Promise<unknown> = Promise.resolve();
   private async holdFlow<T>(fn: () => Promise<T>): Promise<T> {
     this.holdTaps++; this.holdGen++;
     try { return await fn(); } finally { this.holdTaps--; this.holdGen++; }
@@ -2153,8 +2153,7 @@ export class Link {
   private loosen(slot: string, shown: string | null): Promise<Loosened> {
     return this.holdFlow(() => loosen(this.d.installs!, slot, shown, () => this.stopped().stopped ? "everything is stopped here" : "")).catch(failed);
   }
-  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card with one
-  // button, which goes once the hold changes or ends.
+  // Each minute (main.ts); signs nothing. A Stop Keeper hasn't got is told until it has it. A hold gets one card, closed once it changes.
   async holdsLook(): Promise<void> {
     const d = this.d.installs, gen = this.holdGen;
     if (!d || this.holdTaps) return;
@@ -2176,7 +2175,7 @@ export class Link {
     for (const [slot, x] of Object.entries(now)) {
       if (gen !== this.holdGen) return;
       if (open.some(([, m]) => m.hold!.slot === slot && m.hold!.shown === x.shown)) continue;
-      const msg = await this.post(holdLine(slot, x, this.d.tz) + HOLD_ASK, rows([[[holdLabel(slot), HOLD_PREFIX + slot]]], "k:"), { nonce: stableNonce("hold", slot, x.shown, String(x.at)) });
+      const msg = await this.post(pauseLine(slot, x, this.d.tz) + HOLD_ASK, rows([[[holdLabel(slot), HOLD_PREFIX + slot]]], "k:"), { nonce: stableNonce("hold", slot, x.shown, String(x.at)) });
       const s2 = this.d.load();
       this.remember(s2, msg, { kind: "notice", item: "none", question: `hold:${slot}`, posted: this.d.now(), expires: null, buttons: true, labels: [holdLabel(slot)], hold: { slot, shown: x.shown } });
       this.d.save(s2);
@@ -2184,7 +2183,7 @@ export class Link {
   }
   private holdShipLines(): string[] {
     if (!this.holds) return [];
-    const why = cannot(this.d.installs!), lines = Object.entries(this.d.load().keeperHolds ?? {}).map(([slot, x]) => holdLine(slot, x, this.d.tz) + holdOnShip(why));
+    const why = cannot(this.d.installs!), lines = Object.entries(this.d.load().keeperHolds ?? {}).map(([slot, x]) => pauseLine(slot, x, this.d.tz) + holdOnShip(why));
     return (lines.length || !why ? lines : [`Installs without your tap stay off: ${why}.`]).map((l) => this.ownWords("ship facts", "link", l));
   }
   private async holdClose(id: string, line: string, done = false): Promise<void> {
@@ -2200,26 +2199,26 @@ export class Link {
     if (content) m.digest = digest(content, []);
     this.d.save(s);
   }
-  // His tap on that card, in Discord only: answered at once, then told how it went. One that didn't go leaves the card up.
+  // His tap on that card, in Discord only: answered at once, then told how it went.
   private async holdTap(it: any, id: string, hold: NonNullable<Shown["hold"]>): Promise<string> {
     const who = it.site ? "not in Discord" : await this.who(it).catch(() => "check failed");
     await this.answer(it, ACK);
-    const r = who ? { ok: false, why: who } as Loosened : await this.loosen(hold.slot, hold.shown);
-    this.log(`a tap on Keeper's card (${hold.slot}): ${r.ok ? "taken" : r.why}`);
     if (who) return `refused: ${who}`;
-    if (r.ok) { await this.holdClose(id, `Done: ${holdLabel(hold.slot)}.`, true); return "keeper told"; }
+    const r = await this.loosen(hold.slot, hold.shown);
+    this.log(`his tap on Keeper's card (${hold.slot}): ${r.ok ? "taken" : r.why}`);
+    if (r.ok) { await this.holdClose(id, "Done: Keeper has it.", true); return "keeper told"; }
     await this.ephemeral(it, r.changed ? CHANGED : `Not done: ${r.why}. The card is still up, so you can tap it again.`);
     if (r.changed) await this.holdClose(id, CHANGED);
     return "refused";
   }
-  // Stop and Turn back on, once his tap is answered. A Keeper that never answered gets no line: its card asks once it does.
+  // Stop and Turn back on, once his tap is answered. A Keeper that never answered gets no line.
   private async keeperToggle(it: any, stop: boolean): Promise<void> {
     const d = this.d.installs;
     if (!d || (!stop && (it.site || this.stopped().stopped))) return;
     const r = stop ? { ok: await this.holdFlow(() => tellStop(d, !it.site)).catch(() => false), why: "told again each minute" } : await this.loosen("running", null);
     if (r.ok) return;
     this.log(`Keeper didn't take his ${stop ? "Stop" : "Turn back on"}: ${r.why}`);
-    if (!stop && this.holds) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}. Your Ship taps work as always.`);
+    if (!stop && this.holds) await this.ephemeral(it, `Things are back on here, but Keeper still keeps your Stop for installs without your tap: ${r.why}.`);
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
@@ -3643,12 +3642,7 @@ export class Link {
     }
     if (siteButton(cid)) { await this.answer(it, ACK); return "refused: not this card's button"; }
     if (cid.startsWith("q:")) return this.onQuestion(it, cid, msgId);
-    if (cid === RESUME) return this.holdFlow(async () => {
-      this.setStop(false);
-      const out = await this.stopTap(it, cid, msgId);
-      await this.keeperToggle(it, false);
-      return out;
-    });
+    if (cid === RESUME) return this.holdFlow(async () => { this.setStop(false); const out = await this.stopTap(it, cid, msgId); await this.keeperToggle(it, false); return out; });
     return this.toSpecialist(it, cid, msgId);
   }
 
@@ -4291,7 +4285,7 @@ export class Link {
     // 0.28.0: the landing runs once the tap's key is let go (onInteraction, siteTap), so a second tap on the card is
     // answered at once, as before.
     if (landing) this.landAfter.set(it, msgId);
-    if (landing && this.d.installs) this.naming = nameHead(this.d.installs, words, m.ship!.head).catch((e) => failed(e).why)
+    if (landing && this.d.installs) this.headTold = nameHead(this.d.installs, words, m.ship!.head).catch((e) => failed(e).why)
       .then((why) => { if (why) this.log(`Keeper wasn't told the head his Ship tap was for: ${why}`); });
     return "to Cain";
   }

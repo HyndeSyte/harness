@@ -269,7 +269,7 @@ const link = new Link({
   record: () => ({ pending: readOr(`${RECORD}/state/PENDING.md`), holds: readOr(HOLDS) }),
   pull: pullNow,
   tz: process.env.CHECKIN_TZ ?? "America/New_York",
-  // 0.35.7 (installs.ts): signed only as his own user, by the run script's word and its file both
+  // 0.35.7 (installs.ts): own by the run script's word and its file both
   installs: { call: (path, body, ms) => keeperCall(KEEPER_BASE, KEEPER_TOKEN, path, body, ms), sign: shipPriv ? (data) => edSign(null, data, shipPriv) : undefined,
     own: () => process.env.LINK_MODE === "own" && runMode() === "own" },
   stop: { read: () => readStop(), write: (stopped, at) => writeStop(stopped, at) },
@@ -422,7 +422,7 @@ async function askKeeper(): Promise<void> {
 }
 void askKeeper();
 setInterval(() => { void askKeeper(); }, 60_000);
-setInterval(() => { void link.holdsLook().catch((e) => console.log(`[cain] link: couldn't look at Keeper's holds: ${String(e).slice(0, 80)}`)); }, 60_000);
+setInterval(() => { void link.holdsLook().catch((e) => capLog(`no look at Keeper's holds: ${String(e).slice(0, 80)}`)); }, 60_000);
 // Keeper 0.1.15 item 21: keeper cards held by the quiet hours go at 07:00
 setInterval(() => { void link.quietFlush().catch((e) => console.log(`[cain] link: couldn't send the cards held by the quiet hours: ${String(e).slice(0, 80)}`)); }, 60_000);
 

@@ -1109,8 +1109,8 @@ bad one back from the backup taken just before it. Cain's part:
 ### Since 0.35.7: what Keeper holds against installs without a tap
 
 With Keeper 0.4.0, the link reads its `GET /installs` each minute (`link/installs.ts`). A pause, or a Stop Keeper still has, shows
-on your Ship cards and on one card with the button that ends it, with the time the link first saw it. The link signs Keeper's word
-only while it handles your own Discord tap, and only while Cain runs as his own user. Installs without a tap stay off.
+on your Ship cards and on one card with the button that ends it. The link signs that only for your own Discord tap, and only while
+Cain runs as his own user. Installs without a tap stay off.
 
 ### Since 0.19.4: Cain's own installs don't go through the keeper
 

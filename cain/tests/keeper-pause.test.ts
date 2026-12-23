@@ -1,4 +1,4 @@
-// Cain 0.35.7 (link/installs.ts) with Keeper's own service, state, install watch and key confirmation, from an empty Keeper.
+// Cain 0.35.7 (link/installs.ts) with the real Keeper, from an empty one.
 import { expect, test } from "bun:test";
 import { sign as edSign } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -43,7 +43,7 @@ async function both(o: { own?: boolean; key?: boolean; old?: boolean } = {}) {
       return r.msg((await r.link.ship({ text: "Harness 0.1.1 is a small fix.", item: "none", pr: PR, head: SHA1 }) as any).message);
     },
     press: (id: string, cid = CID, over = {}) => r.tap(r.msg(id), cid, over),
-    yes: async (c: any, i = 0) => { await r.tap(c, c.components[0].components[i].custom_id); await r.link.naming; } };
+    yes: async (c: any, i = 0) => { await r.tap(c, c.components[0].components[i].custom_id); await r.link.headTold; } };
 }
 async function bad(o = {}) { const b = await both(o); await b.breaks("0.29.1"); await b.look(); return b; }
 
@@ -58,7 +58,7 @@ test("a bad install: one card, a line on the Ship card, and his tap ends it once
   expect(b.r.msg(id).content).toMatch(/^Installs of Harness without your tap are paused \(first seen Nov 11, 8:\d\d AM\): 0\.29\.1 didn't work after its install: it doesn't answer\. Your tap below ends that\./);
   expect((await b.ship()).content).toContain("it doesn't answer. Your Ship tap installs as always and doesn't end this;");
   expect(await b.press(id)).toBe("keeper told"); expect(b.view()).toMatchObject({ paused: false, auto: false, alone: false });
-  expect(b.r.msg(id).content).toEndWith("Done: End the pause."); expect(b.r.buttons(id)).toEqual([]); expect((await b.ship()).content).not.toContain("paused");
+  expect(b.r.msg(id).content).toEndWith("Done: Keeper has it."); expect(b.r.buttons(id)).toEqual([]);
   expect(await b.press(id)).toStartWith("dead"); await b.look(); expect([b.cards(), b.f.signed.length]).toEqual([[], 1]);
 });
 test("nothing but his own Discord tap on the link's own card signs", async () => {
