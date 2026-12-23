@@ -226,14 +226,16 @@ def test_dates_one_to_a_line_all_go_on(s, text, items, kind):
     assert len(family(s)) == len(items) and [b for _, b in told(s)] == [["Undo these"]]
 
 
-@pytest.mark.parametrize("text, items, kind", [
-    (PARAGRAPH, IN_PARAGRAPH, "plain"), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html"), (NEWSLETTER, TEN, "plain"),
-    (CONCERT_TEXT, [CONCERT], "plain"), (CONCERT_TEXT[:-1], [CONCERT], "plain"),
-    (f"{rows('Hats and scarves')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain"),
-    (f"{rows('Dec 10: Winter concert, 6:30 PM')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain")])
-def test_dates_in_running_text_always_ask(s, text, items, kind):
+@pytest.mark.parametrize("text, items, kind, on_, card", [       # 0.29.5: a sentence that pins its date goes on (plain)
+    (PARAGRAPH, IN_PARAGRAPH, "plain", 2, 0), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html", 2, 0),
+    (NEWSLETTER, TEN, "plain", 1, 1),                           # "Picture day: Mon, Nov 2." alone has its weekday
+    (CONCERT_TEXT, [CONCERT], "plain", 1, 0), (CONCERT_TEXT[:-1], [CONCERT], "plain", 1, 0),
+    (f"{rows('Hats and scarves')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain", 1, 0),
+    (f"{rows('Dec 10: Winter concert, 6:30 PM')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain", 0, 1)])
+def test_dates_in_running_text_ask_unless_one_sentence_pins_each(s, text, items, kind, on_, card):
     get(s, "Maple School news", text, *items, running=True, kind=kind)
-    assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
+    want = [("Apply", "Leave it")] * card + [("Undo these" if on_ > 1 else "Undo",)] * bool(on_)
+    assert len(family(s)) == on_ and {tuple(b) for _, b in told(s)} == set(want)
 
 
 LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 200

@@ -307,7 +307,8 @@ none: then items is empty.
 
 school: judged from the whole email, never single words. True only when the children's own school or teacher wrote it \
 and the date is the school's or class's own; false for a coach, team, club, \
-camp, doctor or seller, another school, his own studies or work, something passed on, or any doubt. sure: true only \
+camp, doctor or seller, another school, his own studies or work, something passed on, or any doubt. Name a school \
+date in words of the sentence that gives its day. sure: true only \
 when the email itself gives this one day and any time you list: nothing guessed, worked out or repeating. cancelled: \
 true only when it calls off a school date (then list it, by its plain name, on that day). was: the day a rescheduled \
 date was before (YYYY-MM-DD), if given, else empty. One put off with no new day is cancelled: on the day it was, or \
@@ -564,7 +565,8 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.change(m, what, day, was, it) if change else "",
+                         school, bool(direct), off, change,
+                         school_dates.change(m, what, day, was, it) if change else "day" * (direct == "day"),
                          bool(m and m.proven and m.proven == sender_of(m.sender))))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
