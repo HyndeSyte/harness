@@ -45,7 +45,7 @@ describe("0.3.0: what counts as an install, and as working", () => {
     const r = rig(); await r.install("0.29.1", null, "error");
     await r.poll(END); expect(r.told()).toEqual([]);
     await r.poll(1);
-    const page = "/fail Harness 0.29.1 isn't working, 15 minutes after Keeper saw it go in: Home Assistant shows it isn't running. Keeper only watches: it changed nothing. It will say once when Harness has worked again for 15 minutes.";
+    const page = "/fail Harness 0.29.1 isn't working after 15 minutes of Keeper watching it: Home Assistant shows it isn't running. Keeper only watches: it changed nothing. It will say once when Harness has worked again for 15 minutes.";
     expect(r.told()).toEqual([page]);
     await r.poll(3 * END); r.f.answer = rep("0.29.1"); r.f.info.state = "started";
     await r.poll(END); r.f.answer = null; await r.poll(1); r.f.answer = rep("0.29.1");       // one miss: 15 minutes from the start again
@@ -57,7 +57,7 @@ describe("0.3.0: what counts as an install, and as working", () => {
     for (const [answer, words] of [[null, "it doesn't answer"], [rep("0.29.0"), "version 0.29.0 is still the one answering"], [rep("0.29.1", "starting"), "it is still starting"], [rep("0.29.1", "stuck"), "it says it is stuck"],
       [rep("0.29.1", "degraded"), "it is held by a problem it found as it started"], [rep("0.29.1", "unknown"), "it doesn't say whether it is well"], [{ ...rep("0.29.1"), note: "secret words" }, "its answer can't be read"]] as [unknown, string][]) {
       const r = rig(); await r.install("0.29.1", answer);
-      await r.poll(END + 1); expect(r.told().length).toBe(1); expect(r.told()[0]).toContain(`saw it go in: ${words}. Keeper only watches`);
+      await r.poll(END + 1); expect(r.told().length).toBe(1); expect(r.told()[0]).toContain(`watching it: ${words}. Keeper only watches`);
     }
   });
   test("its loop hangs as it starts: ok for ten minutes, then stuck. It never passes, and is told within 17 minutes", async () => {
@@ -94,6 +94,8 @@ describe("0.3.0: restarts, installs close together, things out of reach", () => 
     c.f.answer = rep("0.29.1"); await c.poll(END + 1); expect(c.told().length).toBe(1); expect(c.told()[0]).toContain("working again");
     const late = rig(a.f.disk, a.f.now + 5 * WATCH_MS); await late.install("0.29.1", null);   // it was down past the end
     await late.poll(9); expect(late.told()).toEqual([]);
+    const kept = rig({ [H]: { version: "0.29.1", since: T0, at: T0 + 14 * 60_000, watching: true } }, T0 + 15 * 60_000); await kept.install("0.29.1", null);
+    await kept.poll(10); expect(kept.told().length).toBe(1);                                            // away for a minute of it
     const gone = rig({ [H]: { version: "0.29.0", since: T0 } }); await gone.install("0.29.1", null);    // it went in while Keeper was down
     await gone.poll(END); expect(gone.told()).toEqual([]); await gone.poll(1); expect(gone.told().length).toBe(1);
   });
@@ -117,10 +119,33 @@ describe("0.3.0: restarts, installs close together, things out of reach", () => 
     const s = rig(); await s.install("0.29.1", null); s.f.up = false; await s.poll(END + 20); s.f.answer = rep("0.29.1"); s.f.up = true;
     await s.poll(2 * END); expect(s.told()).toEqual([]);
   });
-  test("the device's clock set back holds nothing up for longer than the wait", async () => {
-    const r = rig(); await r.install("0.29.1", null); await r.poll(2); r.f.now -= 86_400_000;
-    await r.poll(END + 1); expect(r.told().length).toBe(1);
+  test("the Supervisor silent for a while, then one missed read of a healthy install: the misses from before don't count", async () => {
+    const r = rig(); await r.install("0.29.1", null); await r.poll(9);
+    const info = r.f.info; r.f.info = null; await r.poll(8); r.f.info = info; await r.poll(1);     // under the gap, so only the clear holds it
+    r.f.answer = rep("0.29.1"); await r.poll(16); r.f.answer = null; await r.poll(9); r.f.info = null; await r.poll(1); r.f.info = info; await r.poll(1);
+    r.f.answer = rep("0.29.1"); await r.poll(2 * END); expect(r.told()).toEqual([]); expect(r.f.recs[H].watching).toBeUndefined();
   });
+  test("good reads of one version don't count for the next", async () => {
+    const r = rig(); await r.install("0.29.1", rep("0.29.1")); await r.poll(25);
+    await r.install("0.29.2", rep("0.29.2")); await r.poll(END); expect(r.f.recs[H].watching).toBe(true); await r.poll(1); expect(r.f.recs[H].watching).toBeUndefined();
+  });
+  test("the clock jumps, or Keeper is away for over 5 minutes: that time isn't counted, so a slow start is still quiet", async () => {
+    for (const jump of [3_600_000, -86_400_000]) {
+      const r = rig(); await r.install("0.29.1", null); await r.poll(2); r.f.now += jump;
+      await r.poll(END - 3); expect(r.told()).toEqual([]); await r.poll(3); expect(r.told().length).toBe(1);
+    }
+    const s = rig(); await s.install("0.29.1", rep("0.29.1")); await s.poll(25); s.f.answer = null; await s.poll(9); s.f.now += 3_600_000; await s.poll(1); expect(s.told()).toEqual([]);
+    const a = rig(); await a.install("0.29.1", null); await a.poll(1); const b = rig(a.f.disk, a.f.now + 3_600_000); await b.install("0.29.1", null);
+    await b.poll(END - 2); expect(b.told()).toEqual([]); await b.poll(3); expect(b.told().length).toBe(1);
+  });
+  test("a call that hangs is given up on, and the next poll goes on", async () => {
+    const never = () => new Promise<any>(() => {}), calls: string[] = [], recs = parseInstalls({ [H]: { version: "0.29.0", since: T0 } });
+    let hang = "ping"; const at = (name: string, v: any) => async () => { calls.push(name); return hang === name ? never() : v; };
+    const w = new InstallWatch({ now: () => T0, alert: () => ({ url: URL_H, why: "" }), info: at("info", { version: "0.29.1", state: "started" }), read: at("read", rep("0.29.1")), ping: at("ping", true),
+      recs: () => recs, save: () => {}, log: () => {}, name: () => "Harness" }, 5);
+    for (hang of ["ping", "info", "read", ""]) await w.poll({ [H]: 8098 });
+    expect(calls).toEqual(["ping", "info", "read", "info", "info", "read", "info", "read"]);
+  }, 2_000);
   test("off: nothing asked, read or kept, said once in the log; on: one test ping that pages no one", async () => {
     const r = rig(); r.f.url = ""; r.f.why = "harness_alert is empty";
     await r.poll(5); expect([r.f.asked, r.f.reads, r.f.recs, r.f.pings]).toEqual([0, 0, {}, []]); expect(r.f.logs).toEqual(["install watch: off: harness_alert is empty"]);

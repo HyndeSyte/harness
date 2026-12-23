@@ -6,6 +6,7 @@
 - It waits 15 minutes before it says anything, so a slow start is quiet, and restarting Harness is not taken for an install.
 - It only watches: it never restarts, installs or restores anything.
 - **Off until Harness has its own alert check in Keeper's settings** (`harness_alert`; the steps are in Keeper's documentation). Adding it leaves the phone test and Cain's own alert as they are.
+- As after every Keeper update, any rollback drills recorded for Cain have to be run again. Once is enough, after the Keeper updates now being built are all in.
 - Keeper's description no longer says it puts a bad install back by itself. It doesn't today.
 
 ## 0.2.0

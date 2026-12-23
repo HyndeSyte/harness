@@ -1049,22 +1049,24 @@ come up working. It never restarts, installs, backs up or restores anything.
 
 **Switching it on.** In Healthchecks, in the project Keeper's other checks are in, add a check named for Harness, with
 your phone's notification channel on, and period and grace both 365 days (after its first "working again" a shorter one
-would alert you by itself). Put its ping URL in Keeper's option `harness_alert`; within a minute the log says `install
-watch: on`. A check Keeper already uses is refused, and the log says so. Empty the option to switch it off. Neither
+would alert you by itself). Use a check of its own, never Cain's. Put its ping URL in Keeper's option `harness_alert`; within a minute the log says `install
+watch: on`. A check Keeper already uses is refused, and only the log says so. Empty the option to switch it off. Neither
 lapses the phone test or the drills, and an unsent message here closes no gate for Cain. The phone test doesn't cover it.
+Changing or emptying the option while a message is open leaves the old check down: clear or delete it in Healthchecks.
 
 - **An install** is a change of the version Home Assistant has installed, an older one included. A restart, a crash or a
   rebuild of the same version is none. The first version Keeper sees is only kept.
 - **It works** once every read for 15 minutes (31 in a row) named the installed version and status `ok`: longer than the
   10 minutes Harness takes to call a hung loop `stuck`.
-- **It doesn't** only from 15 minutes after Keeper first saw the version, and only on 10 failed reads in a row (5
+- **It doesn't** only after 15 minutes of watching that version, and only on 10 failed reads in a row (5
   minutes): no answer, an answer that can't be read, another version answering, or a status that isn't `ok` (`starting`
   and `stuck` among them). One that keeps coming and going is told from 30 minutes, once 10 of the last 31 reads failed.
 - **What you get:** one message saying the version and what Keeper saw, and one when it has worked again for 15 minutes,
   that version or another. A second bad version meanwhile adds no message. If Healthchecks can't be reached Keeper tries
   again at each poll.
 - **Keeper restarted in the middle** keeps the version, when it first saw it, and whether you were told. It counts reads
-  afresh, so it says nothing on fewer than 10 of its own. While Home Assistant's Supervisor doesn't answer, nothing is judged.
+  afresh, so it says nothing on fewer than 10 of its own. While Home Assistant's Supervisor doesn't answer nothing is
+  judged, and the reads start again after it. A gap of over 5 minutes, or a clock that jumps, isn't counted in the wait.
 - **What it can't notice:** a version that answers well and does the wrong thing; a fault after its 15 good minutes, a loop
   that hangs later than about 5 minutes in among them; the same version installed again; the wrong code under the right
   version number (the build id is logged, not checked); a channel that doesn't reach your phone.
