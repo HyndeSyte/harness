@@ -2,7 +2,7 @@
 
 ## 0.29.4
 
-- **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and passes for the sender's exact domain. Anything unusual changes nothing on your calendar.
+- **An emailed invitation update needs plainer proof of who sent it.** Harness applies one only when Gmail's own check of the sender is there once, where Gmail puts it, plainly written, and says the mail really came from the sender's domain. Anything unusual changes nothing on your calendar, and if that keeps happening you get one line saying so instead of silence.
 - **With the mail dates option off, invitation updates in your mail change nothing either.** One already half done when you turn it off is only looked at: you get one line saying what your calendar shows.
 
 ## 0.29.3

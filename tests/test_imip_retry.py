@@ -81,7 +81,7 @@ def test_the_authenticated_flag_reaches_check(ledger):
     g = Google()
     md = Md(ledger, g)
     [(_key, frm, _inv, authenticated)] = read(md, invite_mail(results=()))
-    assert frm == ORG and authenticated is False
+    assert frm == ORG and authenticated is None
     md._apply_invites(read(md, invite_mail(results=())))
     assert g.writes == [] and said(ledger) == []                 # a forged From writes nothing
     md._apply_invites(read(md, invite_mail(mid="<m2@club.example.org>")))
@@ -161,3 +161,66 @@ def test_one_half_done_when_the_option_goes_off_is_looked_at_and_never_written_a
     assert g.writes == ["sent"] and md._invite_retries() == []
     [line] = said(ledger)
     assert "Your Gmail calendar shows" in line and "leaving it as it is" in line
+
+
+def why(ledger):
+    import json
+    return [json.loads(r["detail"]).get("why") for r in ledger.db.execute(
+        "SELECT detail FROM events WHERE kind='imip_skipped' ORDER BY id")]
+
+
+UNPROVEN = "mx.google.com; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=club.example.org"
+
+
+def test_a_refusal_is_recorded_by_its_kind(ledger):
+    md = Md(ledger, Google())
+    md._apply_invites(read(md, invite_mail(results=())))
+    md._apply_invites(read(md, invite_mail(results=(UNPROVEN,), mid="<m2@club.example.org>")))
+    assert why(ledger) == [imip.ODD, imip.UNPROVEN] and said(ledger) == []
+
+
+def test_several_in_a_row_refused_as_unreadable_give_one_line_once(ledger, clock):
+    g = Google()
+    md = Md(ledger, g)
+
+    def comes(n, results=()):
+        md._apply_invites(read(md, invite_mail(results=results, mid=f"<n{n}@club.example.org>")))
+        clock.advance(days=1)
+
+    comes(1), comes(2), comes(3, (UNPROVEN,))                    # Gmail saying no is no sign of trouble
+    assert said(ledger) == []
+    comes(4)
+    [line] = said(ledger)
+    assert "aren't being applied" in line and "looked at" in line and g.writes == []
+    comes(5), comes(6), comes(7)
+    assert len(said(ledger)) == 1                                # once, until one is proven again
+    comes(8, (GOOGLE_OK,))
+    assert len(g.writes) == 1 and len(said(ledger)) == 2
+    comes(9), comes(10)
+    assert len(said(ledger)) == 2                                # a proven one between: the count starts again
+    clock.advance(days=40)
+    comes(11), comes(12)
+    assert len(said(ledger)) == 2                                # three, but not within the time
+    comes(13)
+    assert len(said(ledger)) == 3
+
+
+def test_one_kept_by_an_earlier_version_is_never_written(ledger):
+    import json
+    from harness.mail_dates import INVITE_RETRY
+    g = Google()
+    md = Md(ledger, g)
+    g.silent = True
+    md._apply_invites(read(md, invite_mail()))
+    md._apply_invites(read(md, invite_mail(mid="<m2@club.example.org>").replace(b"SEQUENCE:3", b"SEQUENCE:4")))
+    kept = md._invite_retries()
+    for p in kept:                                               # as that version kept them: its own flag, no proof
+        p["authenticated"] = p.pop("proof")
+    kept[1]["sent"] = {"cal": GMAIL, "id": "ev1", "etag": '"e1"', "name": "Practice"}   # this one it had sent
+    ledger.set_meta(INVITE_RETRY, json.dumps(kept))
+    g.silent = False
+    md._apply_invites([])
+    assert g.writes == [] and md._invite_retries() == []
+    assert why(ledger) == ["kept unchecked by an earlier version"]
+    [line] = said(ledger)                                        # the one it had sent: looked at, and said
+    assert "Your Gmail calendar shows" in line

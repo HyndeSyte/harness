@@ -70,9 +70,13 @@ _ABOVE = ("delivered-to", "received", "x-received", "return-path", "received-spf
 _ABOVE_START = ("arc-", "x-google-", "x-gm-")
 _COMMENT = re.compile(r'\([^()";\\]*\)')                # one plain (comment): nothing nested, quoted or split in it
 _RESULT = re.compile(r"([a-z0-9-]+)=([a-z]+)")
-_PROP = re.compile(r'([a-z0-9]+\.[a-z0-9._-]+)=(?:([^\s;"()\\]*)|"([a-z0-9+/=._@-]*)")')
+_LOCAL = "a-z0-9.!#$%&'*+/=?^_`{|}~-"                    # what an address holds before its @, with no quoting
+_PROP = re.compile(r'([a-z0-9]+\.[a-z0-9._-]+)=(?:([^\s;"()\\]*)|"([@' + _LOCAL + ']*)")')
 _DOMAIN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
-_ADDRESS = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@" + _DOMAIN.pattern)
+_ADDRESS = re.compile("[" + _LOCAL + "]+@" + _DOMAIN.pattern)
+_BREAK = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")       # any control character but a tab
+ODD = "Gmail's check isn't where or how expected"
+UNPROVEN = "Gmail says it isn't proven"
 _FROM = re.compile(r"(?:[^<>]*<([^<>\s]+)>|([^<>\s]+))")
 
 
@@ -129,30 +133,40 @@ def _results(text: str) -> list[tuple[str, str, dict[str, str]]] | None:
     return out
 
 
-def _authentic(msg, addr: str) -> bool:
+def _read(raw: bytes):
+    """The email as its one reading, or None when its headers hold a line break that isn't CR LF, or any other control
+    character but a tab: Gmail's fetch gives CR LF throughout, and such a header might read in more than one way."""
+    head = raw.partition(b"\r\n\r\n")[0].replace(b"\r\n", b"")
+    return None if _BREAK.search(head) else email.message_from_bytes(raw, policy=email.policy.compat32)
+
+
+def _authentic(msg, addr: str) -> bool | None:
     """Whether Gmail vouches for the From address's domain: its verdict holds exactly one dmarc result, a pass whose
     only property is header.from, that very domain. With no dmarc result at all (no policy published), a dkim=pass
-    signed by that domain or a parent of it (header.d, or the domain of header.i) counts. Anything else is not proof."""
+    signed by that domain or a parent of it (header.d, or the domain of header.i) counts. Anything else is not proof:
+    False when the verdict reads plainly and doesn't say so, None when it isn't where or how Gmail writes it (ODD)."""
     domain = addr.rpartition("@")[2]
-    verdict = _verdict(msg) if _DOMAIN.fullmatch(domain) else None
+    verdict = _verdict(msg)
     results = _results(verdict) if verdict else None
-    if not results:
-        return False
+    if results is None:
+        return None
     dmarc = [(result, props) for method, result, props in results if method == "dmarc"]
     if dmarc:
-        return dmarc == [("pass", {"header.from": domain})]
+        return bool(domain) and dmarc == [("pass", {"header.from": domain})]
     for method, result, props in results:
         signer = props.get("header.d") or props.get("header.i", "").rpartition("@")[2]
-        if method == "dkim" and result == "pass" and _DOMAIN.fullmatch(signer) \
+        if method == "dkim" and result == "pass" and domain and _DOMAIN.fullmatch(signer) \
                 and (domain == signer or domain.endswith("." + signer)):
             return True
     return False
 
 
-def sender(raw: bytes) -> tuple[str, str, bool]:
+def sender(raw: bytes) -> tuple[str, str, bool | None]:
     """(the From address, lower case, or "" unless the one From line is plainly `address` or `name <address>` and
     reads as one ordinary address; the Message-ID; whether the email is authentic for that address's domain)."""
-    msg = email.message_from_bytes(raw, policy=email.policy.compat32)
+    msg = _read(raw)
+    if msg is None:
+        return "", "", None
     lines = msg.get_all("From", [])
     froms = getaddresses(lines)
     plain = _FROM.fullmatch(" ".join(str(lines[0]).split())) if len(lines) == 1 else None
@@ -164,9 +178,9 @@ def sender(raw: bytes) -> tuple[str, str, bool]:
 
 def parts(raw: bytes) -> list[str]:
     """The text/calendar parts of an email, as text (at most MAX_PARTS)."""
-    msg = email.message_from_bytes(raw, policy=email.policy.compat32)
+    msg = _read(raw)
     out = []
-    for part in msg.walk():
+    for part in msg.walk() if msg is not None else ():
         if part.get_content_type() not in ("text/calendar", "application/ics") or part.is_multipart():
             continue
         try:
@@ -225,11 +239,11 @@ def _side(when) -> dict:
     return {"date": when.isoformat(), "dateTime": None, "timeZone": None}
 
 
-def _sender(inv: Invite, frm: str, authenticated: bool) -> str:
-    """Why this email can't speak for the event's organizer, or ""."""
+def unproven(inv: Invite, frm: str, authenticated: bool | None) -> str:
+    """Why this email can't speak for the event's organizer, or "". authenticated is sender()'s third value."""
     if not frm or not inv.organizer or frm != inv.organizer:
         return "it isn't from the event's organizer"
-    return "" if authenticated else "Gmail found no passing DMARC or DKIM for the organizer's domain"
+    return "" if authenticated is True else ODD if authenticated is None else UNPROVEN
 
 
 def _organizer(event: dict) -> str:
@@ -239,7 +253,7 @@ def _organizer(event: dict) -> str:
 def check(inv: Invite, frm: str, event: dict | None, authenticated: bool) -> str:
     """Why this update can't be applied, or "" when it can (see the module's list). authenticated is sender()'s third
     value."""
-    why = _sender(inv, frm, authenticated)
+    why = unproven(inv, frm, authenticated)
     if why:
         return why
     if event is None or event.get("status") == "cancelled":
@@ -313,7 +327,7 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
     nothing landed and nobody touched it. Otherwise what happened isn't known, so nothing is written and he is told
     what his calendar shows.
     A guest's reply changes the etag too: he is then told once of an update that could have gone."""
-    why = _sender(inv, frm, authenticated)
+    why = unproven(inv, frm, authenticated)
     if why:
         log.info("invitation update for one event not applied: %s", why)
         return "skipped", ""
