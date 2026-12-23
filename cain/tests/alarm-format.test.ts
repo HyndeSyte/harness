@@ -372,6 +372,10 @@ describe("review round 1, fix 3: a joined send that ran out of time isn't sent a
   test("alert.sh exits 28 for a send that ran out of time, 1 for any other failure", () => {
     const a = readFileSync(join(CAIN, "alert.sh"), "utf8");
     expect(a).toContain('if [ "$rc" = 28 ]; then echo "alert: send timed out, it may have gone" >&2; exit 28; fi');
+    // say passes that 28 on, and 1 for any other: late.ts goes by it.
+    const say = (rc: number) => { const d = mkdtempSync(join(tmpdir(), "say-")); writeFileSync(join(d, "alert.sh"), `#!/bin/bash\nexit ${rc}\n`, { mode: 0o755 });
+      return Bun.spawnSync(["bash", NOTICE, "say", "one"], { env: { ...process.env, NOTICE_OPT: d, NOTICE_DATA: d } }).exitCode; };
+    expect([0, 28, 1, 7].map(say)).toEqual([0, 28, 1, 1]);
     const w = realBot({ discord: "down" });
     const env = { ...process.env, PATH: [join(w.d, "bin"), process.env.PATH ?? ""].join(":"), TOKEN_FILE: join(w.d, "link", "discord.env"), ACCESS_FILE: join(w.d, "discord", "access.json") };
     expect(Bun.spawnSync(["bash", join(w.d, "opt", "alert.sh"), "one"], { env }).exitCode).toBe(1);

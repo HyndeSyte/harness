@@ -3,9 +3,10 @@
 // behind, and its due time worked out from that.
 // - A Build or an install of Cain's: his hold marked "job" (a Build can't start without one, hooks/remote-trigger.ts),
 //   BUILD_H or SHIP_H hours after his last word on it, or the Build's start if later. He often leaves a hold standing
-//   when its job is over, so a hold alone proves nothing: the job is over once its item is off the open table, and a
-//   Build also once none of his files of running cloud jobs (written at the start, gone once he has dealt with the
-//   end) is as new as its start. One the usage guard refused, that never started, isn't late.
+//   when its job is over, so a hold alone proves nothing: the job is over once its item is off the open table, or
+//   once its own file of a running cloud job (written at the start, gone once he has dealt with the end) is gone:
+//   for a Build with its start on record, or for either once its file was seen (ownFiles says whose a file is).
+//   One the usage guard refused, that never started, isn't late.
 // - Work on the laptop: a session, not each item it holds, an hour before the keeper would end its newest hold. Its
 //   last word is the newest sign of it: any of its holds renewed, or any request of its the record took.
 // - The nightly check: NIGHT_H hours after the "Last run" in the record's state/stall-check.md.
@@ -14,7 +15,8 @@
 // Hours are counted between moments, so a clock change moves nothing. While the keeper's file or the PC job queue
 // can't be read, or the file has stopped moving, nothing is judged from it or forgotten; past an hour that is said, once.
 // Only what was told is kept, once notice.sh says his bot took it. Each pass works out afresh what is late and not
-// told: a restart repeats nothing, what didn't go goes at the next pass, and a job that finished meanwhile isn't
+// told: a restart repeats nothing, what didn't go goes at the next pass (what may have gone, a send out of time, once
+// more and then counts as told; the other alarms too wait for their next tick), and a job that finished meanwhile isn't
 // late any more. A hold the keeper ended meanwhile is read back from the record's log for ENDED_H hours; when that
 // can't be read, or its commit didn't go, that one is lost. An App that dies between the send and the save says it
 // once more: twice is better than never.
@@ -35,16 +37,18 @@ const BODY_MAX = 1700;        // one Discord message, with room for its title
 interface Job { key: string; late: boolean; line: string }
 interface Blind { since: number; told?: boolean }
 // night: the nightly check's last run, or the first look while none is known. queue: a PC job queue was read once.
-interface Kept { told: Record<string, number>; night?: number; queue?: true; record?: Blind; pc?: Blind }
+// maybe: what a send that ran out of time may have said, once. filed: the jobs whose own file was seen.
+// first: when each file was first written, as far as was seen.
+interface Kept { told: Record<string, number>; maybe?: Record<string, number>; filed?: string[]; first?: Record<string, number>; night?: number; queue?: true; record?: Blind; pc?: Blind }
 export interface LateDeps {
   now: number; tz: string;                 // now in milliseconds
   read: (path: string) => string | null;   // "holds", "guard" (the usage guard's log), "starts", or a record path
   ended: () => [string, Hold][];           // the holds the keeper ended in the last ENDED_H hours, as they stood
   spoke: (holder: string) => number;       // when the record last took a request from this holder, 0 when none is known
-  runs: () => number[] | null;             // when each of Cain's files of a running cloud job was written, null when unknown
+  runs: () => [string, number, string][] | null;   // each of Cain's files of a running cloud job: its name, when it was written, its line; null when unknown
   jobs: () => (string | null)[] | "missing";   // each file of the PC job queue's copy, null for one that can't be read
   kept: () => string | null; keep: (text: string) => void;
-  say: (text: string) => boolean;          // true only once his bot took it
+  say: (text: string) => number;           // notice.sh say's exit: 0 once his bot took it, 28 when it may have
 }
 
 const parse = (t: string | null): any => { try { return JSON.parse(t ?? ""); } catch { return null; } };
@@ -81,34 +85,63 @@ export function plainName(s: string, branches: string[] = []): string {
   return t.length <= 80 ? t : `${t.slice(0, 80).replace(/\s+\S*$/, "")}...`;
 }
 
-// When a Build of this hold last started (0: no start on record), and whether the usage guard refused one with none
-// started, by the link's start counts and the guard's log, both naming "Build on <branch>" (hooks/remote-trigger.ts; a
-// job names one). A refusal counts only while a start after it would still be on record: with no starts to read, or
-// past their WINDOW_MS, he hears of the job rather than not. Both are looked for from HOLD_DEDUPE_MS before the take,
-// as the same refusal isn't logged twice within it.
-function buildRun(d: LateDeps, h: Hold): { start: number; refused: boolean } {
-  const last = (rows: [string, string][]) => Math.max(0, ...rows.filter(([at, what]) => Date.parse(at) > Date.parse(h.taken) - HOLD_DEDUPE_MS
-    && h.branches.some((b) => `${what}:`.startsWith(`Build on ${b}:`))).map(([at]) => Date.parse(at)));
-  const s = parse(d.read("starts")), start = last([...(s?.starts ?? []), ...(s?.urgent ?? [])].map((x: any) => [x.at, x.what]));
-  return { start, refused: !!s && !start && last((d.read("guard") ?? "").split("\n").map((l) => l.split("\t")).filter((c) => c[1] === "other").map((c) => [c[0], c[2]])) > d.now - WINDOW_MS };
+// A run of a cloud job: `at` its start, or the take when none is on record (guess: and one still would be).
+interface Run { at: number; what: string; ship: boolean; guess?: boolean; titles: string[]; filed?: boolean }
+const bare = (s: string): string => s.toLowerCase().replace(/^\s*((build|ship)\b[\s|:]*)+/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// Marks the runs whose own file is there. Its line, "build | <title>", names its job by the title of the take, however
+// often it was written again. One that names none goes by when it was first written, the newest file first, to the newest
+// start at or before it that has no file yet: a file speaks for one run at most, so as many are called over as have
+// none. Only where such a file was written again before any pass saw it, past a newer Build's start, is the newer one
+// taken to be running and the older over: silence for that one, rather than a false line for each.
+function ownFiles(runs: Run[], got: [number, string][]): void {
+  const files = got.map(([at, line]) => ({ at, ship: /^\s*ship\b/i.test(line), title: bare(line.split("|")[1] ?? "") })).sort((a, b) => b.at - a.at);
+  const give = (f: (typeof files)[0], slack: number, fits: (r: Run) => boolean) => {
+    const r = runs.filter((x) => !x.filed && x.ship === f.ship && x.at < f.at + slack && fits(x)).sort((a, b) => b.at - a.at)[0];
+    if (r) r.filed = true;
+  };
+  const named = (f: (typeof files)[0]) => (r: Run) => r.ship === f.ship && !!f.title && r.titles.includes(f.title);
+  for (const f of files) give(f, HOLD_DEDUPE_MS, named(f));
+  for (const f of files) if (!runs.some(named(f))) give(f, 60_000, (r) => !r.guess);   // a minute: a start can be recorded just after
+}
+// The runs of each of his jobs, by the link's start counts, naming "Build on <branch>" (hooks/remote-trigger.ts; a job
+// names one), and whether the usage guard's log, naming it the same way, says one was refused with none started. A
+// refusal counts only while a start after it would still be on record: with no starts to read, or past their WINDOW_MS,
+// he hears of the job rather than not. Both are looked for from HOLD_DEDUPE_MS before the take, as the same refusal
+// isn't logged twice within it.
+function cloudRuns(d: LateDeps, jobs: Hold[], files: [number, string][] | null): Map<Hold, { start: number; refused: boolean; filed: boolean }> {
+  const s = parse(d.read("starts")), rows = (x: [string, string][]): Run[] => x.map(([at, what]) => ({ at: Date.parse(at), what: `${what}:`, ship: false, titles: [] })).filter((r) => r.at && r.what.startsWith("Build on "));
+  const runs = rows([...(s?.starts ?? []), ...(s?.urgent ?? [])].map((x: any) => [x.at, x.what]));
+  const refusals = rows((d.read("guard") ?? "").split("\n").map((l) => l.split("\t")).filter((c) => c[1] === "other").map((c) => [c[0], c[2]]));
+  const its = jobs.map((h) => {
+    const taken = Date.parse(h.taken), ship = /^ship\b/i.test(h.job!), of = (all: Run[]) => ship ? [] : all.filter((r) => r.at > taken - HOLD_DEDUPE_MS && h.branches.some((b) => r.what.startsWith(`Build on ${b}:`)));
+    const mine = of(runs), start = Math.max(0, ...mine.map((r) => r.at)) || (!ship && d.now - taken > WINDOW_MS ? taken : 0);
+    const title = bare(h.job!), twin = runs.find((r) => !r.what && r.ship === ship && r.titles.includes(title) && Math.abs(r.at - taken) < HOLD_DEDUPE_MS);   // one job, two items
+    if (!mine.length) { mine.push(twin ?? { at: taken, what: "", ship, guess: !ship && !start, titles: [] }); if (!twin) runs.push(mine[0]); }
+    for (const r of mine) r.titles.push(title);
+    return { h, mine, start, refused: !!s && !start && of(refusals).some((r) => r.at > d.now - WINDOW_MS) };
+  });
+  ownFiles(runs, files ?? []);
+  return new Map(its.map((x) => [x.h, { start: x.start, refused: x.refused, filed: x.mine.some((r) => !!r.filed) }]));
 }
 
 function recordJobs(d: LateDeps, holds: Record<string, Hold>, downtime: Downtime, kept: Kept): Job[] {
   const { now, tz } = d, out: Job[] = [];
-  const surface = d.read("state/surface.md"), pending = d.read("state/PENDING.md"), open = openRows(pending), files = d.runs();
+  const surface = d.read("state/surface.md"), pending = d.read("state/PENDING.md"), open = openRows(pending), got = d.runs();
+  if (got) kept.first = Object.fromEntries(got.map(([n, at]) => [n, Math.min(at, kept.first?.[n] ?? at)]));
+  const files = got && got.map(([n, , line]): [number, string] => [kept.first![n], line]);
   const all = [...d.ended().filter(([id]) => !holds[id]), ...Object.entries(holds)];
   const name = (id: string, h: Hold) => plainName(cell(surface, id, "title"), h.branches) || plainName(openCell(pending, id, "Item") ?? "", h.branches);
   const add = (key: string, what: string, named: string, from: number, bound: number, more = "") => {
     const due = dueAt(from, bound * H, downtime);
     out.push({ key, late: now >= due, line: `${what}${named ? `: ${named}` : ", with no plain name on your list"}. ${more}No word since ${when(from, now, tz)}; due by ${when(due, now, tz)}.` });
   };
-  for (const [id, h] of all) {
-    if (h.holder.startsWith("laptop:") || !h.job || !open.has(id)) continue;
-    const ship = /^ship\b/i.test(h.job), run = ship ? null : buildRun(d, h);
-    // Its start on record, or, once one could have aged out of it, the take.
-    const start = run ? run.start || (now - Date.parse(h.taken) > WINDOW_MS ? Date.parse(h.taken) : 0) : 0;
-    if (run?.refused || (start && files && !files.some((t) => t >= start))) continue;
-    add(`${id}|${h.taken}|${h.job}`, ship ? "An install" : "A build", name(id, h), Math.max(Date.parse(h.renewed), run?.start ?? 0), ship ? SHIP_H : BUILD_H, run && !start ? "It may not have started. " : "");
+  const cloud = all.filter(([, h]) => !h.holder.startsWith("laptop:") && h.job), runs = cloudRuns(d, cloud.map(([, h]) => h), files);
+  const key = (id: string, h: Hold) => `${id}|${h.taken}|${h.job}`;
+  const filed = kept.filed = cloud.filter(([id, h]) => runs.get(h)!.filed || kept.filed?.includes(key(id, h))).map(([id, h]) => key(id, h));
+  for (const [id, h] of cloud) {
+    const ship = /^ship\b/i.test(h.job!), run = runs.get(h)!, known = run.start || filed.includes(key(id, h));
+    if (!open.has(id) || (!run.filed && (run.refused || (files && known)))) continue;
+    add(key(id, h), ship ? "An install" : "A build", name(id, h), Math.max(Date.parse(h.renewed), run.start), ship ? SHIP_H : BUILD_H, ship || known ? "" : "It may not have started. ");
   }
   for (const holder of new Set(all.map(([, h]) => h.holder).filter((x) => x.startsWith("laptop:")))) {
     const its = all.filter(([, h]) => h.holder === holder), mine = its.filter(([id]) => open.has(id));
@@ -148,7 +181,13 @@ export function latePass(d: LateDeps): void {
 
   const jobs = [...(record ? recordJobs(d, holds, Array.isArray(st.downtime) ? st.downtime : [], kept) : []), ...files.filter((j) => j !== null)];
   const live = new Set(jobs.map((j) => j.key));
-  for (const [key, at] of Object.entries(kept.told)) if (!live.has(key) && (key.startsWith("pc|") ? pc : record) && now - at > KEEP_MS) delete kept.told[key];
+  const maybe = kept.maybe ??= {};
+  for (const set of [kept.told, maybe]) for (const [key, at] of Object.entries(set)) if (!live.has(key) && (key.startsWith("pc|") ? pc : record) && now - at > KEEP_MS) delete set[key];
+  // Whether each of these counts as told, by its send's exit.
+  const went = (rc: number, keys: string[]): string[] => keys.filter((key) => {
+    if (rc === 28 && !(key in maybe)) { maybe[key] = now; return false; }
+    return rc === 0 || rc === 28;
+  });
   let size = 0;
   const news = jobs.filter((j) => j.late && !(j.key in kept.told) && (size += j.line.length + 3) <= BODY_MAX);
   const blind = ([["record", "your list"], ["pc", "the list of jobs for your PC"]] as const).filter(([n]) => kept[n] && !kept[n]!.told && now - kept[n]!.since >= BLIND_MS);
@@ -156,13 +195,13 @@ export function latePass(d: LateDeps): void {
   if (news.length || blind.length || JSON.stringify(kept) !== before) save();
   if (news.length) {
     const head = news.length === 1 ? "A job didn't finish on time" : `${news.length} jobs didn't finish on time`;
-    if (d.say(`**${head}**\n${news.map((j) => (news.length === 1 ? j.line : `- ${j.line}`)).join("\n")}`)) {
-      for (const j of news) kept.told[j.key] = now;
-      save();
-    }
+    const rc = d.say(`**${head}**\n${news.map((j) => (news.length === 1 ? j.line : `- ${j.line}`)).join("\n")}`);
+    for (const key of went(rc, news.map((j) => j.key))) { kept.told[key] = now; delete maybe[key]; }
+    if (rc === 0 || rc === 28) save();
   }
-  if (blind.length && d.say(`**Cain can't tell if a job is late**\n${blind.map(([n, what]) => `Cain hasn't been able to read ${what} since ${when(kept[n]!.since, now, tz)}.`).join(" ")} A job that doesn't finish won't be named here until it can.`)) {
-    for (const [n] of blind) kept[n]!.told = true;
-    save();
+  if (blind.length) {
+    const rc = d.say(`**Cain can't tell if a job is late**\n${blind.map(([n, what]) => `Cain hasn't been able to read ${what} since ${when(kept[n]!.since, now, tz)}.`).join(" ")} A job that doesn't finish won't be named here until it can.`);
+    for (const key of went(rc, blind.map(([n]) => `${n}${kept[n]!.since}`))) kept[key.startsWith("pc") ? "pc" : "record"]!.told = true;
+    if (rc === 0 || rc === 28) save();
   }
 }

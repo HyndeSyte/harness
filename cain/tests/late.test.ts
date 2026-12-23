@@ -1,6 +1,6 @@
 // Jobs that didn't finish: one push a job, in plain words (probe/late.ts). Every name and value is made up.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_H, dueAt, latePass, plainName, SHIP_H } from "../rootfs/opt/cain/probe/late";
@@ -25,12 +25,12 @@ const run = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { actio
 function world() {
   const w = { holds: {} as Record<string, any>, downtime: [] as any[], alive: null as number | null, raw: null as string | null, bot: true, disk: true,
     kept: null as string | null, night: undefined as number | null | undefined, pc: [] as any, guard: "", starts: [] as any[], ended: [] as any[], sent: [] as string[],
-    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: null as number[] | null };
+    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: null as (number | [number, string, string?])[] | null, rc: 0 };
   const hold = (id: string, holder: string, at: number, job?: string) => { w.holds[id] = { holder, for: "x", branches: ["claude/x"], ...(job ? { job } : {}), taken: iso(at), renewed: iso(at) }; };
   const pass = (at: number) => {
     latePass({ now: ms(at), tz: "America/New_York", jobs: () => w.pc === "missing" ? "missing" : w.pc.map((j: any) => typeof j === "object" && j ? JSON.stringify(j) : j),
-      ended: () => w.ended, spoke: () => w.spoke && ms(w.spoke), runs: () => w.runs && w.runs.map(ms), kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
-      say: (t) => { if (w.bot) w.sent.push(t); return w.bot; },
+      ended: () => w.ended, spoke: () => w.spoke && ms(w.spoke), runs: () => w.runs && w.runs.map((r, i) => (typeof r === "number" ? [`cse_${i}`, ms(r), ""] : [r[2] ?? `cse_${i}`, ms(r[0]), r[1]])), kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
+      say: (t) => { if (w.bot) w.sent.push(t); return w.bot ? w.rc : 1; },
       read: (f) => ({ holds: w.raw ?? JSON.stringify({ holds: w.holds, downtime: w.downtime, alive: iso(w.alive ?? at) }), guard: w.guard, starts: JSON.stringify({ starts: w.starts }),
         "state/surface.md": SURFACE, "state/PENDING.md": pending(w.open), "state/stall-check.md": w.night === null ? null : `# x\n\nLast run: ${iso(w.night ?? at)} (x)\n` })[f] ?? null });
     return w.sent;
@@ -74,11 +74,71 @@ test("a hold left standing: nothing once its item is off the open list, or once 
   expect(pass(5)).toEqual([]);
   w.starts = []; w.runs = [-1];                                     // past a day its start is off the file
   for (const h of [26, 40]) expect(pass(h)).toEqual([]);
-  w.runs = [1.01];
+  w.runs = [[1.01, "", "cse_9"]];
   expect(pass(41)).toEqual([expect.stringContaining("A build: Porch light timer. No word")]);
   const n = world();
   n.hold("P7", "cain", 0, "a"); n.w.runs = [];                      // no start on record: it may never have run
   expect(n.pass(5)).toEqual([ONE + LAMP]);
+});
+const NAMES = { P7: "Clearer lamp cards", P8: "Porch light timer", P9: "a tidier shed list" };
+// Builds by item, each with its branch and title, started at these hours; who is told once all are quiet.
+const told = (starts: Record<string, number>, files: (number | [number, string])[], ships: string[] = []) => {
+  const { w, hold, pass } = world();
+  for (const [id, at] of Object.entries(starts)) {
+    hold(id, "cain", at - 0.01, ships.includes(id) ? `ship ${id} cards` : `${id} cards`); w.holds[id].branches = [`claude/${id}`];
+    if (!ships.includes(id)) w.starts.push({ at: iso(at), what: `Build on claude/${id}` });
+  }
+  w.runs = files; pass(12);
+  return Object.entries(NAMES).filter(([, n]) => w.sent.join("").includes(n)).map(([id]) => id);
+};
+test("a job file is its own Build's: by the title in it, however late it was written again", () => {
+  expect(told({ P7: 0, P8: 0.1 }, [[0.11, "build | P8 cards"]])).toEqual(["P8"]);                       // P7 finished
+  expect(told({ P7: 0, P8: 0.1 }, [[6, "build | P7 cards"]])).toEqual(["P7"]);                          // P8 did, P7's is newer
+  expect(told({ P7: 0, P8: 0.1 }, [[6, "Build | p7 Cards."], [5, "build | P8 cards"]])).toEqual(["P7", "P8"]);
+  expect(told({ P7: 0, P8: 0.1 }, [[6, "ship | P7 cards"], [6, "ship | other"]])).toEqual([]);          // an install's is no Build's
+  expect(told({ P7: 0, P8: 1 }, [[0.5, "build | P8 cards"]])).toEqual([]);                              // P8's run before this one: not P7's either
+});
+test("a job file with no job's title goes to the newest start at or before it, one each", () => {
+  expect(told({ P7: 0, P8: 3 }, [3.01])).toEqual(["P8"]);
+  expect(told({ P7: 0, P8: 3 }, [0.01])).toEqual(["P7"]);
+  expect(told({ P7: 0, P8: 3 }, [[3.01, "build | something else"], 0.01])).toEqual(["P7", "P8"]);
+  expect(told({ P7: 0, P8: 0.05 }, [0.06, 0.061])).toEqual(["P7", "P8"]);                               // both written after both starts
+  expect(told({ P7: 0, P8: 0.05 }, [6, 6.01])).toEqual(["P7", "P8"]);                                   // both written again
+  expect(told({ P7: 0, P8: 3 }, [2.99])).toEqual(["P8"]);                                               // just before its start is on record
+  expect(told({ P7: 0, P8: 3, P9: 5 }, [6])).toEqual(["P9"]);                                           // whose it is can't be known: one line, not three
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "a"); hold("P8", "cain", 1, "b"); w.holds.P8.branches = ["claude/y"];                // P8 never started: the file isn't its
+  w.starts = [{ at: iso(0.1), what: "Build on claude/x" }]; w.runs = [1.1];
+  expect(pass(6)[0]).toStartWith("**2 jobs");
+  const n = world();                                                                                        // written again and again: its first time counts
+  n.hold("P7", "cain", 0, "a"); n.hold("P8", "cain", 1, "b"); n.w.holds.P8.branches = ["claude/y"];
+  n.w.starts = [{ at: iso(0), what: "Build on claude/x" }, { at: iso(1), what: "Build on claude/y" }];
+  for (let h = 0.1; h < 8; h += 0.5) { n.w.runs = [[h, "", "cse_a"], ...(h > 1 && h < 2 ? [[h, "", "cse_b"] as [number, string, string]] : [])]; n.pass(h); }
+  expect(n.w.sent).toEqual([expect.stringContaining("A build: Clearer lamp cards. No word")]);
+});
+test("an install is over once its own file was seen and is gone; one whose file stays, or never was, is told", () => {
+  const { w, hold, pass } = world(), at = (h: number, ...files: any[]) => { w.runs = files; return pass(h).length; };
+  hold("P7", "cain", 0, "ship lamp cards"); hold("P8", "cain", 0, "ship porch"); hold("P9", "cain", 0, "ship lamp cards");   // one install, two items
+  at(0.1, [0.05, "ship | lamp cards"], [0.06, "ship | porch"], [0.07, "build | porch"]);
+  at(1, [0.06, "ship | porch"]);
+  expect(at(5, [0.06, "ship | porch"])).toBe(1);
+  expect(w.sent[0]).toStartWith(`${ONE}An install: Porch light timer.`);
+  hold("P7", "cain", 6, "ship lamp cards");                          // taken again: the first one's file says nothing of it
+  expect(at(10)).toBe(2);
+});
+test("a send that ran out of time may have gone: once more, then it counts as told", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "a"); w.rc = 28;
+  for (let i = 0; i < 20; i++) pass(5 + i * MIN5);
+  expect(w.sent).toEqual([ONE + LAMP, ONE + LAMP]);
+  hold("P8", "cain", 3, "b"); pass(8);
+  w.bot = false; pass(8.1); pass(8.2);                               // it surely didn't go: tried until it does
+  w.bot = true;
+  for (let i = 0; i < 20; i++) pass(9 + i * MIN5);
+  expect(w.sent.filter((s) => s.includes("Porch"))).toHaveLength(2);
+  w.raw = "{half";
+  for (let i = 0; i < 40; i++) pass(11 + i * MIN5);
+  expect(w.sent.filter((s) => s.includes("can't tell"))).toHaveLength(2);
 });
 test("two late at once are one message; more than fit: none cut off, the rest at the next pass", () => {
   const { w, hold, pass } = world();
@@ -246,7 +306,7 @@ test("a message his bot didn't take: worked out again, without what finished, wi
 });
 
 test("Cain's own instructions give the same hours", () => {
-  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`told of a Build with no word for ${BUILD_H} hours and an install for ${SHIP_H},`);
+  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`told of a Build with no word for ${BUILD_H} hours and an install for ${SHIP_H}: when one ends, delete its /data/jobs file`);
 });
 test("names lose what is not for him", () => {
   for (const s of ["Repair branch claude/lamp", "P12, Q3 and R-013", "PR 45: abcdef1234", "lamp_cards.ts"]) expect(plainName(s)).toBe("");
@@ -264,10 +324,16 @@ test("the probe reads the real files, says it through notice.sh say, and keeps t
   hold("P9", "cain", 0, "a"); w.holds.P9.branches = ["claude/c"];
   file("state/surface.md", SURFACE); file("state/PENDING.md", pending(["P7", "P8", "P9"]));
   file("guard.1", `${iso(1)}\tother\tBuild on claude/b\tplan: low\n`);   // refused, in the log's older half
-  const look = () => real({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"), JOBS_DIR: join(d, "cloud"),
-    OTHER_STARTS: file("st", JSON.stringify({ starts: [{ at: iso(0), what: "Build on claude/c" }] })) }, ms(5));
+  const look = (starts: any[] = [{ at: iso(0), what: "Build on claude/c" }]) => real({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"), JOBS_DIR: join(d, "cloud"),
+    OTHER_STARTS: file("st", JSON.stringify({ starts })) }, ms(5));
   expect(look()).toEqual([["say", ONE + LAMP]]);
-  file("cloud/cse_x", "build | c\n");                               // still running
-  expect(look()).toEqual([["say", expect.stringContaining("a tidier shed list")]]);
+  w.holds.P8.branches = ["claude/d"]; w.holds.P8.job = "porch";      // started, and over: the one file is P9's, by its title
+  const starts = [{ at: iso(0), what: "Build on claude/c" }, { at: iso(1), what: "Build on claude/d" }];
+  w.holds.P9.job = "shed list"; mkdirSync(join(d, "cloud/cse_dir"));
+  file("cloud/cse_x", "build | shed list\nmore\n"); utimesSync(join(d, "cloud/cse_x"), ms(3) / 1000, ms(3) / 1000);
+  utimesSync(join(d, "cloud/cse_dir"), ms(-5) / 1000, ms(-5) / 1000);
+  const said = look(starts);
+  expect(said).toEqual([["say", expect.stringContaining("a tidier shed list")]]);
+  expect(said[0][1]).not.toContain("Porch");
   expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/probe/main.ts"), "utf8")).toMatch(/for \(;;\) \{[^]*?try \{ lateJobs\(p, tz\); \}[^]*?await Bun\.sleep\(PASS_EVERY_S/);
 });

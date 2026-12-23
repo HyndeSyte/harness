@@ -1080,11 +1080,22 @@ function noticeCall(p: Paths) {
   };
 }
 
+// One of Cain's files of a running cloud job: when it was written, and its first line ("" when it can't be read). His
+// folder, so a link isn't followed and nothing there is waited on.
+function jobFile(p: string): [number, string] {
+  let at = 0, fd = -1;
+  try {
+    at = lstatSync(p).mtimeMs;
+    fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const buf = Buffer.alloc(400);
+    return [at, fstatSync(fd).isFile() ? buf.toString("utf8", 0, readSync(fd, buf, 0, 400, 0)).split("\n")[0] : ""];
+  } catch { return [at, ""]; } finally { if (fd >= 0) closeSync(fd); }
+}
 // Jobs that didn't finish (late.ts), with the files it reads.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
   const files = capPaths(), kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
   const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-C", record, ...a], { stderr: "ignore", timeout: 20_000, env: { PATH: env.PATH } }); return r.exitCode === 0 ? r.stdout.toString() : ""; };
-  latePass({ now, tz, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t) === 0,
+  latePass({ now, tz, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t),
     read: (f) => f === "guard" ? `${text(`${files.guardLog}.1`) ?? ""}\n${text(files.guardLog) ?? ""}`
       : text(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f)),
     ended: () => git("log", `--since=${new Date(now - ENDED_H * 3_600_000).toISOString()}`, "--grep=^Holds: .* ended after a day", "--format=%H %s").split("\n").filter(Boolean).flatMap((l) => {
@@ -1092,7 +1103,7 @@ export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice 
       return Object.entries(parseHolds(git("show", `${commit}^:state/holds.json`)) ?? {}).filter(([id]) => said.includes(id));
     }),
     spoke: (h) => Date.parse(git("log", "-1", `--since=${new Date(now - 2 * ENDED_H * 3_600_000).toISOString()}`, `--until=${new Date(now).toISOString()}`, "--fixed-strings", `--grep=, from ${h})`, "--format=%cI").trim()) || 0,
-    runs: () => { const dir = env.JOBS_DIR ?? "/data/jobs"; try { return readdirSync(dir).filter((n) => n.startsWith("cse_")).map((n) => lstatSync(join(dir, n), { throwIfNoEntry: false })?.mtimeMs ?? 0); } catch { return null; } },
+    runs: () => { const dir = env.JOBS_DIR ?? "/data/jobs"; try { return readdirSync(dir).filter((n) => n.startsWith("cse_")).map((n): [string, number, string] => [n, ...jobFile(join(dir, n))]).filter(([, at]) => at); } catch { return null; } },
     jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
 }
 

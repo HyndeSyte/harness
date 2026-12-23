@@ -791,7 +791,7 @@ create, update or run any other routine.
    `"job": "<title>"` and that branch, and once that's done, RemoteTrigger `run` on
    Build with body `{"text": "<the job>"}`, the job's text carrying its `Label: <label>` line; a hook refuses a Build run that doesn't
    name its branch, or names one someone else holds. The answer has `session_id`
-   (cse_X). Write /data/jobs/<cse_X> holding one line: `build | <title>`. Then tell him
+   (cse_X). Write /data/jobs/<cse_X> holding `build | <the take's title>`. Then tell him
    in one line it started, with its link as words:
    [Watch it](https://claude.ai/code/session_X) (the X after "cse_").
 3. On "cloud job check" (the add-on sends it every 15 minutes while /data/jobs has
@@ -1123,8 +1123,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      `{"op": "release", "item": "P33"}` and `{"op": "renew", "item": "P33"}`, for an item
      you hold; a hold lapses after a day without a word from its holder, so a job that
      runs longer renews it. He is told of a Build with no word for 4 hours and an install
-     for 3, unless its item is Done or its /data/jobs file is gone: close those, never
-     renew to stay quiet.
+     for 3: when one ends, delete its /data/jobs file and release its item;
+     never renew to stay quiet.
    - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one, for
      the item's holder, who reads it before its next write.
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or

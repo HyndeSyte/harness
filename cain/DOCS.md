@@ -1347,8 +1347,10 @@ back anything, it has no Supervisor access, and no switch.
 - **Jobs that didn't finish** (`probe/late.ts`): every 5 minutes the probe looks for a job past its due time, and
   his bot says it once, with a push, all the late ones in one message. No list is kept: a job is read from what its own
   work leaves behind. A Build is late 4 hours, and an install 3 hours, after his last word on its item (his hold, marked
-  "job", which a Build can't start without) or the Build's start. It is over once its item is off the open list, and a
-  Build also once its file in `/data/jobs` is gone; one the usage guard refused isn't late for a day. Work on the laptop is
+  "job", which a Build can't start without) or the Build's start. It is over once its item is off the open list, or
+  once its own file in `/data/jobs` is gone: told by the title in the file, or, when that names no job, by when it was first
+  written (an install's only if the probe saw it). One the usage guard refused isn't late for a day. A send that ran out
+  of time may have gone, so it is sent once more, 5 minutes later, and then counts as told. Work on the laptop is
   late 23 hours after a session's last word on anything, one line a session; the nightly check of the open list 30 hours after
   its last run; a PC job once it failed, is in doubt, or its lease ran out. When the open list, the holds or the PC job
   queue can't be read for an hour, that is said once.
