@@ -1,11 +1,18 @@
 # Changelog
 
-## 0.35.4
+## 0.35.5
 
 - A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
 - The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
 - A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
 - Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
+
+## 0.35.4
+
+- An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
+- A reply from them can be recorded on the item. It never ends the wait by itself: your Done tap does. Nothing is sent to anyone.
+- A reply names the promise it answers when two could match, and the overdue list shows the day it was recorded.
+- The record keeper checks that it can read its promises file back before it accepts any change to it.
 
 ## 0.35.3
 
