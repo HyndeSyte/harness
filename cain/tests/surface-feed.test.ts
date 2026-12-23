@@ -18,6 +18,8 @@ import * as X from "../rootfs/opt/cain/surface/export/index.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
+import { rowIdPrint } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { feedEnable } from "../rootfs/opt/cain/link/feedtap.ts";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
 const sh = (cwd: string, ...a: string[]) => {
@@ -181,7 +183,10 @@ if (a.includes("--keygen")) {
   let now = Date.parse("2026-12-01T00:00:00Z");
   const worker_ = { active: new Set([oldId]) };
   const answer = (kid: string) => (worker_.active.has(kid) ? worker(400, C.TOO_OLD + "; export again") : worker(403, C.SIGNATURE));
+  // Cain 0.35.9: the link's card route as the feed calls it (what it was asked, and its answer; null: the link is down).
+  const card = { answer: null as string | null, asked: [] as object[] };
   const e: Env = {
+    queue: join(R, "relay.queue"), card: (b) => (card.asked.push(b), card.answer),
     feed: join(R, "feed"), policy, options: opts, surface, exporter: join(R, "exporter.ts"), side: join(OPT, "feed", "side.ts"), askpass: join(OPT, "feed", "askpass"),
     remote, link: join(R, "link", "state.json"), oldKey: { path: join(cain, "key", "surface.key"), id: oldId }, pending: join(cain, "pending-terms.txt"), asSurface: [], asCain: [],
     notice: [join(R, "notice")], rootUid: process.getuid!(), surfaceIds: [process.getuid!(), process.getgid!()], gitExtra: ["-c", "protocol.file.allow=always"],
@@ -191,7 +196,7 @@ if (a.includes("--keygen")) {
   const lines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []);
   const tick = async () => { now += 2 * C.MIN; return makeFeed(e).tick(); };
   const puts = () => lines(calls).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--put"));
-  return { R, e, commit, keys, oldId, cain, ctl: (o: object) => writeFileSync(ctl, JSON.stringify(o)), tick, puts, calls: () => lines(calls), notices: () => lines(notices),
+  return { R, e, commit, keys, oldId, cain, card, ctl: (o: object) => writeFileSync(ctl, JSON.stringify(o)), tick, puts, calls: () => lines(calls), notices: () => lines(notices),
     noticeExit: (n: number | null) => (n === null ? rmSync(noticeCode, { force: true }) : writeFileSync(noticeCode, String(n))),
     worker: worker_, advance: (ms: number) => (now += ms), entry: () => readFileSync(join(R, "feed", "key", "surface.pub.entry"), "utf8").trim() };
 }
@@ -2419,6 +2424,61 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(r.puts().length).toBe(2);
     expect(st_(r).carry).toBeUndefined();
   });
+  // Cain 0.35.9: the baseline is a row's words. P7 is held at his approval and under the carry that follows.
+  const P7 = rowIdPrint({ id: "P7", raw: "" });
+  const site = (title: string, area = "home") => `| id | area | theme | title | status | waits | done | move | asked | written |\n|--|--|--|--|--|--|--|--|--|--|\n| P7 | ${area} | | ${title} | open | | when it is booked | you | | |\n`;
+  const LET_UP = { words: "let up", counts: [10, 0, 1, 0, 9], held: [H2], up: [U1, P7] };
+  async function approved(carry: boolean) {
+    const r = await rotated();
+    r.commit("state/surface.md", site("Juniper visit"));
+    r.ctl({ held: [P7, H2] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toHaveLength(1);
+    if (carry) { code(r, "export, updated"); expect(await r.tick()).toBe("uploaded"); expect(st_(r).carry).toBeDefined(); }
+    return r;
+  }
+  test("0.35.9: under a proven carry a baseline row reworded in the record goes up with no ask; its old words put back are refused", async () => {
+    const r = await approved(true);
+    const before = asks(r), puts = r.puts().length;
+    r.ctl(LET_UP);
+    r.commit("state/surface.md", site("A visit"));
+    expect(await r.tick()).toBe("uploaded");
+    expect([asks(r), r.puts().length, !!st_(r).carry]).toEqual([before, puts + 1, true]);
+    // A second exporter update keeps it up: those words were never held.
+    code(r, "export, updated again");
+    expect(await r.tick()).toBe("uploaded");
+    // The first words come back and the exporter still lets the row up: the code, not the record.
+    r.commit("state/surface.md", site("Juniper visit"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts + 2, undefined]);
+  });
+  test("0.35.9: a baseline row let up with its words unchanged is refused, whatever else of the record moved", async () => {
+    const r = await approved(true);
+    const before = asks(r), puts = r.puts().length;
+    r.ctl(LET_UP);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P7 |\n| P31 |\n");
+    r.commit("state/surface.md", site("Juniper visit", "work"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts, undefined]);
+  });
+  test("0.35.9: words a carried check still held are refused later; and a new exporter's first upload lets no held row up, reworded or not", async () => {
+    const r = await approved(true);
+    r.ctl({ held: [P7, H2] });
+    r.commit("state/surface.md", site("Juniper again"));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toHaveLength(2);
+    r.ctl(LET_UP);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P32 |\n");
+    expect(await r.tick()).toBe("dry run sent");
+    const r2 = await approved(false);
+    r2.ctl(LET_UP);
+    r2.commit("state/surface.md", site("A visit"));
+    code(r2, "export, updated");
+    expect(await r2.tick()).toBe("dry run sent");
+    expect(r2.puts().length).toBe(1);
+  });
   // Review round 2, point 3.
   test("round 2: a held row with no stable id blocks carry: once its id is repaired it does not go up under a carry", async () => {
     const R1 = "c3".repeat(8), I1 = "c4".repeat(8);
@@ -2440,5 +2500,87 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, { held: [], up: [H1] })).toBe("1 row the last approved upload held back would go up");
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, null)).toBe("the new check gave no row digests");
     expect(C.baseRefuses(undefined, { held: [], up: [] })).not.toBeNull();
+  });
+});
+
+describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
+  const st = (r: ReturnType<typeof rig>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const WAITS = "uploads are off until the owner enables the dry run";
+  test("a passing dry run asks the link for the card and names its id in root's pending file; no plain notice; his tap uploads and retires it", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const id = readFileSync(join(r.e.feed, "pending"), "utf8").trim();
+    expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }]);
+    expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
+    expect(st(r).card).toBe(id);
+    expect(await r.tick()).toBe(WAITS);
+    expect(r.card.asked.length).toBe(1);
+    // His tap, as the link keeps it (link/feedtap.ts): another id writes nothing, his own uploads.
+    expect(feedEnable(r.e.feed, "0".repeat(16)).ok).toBe(false);
+    expect(await r.tick()).toBe(WAITS);
+    expect(feedEnable(r.e.feed, id)).toEqual({ ok: true, why: "" });
+    expect(await r.tick()).toBe("uploaded");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(r.card.asked.at(-1)).toEqual({});
+    expect(st(r).card).toBeUndefined();
+    expect(feedEnable(r.e.feed, id).ok).toBe(false);
+  });
+  test("the link down or stopped: the notice goes as before, and the card is asked for each tick until it is up, for a dry run from before 0.35.9 too", async () => {
+    const r = await rotated();
+    expect(await r.tick()).toBe("dry run sent");
+    const id = r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2];
+    const f = join(r.e.feed, "state.json"), s0 = st(r);
+    delete s0.dry[id].n;
+    writeFileSync(f, JSON.stringify(s0));
+    rmSync(join(r.e.feed, "pending"));
+    r.card.answer = "stopped";
+    expect(await r.tick()).toBe(WAITS);
+    expect(st(r).card).toBeUndefined();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe(WAITS);
+    expect(r.card.asked.at(-1)).toEqual({ id, n: [10, 1, 1, 8, 0, 0] });
+    expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${id}\n`);
+    const n = r.card.asked.length;
+    expect(await r.tick()).toBe(WAITS);
+    expect(r.card.asked.length).toBe(n);
+    expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
+  });
+  test("a tap for a dry run whose filter has since changed uploads nothing: a new dry run and a new card follow", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const id = st(r).card;
+    writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
+    r.ctl({ words: "another filter" });
+    expect(feedEnable(r.e.feed, id).ok).toBe(true);
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(0);
+    expect(st(r).card).not.toBe(id);
+    expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(st(r).card);
+  });
+  test("a site behind for half an hour is told to Cain once, with no row text, and once more when it updates again", async () => {
+    const r = await enabled();
+    const told = () => (existsSync(r.e.queue!) ? readFileSync(r.e.queue!, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : []);
+    r.ctl({ put: 3, words: "zorblat" });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P50 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(told()).toEqual([]);
+    r.advance(C.PAUSE_TELL);
+    await r.tick();
+    expect(told().length).toBe(1);
+    expect(told()[0]).toMatch(/^His site has not updated since \d{4}-\d\d-\d\d \d\d:\d\d UTC: .*Open an item for it in your record/);
+    expect(told()[0]).not.toContain("zorblat");
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told().length).toBe(1);
+    r.ctl({});
+    r.advance(2 * C.HOUR);
+    expect(await r.tick()).toBe("uploaded");
+    expect(told().length).toBe(2);
+    expect(told()[1]).toMatch(/^His site is updating again .*Close the item/);
+    expect(st(r).pause).toBeUndefined();
+    expect(await r.tick()).toBe("up to date");
+    expect(told().length).toBe(2);
   });
 });

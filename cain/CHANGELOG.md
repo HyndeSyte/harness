@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.9
+
+- Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
+- When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. Nothing to type at the Pi.
+- If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again.
+
 ## 0.35.6
 
 - Smaller nightly backups. Copies and caches that Cain's tools build again when they need them are left out of the backup.

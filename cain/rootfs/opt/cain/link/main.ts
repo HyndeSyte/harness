@@ -86,6 +86,7 @@ import { linkRoutes, rootFetch } from "./http";
 import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { SITE_TALK_IN } from "./talk";
 import { readNoFollow } from "../feed/side";
+import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
@@ -336,6 +337,8 @@ const link = new Link({
   keeperSent: (at) => { noteAt(KEEPER_SENT, at); },
   // Keeper 0.1.13: his tap on the drill card, signed with the Ship key here and kept by root as the one-shot drill flag (drill.ts)
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
+  // Cain 0.35.9: his Turn it on tap on the site feed's dry run card, only for the id the feed is waiting on (feedtap.ts)
+  enableFeed: (id) => feedEnable("/data/surface-feed", id),
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },

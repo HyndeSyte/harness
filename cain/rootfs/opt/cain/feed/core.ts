@@ -146,13 +146,47 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
 // (id, the enabled id), kept until he approves another; noId when any of them had no stable id, or the report didn't
 // say. Every upload under a carry is refused (null when it may go) when a row about to go up is one of them, or when
 // the baseline, its stable ids or the check's row digests are missing.
-export interface Base { id: string; held?: string[]; noId: boolean }
-export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null): string | null {
+export interface Base { id: string; held?: string[]; noId: boolean; texts?: Record<string, string[]> }
+// Cain 0.35.9: what he held back is a row's words, not its number. texts keeps, per baseline row, every digest of its
+// words (feed/main.ts rowTexts) it was held back with: at his approval, and at each later check that still held it
+// (noteHeld). A baseline row may go up only with words never held (wordsMoved): the record changed, not the code, and
+// the exporter judges them as it does a new row's. The same words, words held before, a row with no words kept or none
+// readable now are refused as before, so a new exporter never lets up what the approved one held, at once or later.
+export type Texts = Record<string, string>;
+const wordsMoved = (base: Base, now: Texts, x: string) => !!now[x] && !!base.texts?.[x]?.length && !base.texts[x].includes(now[x]);
+export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null, now: Texts = {}): string | null {
   if (!base?.held) return "no held row digests from the last approved upload";
   if (base.noId) return "a row the last approved upload held back has no stable id";
   if (!rows) return "the new check gave no row digests";
-  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x)).length;
+  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x) && !wordsMoved(base, now, x)).length;
   return out ? `${out} row${out === 1 ? "" : "s"} the last approved upload held back would go up` : null;
+}
+export function noteHeld(base: Base | undefined, rows: { held: string[] } | null, now: Texts): void {
+  if (!base?.held || !rows) return;
+  const b = new Set(base.held);
+  for (const x of rows.held) if (b.has(x) && now[x] && !base.texts?.[x]?.includes(now[x])) (base.texts ??= {})[x] = [...(base.texts[x] ?? []), now[x]];
+}
+// How many baseline rows go up with new words, for the log.
+export const movedUp = (base: Base | undefined, rows: { up: string[] } | null, now: Texts) =>
+  base?.held && rows ? rows.up.filter((x) => base.held!.includes(x) && wordsMoved(base, now, x)).length : 0;
+// Cain 0.35.9: the dry run his Turn it on card is for (the link's /feed-dry): the newest passing one made under this
+// filter since the last upload, with its six card numbers (rows in, private term, word, up, vocabulary, allow list); a
+// dry run from before 0.35.9 kept none, so they are read from its notice as it was raised. No numbers, no card.
+export const dryNumbers = (cause: string | undefined, id: string): number[] | undefined =>
+  new RegExp(`^${id}( \\d{1,9}){6}( again)?$`).test(cause ?? "") ? cause!.split(" ").slice(1, 7).map(Number) : undefined;
+export function standingDry<T extends { owner: string; pass: boolean; prints?: string[]; at: number }>(dry: Record<string, T>, owner: string, since: number): [string, T] | null {
+  const xs = Object.entries(dry).filter(([k, x]) => /^[0-9a-f]{16}$/.test(k) && x.pass && !!x.prints && x.owner === owner && x.at > since);
+  return xs.sort((a, b) => b[1].at - a[1].at)[0] ?? null;
+}
+// Cain 0.35.9: a site that stays behind is put in front of Cain once, to write where he reads at every check-in (an
+// item in his record), and once more when it clears. `ok`: the tick uploaded or had nothing due. Told only after
+// PAUSE_TELL, so a retry that heals says nothing; the caller keeps `told` only once its line is queued.
+export const PAUSE_TELL = 30 * MIN;
+export interface Pause { since: number; told?: boolean }
+export function pauseStep(p: Pause | undefined, ok: boolean, now: number): { pause?: Pause; say?: "paused" | "back" } {
+  if (ok) return p?.told ? { pause: p, say: "back" } : {};
+  const q = p ?? { since: now };
+  return { pause: q, ...(!q.told && now - q.since >= PAUSE_TELL ? { say: "paused" as const } : {}) };
 }
 // Cain 0.29.1, review round 1: a carry in force, checked on every use against the live inputs it was made under (the
 // filter digest, the added terms digest, the enabled value) and the exporter it was made for. "end" ends it for good
