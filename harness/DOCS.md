@@ -1562,7 +1562,9 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   "now", "every Monday", and a date with no year more than 180 days off.
 - From 0.29.5 a list line never goes on when it, the line over its list or the subject says the date is called
   off, put off or not settled ("cancelled", "postponed", "called off", "on hold", "tentative", "TBD", "to be
-  confirmed", "no longer", "not happening"), whatever the reading says of it. It gets its card.
+  confirmed", "no longer", "not happening", "delayed", "scrapped", "suspended", "in doubt", "unconfirmed",
+  "provisional", "weather permitting", "snow date"), whatever the reading says of it. Lines with no date under
+  it, down to the next dated line, count as its own. It gets its card.
 - Or (0.29.5) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
   with the weekday written beside it and right for that date ("Thursday, December 10"; a date with no weekday
   asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
@@ -1577,7 +1579,9 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   paragraph (and into the next paragraph when that starts with "It", "This" or "They"), give no other date,
   weekday, month or "the 12th", no "daily", "through" or the like, and no doubt in one that speaks of a time, a
   date or a weekday. A link doesn't count as words, and a bullet's wrapped lines are read as one. Exactly one
-  sentence may do all this. Anything else asks, as before.
+  sentence may do all this, and no sentence after it narrows it ("Grade 3 only.", "for Room 4"). One of the
+  called-off words above anywhere in the email or its subject, about this event or any other, and every sentence
+  date in it asks. Anything else asks, as before.
 - When such a sentence has the day but not the time, and the time is somewhere else in the email, the event goes
   on for the whole day with no time, and its line says "for the whole day, as its time wasn't clear". A card for
   the same date (an unlisted sender, or over the caps) still shows the time that was read.

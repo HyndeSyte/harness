@@ -55,7 +55,7 @@ _SPAN = re.compile(rf"(?i)\b(?:daily|nightly|ongoing|onwards?|and beyond|continu
                    rf"(?:before|after|by|on|at) (?:\w+ )?(?:thanksgiving|christmas|holidays)|"
                    rf"(?:all|of the) (?:\w+ )?year|(?:through|thru|until|till)(?!\s*(?:\d|noon|midnight)))\b")
 _WEEK = re.compile(r"(?i)\b(?:week(?!ly (?:news|update|note|e-?mail))|month|(?:season|semester|break|vacation)\b)")
-_OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|around|about|not|now|(?:moved|changed|"
+_OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|eve of|prior to|following|around|about|not|now|(?:moved|changed|"
                    r"rescheduled|postponed|switched|pushed|shifted)\b.{0,40} (?:to|until|for))(?: on)?(?: the)? $")
 # Mail many share: list only an exact address there.
 _SHARED = frozenset((
@@ -209,9 +209,9 @@ def stated(text: str, day: date, at: str, today: date, what: str = "", others=()
         head = next((p for p, _ in reversed(parts[:i]) if p and not _DATE.search(p)), "")      # the line over its list
         if row is False or row and _list(parts, i) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
             return False
-        if _NOT_ON.search(f"{subject} {head} {part}"):      # 0.29.5: called off there, whatever the reading says
-            return False
         a, b = max((j for j in dated if j < i), default=0), min((j for j in dated if j > i), default=len(parts))
+        if _NOT_ON.search(" ".join([subject, head, *(p for p, _ in parts[i:b])])):    # 0.29.5: called off there, or on the
+            return False                                                             # lines under it, whatever the reading says
         if any(_OPEN.search(part[:m.start()]) for m in own) or not all(
                 _accounted(p, day, what, others) for j, (p, _) in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
             return False
@@ -240,8 +240,8 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool | str:
 _OFF = r"(?:cancell?(?:ed|ing|ation)?|postponed?|called off|on hold|put off)\b"
 _CHANGE = rf"(?:(?:moved?(?: up)?|moving|changed|rescheduled?|switched|pushed(?: back)?|shifted|bumped|now|instead)\b|{_OFF})"
 # 0.29.5: called off, put off or not settled, whatever the reading says: never on with no tap (stated, plain).
-_NOT_ON = re.compile(rf"(?i)\b(?:{_OFF}|tentative\w*|tb[adc]\b|to be (?:decided|determined|confirmed|announced)|"
-                     r"no longer|(?:not|n['\u2019]t|never) (?:be )?(?:happen|tak|go|meet|held|on\b))")
+_NOT_ON = re.compile(rf"(?i)\b(?:{_OFF}|tentative\w*|tb[adc]\b|to be (?:decided|determined|confirmed|announced)|delayed|"
+                     r"scrapped|suspended|in doubt|unconfirmed|provisional\w*|weather (?:allowing|permitting)|snow date|no longer|(?:not|n['\u2019]t|never) (?:be )?(?:happen|tak|go|meet|held|on\b))")
 _NEARBY = rf"(?:today|tonight|tomorrow|{_WEEKDAY[:-2]})\b"
 _KNOWN = (rf"(?:{_CHANGE}|{_NEARBY}|(?:qn|qq|the|an?|our|this|that|to|for|of|on|by|from|at|in|and|is|are|was|were|will|be|been|"
           r"has|have|had|must|we|its?|originally|previously|scheduled|planned|set|held|due|because|snow|storm|ice|weather|"
@@ -315,7 +315,7 @@ def plain(text: str, day: date, at: str, today: date, what: str, others=(), subj
     its time isn't in the sentence."""
     names, hits = mail_dates._names, []
     mine = names(what)
-    if not mine or _NOT_ON.search(subject) or _TAKEN_BACK.search(f"{subject}\n{text}"):    # a correction, anywhere
+    if not mine or (_NOT_ON.search(f"{subject}\n{text}") or _TAKEN_BACK.search(f"{subject}\n{text}")):   # anywhere in it
         return ""
     text = _HALF.sub(r"\1:00", _WRAPPED.sub(" ", _NO_WORD.sub("", text)))
     parts = [" ".join(_undotted(subject).split()), "", *_sentences(text)]
@@ -355,7 +355,8 @@ def plain(text: str, day: date, at: str, today: date, what: str, others=(), subj
             refers = q[:1].islower() or _GOES_ON.match(q) or mine <= names(q)
             when = re.search(rf"(?i)\b(?:{_WEEKDAY}|(?:time|date)\b)", q) or _CLOCK.search(q) or not k and on(p, q)
             loose = not refers and len(q.split()) > 4            # a few words alone say more of it: "Open all week."
-            if not _accounted(q, day, what, others, loose) or (refers or when) and _UNSURE.search(q):
+            if not _accounted(q, day, what, others, loose) or (refers or when) and _UNSURE.search(q) or re.search(
+                    r"(?i)\bonly\b|\bfor (?:room|grade|class|year)s?\b", q):          # narrowed to some of them
                 return ""
             if _DATE.search(q):
                 break

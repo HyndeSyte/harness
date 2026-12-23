@@ -60,6 +60,13 @@ TRAPS = [  # each as (text, the time read, subject), or just the text
     "The winter concert is Thursday, Dec 10 at 6 PM, provided the gym is free.", "We plan to hold the winter concert Thursday, Dec 10 at 6 PM.",
     "The winter concert is Thursday, Dec 10 at 6 PM, a week later than planned.",
     "Save the date: the winter concert is Thursday, Dec 10 at 6 PM (subject to change).",
+    # called off anywhere in the mail, in words the reading may miss; or narrowed to one class
+    C + " Sadly, it is cancelled.", C + " Unfortunately this has been postponed.", "CANCELLED\n" + C, "Cancelled events\n\n" + C,
+    "Tentative dates\n" + C, C + "\n\nNews\n\nUPDATE: this event has been cancelled due to snow.", C + " It may be delayed.",
+    C + "\n\nThe fun run has been scrapped.", C + "\n\nClubs are suspended.", C + "\n\nThe trip is in doubt.", "Unconfirmed:\n" + C,
+    "Provisional calendar\n\n" + C, C + "\n\nSports day, weather permitting, is in June.", C + "\n\nThe snow date is in January.",
+    "The winter concert is on the eve of Thursday, Dec 10 at 6 PM.", "The winter concert is the evening prior to Thursday, Dec 10 at 6 PM.",
+    "The winter concert is the day following Thursday, Dec 10 at 6 PM.", C + " Grade 3 only.", C + " This is for Room 4.",
     # taken back anywhere in the mail
     C + "\n\nCorrection: it is on the 11th.", C + "\n\nSorry, that date is wrong.", C + " Please ignore the earlier note.",
     # a time that isn't the one read, or isn't clear
@@ -142,6 +149,23 @@ def test_a_list_line_called_off_or_not_settled_asks_whatever_the_reading_says(ta
     """Fails on 0.29.4: only the reading's own flag kept these off Family."""
     text = f"{head}\n{LIST % tail}".strip()
     assert stated(text, date(2027, 1, 5), "18:00", TODAY, "Winter concert", IN_LIST, subject) is ok
+
+
+@pytest.mark.parametrize("under", ["CANCELLED", "Postponed until spring", "(tentative)", "This one is delayed.", "Snow date: TBD"])
+def test_a_list_line_with_a_called_off_line_under_it_asks(under):
+    """Fails at 4da727c2: three dated lines in a row made the list, and the line under was never read."""
+    rows, read = "Nov 2: Play\nNov 3: Fair\nJan 5: Winter Concert 6:00 PM\n%sNov 12: Hat day", [*IN_LIST, item("Fair", "2026-11-03")]
+    assert stated(rows % "", date(2027, 1, 5), "18:00", TODAY, "Winter concert", read)
+    assert not stated(rows % f"{under}\n", date(2027, 1, 5), "18:00", TODAY, "Winter concert", read)
+
+
+@pytest.mark.parametrize("text", [CONCERT_TEXT + " Sadly, it is cancelled.", CONCERT_TEXT + " Unfortunately this has been postponed.",
+                                  "CANCELLED\n" + CONCERT_TEXT, "Cancelled events\n" + CONCERT_TEXT, "Tentative dates\n" + CONCERT_TEXT,
+                                  CONCERT_TEXT + "\n\nSee you there.\n\nUPDATE: this event has been cancelled due to snow."])
+def test_a_sentence_in_a_mail_that_calls_anything_off_gets_a_card(s, text):
+    """Fails at 4da727c2: the reading missed the cancellation, and the concert went on Family with no tap."""
+    get(s, "Maple School news", text, CONCERT, running=True)
+    assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
 def test_a_cancelled_line_the_reading_missed_gets_a_card(s):
