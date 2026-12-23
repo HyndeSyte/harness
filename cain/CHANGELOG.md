@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.4
+
+- Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
+- The message now gives the steps to sign him in, and isn't repeated daily.
+
 ## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
