@@ -29,7 +29,7 @@ const policy = livePolicy({ terms: Buffer.from("Juniper\n"), config: Buffer.from
 describe("the overdue promises for his site, from the record keeper's status", () => {
   const now = Date.parse("2026-12-19T12:00:00.000Z");
   const row = (item: string, days: number) => ({ id: "K3", item, due: "2026-12-10", class: "assistant", days, area: "home", text: "Call the school about Juniper" });
-  const status = (overdue: unknown) => JSON.stringify({ holds: {}, waiting: [], overdue });
+  const status = (overdue: unknown, commitments: unknown = { next: 4, count: 3 }) => JSON.stringify({ holds: {}, waiting: [], overdue, commitments });
   const good = { count: 2, at: "2026-12-19T11:59:00.000Z", freeze: true, list: [row("P12", 9), row("P7", 4)] };
   test("only each one's item and days leave; none is a real empty list", () => {
     expect(C.lateOf(status(good), now)).toEqual([{ item: "P12", days: 9 }, { item: "P7", days: 4 }]);
@@ -39,6 +39,12 @@ describe("the overdue promises for his site, from the record keeper's status", (
     expect(String(C.LATE_ITEM)).toBe(String(ITEM));
     expect(C.lateOf(status({ ...good, list: [row("P12", 9), row("cain-voice.2", 4)] }), now)?.[1]).toEqual({ item: "cain-voice.2", days: 4 });
     for (const item of ["Call the school about Juniper", "", "P12\n", " P7", "x".repeat(33)]) expect([item, C.lateOf(status({ ...good, list: [row("P12", 9), row(item, 4)] }), now)]).toEqual([item, null]);
+  });
+  test("with no promise ever recorded a zero is null, so the site can't tell; one kept and none late is a real zero", () => {
+    const zero = { ...good, count: 0, list: [] };
+    for (const none of [null, {}, "x", { next: 1, count: 0 }, { next: 2, count: "1" }]) expect([none, C.lateOf(status(zero, none), now)]).toEqual([none, null]);
+    expect(C.lateOf(JSON.stringify({ holds: {}, overdue: zero }), now)).toBeNull();
+    expect(C.lateOf(status(zero, { next: 2, count: 1 }), now)).toEqual([]);
   });
   test("anything but a current count is null, never none: unreadable, an error, marked stale, over an hour old, or not adding up", () => {
     for (const bad of [null, "", "{broken", "[]", status(undefined), status({ error: "the store went missing", at: good.at }), status({ ...good, stale: { since: good.at, why: "x" } }),
