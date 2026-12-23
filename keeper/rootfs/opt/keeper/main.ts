@@ -440,6 +440,13 @@ async function serve(): Promise<void> {
   const self = me?.slug ?? "keeper";
   const version = VERSION;
   if (me && me.version && me.version !== version) log(`the Supervisor says this is ${me.version}, the image says ${version}: the image's is bound`);
+  // A ping to Healthchecks; (0.3.0) the install watch hands in a signal of its own, aborted when it stops waiting.
+  const hcPost = async (url: string, body: string, signal?: AbortSignal): Promise<boolean> => {
+    try {
+      const r = await fetch(url, { method: "POST", body, redirect: "manual", signal: signal ? AbortSignal.any([AbortSignal.timeout(10_000), signal]) : AbortSignal.timeout(10_000), headers: { "content-type": "text/plain" } });
+      return r.status >= 200 && r.status < 300;
+    } catch { return false; }
+  };
   const k = new Keeper({
     now: Date.now, version, self,
     appInfo: sup.appInfo, backupInfo: sup.backupInfo, makeBackup: sup.makeBackup, restore: sup.restore, deleteBackup: sup.deleteBackup, job: sup.job, hcChecks: (key) => hcChecks(key),
@@ -451,10 +458,7 @@ async function serve(): Promise<void> {
     keyFiles: keyFiles(), oldKeyStore: oldKeyStore(), backupKeys: backupKeys(), hcTry: (key) => hcTry(key),
     ready: (hp) => get200(healthUrl(hp)),
     live: (hp) => get200(liveUrl(hp)),
-    ping: async (url, body) => {
-      try { const r = await fetch(url, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: { "content-type": "text/plain" } }); return r.status >= 200 && r.status < 300; }
-      catch { return false; }
-    },
+    ping: (url, body) => hcPost(url, body),
     // The options as the Supervisor holds them (the file is written only at the keeper's start); the
     // Supervisor not answering keeps the last ones read in force. The keeper never writes options.
     options: () => sup.selfOptions(),
@@ -493,7 +497,7 @@ async function serve(): Promise<void> {
   readReports();
   setInterval(readReports, POLL_MS);
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
-  const installs = new InstallWatch({ now: Date.now, alert: () => k.installAlert(), info: sup.appInfo, read: readReport, ping: (url, body) => k.ping(url, body), recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
+  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);

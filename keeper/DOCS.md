@@ -1053,6 +1053,8 @@ would alert you by itself). Use a check of its own, never Cain's. Put its ping U
 watch: on`. A check Keeper already uses is refused, and only the log says so. Empty the option to switch it off. Neither
 lapses the phone test or the drills, and an unsent message here closes no gate for Cain. The phone test doesn't cover it.
 Changing or emptying the option while a message is open leaves the old check down: clear or delete it in Healthchecks.
+A new check is told about trouble still open, and "working again" goes only to a check that was told about the trouble;
+messages still owed to the old check are dropped.
 
 - **An install** is a change of the version Home Assistant has installed, an older one included. A restart, a crash or a
   rebuild of the same version is none. The first version Keeper sees is only kept.
@@ -1060,13 +1062,17 @@ Changing or emptying the option while a message is open leaves the old check dow
   10 minutes Harness takes to call a hung loop `stuck`.
 - **It doesn't** only after 15 minutes of watching that version, and only on 10 failed reads in a row (5
   minutes): no answer, an answer that can't be read, another version answering, or a status that isn't `ok` (`starting`
-  and `stuck` among them). One that keeps coming and going is told from 30 minutes, once 10 of the last 31 reads failed.
+  and `stuck` among them). One that keeps coming and going is told from 30 minutes, once 10 of the last 31 reads failed,
+  whether or not the latest read failed.
 - **What you get:** one message saying the version and what Keeper saw, and one when it has worked again for 15 minutes,
-  that version or another. A second bad version meanwhile adds no message. If Healthchecks can't be reached Keeper tries
-  again at each poll.
-- **Keeper restarted in the middle** keeps the version, when it first saw it, and whether you were told. It counts reads
-  afresh, so it says nothing on fewer than 10 of its own. While Home Assistant's Supervisor doesn't answer nothing is
-  judged, and the reads start again after it. A gap of over 5 minutes, or a clock that jumps, isn't counted in the wait.
+  that version or another. A second bad version meanwhile adds no message. If Healthchecks can't be reached the messages
+  wait in Keeper's state, in order, and are tried again at each poll until taken, through restarts and newer installs,
+  and even once Harness has come good. A ping not answered within 20 seconds is cancelled and tried again.
+- **Keeper restarted in the middle** keeps the version, how long it has watched it (saved at each poll), whether you
+  were told, and the messages owed. The time it was down isn't counted. It counts reads afresh, so it says nothing on
+  fewer than 10 of its own. While Home Assistant's Supervisor doesn't answer nothing is judged, and the reads start again
+  after it. The time watched is measured on a steady clock, so a change of the device's clock moves nothing; a gap of
+  over 5 minutes between reads isn't counted.
 - **What it can't notice:** a version that answers well and does the wrong thing; a fault after its 15 good minutes, a loop
   that hangs later than about 5 minutes in among them; the same version installed again; the wrong code under the right
   version number (the build id is logged, not checked); a channel that doesn't reach your phone.

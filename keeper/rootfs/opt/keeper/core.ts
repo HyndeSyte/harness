@@ -1719,7 +1719,6 @@ export class Keeper {
     const m = this.opts.hc_failed;
     return m[app] ?? m["*"] ?? (app === this.d.self && this.opts.watch.length ? m[this.opts.watch[0]] ?? "" : "");
   }
-  ping(url: string, body: string): Promise<boolean> { return this.d.ping(url, body); }
   // (0.3.0) The install watch's check, or why it is off. Never one another role uses: "working again" would clear its alert.
   installAlert(): { url: string; why: string } {
     const o = this.opts, url = o.harness_alert.replace(/\/+$/, ""), id = checkId(url), off = (why: string) => ({ url: "", why });
