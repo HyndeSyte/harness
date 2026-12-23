@@ -167,6 +167,7 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as edVerify, type KeyObject } from "node:crypto";
 import { type ArchiveFile, budgetWhy, type Needle, SCAN_VERSION, type ScanResult, scanFile } from "./scan.ts";
 import { NOT_KNOWN, parseReportEntry } from "./report.ts";
+import { type InstallRec, parseInstalls } from "./install.ts";
 
 export const PROTOCOL = 1;                       // the verdict protocol version, bound into the armed state
 export const BACKUP_SCOPE = "app-only";          // the backup scope bound into the armed state
@@ -319,6 +320,7 @@ export interface Options {
   hc_done: string;
   hc_deadman: string;                            // (0.1.3) the dead-man check's ping URL
   hc_failed: Record<string, string>;             // slug -> alert check URL; "*" for every App (a single URL)
+  harness_alert: string;                         // (0.3.0) the install watch's check (install.ts): in neither hash below, on purpose
   health_grace_s: number;
   ship_public_key: string;                       // (0.1.3) the link's Ship key, public half (SPKI DER, base64)
   // (0.1.7) hc_api_key is gone from the options: the key is entered with hc-key and kept in the data folder.
@@ -374,6 +376,7 @@ export function parseOptions(raw: unknown): Options {
   const grace = Number(o.health_grace_s);
   const days = Number(o.drill_days);
   return {
+    harness_alert: s(o.harness_alert),
     drill_days: Number.isInteger(days) && days >= 1 && days <= 14 ? days : DRILL_DAYS_DEFAULT,
     drill_followups_open: o.drill_followups_open !== false,
     watch, health: pairs(o.health), ...parseReports(o.report), tokens: pairs(o.tokens), hc_done: s(o.hc_done), hc_deadman: s(o.hc_deadman), hc_failed: parseAlerts(o.hc_failed),
@@ -672,6 +675,7 @@ export interface State {
   mhb?: MhbRun;                                  // (0.1.6) the missed-heartbeat drill, running or awaiting its confirm
   mhbRec?: MhbRec;                               // (0.1.6) the missed-heartbeat drill, confirmed
   hcRwSaid?: string;                             // (0.1.6) the read-write key already paged (its hash)
+  installs?: Record<string, InstallRec>;         // (0.3.0) the install watch's records (install.ts); absent until it is on
   queue: QueueItem[];
   hcPinged: number;
   hcDelivered: number;                           // the last heartbeat ping Healthchecks answered 2xx
@@ -714,6 +718,7 @@ export function loadState(raw: unknown): State {
     ...(Array.isArray(r.drillNonces) ? { drillNonces: r.drillNonces.filter((x: any) => x && NONCE.test(String(x.nonce))).map((x: any) => ({ nonce: String(x.nonce), attempt: s(x.attempt), at: Number(x.at) || 0 })).slice(-NONCES_MAX) } : {}),
     spent: Array.isArray(r.spent) ? r.spent.filter((x: any) => x && typeof x.id === "string").map((x: any) => ({ id: x.id, auth: s(x.auth), app: s(x.app), at: Number(x.at) || 0 })).slice(-500) : [],
     hcDelivered: Number(r.hcDelivered) || 0, deadmanDelivered: Number(r.deadmanDelivered) || 0,
+    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}),
     logPinged: obj(r.logPinged) as any, logDelivered: obj(r.logDelivered) as any };
 }
 
@@ -1713,6 +1718,15 @@ export class Keeper {
   alertUrl(app: string): string {
     const m = this.opts.hc_failed;
     return m[app] ?? m["*"] ?? (app === this.d.self && this.opts.watch.length ? m[this.opts.watch[0]] ?? "" : "");
+  }
+  // (0.3.0) The install watch's check, or why it is off. Never one another role uses: "working again" would clear its alert.
+  installAlert(): { url: string; why: string } {
+    const o = this.opts, url = o.harness_alert.replace(/\/+$/, ""), id = checkId(url), off = (why: string) => ({ url: "", why });
+    if (!url) return off("harness_alert is empty");
+    if (!Object.keys(o.report).length) return off("option report is empty");
+    if (!id || /[?#]/.test(url)) return off("harness_alert isn't a check's ping URL (https, its path naming the check)");
+    if ([o.hc_done, o.hc_deadman, ...Object.values(o.hc_failed)].some((u) => checkId(u) === id)) return off("harness_alert is a check Keeper already uses; Harness needs its own");
+    return { url, why: "" };
   }
   private alertUrls(): string[] { return [...new Set(Object.values(this.opts.hc_failed).filter((u) => HTTPS.test(u)))]; }
   // (0.1.3) Watched Apps that share one alert check, when more than one App is watched (0.1.4: the same
