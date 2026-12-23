@@ -866,8 +866,6 @@ def failure(e: BaseException) -> str:
 
 
 INVITE_RETRY = "imip_retry"                # invitation updates not settled yet, tried again each read
-ODD = "imip_odd"                           # when each update in a row was refused as imip.ODD; "told" once he was
-ODD_MANY, ODD_FOR = 3, timedelta(days=30)  # that many in that time, none proven between: he is told, once
 RETRY_FOR = timedelta(days=1)              # how long one is tried before he is told it couldn't be applied
 
 
@@ -906,7 +904,7 @@ def _how_old(now: datetime, since) -> str:
 
 def _invite_record(key: str, frm: str, inv: imip.Invite, authenticated: bool, since: datetime) -> dict:
     """An invitation update kept for another try: its email's seen key, its From address, the invite itself."""
-    return {"key": key, "from": frm, "proof": authenticated, "since": iso(since), "method": inv.method,
+    return {"key": key, "from": frm, "authenticated": authenticated, "since": iso(since), "method": inv.method,
             "uid": inv.uid, "sequence": inv.sequence, "organizer": inv.organizer,
             "start": inv.start.isoformat() if inv.start is not None else "",
             "end": inv.end.isoformat() if inv.end is not None else "", "summary": inv.summary,
@@ -1156,16 +1154,15 @@ class MailDates:
 
     def _keep_invites(self, items: list, db) -> None:
         """Each new invitation update onto the list (INVITE_RETRY), in the step that saves the read's position, so a
-        stop after it loses nothing. Once each, and only from an email that wasn't taken already. None while the
-        mail_dates option is off: an update read then is never written."""
-        if not items or not self._invites_usable() or not self.writes_on():
+        stop after it loses nothing. Once each, and only from an email that wasn't taken already."""
+        if not items or not self._invites_usable() or not self.writes_on():   # off: none kept
             return
         waiting = self._invite_retries()
         have = {(p["key"], p["uid"]) for p in waiting}
         for key, frm, inv, authenticated in items:
             if (key, inv.uid) not in have and self.ledger.get_meta(key) is None:
                 have.add((key, inv.uid))
-                waiting.append(_invite_record(key, frm, inv, authenticated, self.ledger.now()))
+                waiting.append({**_invite_record(key, frm, inv, authenticated, self.ledger.now()), "proof": 1})
         self.ledger.set_meta(INVITE_RETRY, json.dumps(waiting), db)
 
     def _apply_invites(self, items: list = ()) -> None:
@@ -1175,8 +1172,8 @@ class MailDates:
         Each is marked "sent" just before its first write, and leaves the list only in the step that queues his line.
         So one with no clear yes, or cut short by a stop, comes back at the next read, where imip.apply decides whether
         it may go again; an older one for its event waits while a newer one does. After RETRY_FOR one line says it
-        couldn't be done. With the mail_dates option off nothing is written: one never sent is dropped with no line,
-        one already sent is only looked at, and he is told once what his calendar shows."""
+        couldn't be done. With mail_dates off, or for one kept before 0.29.4 (old), nothing is written: one never
+        sent is dropped, one already sent is only looked at."""
         if items:
             with self.ledger.tx() as db:
                 self._keep_invites(items, db)
@@ -1186,13 +1183,13 @@ class MailDates:
         now, on = self.ledger.now(), self.writes_on()
         left, applied, open_ = list(waiting), {}, {}   # by UID: the newest SEQUENCE done, and the newest unsettled
         for p in sorted(waiting, key=_newest_first):   # a newer update first: an older one for its event is no news
-            inv, late, first, outcome, words, why = None, True, False, "unknown", "", ""
+            inv, late, first, outcome, words, why, proof = None, True, False, "unknown", "", "", None
             try:
                 inv = _invite_from(p)
                 since = _when(p.get("since"))
                 late = _late(now, since)
                 sent = p.get("sent", {})           # {}: kept by a release before this was saved
-                first, old = sent is None, "proof" not in p   # old: kept by a release whose check isn't relied on
+                first, old = sent is None, "proof" not in p
                 if sent and (late or old or not on):
                     sent = {"name": sent.get("name")}   # tried for its whole time, old, or off: only looked at now
 
@@ -1201,15 +1198,16 @@ class MailDates:
                     with self.ledger.tx() as db:
                         self.ledger.set_meta(INVITE_RETRY, json.dumps(left), db)
                 if applied.get(inv.uid, -1) > inv.sequence or (first and (old or not on)):
-                    outcome = "skipped"            # a newer one went, or it is old or the option off: never written
-                    why = "kept unchecked by an earlier version" if old else ""
+                    outcome = "skipped"            # a newer one went, or old, or off: never written
+                    why = "kept by an earlier version" if old else ""
                 elif open_.get(inv.uid, -1) > inv.sequence:
                     continue                       # a newer one may still land: this one waits for it
                 else:
-                    proof = old or p["proof"]      # an old one is here only to be looked at: nothing is written
+                    proof = None if old else p.get("authenticated")   # an old one's isn't relied on
                     outcome, words = imip.apply(self.google, self.address(), inv, p["from"], self.tz,
-                                                proof, sent=sent, mark=mark)
-                    why = imip.unproven(inv, p["from"], proof) if outcome == "skipped" else ""
+                                                old or proof, sent=sent, mark=mark)
+                    if outcome == "skipped" and not old and proof is not True:
+                        why = imip.ODD if proof is None else imip.UNPROVEN
             except Exception as e:                 # this one's trouble only: the rest go on
                 log.warning("an invitation update failed: %s", type(e).__name__)
                 outcome, words = "unknown", ""
@@ -1235,24 +1233,24 @@ class MailDates:
                     self.ledger.set_meta(p["key"], iso(now), db)
                 self.ledger.event("imip_" + outcome, {"method": inv.method if inv is not None else "",
                                                       **({"why": why} if why else {})}, db=db)
-                if why == imip.ODD or (why == "" and p.get("proof") is True):
+                if why == imip.ODD or proof is True:
                     words = self._odd(why, now, db) or words
                 if words and self.chat_id is not None:
                     self.ledger.enqueue(chat_id=self.chat_id, kind="reply", db=db, text=render.fit(
                         "<b>From an invitation update in your mail:</b>\n" + render.escape(words)))
 
     def _odd(self, why: str, now: datetime, db) -> str:
-        """Keeps count, so a check that no longer reads can't stop every update unseen: a proven update clears it;
-        the ODD_MANYth refused as imip.ODD within ODD_FOR gives the line for him, and no more until one is proven."""
-        kept = (self.ledger.get_meta(ODD) or "").split()
+        """The third update refused as imip.ODD in 30 days, none proven between, gives one line for him; no more
+        until one is proven. So a check that no longer reads can't stop every update unseen."""
+        kept = (self.ledger.get_meta("imip_odd") or "").split()
         if not why:
             kept = []
         elif kept != ["told"]:
-            kept = [t for t in kept if (_when(t) or now) > now - ODD_FOR] + [iso(now)]
-            if len(kept) >= ODD_MANY:
-                self.ledger.set_meta(ODD, "told", db)
+            kept = [t for t in kept if (_when(t) or now) > now - timedelta(days=30)] + [iso(now)]
+            if len(kept) >= 3:
+                self.ledger.set_meta("imip_odd", "told", db)
                 return "Updates like this one aren't being applied to your calendar right now. It's being looked at."
-        self.ledger.set_meta(ODD, " ".join(kept), db)
+        self.ledger.set_meta("imip_odd", " ".join(kept), db)
         return ""
 
     def _invite_retries(self) -> list[dict]:
