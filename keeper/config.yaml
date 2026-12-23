@@ -5,12 +5,12 @@
 # never manager), has no Home Assistant API access, no ingress, no page and no /share. Its HTTP
 # service (port 8097) is on Home Assistant's internal App network only, with no host port.
 name: Keeper
-version: "0.3.0"
+version: "0.4.0"
 slug: keeper
 description: >-
   Covers only the first 15 minutes after each App install: tells you on your phone when a
   new version of Harness does not come up working, once you give it an alert check. It
-  puts no install back by itself.
+  puts back a new Harness version that never worked, once, from a backup made before it.
 arch:
   - aarch64
   - amd64

@@ -83,6 +83,9 @@ export class InstallWatch {
   private reads = new Map<string, boolean[]>();
   private last = new Map<string, number>();
   private unsent = new Set<string>();
+  // (0.4.0) The undo (undo.ts), set by main.ts: the watch tells it what it sees and calls it at the bad verdict, and it
+  // alone backs up and restores. Without it this file is as its header says: watch and tell only.
+  undo?: import("./undo.ts").Undo;
   constructor(private d: InstallDeps, private limitMs = 20_000) {}
   // No wait here is longer than limitMs, past each call's own timeout: one that hangs can't stop the watch for good, and
   // it is aborted then, so it can't complete afterwards.
@@ -129,7 +132,7 @@ export class InstallWatch {
   // The trouble's message, again for a new check (its words say only that it was found, as the first did).
   private trouble(slug: string, r: InstallRec): Notice[] {
     const who = this.d.name(slug);
-    return [{ to: r.to!, ok: false, line: `${who} ${r.version} isn't working: Keeper found it so while watching it after an install and no version has worked since. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` }];
+    return [{ to: r.to!, ok: false, line: `${who} ${r.version} isn't working: Keeper found it so while watching it after an install and no version has worked since. ${this.undo ? "" : "Keeper only watches: it changed nothing. "}It will say once when ${who} has worked again for 15 minutes.` }];
   }
   private async one(slug: string, port: number, key: string): Promise<void> {
     const d = this.d, who = d.name(slug), recs = d.recs();
@@ -138,6 +141,7 @@ export class InstallWatch {
     if (!info || !VERSION.test(info.version)) { this.reads.delete(slug); return; }
     const mono = d.mono();
     let r = recs[slug];
+    this.undo?.seen(slug, r?.version !== info.version);
     if (r?.version !== info.version) {
       d.log(`install watch: ${who} ${info.version} ${r ? `was installed over ${r.version}: watched until it has worked for 15 minutes` : "is installed; its next install is watched"}`);
       r = recs[slug] = { version: info.version, since: d.now(), ...(r ? { watching: true } : {}), ...(r?.open ? { open: true, to: r.to } : {}), ...(r?.out ? { out: r.out } : {}) };
@@ -152,11 +156,13 @@ export class InstallWatch {
     else if (prev !== undefined) this.reads.delete(slug);
     this.last.set(slug, mono);
     d.save();                                                 // the checkpoint: a restart keeps the time watched so far
-    const why = notWorking(r.version, await this.within((s) => d.read(reportUrl(slug, port), s), null), info.state);
+    const raw = await this.within((s) => d.read(reportUrl(slug, port), s), null);
+    const why = notWorking(r.version, raw, info.state) || (this.undo?.read(slug, r.version, raw) ?? "");
     const reads = [...(this.reads.get(slug) ?? []), !why].slice(-GOOD_READS), row = reads.slice(-BAD_READS), failed = reads.filter((ok) => !ok).length;
     this.reads.set(slug, reads);
     if (!failed && reads.length === GOOD_READS) {
       if (r.open) (r.out ??= []).push({ to: r.to!, ok: true, line: `${who} ${r.version} is working again: it has answered and said it is well for 15 minutes.` });
+      if (r.open && this.undo) r.out!.at(-1)!.line += this.undo.well(slug, r.version);
       delete r.watching; delete r.open; delete r.to; delete r.watched;
       this.reads.delete(slug); this.last.delete(slug);
       d.save();
@@ -165,12 +171,16 @@ export class InstallWatch {
     const age = r.watched ?? 0;
     // The row needs this read failed; the count among the last GOOD_READS is judged on its own.
     const bad = (age >= WATCH_MS && !!why && row.length === BAD_READS && !row.some(Boolean)) || (age >= 2 * WATCH_MS && failed >= BAD_READS);
+    const more = r.open && this.undo?.over(slug, r.version, bad);   // (0.4.0)
+    if (more) { r.out = [...(r.out ?? []), { to: r.to!, ok: false, line: more }].slice(-OUT_MAX); d.save(); }
     if (!bad || r.open) return;
     const what = why || `${failed} of its last ${reads.length} reads failed`;
     r.open = true; r.to = key;
     (r.out ??= []).push({ to: key, ok: false, line: `${who} ${r.version} isn't working after ${Math.floor(age / 60_000)} minutes of Keeper watching it: ${what}. Keeper only watches: it changed nothing. It will say once when ${who} has worked again for 15 minutes.` });
     r.out = r.out.slice(-OUT_MAX);
-    d.save();
+    // (0.4.0) the page is queued first; the undo sets what it says Keeper did, and saves before it acts
+    const n = r.out.at(-1)!, line = n.line;
+    try { await this.undo?.bad(slug, r.version, raw, (did) => { n.line = line.replace("Keeper only watches: it changed nothing.", () => did); }); } finally { d.save(); }
   }
   // The messages owed, in order, each until Healthchecks took it; one not taken holds those after it.
   private async flush(slug: string, url: string, key: string): Promise<void> {

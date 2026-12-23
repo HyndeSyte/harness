@@ -29,6 +29,7 @@ import { supervisor } from "./supervisor.ts";
 import { readReport, ReportWatch } from "./report.ts";
 import { InstallWatch } from "./install.ts";
 import { type ArchiveFile, budgetWhy, type Needle, OVER_LIMIT_EXIT, type ScanResult } from "./scan.ts";
+import { parseUndo, Undo } from "./undo.ts";
 
 export const PORT = Number(process.env.KEEPER_PORT ?? 8097);
 export const LOCAL_PORT = Number(process.env.KEEPER_LOCAL_PORT ?? 8096);   // (0.1.6) the owner's commands, loopback only
@@ -499,6 +500,11 @@ async function serve(): Promise<void> {
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
   const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
+  // (0.4.0) The undo.
+  const kept = k.st.undo = parseUndo(k.st.undo);
+  const undo = installs.undo = new Undo({ mono: () => performance.now(), installs: () => (k.st.installs ??= {}), recs: () => kept,
+    save: () => k.save(), log, name: appName, read: readReport, ports: () => k.opts.report, keys: backupKeys(), sup });
+  k.snapshot = (caller, app) => undo.ask(caller, app);
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);
   // The dead-man check (0.1.3): its own timer, apart from the poll, so it stops only with the process.

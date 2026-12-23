@@ -676,6 +676,7 @@ export interface State {
   mhbRec?: MhbRec;                               // (0.1.6) the missed-heartbeat drill, confirmed
   hcRwSaid?: string;                             // (0.1.6) the read-write key already paged (its hash)
   installs?: Record<string, InstallRec>;         // (0.3.0) the install watch's records (install.ts); absent until it is on
+  undo?: Record<string, import("./undo.ts").UndoRec>;   // (0.4.0) undo.ts parses it
   queue: QueueItem[];
   hcPinged: number;
   hcDelivered: number;                           // the last heartbeat ping Healthchecks answered 2xx
@@ -718,7 +719,7 @@ export function loadState(raw: unknown): State {
     ...(Array.isArray(r.drillNonces) ? { drillNonces: r.drillNonces.filter((x: any) => x && NONCE.test(String(x.nonce))).map((x: any) => ({ nonce: String(x.nonce), attempt: s(x.attempt), at: Number(x.at) || 0 })).slice(-NONCES_MAX) } : {}),
     spent: Array.isArray(r.spent) ? r.spent.filter((x: any) => x && typeof x.id === "string").map((x: any) => ({ id: x.id, auth: s(x.auth), app: s(x.app), at: Number(x.at) || 0 })).slice(-500) : [],
     hcDelivered: Number(r.hcDelivered) || 0, deadmanDelivered: Number(r.deadmanDelivered) || 0,
-    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}),
+    ...(r.installs ? { installs: parseInstalls(r.installs) } : {}), ...(r.undo ? { undo: r.undo } : {}),
     logPinged: obj(r.logPinged) as any, logDelivered: obj(r.logDelivered) as any };
 }
 
@@ -838,6 +839,7 @@ export function checkDeadline(ms = CHECK_DEADLINE_MS) {
 
 export class Keeper {
   st: State;
+  snapshot?: import("./undo.ts").Undo["ask"];    // (0.4.0) set by main.ts
   opts: Options = parseOptions({});
   private appHealth: Record<string, boolean[]> = {};   // per App, the last three liveness polls (for clearing a fail)
   private appState: Record<string, string> = {};

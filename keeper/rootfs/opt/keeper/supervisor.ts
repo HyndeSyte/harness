@@ -201,5 +201,15 @@ export function supervisor(token: string, base = "http://supervisor", http: Http
       return { found: true, uuid: String(hit.uuid), done: hit.done === true, errors: Array.isArray(hit.errors) ? hit.errors.length : 0,
         ...(typeof hit.name === "string" ? { name: hit.name.slice(0, 120) } : {}), ...(typeof hit.reference === "string" ? { reference: hit.reference.slice(0, 120) } : {}) };
     },
+    // (0.4.0) The jobs that must not run when Keeper backs up or restores by itself. Null: unreadable.
+    async busy(app: string): Promise<string[] | null> {
+      const r = await call("GET", "/jobs/info").catch(() => null), out: string[] = [];
+      if (!r?.ok || !Array.isArray(r.data?.jobs)) return null;
+      const walk = (xs: any[]) => { for (const x of xs) { if (!x || typeof x !== "object") continue;
+        if (x.done !== true && (x.reference === app || typeof x.name !== "string" || /backup|restore|install|update|rebuild|repair|restart|reboot|shutdown/i.test(x.name))) out.push(String(x.name).slice(0, 60));
+        if (Array.isArray(x.child_jobs)) walk(x.child_jobs); } };
+      walk(r.data.jobs);
+      return out;
+    },
   };
 }
