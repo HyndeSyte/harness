@@ -19,7 +19,7 @@ const DAY = [7, 22];                  // the owner's hours
 export interface Job { start: number; cain?: number; owner?: number; guess?: true }
 export interface Kept { jobs: Record<string, Job>; said?: number }
 // What was kept, as it was written. Only a file that isn't there is a fresh start: one that can't be read, or isn't what
-// this wrote, throws (lateJobs sets it aside, once).
+// this wrote, throws (lateJobs sets it aside, once a day).
 export function readKept(path: string): Kept {
   let t: string;
   try { t = readFileSync(path, "utf8"); } catch (e: any) { if (e?.code === "ENOENT") return { jobs: {} }; throw e; }
@@ -32,7 +32,7 @@ export function readKept(path: string): Kept {
 export interface LateDeps {
   now: number; tz: string; dir: string;        // now in milliseconds
   file: string; write: (path: string, text: string) => void;   // what was told, written whole
-  once: { mended: boolean };                   // this process set a bad file aside already
+  mended: { at?: number };                     // when this process last set a bad file aside
   stopped: boolean;                            // the App has his session stopped: nothing he could do now
   relay: (text: string) => void;               // a line into Cain's session
   say: (line: string) => number;               // notice.sh say: 0 it went, NOT_SENT it didn't, else it may have
@@ -63,10 +63,10 @@ export function lateJobs(d: LateDeps): void {
   const keep = (k: Kept) => { try { d.write(d.file, JSON.stringify(k)); } catch (e) { if (note) tell(""); throw e; } };
   let was: Kept;
   try { was = readKept(d.file); } catch (e) {
-    // Set aside and started anew, once a process, and Cain hears it either way: a late job is told to him anew (in the
-    // same line), and to the owner no sooner than 2 hours on. A second bad file means something keeps breaking it.
-    if (d.once.mended) throw e;
-    d.once.mended = true;
+    // Set aside and started anew, once a day, and Cain hears it either way: a late job is told to him anew (in the
+    // same line), and to the owner no sooner than 2 hours on. Another within the day means something keeps breaking it: logged only.
+    if (d.mended.at !== undefined && Math.abs(now - d.mended.at) < 24 * 3_600_000) throw e;
+    d.mended.at = now;
     note = "The App can't read or replace its note of the late jobs it told, so it tells none until that is fixed. Log it as a Build item; nothing to tell Dane. ";
     try { renameSync(d.file, `${d.file}.bad`); } catch (x) { tell(""); throw x; }
     keep(was = { jobs: {} });

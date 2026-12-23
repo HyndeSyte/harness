@@ -16,16 +16,16 @@ function rig() {
   const root = mkdtempSync(join(tmpdir(), "late-")), dir = join(root, "jobs"), kept = join(root, "late.json");
   mkdirSync(dir);
   const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; vanish?: string } = {};
-  let once = { mended: false };
+  let mended: { at?: number } = {};
   const stamp = (name: string, t: number) => utimesSync(join(dir, name), t / 1000, t / 1000);
-  return { dir, kept, cain, owner, how, stamp, restart: () => { once = { mended: false }; },
+  return { dir, kept, cain, owner, how, stamp, restart: () => { mended = {}; },
     job: (name: string, t: number, line = "build | a title") => { writeFileSync(join(dir, name), line); stamp(name, t); },
     end: (name: string) => rmSync(join(dir, name)),
     // Passes every 5 minutes from one moment to another, both included; how many lines each heard in them.
     run: (from: number, to = from) => {
       const was = [cain.length, owner.length];
       for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped,
-        get file() { if (how.vanish) rmSync(join(dir, how.vanish), { force: true }); return kept; }, once,
+        get file() { if (how.vanish) rmSync(join(dir, how.vanish), { force: true }); return kept; }, mended,
         write: (f, j) => { if (how.keep === false) throw new Error("full"); writeFileSync(f, j); },
         relay: (t) => { cain.push(t); if (how.relay === false) throw new Error("full"); },
         say: (l) => { owner.push(l); return how.rc ?? 0; } });
@@ -177,13 +177,29 @@ test("with no job late, Cain still hears that what was kept was set aside", () =
   expect(r.cain[0]).toStartWith(SET_ASIDE);
 });
 
-test("a second bad file in one process is left as it is, and nobody is told anything", () => {
+test("a second bad file within a day is left as it is and nobody is told; after a day it is set aside and told again", () => {
   const r = rig();
   r.job("cse_b", T); writeFileSync(r.kept, "{");
   expect(r.run(T)).toEqual([1, 0]);
   writeFileSync(r.kept, "[");
   for (let i = 0; i < 3; i++) expect(() => r.run(T + 9 * H)).toThrow();
   expect([r.cain.length, r.owner.length, readFileSync(r.kept, "utf8"), readFileSync(`${r.kept}.bad`, "utf8")]).toEqual([1, 0, "[", "{"]);
+  expect(() => r.run(T + 24 * H - 1)).toThrow();
+  expect(r.run(T + 24 * H, T + 25 * H)).toEqual([1, 0]);
+  expect(r.cain[1]).toStartWith(SET_ASIDE);
+  expect(r.cain[1]).toContain("cse_b");
+  expect(readFileSync(`${r.kept}.bad`, "utf8")).toBe("[");
+  expect(r.run(T + 26 * H, T + 30 * H)).toEqual([1, 1]);   // Cain's second is that the owner was told
+  writeFileSync(r.kept, "{");
+  expect(() => r.run(T + 47 * H)).toThrow();   // a day from the last one, not the first
+});
+
+test("a clock set far back after a bad file was set aside doesn't leave the next one lying", () => {
+  const r = rig();
+  writeFileSync(r.kept, "{");
+  expect(r.run(T + 700 * H)).toEqual([1, 0]);
+  writeFileSync(r.kept, "[");
+  expect(r.run(T)).toEqual([1, 0]);
 });
 
 test("when it can't be set aside, or a new one can't be written, Cain hears that once", () => {
@@ -230,7 +246,7 @@ test("the loop runs both checks after each pass, in one round", () => {
   expect(at.every((x, i) => x > (at[i - 1] ?? 0))).toBe(true);
 });
 
-test.skipIf(process.platform === "win32")("the probe's own check: when Cain counts as stopped, and one bad file set aside a process", () => {
+test.skipIf(process.platform === "win32")("the probe's own check: when Cain counts as stopped, and one bad file set aside a day", () => {
   const root = mkdtempSync(join(tmpdir(), "late-held-")), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), JOBS_DIR: join(root, "jobs"), RELAY_QUEUE: join(root, "queue") });
   mkdirSync(p.jobs); mkdirSync(p.dir, { mode: 0o700 }); writeFileSync(join(p.jobs, "cse_x"), "build | x");
   const line = (mode: string, hourly: object) => {
@@ -242,7 +258,7 @@ test.skipIf(process.platform === "win32")("the probe's own check: when Cain coun
   expect([line("own", {}), line("own", { heldAt: 5 }), line("none", {})]).toEqual([[1, false], [1, true], [1, true]]);
   const bad = () => { writeFileSync(p.late, "{"); checkLate(p, T, TZ, "own", () => 0); };
   bad();   // set aside
-  expect(bad).toThrow();   // the same process again
+  expect(bad).toThrow();   // the same day again
 });
 
 // The probe itself, as the run script starts it, twice over the same folders (Windows has no Linux folder modes).

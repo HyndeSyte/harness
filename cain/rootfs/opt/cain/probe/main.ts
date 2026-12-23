@@ -1205,12 +1205,12 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
   } catch { return false; }
 }
 
-const LATE_ONCE = { mended: false };
+const LATE_MENDED: { at?: number } = {};
 // stopped: as the pass just before found it (heldAt), or the App's own stopped mode.
 export function checkLate(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"]): void {
   checkFolder(p.dir);
   lateJobs({ now, tz, dir: p.jobs, stopped: mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined,
-    file: p.late, write: writeWhole, once: LATE_ONCE,
+    file: p.late, write: writeWhole, mended: LATE_MENDED,
     relay: (text) => appendFileSync(p.relay, JSON.stringify({ text }) + "\n"), say: (line) => notice("say", line), log });
 }
 // The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.
