@@ -11,20 +11,14 @@
 // - Work on the laptop: a session, not each item it holds, an hour before the keeper would end its newest hold. Its
 //   last word is the newest sign of it: any of its holds renewed, or any request of its the record took.
 // - The nightly check: NIGHT_H hours after the "Last run" in the record's state/stall-check.md.
-// - A PC job the PC had begun: its file says failed, in doubt, or its lease is out. (One never begun is told by
-//   the PC job keeper's own notices.)
+// - A PC job the PC had begun: its file says failed, in doubt, or its lease is out (pcjobs tells of one never begun).
 // A job is named only by its item's line on his site (state/surface.md's Title, as the site's exporter takes it), or
 // in general words when it has none: never by the open list's own text.
-// Hours are counted between moments, so a clock change moves nothing. A file that is there but can't be read is never
-// read as empty: while the keeper's file, the open list, his files of running jobs, the start counts, the guard's log,
-// the record's history, the nightly check's file or the PC job queue can't be read, or the keeper's file has stopped
-// moving, nothing that rests on it is judged or forgotten; past an hour that is said, once.
-// Only what was told is kept, once notice.sh says his bot took it. Each pass works out afresh what is late and not
-// told: a restart repeats nothing, what didn't go goes at the next pass (what may have gone, a send out of time, once
-// more and then counts as told; the other alarms too wait for their next tick), and a job that finished meanwhile isn't
-// late any more. A hold the keeper ended meanwhile is read back from the record's log for ENDED_H hours. An App that
-// dies between the send and the save says it once more: twice is better than never. A note of what was told that
-// can't be read is left as it is, and nothing is sent until it can (said once).
+// Hours are counted between moments, so a clock change moves nothing. A file there but unreadable is never read as
+// empty: nothing resting on it is judged or forgotten, and past an hour that is said, once. Only what was told is kept,
+// once notice.sh says his bot took it; each pass works out afresh what is late and not told (a send out of time may have
+// gone: once more, then told). A hold the keeper ended is read back from the record's log for ENDED_H hours. A note of
+// what was told that can't be read is left as it is, and nothing is sent until it can (said once).
 import { hasOpenTable, openRows, parseHolds, type Downtime, type Hold } from "../record/core.ts";
 import { lineProblem, linePrivate, surfaceLines } from "../surface/export/lib.ts";
 import { SKEW_MS, STATES } from "../pcjobs/core.ts";
