@@ -6,7 +6,7 @@
 - **Your schools can be listed, so nothing asks first.** The new `school_senders` setting holds exact addresses, or a school's own whole domain. Mail services many people share need the exact address.
 - **An address that isn't listed asks once, for its whole first email.** The card shows the address it was sent from. Apply puts its dates on Family and lets that exact address's later school dates go straight on. A tap on another card, like a coach's, doesn't count.
 - **Undo also takes the trust back.** That address asks you first again, and the reply says so. A card from before the Undo can't give it back.
-- **A later email from that address that moves or cancels a date changes it on Family too**, and says so, with an Undo that puts it back. A move needs the email to give both the old day and the new one. If it doesn't, if the name isn't exactly the same, or if it could mean more than one event, a card asks first. If anyone changed that event on Family, it's left as they have it.
+- **A later school email that moves or cancels a date changes nothing by itself.** You get a message saying what changed, with the new day, and the old one when the email gives it. Apply on a move puts the new day on Family; an old one that's there stays until you take it off.
 - **Two children's times on one day are both kept.** Each goes on, or a card asks. An event with more than one day asks too, and so does an evening event whose time has no AM or PM.
 - **One email adds at most ten dates and one day at most fifteen.** Past that, you get one card for the whole email.
 - **At night it keeps quiet.** From 10 PM to 7 AM the line waits, unless it's about the next day.

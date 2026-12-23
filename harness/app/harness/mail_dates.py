@@ -370,6 +370,7 @@ class Found:
     school: str = ""                      # who sent it, when it's school
     direct: bool = False                  # no tap
     cancelled: bool = False
+    change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
 
 
@@ -552,14 +553,15 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         at = at if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at) else ""
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
         moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
-        direct, was = school_dates.shown(m, what, day, at, today, moved, was) if m and school and it.get(
-            "sure") is True else (False, "")
-        if not what or (not direct if off else non_event(what)) or not today <= day <= today + AHEAD:
+        change = bool(m and school) and (off or moved)
+        direct = bool(m and school) and not change and it.get("sure") is True and school_dates.shown(m, what, day, at, today)
+        if not what or (not change if off else non_event(what)) or not today <= day <= today + AHEAD:
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, was))
-    return [f for f in out if f.direct][:school_dates.MAX_ITEMS] + [f for f in out if not f.direct][:MAX_ITEMS]
+                         school, direct, off, change, school_dates.written(m.text, was) if change and was != str(day) else ""))
+    first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
+    return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
 
 
 def street(text: str) -> str:
@@ -1371,7 +1373,7 @@ class MailDates:
                             FAMILY_CAL if f.school else whose(m.sender, m.subject, f.what)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
-                if f.direct:
+                if f.direct or f.change:
                     self.school.keep(key, f, db)
                 # Read again (a new rule), what's already here learns who sent it and where.
                 db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",

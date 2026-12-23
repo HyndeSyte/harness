@@ -1557,14 +1557,13 @@ next day. All of this has to hold, or the date keeps its card:
   email (the first 15 of its dates).
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
-else from the email. A later email from the same address, while it's trusted, that moves or cancels a date it
-added, by exactly the same name, day and time, takes the old one off and puts the new day on, only while the event is
-exactly as Harness wrote it; the line says so, and *Undo* puts it back. A move also needs the email to give the
-event's old day and its new one together ("The concert has moved from Dec 10 to Dec 15", "The Dec 10 concert is
-now Dec 15"); "The concert has moved to Dec 15" asks. When the name, day or time isn't
-exact, or two events fit, a card for each (at most three) asks if that's the one, and nothing changes until you tap. An event anyone has changed is left alone, and the
-line says that. A day with no school still isn't an event. If Family doesn't confirm a date within a day of
-tries, the line says not to count on it.
+else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
+or cancels a school date changes nothing on Family by itself, whoever sent it. You get a message that says
+what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
+the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
+there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
+there. A day with no school still isn't an event. If Family doesn't confirm a date within a day of tries,
+the line says not to count on it.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
