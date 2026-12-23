@@ -45,7 +45,6 @@ test("told once, an hour before the keeper gives it back; over with one quiet li
 });
 test("quiet at night: kept, and told at 7, also once the keeper has given it back", () => {
   const { w, hold, pass, passes } = world();
-  hold("P7", -10.5);                                     // quiet at 12:30 PM... from 10:30 PM the evening before
   hold("P7", 13.5);                                      // a word at 11:30 PM: quiet at 10:30 PM the next day
   passes(36.5, 37.5);
   delete w.holds.P7;
@@ -59,10 +58,17 @@ test("over before it was told: nothing is said, not even an all clear", () => {
     hold("P7", 13.5); passes(36.5, 37);
     if (over === "renewed") hold("P7", 37); else if (over === "taken") hold("P7", 37, "cain"); else delete w.holds.P7;
     if (over === "done") { w.open = ["P8"]; w.done = ["P7"]; }
-    if (over === "released") w.downtime = [[iso(20), iso(30)]];   // the keeper wouldn't have ended it yet: its holder let it go
-    expect(passes(45, 46)).toEqual([]);
+    expect(passes(37, 46)).toEqual([]);
     expect(w.kept).toBe("{}");
   }
+});
+test("told, then let go in the night: the quiet line waits for 7", () => {
+  const { w, hold, passes } = world();
+  hold("P7", 11.5 - 23); passes(11.5, 11.7);             // told at 9:30 PM
+  expect(w.sent).toHaveLength(1);
+  delete w.holds.P7;                                     // let go at 10 PM
+  expect(passes(12, 20.95)).toHaveLength(1);
+  expect(passes(21, 30).slice(1)).toEqual([LAMP_BACK]);
 });
 test("no false alarm: nothing held, only done items, Cain's own holds, or the keeper down", () => {
   const { w, hold, passes } = world();

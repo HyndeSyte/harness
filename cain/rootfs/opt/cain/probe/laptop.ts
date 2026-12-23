@@ -17,7 +17,7 @@ export const QUIET_MS = HOLD_IDLE_MS - H;
 const FRESH_MS = H / 2, FORGET_MS = 7 * 24 * H, DAY_FROM = 7, DAY_TO = 22;
 const LINE_BYTES = 390;       // notice.sh say cuts a line at 400
 
-interface Entry { since: number; told?: number; maybe?: boolean }   // maybe: a send ran out of time and may have gone
+interface Entry { since: number; told?: number; maybe?: boolean; over?: boolean }   // maybe: a send ran out of time and may have gone
 export interface LaptopDeps {
   now: number; tz: string;                                       // now in milliseconds
   holds: () => string | null; list: () => string | null; site: () => string | null;   // null: missing or unreadable
@@ -55,17 +55,18 @@ export function laptopPass(d: LaptopDeps): void {
     if (h.holder.startsWith("laptop:") && open.has(id) && idle(since) >= QUIET_MS && !(kept[id]?.since >= since)) kept[id] = { since };
   }
   const at = (t: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: tz, ...o }).format(t).replace(/\u202f/g, " ");
-  const hour = Number(at(now, { hour: "numeric", hourCycle: "h23" }));
   const news: string[] = [], back: string[] = [];
-  if (hour >= DAY_FROM && hour < DAY_TO) for (const [id, e] of Object.entries(kept)) {
+  // Judged at every pass, the night's too: a hold let go in the night looks like one the keeper ended by the morning.
+  for (const [id, e] of Object.entries(kept)) {
     const h = holds[id];
-    if ((!open.has(id) && inDone(list, id)) || (h ? Date.parse(h.renewed) > e.since : idle(e.since) <= HOLD_IDLE_MS)) {
-      if (e.told) back.push(id); else delete kept[id];
+    if (e.over || (!open.has(id) && inDone(list, id)) || (h ? Date.parse(h.renewed) > e.since : idle(e.since) <= HOLD_IDLE_MS)) {
+      if (e.told) { e.over = true; back.push(id); } else delete kept[id];
     } else if (!e.told) { if (open.has(id)) news.push(id); }
     else if (!h && now - e.told > FORGET_MS) delete kept[id];
   }
   if (JSON.stringify(kept) !== before) save();
-  if (!news.length && !back.length) return;
+  const hour = Number(at(now, { hour: "numeric", hourCycle: "h23" }));
+  if (hour < DAY_FROM || hour >= DAY_TO || !(news.length || back.length)) return;
 
   const name = namesOf(d.site(), now);
   // As many as fit in one line; the rest go at the next pass. Kept before it is sent: with no place to keep it, it isn't sent.
