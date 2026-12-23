@@ -331,6 +331,9 @@ function parsePending(text: string): Doc {
   return { lines, open: tableUnder(lines, "Open"), done: tableUnder(lines, "Done") };
 }
 
+// Whether the text has an open table at all: an empty one is a list with nothing open (probe/late.ts).
+export const hasOpenTable = (text: string | null): boolean => text !== null && parsePending(text).open !== null;
+
 // Each open row's line, by its ID (a list, so a doubled ID shows).
 export function openRows(text: string | null): Map<string, string[]> {
   const out = new Map<string, string[]>();

@@ -1,9 +1,9 @@
 // Jobs that didn't finish: one push a job, in plain words (probe/late.ts). Every name and value is made up.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUILD_H, dueAt, latePass, plainName, SHIP_H } from "../rootfs/opt/cain/probe/late";
+import { BAD_KEPT, BUILD_H, dueAt, latePass, SHIP_H, siteTitles, UNREADABLE } from "../rootfs/opt/cain/probe/late";
 import { lateJobs, paths } from "../rootfs/opt/cain/probe/main";
 import { BUILD, decide, decideWithGuard } from "../rootfs/opt/cain/hooks/remote-trigger";
 import { logLine } from "../rootfs/opt/cain/guard";
@@ -15,31 +15,37 @@ import { rig as linkRig } from "./link-rig";
 
 const H = 3_600_000, T0 = Date.parse("2026-12-15T15:00:00Z"), MIN5 = 1 / 12;   // 10:00 AM in New York; times below are hours after it
 const ms = (h: number) => T0 + h * H, iso = (h: number) => new Date(ms(h)).toISOString();
-const SURFACE = "| Id | Area | Theme | Title |\n|---|---|---|---|\n| P7 | dock | x | Clearer lamp cards |\n| P8 | dock | x | Porch light timer |\n";
+const line = (id: string, title: string, more = "") => `| ${id} | dock | app | ${title} | Being built. |  | It shows on his site. | cain |  |  |${more}\n`;
+const SURFACE = `| Id | Area | Theme | Title | Status | Waits | Done | Move | Asked | Written |\n|---|---|---|---|---|---|---|---|---|---|\n${line("P7", "Clearer lamp cards")}${line("P8", "Porch light timer")}${line("P9", "a tidier shed list")}`;
 const pending = (ids: string[]) => `## Open\n\n| ID | Item | Who |\n|---|---|---|\n${ids.map((id) => `| ${id} | ${id === "P9" ? "Build: a tidier shed list (pull request 12, P7): the rest of it" : id} | Laptop |\n`).join("")}`;
 const ONE = "**A job didn't finish on time**\n", LAMP = "A build: Clearer lamp cards. It may not have started. No word since 10:00 AM; due by 2:00 PM.";
 const RUNNING = { stop: { stopped: false, at: null } };
 const run = (text: string) => ({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: `Branch: claude/x\n${text}` } } });
 
-// night: the nightly check's last run (undefined: just now; null: never).
+// night: the nightly check's last run (undefined: just now; null: never). Any source set to UNREADABLE is there and can't be read.
 function world() {
   const w = { holds: {} as Record<string, any>, downtime: [] as any[], alive: null as number | null, raw: null as string | null, bot: true, disk: true,
-    kept: null as string | null, night: undefined as number | null | undefined, pc: [] as any, guard: "", starts: [] as any[], ended: [] as any[], sent: [] as string[],
-    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0, runs: [] as (number | [number, string, string?])[] | null, rc: 0 };
+    kept: null as any, bad: false, night: undefined as any, pc: [] as any, guard: "" as any, starts: [] as any, ended: [] as any, sent: [] as string[],
+    open: ["P7", "P8", "P9", ...Array.from({ length: 40 }, (_, i) => `P${100 + i}`)], spoke: 0 as any, runs: [] as (number | [number, string, string?])[] | null, rc: 0,
+    surface: SURFACE as any, pending: null as any, installed: 0 as any };
   const hold = (id: string, holder: string, at: number, job?: string) => { w.holds[id] = { holder, for: "x", branches: ["claude/x"], ...(job ? { job } : {}), taken: iso(at), renewed: iso(at) }; };
   const pass = (at: number) => {
     latePass({ now: ms(at), tz: "America/New_York", jobs: () => w.pc === "missing" ? "missing" : w.pc.map((j: any) => typeof j === "object" && j ? JSON.stringify(j) : j),
-      ended: () => w.ended, spoke: () => w.spoke && ms(w.spoke), runs: () => w.runs && w.runs.map((r, i) => (typeof r === "number" ? [`cse_${i}`, ms(r), ""] : [r[2] ?? `cse_${i}`, ms(r[0]), r[1]])), kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
+      ended: () => w.ended, spoke: () => w.spoke === UNREADABLE ? UNREADABLE : w.spoke && ms(w.spoke), installed: () => typeof w.installed === "number" && w.installed ? ms(w.installed) : w.installed,
+      runs: () => w.runs && w.runs.map((r, i) => (typeof r === "number" ? [`cse_${i}`, ms(r), ""] : [r[2] ?? `cse_${i}`, ms(r[0]), r[1]])), kept: () => w.kept, keep: (t) => { if (!w.disk) throw new Error("ENOSPC"); w.kept = t; },
+      badTold: () => w.bad, tellBad: (on) => { w.bad = on; },
       say: (t) => { if (w.bot) w.sent.push(t); return w.bot ? w.rc : 1; },
-      read: (f) => ({ holds: w.raw ?? JSON.stringify({ holds: w.holds, downtime: w.downtime, alive: iso(w.alive ?? at) }), guard: w.guard, starts: JSON.stringify({ starts: w.starts }),
-        "state/surface.md": SURFACE, "state/PENDING.md": pending(w.open), "state/stall-check.md": w.night === null ? null : `# x\n\nLast run: ${iso(w.night ?? at)} (x)\n` })[f] ?? null });
+      read: (f) => ({ holds: w.raw ?? JSON.stringify({ holds: w.holds, downtime: w.downtime, alive: iso(w.alive ?? at) }), guard: w.guard,
+        starts: Array.isArray(w.starts) ? JSON.stringify({ starts: w.starts }) : w.starts,
+        "state/surface.md": w.surface, "state/PENDING.md": w.pending ?? pending(w.open),
+        "state/stall-check.md": w.night === null ? null : w.night === UNREADABLE ? UNREADABLE : `# x\n\nLast run: ${iso(w.night ?? at)} (x)\n` } as Record<string, any>)[f] ?? null });
     return w.sent;
   };
   return { w, hold, pass };
 }
-// The probe's own call, on real files, twice over.
-function real(set: Record<string, string>, now: number): string[][] {
-  const said: string[][] = [], p = { ...paths({}), dir: mkdtempSync(join(tmpdir(), "late-")) };   // not guarded: probe.test.ts has that
+// The probe's own call, on real files, twice over, keeping its note in `dir`.
+function real(set: Record<string, string>, now: number, dir = mkdtempSync(join(tmpdir(), "late-"))): string[][] {
+  const said: string[][] = [], p = { ...paths({}), dir, install: join(dir, "install.json") };   // not guarded: probe.test.ts has that
   Object.assign(process.env, set, { [TEST_MODE_VAR]: "1" });
   try { for (let i = 0; i < 2; i++) lateJobs(p, "America/New_York", now, (...a) => { said.push(a); return 0; }); }
   finally { for (const k of [...Object.keys(set), TEST_MODE_VAR]) delete process.env[k]; }
@@ -67,61 +73,78 @@ test("a word from him moves its time; finished before it: nothing; finished afte
   delete w.holds.P8;
   expect(pass(9)).toHaveLength(1);
 });
-test("a hold left standing: nothing once its item is off the open list, or once a started Build's job file is gone", () => {
+test("fix 2: a Build whose file was never seen stays open, on its start's clock; seen and gone, it is over", () => {
   const { w, hold, pass } = world();
-  hold("P7", "cain", 0, "ship a"); hold("P8", "cain", 0, "b"); w.open = ["P8", "P9"];
-  w.starts = [{ at: iso(1), what: "Build on claude/x" }]; w.runs = [0.5];   // another job's, from before it
-  expect(pass(5)).toEqual([]);
-  w.starts = []; w.runs = [-1];                                     // past a day its start is off the file
-  for (const h of [26, 40]) expect(pass(h)).toEqual([]);
-  w.runs = [[1.01, "", "cse_9"]];
-  expect(pass(41)).toEqual([expect.stringContaining("A build: Porch light timer. No word")]);
+  hold("P7", "cain", 0, "a"); hold("P8", "cain", 0, "b"); w.holds.P8.branches = ["claude/y"];
+  w.starts = [{ at: iso(1), what: "Build on claude/x" }, { at: iso(1), what: "Build on claude/y" }];
+  w.runs = [[1.01, "build | b", "cse_b"]]; pass(1.1);              // P8's file, seen
+  w.runs = []; pass(2);                                            // and gone: P8 is over
+  expect(pass(4.99)).toEqual([]);
+  expect(pass(5)).toEqual([`${ONE}A build: Clearer lamp cards. No word since 11:00 AM; due by 3:00 PM.`]);   // P7 started, no file ever: told
+});
+test("fix 2: an install is over once its item is closed, or once a newer Cain started after it, its file never seen", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "ship lamp cards"); hold("P8", "cain", 0, "ship porch"); hold("P9", "cain", 0, "ship shed");
+  w.open = ["P8", "P9"];                                           // P7's item is done
+  w.installed = -0.5;                                              // a newer Cain, but from before they were taken
+  expect(pass(3)).toEqual([`**2 jobs didn't finish on time**\n- An install: Porch light timer. No word since 10:00 AM; due by 1:00 PM.\n- An install: a tidier shed list. No word since 10:00 AM; due by 1:00 PM.`]);
   const n = world();
-  n.hold("P7", "cain", 0, "a"); n.w.runs = [];                      // no start on record: it may never have run
-  expect(n.pass(5)).toEqual([ONE + LAMP]);
+  n.hold("P8", "cain", 0, "ship porch"); n.w.installed = 0.7;      // Cain's new version started after the take
+  expect(n.pass(3)).toEqual([]);
+  n.w.installed = -1; n.w.sent.length = 0;
+  expect(n.pass(3)).toHaveLength(1);
+  const m = world();
+  m.hold("P8", "cain", 0, "ship porch"); m.w.installed = UNREADABLE;
+  for (let i = 0; i < 20; i++) m.pass(3 + i * MIN5);
+  expect(m.w.sent).toEqual([expect.stringContaining("his list of jobs still running since 1:00 PM")]);
 });
 const NAMES = { P7: "Clearer lamp cards", P8: "Porch light timer", P9: "a tidier shed list" };
-// Builds by item, each with its branch and title, started at these hours; who is told once all are quiet.
+// Builds by item, each with its branch and title, started at these hours; its files seen at their own hours, then all gone.
+// Who is told at hour 12: the ones whose own file wasn't seen.
 const told = (starts: Record<string, number>, files: (number | [number, string])[], ships: string[] = []) => {
   const { w, hold, pass } = world();
   for (const [id, at] of Object.entries(starts)) {
     hold(id, "cain", at - 0.01, ships.includes(id) ? `ship ${id} cards` : `${id} cards`); w.holds[id].branches = [`claude/${id}`];
     if (!ships.includes(id)) w.starts.push({ at: iso(at), what: `Build on claude/${id}` });
   }
-  w.runs = files; pass(12);
+  w.runs = files.map((f, i) => typeof f === "number" ? [f, "", `cse_${i}`] : [...f, `cse_${i}`]);
+  pass(Math.max(...files.map((f) => typeof f === "number" ? f : f[0])) + 0.01);
+  w.runs = []; pass(12);
   return Object.entries(NAMES).filter(([, n]) => w.sent.join("").includes(n)).map(([id]) => id);
 };
-test("a job file is its own Build's: by the title in it, however late it was written again", () => {
-  expect(told({ P7: 0, P8: 0.1 }, [[0.11, "build | P8 cards"]])).toEqual(["P8"]);                       // P7 finished
-  expect(told({ P7: 0, P8: 0.1 }, [[6, "build | P7 cards"]])).toEqual(["P7"]);                          // P8 did, P7's is newer
-  expect(told({ P7: 0, P8: 0.1 }, [[6, "Build | p7 Cards."], [5, "build | P8 cards"]])).toEqual(["P7", "P8"]);
-  expect(told({ P7: 0, P8: 0.1 }, [[6, "ship | P7 cards"], [6, "ship | other"]])).toEqual([]);          // an install's is no Build's
-  expect(told({ P7: 0, P8: 1 }, [[0.5, "build | P8 cards"]])).toEqual([]);                              // P8's run before this one: not P7's either
+test("fix 4: a job file is its own Build's by the title in it, however late it was written again", () => {
+  expect(told({ P7: 0, P8: 0.1 }, [[0.11, "build | P8 cards"]])).toEqual(["P7"]);
+  expect(told({ P7: 0, P8: 0.1 }, [[3, "build | P7 cards"]])).toEqual(["P8"]);                          // written again after P8 started: still P7's
+  expect(told({ P7: 0, P8: 0.1 }, [[3.5, "Build | p7 Cards."], [3, "build | P8 cards"]])).toEqual([]);
+  expect(told({ P7: 0, P8: 0.1 }, [[3, "ship | P7 cards"], [3, "ship | other"]])).toEqual(["P7", "P8"]);  // an install's is no Build's
 });
-test("a job file with no job's title goes to the newest start at or before it, one each", () => {
-  expect(told({ P7: 0, P8: 3 }, [3.01])).toEqual(["P8"]);
-  expect(told({ P7: 0, P8: 3 }, [0.01])).toEqual(["P7"]);
-  expect(told({ P7: 0, P8: 3 }, [[3.01, "build | something else"], 0.01])).toEqual(["P7", "P8"]);
-  expect(told({ P7: 0, P8: 0.05 }, [0.06, 0.061])).toEqual(["P7", "P8"]);                               // both written after both starts
-  expect(told({ P7: 0, P8: 0.05 }, [6, 6.01])).toEqual(["P7", "P8"]);                                   // both written again
-  expect(told({ P7: 0, P8: 3 }, [2.99])).toEqual(["P8"]);                                               // just before its start is on record
-  expect(told({ P7: 0, P8: 3, P9: 5 }, [6])).toEqual(["P9"]);                                           // whose it is can't be known: one line, not three
+test("fix 4: a file with no job's title goes only to the newest start at or before its first write; can't be told, neither is over", () => {
+  expect(told({ P7: 0, P8: 3 }, [3.01])).toEqual(["P7"]);
+  expect(told({ P7: 0, P8: 3 }, [0.01])).toEqual(["P8"]);
+  expect(told({ P7: 0, P8: 3 }, [2.99])).toEqual(["P8"]);                                               // before P8's start: P7's, never P8's
+  expect(told({ P7: 0, P8: 3 }, [[3.01, "build | something else"], 0.01])).toEqual([]);
+  expect(told({ P7: 0, P8: 0.05 }, [0.06, 0.061])).toEqual([]);                                         // the first written is the newest's, the next the older's
+  expect(told({ P7: 1, P8: 1 }, [1.5])).toEqual(["P7", "P8"]);                                          // two started at once: whose it is can't be told
+  expect(told({ P7: 0, P8: 3 }, [[0.01, "build | P8 cards"]])).toEqual(["P7", "P8"]);                   // named, but before its take: not its, nor P7's
+});
+test("fix 5: one run covering two items is one line, late from the newest word on either", () => {
   const { w, hold, pass } = world();
-  hold("P7", "cain", 0, "a"); hold("P8", "cain", 1, "b"); w.holds.P8.branches = ["claude/y"];                // P8 never started: the file isn't its
-  w.starts = [{ at: iso(0.1), what: "Build on claude/x" }]; w.runs = [1.1];
-  expect(pass(6)[0]).toStartWith("**2 jobs");
-  const n = world();                                                                                        // written again and again: its first time counts
-  n.hold("P7", "cain", 0, "a"); n.hold("P8", "cain", 1, "b"); n.w.holds.P8.branches = ["claude/y"];
-  n.w.starts = [{ at: iso(0), what: "Build on claude/x" }, { at: iso(1), what: "Build on claude/y" }];
-  for (let h = 0.1; h < 8; h += 0.5) { n.w.runs = [[h, "", "cse_a"], ...(h > 1 && h < 2 ? [[h, "", "cse_b"] as [number, string, string]] : [])]; n.pass(h); }
-  expect(n.w.sent).toEqual([expect.stringContaining("A build: Clearer lamp cards. No word")]);
+  hold("P7", "cain", 0, "lamps"); hold("P8", "cain", 0, "lamps"); w.holds.P8.branches = ["claude/y"]; w.holds.P8.renewed = iso(3);
+  w.starts = [{ at: iso(0.01), what: "Build on claude/x claude/y: lamps" }];
+  expect(pass(6.99)).toEqual([]);
+  expect(pass(7)).toEqual([`${ONE}A build: Clearer lamp cards. No word since 1:00 PM; due by 5:00 PM.`]);
+  hold("P9", "cain", 0, "ship lamps"); w.holds.P9.branches = []; hold("P100", "cain", 0.1, "ship lamps"); w.holds.P100.branches = [];
+  expect(pass(7)).toEqual([expect.anything(), `${ONE}An install: a tidier shed list. No word since 10:06 AM; due by 1:06 PM.`]);
+  const hook = decide({ tool_name: "RemoteTrigger", tool_input: { action: "run", trigger_id: BUILD, body: { text: "Branch: claude/x\nBranch: claude/y\nLabel: other\nTitle: lamps" } } },
+    JSON.stringify({ holds: w.holds }), { ...RUNNING, guard: (_l, what) => ({ ok: false, floor: "plan", why: what }) });
+  expect(hook).toContain("Build on claude/x claude/y: lamps");
 });
 test("an install is over once its own file was seen and is gone; one whose file stays, or never was, is told", () => {
   const { w, hold, pass } = world(), at = (h: number, ...files: any[]) => { w.runs = files; return pass(h).length; };
   hold("P7", "cain", 0, "ship lamp cards"); hold("P8", "cain", 0, "ship porch"); hold("P9", "cain", 0, "ship lamp cards");   // one install, two items
-  at(0.1, [0.05, "ship | lamp cards"], [0.06, "ship | porch"], [0.07, "build | porch"]);
-  at(1, [0.06, "ship | porch"]);
-  expect(at(5, [0.06, "ship | porch"])).toBe(1);
+  at(0.1, [0.05, "ship | lamp cards", "cse_l"], [0.06, "ship | porch", "cse_p"], [0.07, "build | porch", "cse_b"]);
+  at(1, [0.06, "ship | porch", "cse_p"]);
+  expect(at(5, [0.06, "ship | porch", "cse_p"])).toBe(1);
   expect(w.sent[0]).toStartWith(`${ONE}An install: Porch light timer.`);
   hold("P7", "cain", 6, "ship lamp cards");                          // taken again: the first one's file says nothing of it
   expect(at(10)).toBe(2);
@@ -148,7 +171,7 @@ test("two late at once are one message; more than fit: none cut off, the rest at
   for (let i = 100; i < 140; i++) hold(`P${i}`, "cain", 0, "a");
   for (let i = 0; i < 6; i++) pass(5 + i * MIN5);
   expect(w.sent.every((s) => s.length < 1900)).toBe(true);
-  expect(w.sent.join("\n").match(/with no plain name on your list/g)).toHaveLength(40);
+  expect(w.sent.join("\n").match(/A Build job\. It may not have started/g)).toHaveLength(40);
 });
 test("a Build can't start on a hold not marked job, so none runs unseen", () => {
   const { w, hold } = world(), why = () => decide(run("Label: core"), JSON.stringify({ holds: w.holds }), RUNNING);
@@ -257,10 +280,10 @@ test("a clock change moves no due time, and the words follow the clock", () => {
   expect(pass(sat + 4)[0]).toContain("No word since 12:00 AM; due by 5:00 AM.");
 });
 
-const job = (id: string, o: any = {}) => ({ id, site: "shop.example.com", action: "read_orders", expires: iso(20), attempt: "a1", state: "failed", lease_until: null, ...o });
+const job = (id: string, o: any = {}) => ({ id, site: "shop.example.com", action: "read_orders", created: iso(1), expires: iso(20), attempt: "a1", state: "failed", lease_until: null, ...o });
 test("a PC job that began and failed, or whose PC went away, is said once; done, waiting, never begun or old ones aren't", () => {
   const { w, pass } = world();
-  w.pc = [job("j-5", { state: "claimed", lease_until: iso(1) }), job("j-1", { state: "done" }), job("j-2", { state: "pending", attempt: null }), job("j-3", { attempt: null }), job("j-4", { expires: iso(-72) })];
+  w.pc = [job("j-5", { state: "claimed", lease_until: iso(1) }), job("j-1", { state: "done" }), job("j-2", { state: "pending", attempt: null }), job("j-3", { attempt: null }), job("j-4", { created: iso(-80), expires: iso(-72) })];
   expect(pass(1)).toEqual([]);
   expect(pass(2)).toEqual([`${ONE}A PC job, to read orders on shop.example.com. It started, and nothing says it finished.`]);
   w.pc[0] = job("j-5");   // closed by the keeper: the same job
@@ -279,9 +302,9 @@ test("a queue that can't be read is said once after an hour, never read as empty
   expect(pass(64)[1]).toContain("A PC job, to read orders");   // its day passed while it couldn't be read
 });
 
-for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving", { alive: 0 }], ["without its open list", { open: [] }]] as const)
+for (const [name, set] of [["unreadable", { raw: "{half" }], ["no longer moving", { alive: 0 }], ["without its open list", { pending: "## Open\n\nNothing open.\n" }]] as const)
   test(`a record ${name}: said once, nothing judged from it or forgotten meanwhile, and judged again once it's back`, () => {
-    const { w, hold, pass } = world(), back = { raw: null, alive: null, open: w.open };
+    const { w, hold, pass } = world(), back = { raw: null, alive: null, pending: null };
     hold("P7", "cain", 0, "a"); Object.assign(w, set);
     expect(pass(5)).toEqual([]);
     for (let i = 0; i < 30; i++) pass(6 + i * MIN5);
@@ -317,32 +340,129 @@ test("a message his bot didn't take: worked out again, without what finished, wi
 test("Cain's own instructions give the same hours", () => {
   expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/CLAUDE.md"), "utf8").replace(/\s+/g, " ")).toContain(`told of a Build with no word for ${BUILD_H} hours and an install for ${SHIP_H}: when one ends, delete its /data/jobs file`);
 });
-test("names lose what is not for him", () => {
-  for (const s of ["Repair branch claude/lamp", "P12, Q3 and R-013", "PR 45: abcdef1234", "lamp_cards.ts"]) expect(plainName(s)).toBe("");
-  expect(plainName("Repair the lamp cards on claude/lamp, PR #45 and 46, p64, from 266 round 3")).toBe("Repair the lamp cards");
-  expect(plainName("Lamp-cards change is late", ["claude/lamp-cards"])).toBe("change is late");
-  expect(plainName("Extra-big lamp cards", ["claude/a-b", "claude/lamp"])).toBe("Extra-big lamp cards");
-  expect(plainName("P12 Build (service): the gate check, pull request 99, branch claude/gate-2")).toBe("the gate check");
-  expect(plainName("word ".repeat(40)).length).toBeLessThan(84);
+test("fix 1: a job is named only by its line on his site, never by the open list's text; without one, in general words", () => {
+  const { w, hold, pass } = world();
+  hold("P9", "cain", 0, "a"); hold("P100", "cain", 0, "ship b"); w.holds.P100.branches = [];
+  w.surface = SURFACE.replace("a tidier shed list", "x".repeat(61));   // too long for his site: the exporter skips it
+  const said = pass(5).join("");
+  expect(said).toContain("- A Build job. It may not have started.");
+  expect(said).toContain("- An install. No word");
+  expect(said).not.toMatch(/shed|pull request|rest of it|xxx/);
+  const titles = (t: string) => [...siteTitles(t, ms(0))];
+  expect(titles(SURFACE + line("P9", "again"))).toEqual([["P7", "Clearer lamp cards"], ["P8", "Porch light timer"]]);   // two lines: which one can't be told
+  expect(titles(SURFACE.replace("| Porch light timer |", "| Porch light timer #private |"))).toEqual([["P7", "Clearer lamp cards"], ["P9", "a tidier shed list"]]);
+  expect(titles("| Id | Title |\n|---|---|\n| P7 | Lamps |\n")).toEqual([]);
+});
+test("fix 3: a refusal counts with no start counts yet, by any branch of the hold; with counts that can't be read, no Build is judged", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "cain", 0, "a"); w.holds.P7.branches = ["claude/x-2"]; hold("P8", "cain", 0, "b"); w.holds.P8.branches = ["claude/y"];
+  w.starts = null; w.guard = `${iso(1)}\tother\tBuild on claude/x claude/x-2: lamps\tplan: low\n`;
+  expect(pass(5)).toEqual([`${ONE}A build: Porch light timer. It may not have started. No word since 10:00 AM; due by 2:00 PM.`]);   // P7 refused, P8 not
+  for (const bad of [UNREADABLE, "{half", JSON.stringify({ starts: "none" })]) {
+    const n = world();
+    n.hold("P7", "cain", 0, "a"); n.w.starts = bad;
+    for (let i = 0; i < 20; i++) n.pass(5 + i * MIN5);
+    expect(n.w.sent).toEqual([expect.stringContaining("Cain hasn't been able to read his list of jobs still running since 3:00 PM.")]);
+  }
+  const g = world();
+  g.hold("P7", "cain", 0, "a"); g.w.guard = UNREADABLE;
+  expect(g.pass(5)).toEqual([]);
+});
+test("fix 6: the record's history unreadable: no laptop session or ended hold judged, nothing forgotten, said once", () => {
+  const { w, hold, pass } = world();
+  hold("P7", "laptop:a", 0); w.spoke = UNREADABLE;
+  for (let i = 0; i < 20; i++) pass(30 + i * MIN5);
+  expect(w.sent).toEqual([expect.stringContaining("Cain hasn't been able to read your list's history since 4:00 PM.")]);
+  const n = world();
+  n.hold("P8", "cain", 0, "b"); const was = n.w.holds.P8; n.w.holds = {}; n.w.ended = UNREADABLE;   // ended by the keeper, his log unread
+  expect(n.pass(5)).toEqual([]);
+  n.w.ended = [["P8", was]];
+  expect(n.pass(5.1)).toEqual([expect.stringContaining("A build: Porch light timer")]);
+  const c = world();
+  c.w.night = UNREADABLE;
+  for (let i = 0; i < 40; i++) c.pass(31 + i);
+  expect(c.w.sent).toEqual([expect.stringContaining("the nightly check's last run")]);
+});
+test("fix 6: a PC queue with any file it can't read tells nothing from the rest", () => {
+  const { w, pass } = world();
+  pass(0);
+  w.pc = [job("j-1"), "{half"];
+  expect(pass(2)).toEqual([]);
+  w.pc = [job("j-1")];
+  expect(pass(2.1)).toEqual([expect.stringContaining("It started, then failed")]);
+});
+test("fix 7: a note of what was told that can't be read is never written over; nothing goes out, said once", () => {
+  for (const bad of [UNREADABLE, "{half", "{}"]) {
+    const { w, hold, pass } = world();
+    hold("P7", "cain", 0, "a"); w.kept = bad;
+    for (let i = 0; i < 5; i++) pass(5 + i);
+    expect([w.sent, w.kept, w.bad]).toEqual([[BAD_KEPT], bad, true]);
+    w.kept = null;                                                   // gone: a fresh start
+    expect(pass(10)).toEqual([BAD_KEPT, ONE + LAMP]);
+    expect(w.bad).toBe(false);
+  }
+  const { w, pass } = world();
+  w.kept = "{half"; w.bot = false; pass(1); w.bot = true;
+  expect(pass(2)).toEqual([BAD_KEPT]);                               // not said yet: said once it goes
+});
+test("fix 8: a failed PC job no one was told of stays to be told however old; jobs from before this first ran never are", () => {
+  const { w, pass } = world();
+  w.pc = [job("j-1", { state: "pending", attempt: null, created: iso(0.5) })];
+  pass(0);
+  w.pc = [job("j-1", { created: iso(0.5), expires: iso(1) }), job("j-0", { created: iso(-1), expires: iso(1) })];
+  w.pc[0].state = "failed";
+  w.bot = false; pass(100); w.bot = true;
+  expect(pass(200)).toEqual([`${ONE}A PC job, to read orders on shop.example.com. It started, then failed.`]);
+  expect(w.sent).toHaveLength(1);
+});
+test("fix 9: an open list with nothing open is read, and the nightly check judged", () => {
+  const { w, pass } = world();
+  w.open = []; w.night = 0;
+  for (let i = 0; i < 6; i++) pass(29 + i * 0.5);
+  expect(w.sent).toEqual([`${ONE}The nightly check of your open list. No run since Dec 15 at 10:00 AM; due by 4:00 PM.`]);
 });
 test("the probe reads the real files, says it through notice.sh say, and keeps the mark", () => {
   const d = mkdtempSync(join(tmpdir(), "late-")), file = (n: string, t: string) => { writeFileSync(join(d, n), t); return join(d, n); };
   for (const n of ["state", "jobs", "cloud"]) mkdirSync(join(d, n));
+  for (const a of [["init", "-q"], ["-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "--allow-empty", "-m", "x"]]) Bun.spawnSync(["git", "-C", d, ...a]);   // the record's history
   const { w, hold } = world();
   hold("P7", "cain", 0, "a"); hold("P8", "cain", 0, "a"); w.holds.P8.branches = ["claude/b"];
   hold("P9", "cain", 0, "a"); w.holds.P9.branches = ["claude/c"];
   file("state/surface.md", SURFACE); file("state/PENDING.md", pending(["P7", "P8", "P9"]));
   file("guard.1", `${iso(1)}\tother\tBuild on claude/b\tplan: low\n`);   // refused, in the log's older half
-  const look = (starts: any[] = [{ at: iso(0), what: "Build on claude/c" }]) => real({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"), JOBS_DIR: join(d, "cloud"),
-    OTHER_STARTS: file("st", JSON.stringify({ starts })) }, ms(5));
-  expect(look()).toEqual([["say", ONE + LAMP]]);
-  w.holds.P8.branches = ["claude/d"]; w.holds.P8.job = "porch";      // started, and over: the one file is P9's, by its title
-  const starts = [{ at: iso(0), what: "Build on claude/c" }, { at: iso(1), what: "Build on claude/d" }];
-  w.holds.P9.job = "shed list"; mkdirSync(join(d, "cloud/cse_dir"));
-  file("cloud/cse_x", "build | shed list\nmore\n"); utimesSync(join(d, "cloud/cse_x"), ms(3) / 1000, ms(3) / 1000);
-  utimesSync(join(d, "cloud/cse_dir"), ms(-5) / 1000, ms(-5) / 1000);
-  const said = look(starts);
-  expect(said).toEqual([["say", expect.stringContaining("a tidier shed list")]]);
-  expect(said[0][1]).not.toContain("Porch");
+  const env = (starts: any[]) => ({ RECORD_HOLDS: file("holds", JSON.stringify({ alive: iso(5), holds: w.holds })), RECORD_DIR: d, PC_JOBS_DIR: d, REVIEW_GUARD_LOG: join(d, "guard"), JOBS_DIR: join(d, "cloud"),
+    OTHER_STARTS: file("st", JSON.stringify({ starts })) });
+  const said = real(env([{ at: iso(0), what: "Build on claude/c" }]), ms(5));   // P9 started, its file never seen
+  expect(said).toEqual([["say", `**2 jobs didn't finish on time**\n- ${LAMP}\n- A build: a tidier shed list. No word since 10:00 AM; due by 2:00 PM.`]]);
+  // P9's file stays, P8's is seen and then gone: P9 is told, P8 never.
+  delete w.holds.P7; w.holds.P8.branches = ["claude/d"]; w.holds.P8.job = "porch"; w.holds.P9.job = "shed list";
+  const starts = [{ at: iso(0), what: "Build on claude/c" }, { at: iso(1), what: "Build on claude/d" }], note = mkdtempSync(join(tmpdir(), "late-"));
+  mkdirSync(join(d, "cloud/cse_dir"));
+  file("cloud/cse_x", "build | shed list\nmore\n"); utimesSync(join(d, "cloud/cse_x"), ms(0.1) / 1000, ms(0.1) / 1000);
+  file("cloud/cse_y", "build | porch\n"); utimesSync(join(d, "cloud/cse_y"), ms(1.1) / 1000, ms(1.1) / 1000);
+  expect(real(env(starts), ms(4.5), note)).toEqual([["say", expect.stringContaining("A build: a tidier shed list. No word since 10:00 AM")]]);
+  rmSync(join(d, "cloud/cse_y"));
+  expect(real(env(starts), ms(5.5), note)).toEqual([]);
+  // A note of what was told that doesn't parse: said once, and left as it is.
+  const bad = mkdtempSync(join(tmpdir(), "late-"));
+  writeFileSync(join(bad, "late-jobs.json"), "{half");
+  expect(real(env(starts), ms(6), bad)).toEqual([["say", BAD_KEPT]]);
+  expect([readFileSync(join(bad, "late-jobs.json"), "utf8"), existsSync(join(bad, "late-jobs.bad-told"))]).toEqual(["{half", true]);
   expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/probe/main.ts"), "utf8")).toMatch(/for \(;;\) \{[^]*?try \{ lateJobs\(p, tz\); \}[^]*?await Bun\.sleep\(PASS_EVERY_S/);
+});
+test("fix 6: a file of a running job that can't be read, or a record with no history: nothing judged from them", () => {
+  const d = mkdtempSync(join(tmpdir(), "late-"));
+  for (const n of ["state", "cloud"]) mkdirSync(join(d, n));
+  writeFileSync(join(d, "state/PENDING.md"), pending(["P7"]));
+  writeFileSync(join(d, "state/surface.md"), SURFACE);
+  const { w, hold } = world();
+  hold("P7", "cain", 0, "a");
+  const server = Bun.listen({ unix: join(d, "cloud/cse_s"), socket: { data() {} } });   // opening it fails: not a file that is gone
+  try {
+    const env = { RECORD_HOLDS: join(d, "holds"), RECORD_DIR: d, JOBS_DIR: join(d, "cloud"), OTHER_STARTS: join(d, "none"), REVIEW_GUARD_LOG: join(d, "guard") };
+    writeFileSync(env.RECORD_HOLDS, JSON.stringify({ alive: iso(5), holds: w.holds }));
+    expect(real(env, ms(5))).toEqual([]);
+    server.stop(true); rmSync(join(d, "cloud/cse_s"), { force: true });
+    expect(real(env, ms(5))).toEqual([["say", ONE + LAMP]]);
+  } finally { server.stop(true); }
 });

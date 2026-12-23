@@ -1366,14 +1366,22 @@ back anything, it has no Supervisor access, and no switch.
   One install's start once sent four messages at once.
 - **Jobs that didn't finish** (`probe/late.ts`): every 5 minutes the probe looks for a job past its due time, and
   his bot says it once, with a push, all the late ones in one message. No list is kept: a job is read from what its own
-  work leaves behind. A Build is late 4 hours, and an install 3 hours, after his last word on its item (his hold, marked
-  "job", which a Build can't start without) or the Build's start. It is over once its item is off the open list, or
-  once its own file in `/data/jobs` is gone: told by the title in the file, or, when that names no job, by when it was first
-  written (an install's only if the probe saw it). One the usage guard refused isn't late for a day. A send that ran out
-  of time may have gone, so it is sent once more, 5 minutes later, and then counts as told. Work on the laptop is
-  late 23 hours after a session's last word on anything, one line a session; the nightly check of the open list 30 hours after
-  its last run; a PC job once it failed, is in doubt, or its lease ran out. When the open list, the holds, his job files or the PC job
-  queue can't be read for an hour, that is said once.
+  work leaves behind. A Build is late 4 hours, and an install 3 hours, after the newest word on any item of its run (his
+  hold, marked "job", which a Build can't start without) or the Build's start; one run is one line, however many items
+  it covers. It is over once its items are off the open list, or once its own file in `/data/jobs` was seen and is gone
+  (whose a file is: the title in it, or else the newest start at or before it was first written; when that can't be
+  told, neither job counts as over), or for an install once a newer Cain started after it. A run whose file was never
+  seen stays open. One the usage guard refused, naming any of its branches, isn't late for a day. A job is named only by
+  its item's line on his site (its Title in the record's `state/surface.md`, when the site would show that line), or as
+  "A Build job" or "An install": never by the open list's own text. A send that ran out of time may have gone, so it is
+  sent once more, 5 minutes later, and then counts as told. Work on the laptop is late 23 hours after a session's last
+  word on anything, one line a session; the nightly check of the open list 30 hours after its last run; a PC job once it
+  failed, is in doubt, or its lease ran out, however long ago, but none from before this first ran. A file that is there
+  but can't be read is never taken as empty: while the open list, the holds, his job files, the start counts, the guard's
+  log, the record's history, the nightly check's file or the PC job queue can't be read, nothing resting on it is judged
+  or forgotten, and after an hour that is said once. The probe's note of what it told, `/data/probe/late-jobs.json`, is
+  never written over once it can't be read: nothing is sent while it stands, and that is said once. Removing it on the Pi
+  starts afresh (a job already told may then be told again).
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home

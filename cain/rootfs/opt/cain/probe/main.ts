@@ -53,14 +53,14 @@
 // keeps running through a Stop); the App's own stopped mode (the mode file says none) does.
 // Before every read or write under /data/probe or /run/cain/probe the folder is looked at
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
 import { dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
-import { ENDED_H, latePass } from "./late";
-import { parseHolds } from "../record/core";
+import { ENDED_H, latePass, UNREADABLE } from "./late";
+import { parseHolds, type Hold } from "../record/core";
 import { capPaths } from "../capfiles";
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
@@ -1080,32 +1080,61 @@ function noticeCall(p: Paths) {
   };
 }
 
-// One of Cain's files of a running cloud job: when it was written, and its first line ("" when it can't be read). His
-// folder, so a link isn't followed and nothing there is waited on.
-function jobFile(p: string): [number, string] {
-  let at = 0, fd = -1;
+// One of Cain's files of a running cloud job: when it was written, and its first line; null when it can't be read, and
+// none when it isn't a file or is gone. His folder, so a link isn't followed and nothing there is waited on.
+function jobFile(p: string): [number, string] | null | undefined {
+  let fd = -1;
   try {
-    at = lstatSync(p).mtimeMs;
+    const at = lstatSync(p).mtimeMs;
     fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    if (!fstatSync(fd).isFile()) return undefined;
     const buf = Buffer.alloc(400);
-    return [at, fstatSync(fd).isFile() ? buf.toString("utf8", 0, readSync(fd, buf, 0, 400, 0)).split("\n")[0] : ""];
-  } catch { return [at, ""]; } finally { if (fd >= 0) closeSync(fd); }
+    return [at, buf.toString("utf8", 0, readSync(fd, buf, 0, 400, 0)).split("\n")[0]];
+  } catch (e: any) { return e?.code === "ENOENT" || e?.code === "ELOOP" ? undefined : null; } finally { if (fd >= 0) closeSync(fd); }
+}
+// A file's text: null when there is none, UNREADABLE when it is there and can't be read.
+function readOr(p: string): string | null | typeof UNREADABLE {
+  try { return readFileSync(p, "utf8"); } catch (e: any) { return e?.code === "ENOENT" ? null : UNREADABLE; }
 }
 // Jobs that didn't finish (late.ts), with the files it reads.
 export function lateJobs(p: Paths, tz: string, now = Date.now(), notice: Notice = noticeCall(p)): void {
-  const files = capPaths(), kept = join(p.dir, "late-jobs.json"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
-  const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-C", record, ...a], { stderr: "ignore", timeout: 20_000, env: { PATH: env.PATH } }); return r.exitCode === 0 ? r.stdout.toString() : ""; };
-  latePass({ now, tz, kept: () => text(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t),
-    read: (f) => f === "guard" ? `${text(`${files.guardLog}.1`) ?? ""}\n${text(files.guardLog) ?? ""}`
-      : text(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f)),
-    ended: () => git("log", `--since=${new Date(now - ENDED_H * 3_600_000).toISOString()}`, "--grep=^Holds: .* ended after a day", "--format=%H %s").split("\n").filter(Boolean).flatMap((l) => {
-      const [commit, ...said] = l.split(" ");
-      return Object.entries(parseHolds(git("show", `${commit}^:state/holds.json`)) ?? {}).filter(([id]) => said.includes(id));
-    }),
-    spoke: (h) => Date.parse(git("log", "-1", `--since=${new Date(now - 2 * ENDED_H * 3_600_000).toISOString()}`, `--until=${new Date(now).toISOString()}`, "--fixed-strings", `--grep=, from ${h})`, "--format=%cI").trim()) || 0,
-    runs: () => { const dir = env.JOBS_DIR ?? "/data/jobs"; try { return readdirSync(dir).filter((n) => n.startsWith("cse_")).map((n): [string, number, string] => [n, ...jobFile(join(dir, n))]).filter(([, at]) => at); } catch (e: any) { return e?.code === "ENOENT" ? [] : null; } },
+  const files = capPaths(), kept = join(p.dir, "late-jobs.json"), bad = join(p.dir, "late-jobs.bad-told"), record = env.RECORD_DIR ?? "/data/record", queue = join(env.PC_JOBS_DIR ?? "/data/pc-jobs", "jobs");
+  const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-C", record, ...a], { stderr: "ignore", timeout: 20_000, env: { PATH: env.PATH } }); return r.exitCode === 0 ? r.stdout.toString() : UNREADABLE; };
+  const guarded = (f: string) => { const t = text(f); return t !== null ? t : existsSync(f) ? UNREADABLE : null; };
+  latePass({ now, tz, kept: () => guarded(kept), keep: (t) => writeWhole(kept, t), say: (t) => notice("say", t),
+    badTold: () => existsSync(bad), tellBad: (on) => { if (on) writeWhole(bad, `${new Date(now).toISOString()}\n`); else rmSync(bad, { force: true }); },
+    read: (f) => {
+      if (f !== "guard") return readOr(f === "holds" ? env.RECORD_HOLDS ?? "/data/record-holds.json" : f === "starts" ? files.otherStarts : join(record, f));
+      const [old, cur] = [readOr(`${files.guardLog}.1`), readOr(files.guardLog)];
+      return old === UNREADABLE || cur === UNREADABLE ? UNREADABLE : `${old ?? ""}\n${cur ?? ""}`;
+    },
+    ended: () => {
+      const log = git("log", `--since=${new Date(now - ENDED_H * 3_600_000).toISOString()}`, "--grep=^Holds: .* ended after a day", "--format=%H %s");
+      if (log === UNREADABLE) return UNREADABLE;
+      const out: [string, Hold][] = [];
+      for (const l of log.split("\n").filter(Boolean)) {
+        const [commit, ...said] = l.split(" "), was = git("show", `${commit}^:state/holds.json`);
+        if (was === UNREADABLE) return UNREADABLE;
+        out.push(...Object.entries(parseHolds(was) ?? {}).filter(([id]) => said.includes(id)));
+      }
+      return out;
+    },
+    spoke: (h) => {
+      const at = git("log", "-1", `--since=${new Date(now - 2 * ENDED_H * 3_600_000).toISOString()}`, `--until=${new Date(now).toISOString()}`, "--fixed-strings", `--grep=, from ${h})`, "--format=%cI");
+      return at === UNREADABLE ? UNREADABLE : Date.parse(at.trim()) || 0;
+    },
+    installed: () => { const t = guarded(p.install); if (typeof t !== "string") return t ?? 0; const at = parse(t)?.at; return typeof at === "number" ? at : UNREADABLE; },
+    runs: () => {
+      const dir = env.JOBS_DIR ?? "/data/jobs";
+      let names: string[];
+      try { names = readdirSync(dir).filter((n) => n.startsWith("cse_")); } catch (e: any) { return e?.code === "ENOENT" ? [] : null; }
+      const out: [string, number, string][] = [];
+      for (const n of names) { const f = jobFile(join(dir, n)); if (f === null) return null; if (f) out.push([n, ...f]); }
+      return out;
+    },
     jobs: () => { try { return readdirSync(queue).filter((n) => n.endsWith(".json")).map((n) => text(join(queue, n))); } catch (e: any) { return e?.code === "ENOENT" ? "missing" : [null]; } } });
 }
+const parse = (t: string): any => { try { return JSON.parse(t); } catch { return null; } };
 
 async function pingOnce(raw: string | undefined): Promise<boolean> {
   const b = heartbeatUrl(raw);

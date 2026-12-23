@@ -131,8 +131,8 @@ export function decide(call: any, holdsText: string | null, env: Env = {}): stri
         return `${b} isn't in a hold of yours marked "job". Take the job's item first, with "job" and that branch, and run Build once the take is done.`;
     }
     // The usage guard, last: only a run that would otherwise start is held, and logged.
-    // The branch leads: ../probe/late.ts tells whose Build it was by it.
-    const title = `Build on ${branches[0]}${/^[ \t]*title(:.*)/im.exec(text)?.[1] ?? ""}`.trim().slice(0, 160);
+    // Every branch leads: ../probe/late.ts tells whose Build it was by them.
+    const title = `Build on ${branches.join(" ")}${/^[ \t]*title(:.*)/im.exec(text)?.[1] ?? ""}`.trim().slice(0, 160);
     const g = lab.label !== "other" ? { ok: true as const }
       : env.guard ? env.guard(lab.label, title) : { ok: false as const, floor: "guard", why: "the usage guard couldn't run" };
     // Round 3: when the link's own reading passed what the hook's refused, the refusal names the hook's
