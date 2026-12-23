@@ -1,16 +1,15 @@
-// (0.4.0) What Keeper holds against an install going in with no tap, and its read-only answer about installs (DOCS.md, "What
-// Keeper holds about installs"). It is handed the state, its save, the Ship key, two reads and the log: nothing that acts.
-//   Only good news is a fact (running, alone, clear, well), so one that is missing, damaged, from an older Keeper or from a
-//   rewound state reads as stopped, off, paused or not known; never as fine.
-//   Any call with Cain's token may make it stricter. Only the owner's tap makes it looser: a word the link signs with its Ship
-//   key once it checked the tap is his (as core.ts attestRotation), bound to the enrollment and to a single-use challenge.
-//   Every Stop, ask, pause and bad install voids the open challenge, so a word from before it never undoes it.
+// (0.4.0) What Keeper holds against an install with no tap, and its answer about installs (DOCS.md, "What Keeper holds about
+// installs"). It is handed nothing that acts.
+//   Only good news is a fact (running, alone, clear, well): one that is missing, damaged or from a rewound state is held.
+//   Cain's token may make it stricter. Only the owner's tap makes it looser: a word the link signs with its Ship key once it
+//   checked the tap is his (as core.ts attestRotation), bound to the enrollment and a single-use challenge, which every Stop,
+//   ask, pause and bad install voids, so a word from before one never undoes it.
 import { type KeyObject, randomBytes, verify as edVerify } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InstallRec } from "./install.ts";
 import { REPORT_APPS } from "./report.ts";
 
-export const CHALLENGE_MS = 10 * 60_000;
+export const CHALLENGE_MS = 10 * 60_000, FRESH_MS = 2 * 60_000;
 export const DRILL_WHY = "Keeper keeps no record yet that its install watch was drilled";
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/, HEAD = /^[0-9a-f]{40}$/;
 
@@ -47,13 +46,13 @@ export interface HoldAnswer { status: number; body: Record<string, unknown> }
 const same = (a: Install | undefined, b: Install) => a?.version === b.version && a.since === b.since;
 
 export class InstallHold {
-  // Set by main.ts: the watch is on and read that App's installed version just now. Until then nothing is known.
-  fresh: (app: string) => boolean = () => false;
-  constructor(private d: HoldDeps) {}
+  private seen: Record<string, number> = {};                 // when the watch last read each installed version; not kept
+  constructor(private d: HoldDeps, public mono = () => performance.now()) {}
   private no(why: string, status = 409): HoldAnswer { this.d.log(`installs: refused: ${why}`); return { status, body: { status: "refused", why } }; }
 
-  // From the install watch, which saves it with its page. True when it is news: once per install, so a pause he ended isn't
-  // set again by the same one.
+  // From the install watch, which saves them with its page. bad: true when it is news, once per install, so a pause he ended
+  // isn't set again by the same one.
+  saw(app: string): void { this.seen[app] = this.mono(); }
   bad(app: string, r: Install, why: string): boolean {
     const h = this.d.get(), a = (h.apps[app] ??= {});
     if (same(a.bad, r)) return false;
@@ -66,10 +65,10 @@ export class InstallHold {
   well(app: string, r: Install): void { (this.d.get().apps[app] ??= {}).well = { version: r.version, since: r.since }; }
 
   // GET /installs: nothing is saved. why: every reason Keeper knows against that head going in with no tap; auto only when
-  // there is none. The link's own checks, its own Stop among them, come on top.
+  // there is none.
   view(app: string, version: string, head: string): HoldAnswer {
     if (!REPORT_APPS.has(app)) return { status: 400, body: { status: "refused", why: "Keeper watches no install of that App" } };
-    const h = this.d.get(), a = h.apps[app] ?? {}, r = this.d.installs()[app], known = !!r && this.fresh(app), open = this.d.open();
+    const h = this.d.get(), a = h.apps[app] ?? {}, r = this.d.installs()[app], known = !!r && this.mono() - this.seen[app] <= FRESH_MS, open = this.d.open();
     const state = !known ? "not known" : same(a.well, r) ? "well" : same(a.bad, r) ? "bad" : r.watching ? "watching" : "not known";
     const stop = h.stopped ? "stopped" : h.running ? "running" : "not known", paused = !a.clear;
     const paused_why = a.clear ? "" : a.pause?.why ?? "no tap of the owner's that ends the pause is on record";
@@ -98,7 +97,7 @@ export class InstallHold {
     }
     if (what === "stop") { h.stopped ??= now; delete h.running; }
     else if (what === "ask") delete h.alone;
-    else if (!REPORT_APPS.has(app)) return this.no("not a hold Keeper keeps, or not an App whose installs it watches", 400);
+    else if (!REPORT_APPS.has(app)) return this.no("not a hold Keeper keeps, or not for that App", 400);
     else if (what === "pause") { const a = (h.apps[app] ??= {}); a.pause ??= { at: now, why: "Cain asked for it" }; delete a.clear; }
     else if (what === "head" && b.head !== "" && isHead(b)) {         // the head an install is about to bring; not changed after it
       if (this.d.installs()[app]?.version === b.version || h.failed.some((f) => f.app === app && f.version === b.version)) return this.no(`${b.version} was installed already`);
@@ -109,8 +108,8 @@ export class InstallHold {
     this.d.log(`installs: ${what}${what === "pause" ? ` ${app}` : ""}: held until the owner's tap`);
     return this.commit({ status: "held" });
   }
-  // Looser, and only this way: "own1.<payload>.<signature>", payload {v: 1, kind: "installs", say, app, enroll, challenge}.
-  // say: running (Turn back on), alone (his switch on), clear (that App's pause ends; app is "" for the other two).
+  // Looser: "own1.<payload>.<signature>", payload {v: 1, kind: "installs", say, app, enroll, challenge}. say: running (Turn back
+  // on), alone (his switch on), clear (that App's pause ends; app is "" for the other two).
   private word(word: unknown): HoldAnswer {
     const k = this.d.key(), p = typeof word === "string" && word.length <= 1000 ? word.split(".") : [];
     let c: any = null;

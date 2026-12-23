@@ -1079,23 +1079,23 @@ messages still owed to the old check are dropped.
 
 ## What Keeper holds about installs (0.4.0)
 
-For installs that may one day go in with no tap. None does today, and nothing here installs, restarts, restores or lands
-anything. No gate for Cain reads it, and Cain's link doesn't use it yet.
+For installs that may one day go in with no tap. None does today, and nothing here installs, restores or lands anything. No
+gate reads it, and Cain's link doesn't use it yet.
 
 - **The pause** starts when the install watch finds a new Harness version not working (so `harness_alert` must be set). A
   later good version doesn't end it; only your tap does.
 - **What failed** is kept for good: the version, and its head if the link named it before the install.
 - **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
 - **Stricter or looser.** A call with Cain's App token can stop, switch off or pause. Looser takes a word signed by the
-  link's Ship key, which it signs only for your tap and Cain's session can't read, as for the old key's rotation. It carries
-  the enrollment and a challenge from Keeper that works once, for 10 minutes, and that any Stop, pause or bad install voids.
+  link's Ship key for your tap, as for the old key's rotation, with the enrollment and a challenge from Keeper that works
+  once, for 10 minutes, and that any Stop, pause or bad install voids.
 - **Not known is held.** A state that is missing, damaged, from an older Keeper, or not written for over 10 minutes (an older
   backup of Keeper, a long power cut) reads as stopped or not known, switched off and paused until you tap again. What is
   installed is known only while the watch read it within 2 minutes.
 - **It never says yes in this version:** Keeper keeps no record yet that its watch was drilled.
 
-**What it can't do.** A Stop counts here only once the link told Keeper, so the link must keep trying, and check its own
-Stop too. A backup of Keeper itself under 10 minutes old isn't noticed. A lost state file loses the list of what failed.
+**What it can't do.** A Stop counts here only once the link told Keeper. A backup of Keeper itself under 10 minutes old
+isn't noticed. A lost state file loses the list of what failed.
 
 ## Its service
 

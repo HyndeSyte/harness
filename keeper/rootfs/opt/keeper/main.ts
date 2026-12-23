@@ -498,7 +498,6 @@ async function serve(): Promise<void> {
   setInterval(readReports, POLL_MS);
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
   const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
-  k.hold.fresh = (slug) => installs.fresh(slug);   // (0.4.0) read only
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);

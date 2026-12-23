@@ -4,8 +4,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Keeper, keyFp, POLL_MS, REWIND_MS } from "../rootfs/opt/keeper/core.ts";
-import { CHALLENGE_MS, DRILL_WHY, parseHold } from "../rootfs/opt/keeper/hold.ts";
-import { FRESH_MS, InstallWatch, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
+import { CHALLENGE_MS, DRILL_WHY, FRESH_MS, parseHold } from "../rootfs/opt/keeper/hold.ts";
+import { InstallWatch, WATCH_MS } from "../rootfs/opt/keeper/install.ts";
 import { handle } from "../rootfs/opt/keeper/server.ts";
 
 const H = "0fcc2575_harness", CAIN = "0fcc2575_cain", T0 = Date.parse("2026-12-23T15:00:00Z"), END = WATCH_MS / POLL_MS;
@@ -26,7 +26,7 @@ function rig() {
     k.useOptions(opts); k.start();
     w = new InstallWatch({ now: () => f.now, mono: () => f.mono, alert: () => ({ url: f.url, why: "" }), info: async () => f.info, read: async () => f.answer, ping: async (u) => { if (u.endsWith("/fail")) f.pages++; return true; },
       hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log: () => {}, name: () => "Harness" });
-    k.hold.fresh = (s) => w.fresh(s);
+    k.hold.mono = () => f.mono;
   };
   boot();
   const poll = async (n = 1) => { for (let i = 0; i < n; i++) { f.now += POLL_MS; f.mono += POLL_MS; k.heartbeat(); await w.poll({ [H]: 8098 }); } };
@@ -61,8 +61,9 @@ test("from empty all is held; with all of it right only the missing drill record
 });
 test("what is installed isn't known while the watch is off, the Supervisor is silent, or the last read is old", async () => {
   const r = await fine(), state = async () => (await r.view()).state;
-  for (const [off, on] of [[() => { r.f.mono += FRESH_MS + 1; }, () => {}], [() => { r.f.info = null; return r.poll(); }, () => { r.f.info = { version: "0.29.1", state: "started" }; }], [() => { r.f.url = ""; return r.poll(); }, () => { r.f.url = "https://hc.example/ping/x"; }], [r.boot, () => {}]]) {
-    await off(); expect(await state()).toBe("not known"); on(); await r.poll(); expect(await state()).toBe("well");
+  const { info, url } = r.f, n = FRESH_MS / POLL_MS + 1;
+  for (const off of [() => { r.f.mono += FRESH_MS + 1; }, () => { r.f.info = null; return r.poll(n); }, () => { r.f.url = ""; return r.poll(n); }, r.boot]) {
+    await off(); expect(await state()).toBe("not known"); Object.assign(r.f, { info, url }); await r.poll(); expect(await state()).toBe("well");
   }
 });
 test("Stop, then Cain restored from an older backup: still stopped, whatever that Cain sends", async () => {
