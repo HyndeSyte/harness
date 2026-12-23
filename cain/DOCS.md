@@ -1538,6 +1538,14 @@ and `remove`:
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
+- The record keeper starts the nightly stall check on time (`record/stall-start.ts`, 0.35.7), as GitHub
+  starts schedules hours late. From 3:20 AM local time, when `state/stall-check.md` carries no "Last run" of
+  today, it sends the record repository a `repository_dispatch` named `stall-check`, which the workflow must
+  listen for. That needs only Contents write, which `github_token` has; no Actions permission is needed or
+  wanted. At most 6 tries and 2 taken starts a day, 15 minutes apart, none from 8 AM on; what was tried is in
+  `/data/record-stall-start.json`, so a restart keeps the bound. Still no run by 5 AM: one line to Cain with the
+  reason. A refusal is told once, then asked once a night, until a start is taken. Cain's session can't start
+  it: nothing it can write leads here. GitHub's own schedule stays as the backup.
 - The nightly stall check (`laptop:stall-check`) is lent a row someone else holds only when its request
   carries a good mark (`stallMark` in `core.ts`). A request's `from` is taken as said, and the inbox is
   shared by every laptop session and the owner's page, so the name alone proves nothing. The mark: the file as
