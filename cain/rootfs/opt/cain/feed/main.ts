@@ -743,8 +743,8 @@ export function makeFeed(e: Env) {
     try {
       if (!/^[0-9a-f]{16}$/.test(id) || id !== pid || lstatSync(p("enabled")).mtimeMs < lstatSync(p("pending")).mtimeMs) return;
       writeAtomic(p("enabled"), `${id} ${g}\n`, 0o644);
-      log(`the dry run ${id} was turned on by hand`);
-    } catch (x) { log(`the enabled file written by hand couldn't be bound to its run: ${(x as Error).message}`); }
+      log(`the dry run ${id} was turned on from the command at the Pi`);
+    } catch (x) { log(`the enabled file written at the Pi couldn't be bound to its run: ${(x as Error).message}`); }
   }
   const lastLeft = () => (st.last ? C.leftBase(st.last, st.last.held) : null);
   const baseOf = (a: Dry, id: string | undefined) => (a.at > (st.last?.at ?? 0) ? C.leftBase(a, dryHeld(id)) : lastLeft());

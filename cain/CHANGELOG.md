@@ -9,7 +9,7 @@
 - If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again. A filter run that keeps failing, or setup that never finishes, counts too.
 - The Turn it on card counts every row that stays home, with the reason for each. If the App can't read what the card waits on, your tap tells you so and the button stays, so you can tap again.
 - When an update after your approval can't let a held row up, Cain's note says why: for example the row was reworded more than 32 times, or it left your list and came back.
-- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi now copies the run from the waiting file, so it counts for that run alone.
+- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi counts for the filter run waiting when you type it, and that run alone.
 - A card for a filter run from an earlier version names words and other reasons together, instead of saying none were held back for a word.
 
 ## 0.35.7

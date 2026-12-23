@@ -418,9 +418,9 @@ variables that script reads.
 6. The App then proves the rotation (the new key works, the old one is refused) and sends the dry run line,
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
-   `sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'read t i < /data/surface-feed/pending && echo "$i $t" > /data/surface-feed/enabled'`
-   (0.35.8: the enabled file names the dry run's id and its run's token; an id alone, written after the pending file
-   names that run, is bound to it by the feed, and never turns on a later run of the same report).
+   `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   (0.35.8: the enabled file names the dry run's id and its run's token. An id alone, written after the pending file
+   names that run, is bound by the feed to that run, and never turns on a later run of the same report.)
    Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
    way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
    card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
