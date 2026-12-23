@@ -1543,13 +1543,16 @@ and `remove`:
   `state/stall-check.md` is not from 2 AM local today or later, it sends the record repository a
   `repository_dispatch` named `stall-check`, which the workflow must listen for. That needs only Contents
   write, which `github_token` has; no Actions permission is needed or wanted. Once GitHub takes a start (204),
-  none follows that night. Only an answer that leaves it open (no answer within 5 seconds, 5xx, a rate limit,
+  none follows that night. Only an answer that leaves it open (no answer within 20 seconds, 5xx, a rate limit,
   another 4xx) is tried again: at most 6 tries a day, 15 minutes apart, none from 8 AM on; what was tried is in
   `/data/record-stall-start.json`, so a restart keeps the bound. A start in flight never holds the keeper's
-  loop. Still no run by 5 AM (a taken start gets 30 minutes first): one line to Cain with the reason, checked
-  again just before it goes, and kept until his queue takes it. A refusal (401, a 403 that isn't a rate limit,
-  or a 404 on two tries) is told once, then asked once a night, until a start is taken. No request may write
-  `state/stall-check.md`: only the workflow does, directly on `main`. GitHub's own schedule stays as the backup.
+  loop. Still no run by 5 AM (a taken start gets 30 minutes first): one line to Cain with the reason, naming
+  that night. Lines to Cain wait in their own queue, apart from the starts, until his queue takes them, across
+  midnight and restarts; a waiting line never holds a night's starts, and a miss line is dropped only once that
+  night's run has landed. A refusal (401, a 403 that isn't a rate limit, or a 404 on two tries) is told once,
+  then asked once a night, until a start is taken; a start taken drops a refusal line still waiting. Only the
+  stall check's own request, with its key's good mark, may put or append `state/stall-check.md`; any other
+  writer is refused. GitHub's own schedule stays as the backup.
 - The nightly stall check (`laptop:stall-check`) is lent a row someone else holds only when its request
   carries a good mark (`stallMark` in `core.ts`). A request's `from` is taken as said, and the inbox is
   shared by every laptop session and the owner's page, so the name alone proves nothing. The mark: the file as
@@ -1613,7 +1616,7 @@ and `remove`:
 - A change that changes nothing is rejected: "changes nothing".
 - Paths are plain names: a `.` or `..` segment, an empty one, or one with a space at
   either end is refused, as is anything under `state/holds.json`, `state/notes` or
-  `state/stall-check.md` (only the stall-check workflow writes it, directly on `main`).
+  `state/stall-check.md` (only the stall check's own marked request writes it).
 
 ### Notes: his words always land
 

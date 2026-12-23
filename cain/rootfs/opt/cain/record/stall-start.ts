@@ -7,12 +7,16 @@
 // listens for). That needs only Contents write, which the keeper's token has. The workflow_dispatch call and
 // the list of runs would need Actions, which it lacks and doesn't get. So whether a run happened is read
 // from what a run leaves in the record: the "Last run" line at the top of state/stall-check.md, which only the
-// workflow writes, directly on main (no request may write that file, core.ts). It counts for tonight only from
-// 2 AM local. A dry run leaves none. A run still going isn't seen.
+// workflow writes, through its own request with its key's good mark (core.ts refuses any other writer). It
+// counts for a night only from 2 AM local that day. A dry run leaves none. A run still going isn't seen.
 //
 // Once GitHub takes a start (204), no other is sent that night: the workflow's concurrency group and early exit
 // keep a second run away, and the 5 AM line says if nothing landed. Only answers that leave it open whether a
 // start was taken (no answer, 5xx, a rate limit, another 4xx) are tried again, within the bound.
+//
+// What Cain is told is kept apart from the starts: each line waits in its own queue (pending) until his queue
+// takes it, across the day change and restarts, and never holds a night's starts. A miss line names its own
+// night, and is dropped only once that night's run is seen to have landed.
 //
 // Nothing here is reachable from Cain's session: no request, file or command of his leads to it, the token
 // is the keeper's own, and the event's name and the repository are fixed.
@@ -21,11 +25,12 @@ import { readFileSync } from "node:fs";
 export const REPORT = "state/stall-check.md";
 export const EVENT = "stall-check";
 export const FROM = "0320", SAY = "0500", UNTIL = "0800";   // local: first start, when a miss is told, no start from here on (the morning message is out)
-export const TONIGHT = "0200";         // local: a Last run counts for tonight only from here on
+export const TONIGHT = "0200";         // local: a Last run counts for its night only from here on
 export const WAIT_MS = 15 * 60_000;    // between tries
 export const SETTLE_MS = 30 * 60_000;  // what a start GitHub took gets to land before a miss is told
-export const ASK_MS = 5_000;           // one ask's timeout, so the keeper's loop is never held long
+export const ASK_MS = 20_000;          // one ask's timeout; the keeper's loop never waits for it (main.ts)
 export const MAX_TRIES = 6;            // a day: starts asked for. One GitHub took is the last that night.
+export const MAX_PENDING = 14;         // lines kept waiting for Cain's queue: the newest
 
 export type Post = (url: string, init: { method: string; headers: Record<string, string>; body: string; redirect: "error"; signal: AbortSignal }) =>
   Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
@@ -36,11 +41,12 @@ export type StallDeps = {
   log: (line: string) => void;
   save: (file: string, text: string) => void; post?: Post;
 };
-// halt: no more starts today. quiet: no miss line today (told, or a refusal day). refused: a refusal was told
-// and no start taken since. prev404: the last try was answered 404. pending: a line not yet through to Cain.
-type Pending = { kind: "refused" | "missed"; line: string };
+// halt: no more starts today. quiet: no miss line today (queued, or a refusal day). refused: a refusal line was
+// queued and no start taken since. prev404: the last try was answered 404. pending: lines not yet through to
+// Cain, oldest first, each with the night it is about.
+type Pending = { kind: "refused" | "missed"; line: string; day: string };
 type Mem = { day: string; tries: number; last: number; why: string; startedAt: number; halt: boolean; quiet: boolean;
-  refused: boolean; prev404: boolean; pending: Pending | null };
+  refused: boolean; prev404: boolean; pending: Pending[] };
 
 const dayOf = (at: Date, tz: string) => at.toLocaleDateString("en-CA", { timeZone: tz });
 const hmOf = (at: Date, tz: string) => at.toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(":", "");
@@ -54,27 +60,37 @@ export function lastRun(report: string | null): Date | null {
   }
   return null;
 }
-// It ran tonight: a Last run of today, at or after 2 AM local.
-export function ranTonight(report: string | null, tz: string, now: Date): boolean {
+// The check for that night (a local day, YYYY-MM-DD) landed: a Last run of that day, at or after 2 AM local.
+export function ranOn(report: string | null, tz: string, day: string): boolean {
   const t = lastRun(report);
-  return t !== null && dayOf(t, tz) === dayOf(now, tz) && hmOf(t, tz) >= TONIGHT;
+  return t !== null && dayOf(t, tz) === day && hmOf(t, tz) >= TONIGHT;
 }
+// It ran tonight.
+export const ranTonight = (report: string | null, tz: string, now: Date) => ranOn(report, tz, dayOf(now, tz));
 export const repoOf = (remote: string) => /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}?)(?:\.git)?$/.exec(remote)?.[1] ?? null;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// A night as the lines name it: "Dec 24".
+export const nightOf = (day: string) => `${MONTHS[+day.slice(5, 7) - 1] ?? "?"} ${+day.slice(8, 10)}`;
 
 export const refusedLine = (status: number) => `GitHub refused to let the record keeper start the nightly stall check (HTTP ${status}), so it runs only on GitHub's own late schedule. `
   + "The keeper's github_token needs Contents: read and write on the record repository, and no other permission. This is said once, until a start is taken again.";
-export const missedLine = (why: string) => `The nightly stall check has not run yet today: ${why}. GitHub's own schedule may still run it later today. `
-  + "Look into why as your own work: the stall-check workflow's runs in the record repository.";
-export const takenLine = "The nightly stall check has not run yet today: GitHub took the record keeper's start, but nothing ran. "
-  + `Check that the stall-check workflow in the record repository listens for repository_dispatch ${EVENT} (types: [${EVENT}]). `
-  + "GitHub's own schedule may still run it later today. Look into it as your own work.";
+export const missedLine = (why: string, day: string) => `The nightly stall check for ${nightOf(day)} had not run by 5 AM that morning: ${why}. `
+  + "GitHub's own schedule may still have run it later that day. Look into why as your own work: the stall-check workflow's runs in the record repository.";
+export const takenLine = (day: string) => `The nightly stall check for ${nightOf(day)} had not run by 5 AM that morning: GitHub took the record keeper's start, `
+  + "but no report has reached the record yet. Check that start's run in the record repository, its status and whether it wrote its report, "
+  + `and that the stall-check workflow listens for repository_dispatch ${EVENT} (types: [${EVENT}]). `
+  + "GitHub's own schedule may still have run it later that day. Look into it as your own work.";
 
+// A new day keeps what is still to be told, an earlier night's miss line included.
 const fresh = (day: string, was: Mem | null): Mem => ({ day, tries: 0, last: 0, why: "", startedAt: 0, halt: false, quiet: false,
-  refused: was?.refused ?? false, prev404: false, pending: was?.pending?.kind === "refused" ? was.pending : null });   // a stale miss line is dropped
+  refused: was?.refused ?? false, prev404: false, pending: was?.pending ?? [] });
+const DAY = /^\d{4}-\d\d-\d\d$/;
 function load(file: string): Mem | null {
   try {
     const j = JSON.parse(readFileSync(file, "utf8")), n = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= 0;
-    const p = j.pending, pending = p && (p.kind === "refused" || p.kind === "missed") && typeof p.line === "string" ? { kind: p.kind, line: p.line.slice(0, 600) } as Pending : null;
+    const pending: Pending[] = (Array.isArray(j.pending) ? j.pending : []).filter((p: any) => p && (p.kind === "refused" || p.kind === "missed")
+      && typeof p.line === "string" && typeof p.day === "string" && DAY.test(p.day)).slice(-MAX_PENDING)
+      .map((p: any) => ({ kind: p.kind, line: p.line.slice(0, 900), day: p.day }));
     return typeof j.day === "string" && n(j.tries) && n(j.last) && n(j.startedAt)
       ? { day: j.day, tries: j.tries, last: j.last, why: String(j.why ?? "").slice(0, 200), startedAt: j.startedAt, halt: j.halt === true,
         quiet: j.quiet === true, refused: j.refused === true, prev404: j.prev404 === true, pending } : null;
@@ -102,33 +118,40 @@ async function ask(repo: string, token: string, post: Post): Promise<Answer> {
 // being asked, a pass returns at once (the keeper doesn't wait for it, main.ts).
 export function stallStarter(d: StallDeps): (now: number) => Promise<void> {
   const repo = repoOf(d.remote), post = d.post ?? (fetch as unknown as Post);
-  let mem: Mem | null = null, done = "", asking = false;   // done: the day nothing is left to do
+  // done: the day no start or miss line is left to do. failing: the relay failed and that was logged once.
+  let mem: Mem | null = null, loaded = false, done = "", asking = false, failing = false;
   const keep = (m: Mem) => {
     mem = m;
     try { d.save(d.file, JSON.stringify(m)); } catch (e) { d.log(`couldn't save what was tried for the stall check (${(e as Error).message}); kept in memory`); }
     return m;
   };
-  // A line is kept as pending until Cain's queue took it; a failed relay is tried again next pass.
+  const queue = (m: Mem, p: Pending): Mem => ({ ...m, pending: [...m.pending, p].slice(-MAX_PENDING) });
+  // The waiting lines, oldest first, each kept until Cain's queue took it. A miss line whose night's run has
+  // since landed is dropped, checked just before it goes. A failed relay is tried again next pass.
   const tell = (m: Mem): Mem => {
-    if (!m.pending) return m;
-    try { d.say(m.pending.line); } catch (e) { d.log(`couldn't tell Cain about the stall check (${(e as Error).message}); trying again next pass`); return m; }
-    return keep({ ...m, pending: null });
+    if (!m.pending.length) return m;
+    const report = d.report(), left = m.pending.filter((p) => !(p.kind === "missed" && ranOn(report, d.tz, p.day)));
+    let sent = 0;
+    for (const p of left) {
+      try { d.say(p.line); sent++; failing = false; } catch (e) {
+        if (!failing) d.log(`couldn't tell Cain about the stall check (${(e as Error).message}); trying again each pass`);
+        failing = true;
+        break;
+      }
+    }
+    return left.length === m.pending.length && !sent ? m : keep({ ...m, pending: left.slice(sent) });
   };
   return async (nowMs) => {
     if (!repo || !d.token || asking) return;
     const now = new Date(nowMs), day = dayOf(now, d.tz);
-    if (done === day) return;
-    const hm = hmOf(now, d.tz);
-    if (hm < FROM) return;
     try {
-      mem ??= load(d.file);
+      if (!loaded) { mem = load(d.file); loaded = true; }
+      if (mem?.pending.length) mem = tell(mem);   // at any hour, and whatever the starts are doing
+      if (done === day) return;
+      const hm = hmOf(now, d.tz);
+      if (hm < FROM) return;
       let m: Mem = mem && mem.day === day ? mem : keep(fresh(day, mem));
-      const ran = ranTonight(d.report(), d.tz, now);
-      // Checked again just before it is said: a miss line for a run that has since landed is dropped.
-      if (m.pending?.kind === "missed" && ran) m = keep({ ...m, pending: null });
-      m = tell(m);
-      if (m.pending) return;
-      if (ran) { done = day; return; }
+      if (ranTonight(d.report(), d.tz, now)) { done = day; return; }
       if (m.quiet && (m.halt || hm >= UNTIL)) { done = day; return; }
       if (hm >= UNTIL && !m.tries) { done = day; return; }   // on again only now: the morning message says the check didn't run
       // The clock may have been set back since the last try: then it isn't waited for.
@@ -136,7 +159,7 @@ export function stallStarter(d: StallDeps): (now: number) => Promise<void> {
       if (!m.quiet && hm >= SAY) {
         const settled = m.startedAt ? nowMs - m.startedAt >= SETTLE_MS || nowMs < m.startedAt : m.tries >= 3 || (m.tries > 0 && hm >= UNTIL);
         if (settled) {
-          m = tell(keep({ ...m, quiet: true, halt: true, pending: { kind: "missed", line: m.startedAt ? takenLine : missedLine(m.why) } }));
+          tell(keep(queue({ ...m, quiet: true, halt: true }, { kind: "missed", day, line: m.startedAt ? takenLine(day) : missedLine(m.why, day) })));
           return;
         }
       }
@@ -149,12 +172,15 @@ export function stallStarter(d: StallDeps): (now: number) => Promise<void> {
       try { r = await ask(repo, d.token, post); } finally { asking = false; }
       if (r === "started") {
         d.log("asked GitHub to start the nightly stall check");   // and no more starts tonight: the miss line says if nothing ran
-        keep({ ...m, startedAt: at, halt: true, refused: false, prev404: false, why: "GitHub took the start, but no run has reached the record" });
+        // A start taken: a refusal still waiting to be told is out of date, and a later refusal is told again.
+        keep({ ...m, startedAt: at, halt: true, refused: false, prev404: false, why: "GitHub took the start, but no report has reached the record yet",
+          pending: m.pending.filter((p) => p.kind !== "refused") });
       } else if ("refused" in r || (r.status === 404 && m.prev404)) {
         const status = "refused" in r ? r.refused : 404;
         d.log(`GitHub refused to start the nightly stall check (HTTP ${status})`);
-        const told = m.refused || m.startedAt > 0;   // told before, or a start was taken today: no refusal line
-        tell(keep({ ...m, halt: true, quiet: true, refused: true, prev404: false, pending: told ? m.pending : { kind: "refused", line: refusedLine(status) } }));
+        const told = m.refused || m.startedAt > 0;   // queued before, or a start was taken today: no refusal line
+        const next = { ...m, halt: true, quiet: true, refused: true, prev404: false };
+        tell(keep(told ? next : queue(next, { kind: "refused", day, line: refusedLine(status) })));
       } else {
         d.log(`the nightly stall check wasn't started: ${r.failed}`);
         keep({ ...m, why: r.failed, prev404: r.status === 404 });

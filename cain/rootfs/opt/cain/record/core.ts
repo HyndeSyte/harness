@@ -70,11 +70,13 @@ export const MAX_NOTE_TEXT = 2_000;           // characters in one note
 // reviews/ holds outside-model reviews (written by the review runner, as Cain).
 // state/holds.json is the keeper's own; requests change it only with take, pass and
 // release. state/notes/ is the keeper's too: written only by the note op (and the keeper's own
-// note on a lent row), so a note never conflicts with anything. state/stall-check.md is the stall-check
-// workflow's alone (it writes it directly on main): the keeper starts that check when its "Last run" is old
-// (stall-start.ts), so no request may write one.
+// note on a lent row), so a note never conflicts with anything. state/stall-check.md is the stall check's
+// own report: the keeper starts that check when its "Last run" is old (stall-start.ts), so only the check's
+// own request, with its key's good mark (keyed), may put or append it (plan); any other writer is refused.
 const WRITABLE = /^(areas|state|archive|rules|projects|reviews)\/[A-Za-z0-9._ \/&()-]+$/;
-const KEEPERS = /^state\/(holds\.json|notes|commitments\.json|stall-check\.md)(\/|$)/i;
+const KEEPERS = /^state\/(holds\.json|notes|commitments\.json)(\/|$)/i;
+export const STALL_REPORT = "state/stall-check.md";
+const STALL_REPORT_ANY = /^state\/stall-check\.md$/i;   // any case: refused but for the check's exact path
 const APPEND_ONLY = /(^|\/)decisions\.md$/i;
 
 // Text that ends up in Cain's terminal: one line, no control characters, short.
@@ -91,7 +93,9 @@ export function clean(s: unknown, max = 160): string {
 // disk, and would slip past every check made on the path as written), no empty
 // segment, no space at either end of one.
 const okSegments = (p: string) => p.split("/").every((s) => s !== "" && s !== "." && s !== ".." && s === s.trim());
-const okPath = (p: string) => WRITABLE.test(p) && okSegments(p) && !KEEPERS.test(p) && !p.includes("..");
+const okPath = (p: string) => WRITABLE.test(p) && okSegments(p) && !KEEPERS.test(p) && !STALL_REPORT_ANY.test(p) && !p.includes("..");
+// Parsing lets the report's exact path through to the plan, which alone knows whether the request is keyed.
+const okParsed = (p: string) => okPath(p) || p === STALL_REPORT;
 const NOTE = /^areas\/[^/]+\/notes\/.+\.md$/;
 // A limit that keeps a record file readable in one go: 200 KB, raised Dec 1 2026
 // because 60 KB forced daily trims of the open list by hand.
@@ -188,7 +192,7 @@ export function parseRequest(raw: string): { req?: Request; error?: string } {
     }
     if (typeof o.path !== "string") return { req, error: "op without a path" };
     if (!["put", "append", "remove"].includes(o.op)) return { req, error: "unknown op" };
-    if (!okPath(o.path)) return { req, error: `${clean(o.path, 80)}: not a place requests may write` };
+    if (!okParsed(o.path)) return { req, error: `${clean(o.path, 80)}: not a place requests may write` };
     if (o.op === "put" && (typeof o.content !== "string" || typeof o.base !== "string")) return { req, error: `put ${o.path}: needs content and base` };
     if (o.op === "put" && o.content.trim() === "") return { req, error: `put ${o.path}: empty content; removing a file is only done as part of a merge` };
     if (o.op === "append" && (typeof o.text !== "string" || !o.text.trim())) return { req, error: `append ${o.path}: needs text` };
@@ -1394,7 +1398,10 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     }
 
     const p = o.path;
-    if (!okPath(p)) return rejected(`${clean(p, 80)}: not a place requests may write`);
+    // The stall check's report: a put or append from the check's own keyed request only.
+    const report = p === STALL_REPORT && lendOn && sender === STALL && o.op !== "remove";
+    if (p === STALL_REPORT && !report) return rejected(`${p}: only the nightly stall check's own marked request may write it`);
+    if (!okPath(p) && !report) return rejected(`${clean(p, 80)}: not a place requests may write`);
     if (tree.isDir?.(p)) return rejected(`${p}: is a folder`);
     const before = current(p);
     if (o.op === "put") {

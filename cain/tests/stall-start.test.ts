@@ -4,8 +4,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASK_MS, lastRun as readLastRun, missedLine, ranTonight, refusedLine, repoOf, stallStarter, takenLine, type Post } from "../rootfs/opt/cain/record/stall-start.ts";
-import { parseRequest } from "../rootfs/opt/cain/record/core.ts";
+import { ASK_MS, lastRun as readLastRun, missedLine, ranTonight, refusedLine, repoOf, stallStarter, takenLine as takenOn, type Post } from "../rootfs/opt/cain/record/stall-start.ts";
+import { STALL_REPORT, parseRequest, plan, type Request } from "../rootfs/opt/cain/record/core.ts";
 import { keep, type Config } from "../rootfs/opt/cain/record/main.ts";
 
 const TZ = "America/New_York", MIN = 60_000, TOKEN = "made-up-value-for-this-test";
@@ -41,6 +41,7 @@ function night(o: { answer?: Answer | ((n: number) => Answer); lands?: boolean; 
 }
 // Dec 24, New York (UTC-5): midnight is 05:00Z.
 const D = (hm: string, day = 24) => `2026-12-${day}T${hm}:00-05:00`;
+const takenLine = takenOn("2026-12-24"), missed = (why: string) => missedLine(why, "2026-12-24");
 
 describe("the stall check starts on time", () => {
   test("nothing before 3:20, one start at 3:20, and nothing after its run landed", async () => {
@@ -78,10 +79,16 @@ describe("the stall check starts on time", () => {
     expect(ranTonight(lastRun(Date.parse(D("02:00"))), TZ, new Date(Date.parse(D("03:00"))))).toBe(true);
   });
 
-  test("no request may write the report: only the workflow writes it", () => {
-    for (const path of ["state/stall-check.md", "state/Stall-Check.md"])
-      for (const op of [{ op: "put", path, content: "Last run: 2026-12-24T08:00:00Z\n", base: "new" }, { op: "append", path, text: "Last run: 2026-12-24T08:00:00Z" }])
-        expect(parseRequest(JSON.stringify({ id: "abc123", from: "cain", kind: "change", summary: "s", ops: [op] })).error).toContain("not a place requests may write");
+  test("no request but the check's own marked one may write the report (end to end in expect.test.ts)", () => {
+    const tree = { read: () => null, sha: () => null };
+    for (const op of [{ op: "put", path: STALL_REPORT, content: "Last run: 2026-12-24T08:00:00Z\n", base: "new" }, { op: "append", path: STALL_REPORT, text: "Last run: 2026-12-24T08:00:00Z" }]) {
+      const req = (from: string) => parseRequest(JSON.stringify({ id: "abc123", from, kind: "change", summary: "s", ops: [op] })).req as Request;
+      for (const [from, keyed] of [["cain", false], ["cain", true], ["laptop:stall-check", false], ["page", false]] as const)
+        expect(plan(req(from), tree, { at: new Date(), ...(keyed ? { keyed } : {}) })).toMatchObject({ state: "rejected", reason: expect.stringContaining("only the nightly stall check's own marked request") });
+      expect(plan(req("laptop:stall-check"), tree, { at: new Date(), keyed: true }).state).toBe("ok");
+      // Another spelling of it is no place at all, for anyone.
+      expect(parseRequest(JSON.stringify({ id: "abc123", from: "cain", kind: "change", summary: "s", ops: [{ ...op, path: "state/Stall-Check.md" }] })).error).toContain("not a place requests may write");
+    }
   });
 
   test("daylight saving: one start at 3:20 on the wall clock on both days", async () => {
@@ -124,7 +131,7 @@ describe("the stall check starts on time", () => {
     const n = night({ lands: false, badSay: () => fail-- > 0 });
     await n.run(D("00:00"), D("23:59"));
     expect(n.w.said).toEqual([{ at: "05:03", line: takenLine }]);
-    expect(n.w.logs.filter((l) => l.includes("couldn't tell Cain")).length).toBe(3);
+    expect(n.w.logs.filter((l) => l.includes("couldn't tell Cain")).length).toBe(1);   // logged once a failing streak
     n.restart(); await n.run(D("05:00"), D("23:59"));
     expect(n.w.said.length).toBe(1);
     let down = true;   // the relay fails until the run lands: the line is dropped, never said late
@@ -138,6 +145,60 @@ describe("the stall check starts on time", () => {
     await q.run(D("03:00"), D("03:21"));
     q.restart(); await q.run(D("03:21"), D("23:59"));
     expect(q.w.said).toEqual([{ at: "03:22", line: refusedLine(401) }]);
+  });
+
+  test("a miss line Cain's queue couldn't take is kept past midnight, named for its night, and told once", async () => {
+    // The relay is down from 5 AM Dec 24 until 1 AM Dec 25; Dec 24's start was taken but never landed.
+    let down = false;
+    const n = night({ lands: false, badSay: () => down });
+    await n.run(D("00:00"), D("05:00"));
+    down = true; await n.run(D("05:00"), D("23:59"));
+    expect(n.w.said).toEqual([]);
+    await n.run(D("00:00", 25), D("01:00", 25));
+    down = false; await n.run(D("01:00", 25), D("23:59", 25));
+    expect(n.w.said).toEqual([{ at: "01:00", line: takenOn("2026-12-24") }, { at: "05:00", line: takenOn("2026-12-25") }]);   // Dec 25 never lands either
+    expect(takenOn("2026-12-24")).toContain("for Dec 24");
+    // Up only after the next night's run landed: that night's landing says nothing of Dec 24, so it is still told.
+    let off = false;
+    const later = night({ answer: (k) => k === 1 ? 502 : k <= 6 ? "down" : 204, badSay: () => off });
+    await later.run(D("00:00"), D("05:00"));
+    off = true; await later.run(D("05:00"), D("23:59")); await later.run(D("00:00", 25), D("06:00", 25));
+    expect(later.w.asked.slice(-1)).toEqual(["03:20"]);   // Dec 25's start went, and landed
+    off = false; await later.run(D("06:00", 25), D("23:59", 25)); await later.run(D("00:00", 26), D("02:00", 26));
+    expect(later.w.said.map((x) => x.line)).toEqual([missedLine("GitHub couldn't be reached", "2026-12-24")]);
+    // Dec 24's own run landed later that day: its line is dropped, never told.
+    let gone = true;
+    const landed = night({ lands: false, badSay: () => gone });
+    await landed.run(D("00:00"), D("10:00"));
+    landed.w.report = lastRun(Date.parse(D("10:00")));
+    await landed.run(D("10:00"), D("23:59"));
+    gone = false; await landed.run(D("00:00", 25), D("02:00", 25));
+    expect(landed.w.said).toEqual([]);
+  });
+
+  test("a refusal line waiting for Cain's queue never holds the next night's starts, and a start taken clears it", async () => {
+    let status = 403, down = true;
+    const n = night({ answer: () => status, badSay: () => down });
+    await n.run(D("00:00"), D("23:59"));
+    expect(n.w.asked).toEqual(["03:20"]);
+    status = 204;   // GitHub takes starts again, the relay still down
+    await n.run(D("00:00", 25), D("12:00", 25));
+    expect(n.w.asked).toEqual(["03:20", "03:20"]);
+    down = false; await n.run(D("12:00", 25), D("23:59", 25));
+    expect(n.w.said).toEqual([]);   // out of date: a start was taken since
+    // Still refused the next night: the line waits, the start is asked, and it is told once the relay is up.
+    let d2 = true;
+    const r = night({ answer: 401, badSay: () => d2 });
+    await r.run(D("00:00"), D("23:59")); await r.run(D("00:00", 25), D("04:00", 25));
+    expect(r.w.asked).toEqual(["03:20", "03:20"]);
+    d2 = false; await r.run(D("04:00", 25), D("23:59", 25));
+    expect(r.w.said.map((x) => x.line)).toEqual([refusedLine(401)]);
+  });
+
+  test("the taken-but-nothing line asks Cain to check the run's status and report, and the trigger", () => {
+    expect(takenLine).toContain("GitHub took the record keeper's start, but no report has reached the record yet");
+    expect(takenLine).toContain("its status and whether it wrote its report");
+    expect(takenLine).toContain("listens for repository_dispatch stall-check");
   });
 
   test("refused: said once and plainly, asked once a night, and said again only after a start was taken", async () => {
@@ -166,7 +227,7 @@ describe("the stall check starts on time", () => {
       const n = night({ answer: status });
       await n.run(D("00:00"), D("23:59"));
       expect(n.w.asked).toEqual(["03:20", "03:35", "03:50", "04:05", "04:20", "04:35"]);
-      expect(n.w.said).toEqual([{ at: "05:00", line: missedLine(`GitHub answered HTTP ${status}`) }]);
+      expect(n.w.said).toEqual([{ at: "05:00", line: missed(`GitHub answered HTTP ${status}`) }]);
     }
   });
 
@@ -183,7 +244,7 @@ describe("the stall check starts on time", () => {
     const down = night({ answer: "down" });
     await down.run(D("00:00"), D("23:59"));
     expect(down.w.asked).toEqual(["03:20", "03:35", "03:50", "04:05", "04:20", "04:35"]);
-    expect(down.w.said).toEqual([{ at: "05:00", line: missedLine("GitHub couldn't be reached") }]);
+    expect(down.w.said).toEqual([{ at: "05:00", line: missed("GitHub couldn't be reached") }]);
     const back = night({ answer: (k) => k < 4 ? "down" : 204 });
     await back.run(D("00:00"), D("23:59"));
     expect(back.w.asked.length).toBe(4);
@@ -250,8 +311,22 @@ describe("the stall check starts on time", () => {
     expect(readFileSync(cfg.relay, "utf8").trim().split("\n").map((l) => JSON.parse(l).text)).toEqual([refusedLine(403)]);
   });
 
+  test("the keeper's relay write fails once: it throws, and the line arrives on a later pass, once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stall-keep-")); made.push(dir);
+    mkdirSync(join(dir, "record", "state"), { recursive: true });
+    const cfg: Config = { remote: "https://github.com/example/record.git", dir: join(dir, "record"), queue: join(dir, "q"), outcomes: join(dir, "o"), relay: join(dir, "relay"),
+      branch: "main", token: TOKEN, hygieneAt: "9999", tz: TZ };
+    mkdirSync(cfg.relay);   // a relay file that can't be written: the append throws
+    let t = Date.parse(D("03:00")), asked = 0;
+    const refuse: Post = async () => { asked++; return { status: 403, headers: { get: () => null }, text: async () => "" }; };
+    const sleep = async () => { t += MIN; if (t === Date.parse(D("03:22"))) rmSync(cfg.relay, { recursive: true }); };
+    await keep(cfg, { pollMs: MIN, clock: () => t, sleep, run: () => ({ ok: true }), post: refuse, stop: () => t >= Date.parse(D("06:00")) });
+    expect(asked).toBe(1);
+    expect(readFileSync(cfg.relay, "utf8").trim().split("\n").map((l) => JSON.parse(l).text)).toEqual([refusedLine(403)]);
+  });
+
   test("a start in flight never holds the keeper's loop, and no second one is sent while it is", async () => {
-    expect(ASK_MS).toBeLessThanOrEqual(5_000);
+    expect(ASK_MS).toBe(20_000);   // the loop doesn't wait for it, so it can be long
     const n = night({ answer: 204 });
     let release!: () => void; let asked = 0;
     const hang: Post = async () => { asked++; await new Promise<void>((r) => { release = r; }); return { status: 204, headers: { get: () => null }, text: async () => "" }; };

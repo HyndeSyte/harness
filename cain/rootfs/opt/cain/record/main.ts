@@ -758,7 +758,8 @@ export async function keep(cfg: Config, o: {
   const clock = o.clock ?? Date.now, sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms)), run = o.run ?? cycle;
   let due = 0, paused = false, lastNight = "", lastTry = -Infinity;
   const stall = stallStarter({ remote: cfg.remote, token: cfg.token, tz: cfg.tz, file: join(dirname(stateFile(cfg)), "record-stall-start.json"),
-    report: () => tree(cfg).read(STALL_REPORT), say: (line) => relay(cfg, line), log, save: writeAtomic, post: o.post });
+    report: () => tree(cfg).read(STALL_REPORT), log, save: writeAtomic, post: o.post,
+    say: (line) => relay(cfg, line) });   // relay's append throws when the line isn't written: the starter keeps it and tries again
   while (!o.stop?.()) {
     if (clock() >= due || (!paused && queued(cfg))) {
       let ok = false;

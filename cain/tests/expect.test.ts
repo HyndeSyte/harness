@@ -424,6 +424,25 @@ describe("a held row and the stall check without its good mark", () => {
     expect(r.log().filter((o) => o.id.startsWith("stall-")).map((o) => o.state)).toEqual(["rejected"]);
   }, 30_000);
 
+  test("end to end: the check's own marked report applies; unmarked, wrongly marked or another writer's is refused", () => {
+    const r = rig({ [P]: FREE });
+    ensureStallKey(r.cfg);
+    const R = "state/stall-check.md", put = (text: string) => [{ op: "put", path: R, content: `# Stall check\n\nLast run: 2026-11-11T08:17:00Z\n\n${text}\n`, base: "new" }];
+    r.inboxRaw("1.json", JSON.stringify(stallReq("stall-20261111T081700-001", put("no mark")), null, 1));
+    r.inboxRaw("2.json", marked(stallReq("stall-20261111T081700-002", put("another key"))));
+    r.inboxRaw("3.json", JSON.stringify({ id: "laptop-report-1", from: "laptop:abc", kind: "change", summary: "s", ops: put("a laptop") }));
+    r.inboxRaw("4.json", marked({ ...stallReq("stall-20261111T081700-003", put("marked, another name")), from: "laptop:abc" }, readStallKey(r.cfg)));
+    r.cain({ id: "cain-report-1", ops: put("Cain") });
+    cycle(r.cfg);
+    expect(r.upstream(R)).toBeNull();
+    expect(r.outcome("cain-report-1")).toMatchObject({ state: "rejected", reason: `${R}: only the nightly stall check's own marked request may write it` });
+    expect(r.log().filter((o) => o.id !== "cain-report-1").map((o) => o.state)).toEqual(["rejected", "rejected", "rejected", "rejected"]);
+    r.inboxRaw("5.json", marked(stallReq("stall-20261111T081700-004", put("the real one")), readStallKey(r.cfg)));
+    cycle(r.cfg);
+    expect(r.states("stall-20261111T081700-004")).toEqual(["done"]);
+    expect(r.upstream(R)).toContain("the real one");
+  }, 30_000);
+
   test("end to end: no key on the keeper: every marked request is rejected whole", () => {
     const r = rig({ [P]: FREE });
     r.inboxRaw("1.json", marked(stallReq("stall-20261111T081700-001", [note("P44")]), ""));
