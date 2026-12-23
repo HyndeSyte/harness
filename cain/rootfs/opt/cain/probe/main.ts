@@ -56,7 +56,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
@@ -84,6 +84,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     // His session's own project folder of transcripts (session.sh runs him in /data/work): the newest
     // one is the active session's, read for the usage limit and its progress (transcriptTail).
     transcripts: e.CAIN_TRANSCRIPTS ?? "/data/cain/.claude/projects/-data-work",
+    // The session id session.sh gave his session (the new way), whose transcript alone tells of his sign-in
+    // (watchedTail), and the mark that the owner was told it is refused or gone (its own, apart from alarmed).
+    sid: e.CAIN_SID ?? "/run/cain/tmux/claude.sid", signinTold: join(D, "signin-told"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -249,13 +252,14 @@ export const TAIL_BYTES = 64 * 1024;
 export const TAIL_MAX = 64 * TAIL_BYTES;
 export const TX_ENTRIES = 2000;
 export const TX_MS = 1000;
-export function transcriptTail(dir: string): { sig: string; tail: string } | null {
+// only: that file's name, in place of the newest.
+export function transcriptTail(dir: string, only?: string): { sig: string; tail: string } | null {
   const cain = Number(env.CAIN_UID ?? 1000), me = typeof process.getuid === "function" ? process.getuid() : 0;
   const until = Date.now() + TX_MS;
-  let best: { name: string; mtime: number } | null = null;
+  let best: { name: string; mtime: number } | null = only === undefined ? null : { name: only, mtime: 0 };
   let es: import("node:fs").Dirent[];
   try { es = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
-  for (const e of es.slice(0, TX_ENTRIES)) {
+  for (const e of es.slice(0, only === undefined ? TX_ENTRIES : 0)) {
     if (Date.now() > until) break;
     if (!e.isFile() || !e.name.endsWith(".jsonl")) continue;
     try { const st = lstatSync(join(dir, e.name)); if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { name: e.name, mtime: st.mtimeMs }; } catch { /* gone */ }
@@ -277,6 +281,13 @@ export function transcriptTail(dir: string): { sig: string; tail: string } | nul
     }
   } catch { return null; } finally { closeSync(fd); }
 }
+// His watched session's transcript (core signedOut): the file named by the id session.sh gave it, never the newest
+// (another session's, a check's or a helper's, says nothing of his). No id, or none readable: nothing.
+export function watchedTail(dir: string, sidFile: string): { id: string; tail: string } | null {
+  const id = (transcriptTail(dirname(sidFile), basename(sidFile))?.tail ?? "").trim();
+  const t = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? transcriptTail(dir, `${id}.jsonl`) : null;
+  return t ? { id, tail: t.tail } : null;
+}
 export function gatewayState(p: Paths): Facts["gateway"] {
   const t = (text(p.gateway) ?? "").trim().split(/\s+/);
   return t.length === 2 ? { state: t[0], ack: Number(t[1]) || 0 } : null;
@@ -287,6 +298,7 @@ export interface PassDeps {
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
   view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
+  session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
   signin?: () => SigninState;                        // his sign-in file (signinNow)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
@@ -324,9 +336,14 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const run = readRun(p);
   const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
   // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
-  // stopped him nothing could show it works. After either the wait starts anew.
+  // stopped him nothing could show it works. After either the wait starts anew. Only his watched session's transcript
+  // counts, and in a session first seen only what came after its start (or, first seen after an upgrade, after now).
   if (!own) { delete h.out; delete h.first; }
-  const out = own ? signedOut(h, now, transcriptSays(tx?.tail ?? "", now), d.signin?.() ?? "unread", had === "needs-signin", run?.at ?? null) : undefined;
+  const told = exists(p.signinTold) || had === "needs-signin";   // the second: told by 0.35.3, in alarmed
+  const ses = own ? d.session?.() ?? null : null;
+  if (ses && ses.id !== h.sid) { h.base = h.sid === undefined || !run || run.at > now ? now : run.at; h.sid = ses.id; }
+  const says = ses ? transcriptSays(ses.tail, now, h.base ?? now) : { refused: 0, worked: 0 };
+  const out = own ? signedOut(h, now, says, d.signin?.() ?? "unread", told, run?.at ?? null) : undefined;
   const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
   // is judged before a new one replaces it: a limit raises at once, whatever the mode; frozen only where
@@ -447,13 +464,16 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const kind = alarmFor(recent);
   // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why.
   if (kind && kind !== had && !appStopped) {
-    const cause = kind === "needs-signin" || kind === "api-down" ? "" : failedWords(result);
-    // Signed out counts as told only on exit 0. Ended before the mark is written, it is told again with the same
-    // words, and notice.sh sends nothing twice.
-    if (d.notice("tell", kind, cause) <= (kind === "needs-signin" ? 0 : 1)) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
+    const cause = kind === "api-down" ? "" : failedWords(result);
+    if (d.notice("tell", kind, cause) <= 1) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
   } else if (result.status === "ok" && had && (own || had !== "needs-signin")) {   // the old way shows nothing of this sign-in
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  // His sign-in, its own incident (notice.sh group login), told and cleared apart from the alarms above, so neither
+  // overwrites the other. Told only on exit 0: ended before the mark is written, it is told again with the same words,
+  // and notice.sh sends nothing twice. Over only in the new way, once it works again.
+  if (out === "proven" && !told) { if (d.notice("tell", "needs-signin", "") === 0) io.write(p.signinTold, `${now}\n`, 0o600); }
+  else if (own && out === undefined && exists(p.signinTold)) { if (d.notice("clear", "login") <= 1) io.rm(p.signinTold); }
   return result;
 }
 
@@ -1118,7 +1138,7 @@ if (import.meta.main) {
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
-    signin: signinNow,
+    signin: signinNow, session: () => watchedTail(p.transcripts, p.sid),
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";

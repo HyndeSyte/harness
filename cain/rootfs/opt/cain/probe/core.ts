@@ -203,18 +203,18 @@ export function longTurn(h: Hourly, now: number): number | null {
 // can't answer (alarmed as that, never as a failure); "stopped" the App's own stopped mode (the mode
 // file says none: the App stopped his session on purpose and told the owner itself), no alarm and no
 // ping. The owner's Stop is none of these: his session keeps running and answering through it.
-export type Status = "ok" | "failed" | "signin" | "api" | "stopped";
+export type Status = "ok" | "failed" | "signin" | "pending" | "api" | "stopped";
 export interface Pass { at: number; ok: boolean; failed: string[]; hourly: HourlyState; status?: Status }
-// out: signedOut's. No pass passes with it, so no all-clear goes out.
+// out: signedOut's: "signin" told, "pending" not yet, never a failed pass, nor "ok" (no all-clear). A failed part stays failed.
 export function pass(f: Facts, h: Hourly, o: { screen?: Screen; appStopped?: boolean; out?: "open" | "proven" } = {}): Pass {
   const failed: string[] = layers(f);
   const hourly = hourlyState(h, f.now, o.screen === "working");
   if (hourly === "timeout") failed.push("answer");
-  const ok = failed.length === 0 && !o.out;
+  const ok = failed.length === 0;
   let status: Status = ok ? "ok" : "failed";
   if (o.appStopped) status = "stopped";
-  else if (o.out === "proven") status = "signin";
   else if (o.screen === "api") status = "api";
+  else if (o.out && failed.every((l) => l === "answer")) status = o.out === "proven" ? "signin" : "pending";
   return { at: f.now, ok, failed, hourly, status };
 }
 // The outside heartbeat hears from the probe only when every check passed. A missed ping is the alarm
@@ -225,14 +225,13 @@ export function shouldPing(p: Pass): boolean {
   return p.status !== "stopped" && p.failed.every((l) => l === "answer" && p.status === "signin");
 }
 // The alarm the App raises for a pass, or null: two failed passes in a row (or a missed hourly
-// answer, at once); signed out or an API screen as that, at once; never in the App's own stopped mode.
-export type AlarmKind = "probe" | "needs-signin" | "api-down";
+// answer, at once); an API screen as that, at once; never in the App's own stopped mode. His sign-in: main.ts.
+export type AlarmKind = "probe" | "api-down";
 export function alarmFor(recent: Pass[]): AlarmKind | null {
   const last = recent.at(-1);
   if (!last) return null;
   const st = last.status ?? (last.ok ? "ok" : "failed");
-  if (st === "stopped" || st === "ok") return null;
-  if (st === "signin") return "needs-signin";
+  if (st === "stopped" || st === "ok" || st === "signin" || st === "pending") return null;
   if (st === "api") return "api-down";
   // An unanswered ask is the stop signal's (stopJudge, group stuck) since 0.21.0: one signal per stop,
   // so it fails the pass (no ping) but raises no probe alarm of its own.
@@ -256,16 +255,18 @@ export function failedWords(p: Pass): string {
 //   worked   a reply of the model in his transcript, or a liveness check he answered (root's own mark).
 // He is signed out unless worked is strictly newer: a tie is a refusal. Nothing is read from his screen, being near in
 // time proves nothing, and with no proof either way nothing changes.
-// Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out.
-export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number }
+// Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out. again: the
+// file's next wait, which only a good file ends. sid: the watched session; base: its entries before it are a baseline.
+export interface Hourly { refused?: number; worked?: number; gone?: number; again?: number; out?: number; first?: number; sid?: string; base?: number }
 const SIGNIN_ERRORS = ["authentication_failed", "oauth_org_not_allowed"];
 // The newest time of each in the transcript's tail, by the entries' own times, not their order. Any other error (a usage
 // limit, the network, a login Claude Code held back itself for an organization's settings: stored_login_refused, which
 // /login doesn't fix), its own filler, a helper's entry and a time unreadable or ahead of the clock are neither.
-export function transcriptSays(tail: string, now: number): { refused: number; worked: number } {
+// after: seconds; an entry from before it is neither.
+export function transcriptSays(tail: string, now: number, after = 0): { refused: number; worked: number } {
   const refusal = (e: any) => e.isApiErrorMessage === true && SIGNIN_ERRORS.includes(e.error);
   const reply = (e: any) => e.isApiErrorMessage !== true && typeof e.message?.model === "string" && e.message.model !== "<synthetic>";
-  const mine = entries(tail).filter((e) => e?.type === "assistant" && e.isSidechain !== true && Date.parse(e.timestamp) <= now * 1000);
+  const mine = entries(tail).filter((e) => e?.type === "assistant" && e.isSidechain !== true && Date.parse(e.timestamp) <= now * 1000 && Date.parse(e.timestamp) >= after * 1000);
   const newest = (is: (e: any) => boolean) => Math.max(0, ...mine.filter(is).map((e) => Date.parse(e.timestamp)));   // 0: none
   return { refused: newest(refusal), worked: newest(reply) };
 }
@@ -280,12 +281,17 @@ export function signedOut(h: Hourly, now: number, says: { refused: number; worke
   // Never ahead of the clock: a time kept while it ran fast would hide what comes after.
   const newest = (...t: number[]) => Math.min(Math.max(...t), now * 1000);
   if (file === "out") h.gone = Math.min(h.gone ?? now, now);
-  else if (file === "ok") delete h.gone;
+  else if (file === "ok") { delete h.gone; delete h.again; }
   h.worked = newest(h.worked ?? 0, says.worked, (h.answered ?? 0) * 1000);
   h.refused = newest(h.refused ?? 0, says.refused) || (told ? now * 1000 : 0);   // told, what showed it lost: it stands
   const run = runAt !== null && runAt <= now ? runAt : 0;
-  const refused = h.gone === undefined ? h.refused : newest(h.refused, h.gone * 1000, run * 1000);
-  if (!refused || h.worked > refused) { delete h.out; delete h.first; return undefined; }
+  // A success ends the file's wait, but the file still out starts a new one that no success ends (again).
+  const refused = h.gone === undefined ? h.refused : h.again !== undefined ? now * 1000 : newest(h.refused, h.gone * 1000, run * 1000);
+  if (!refused || h.worked > refused) {
+    delete h.out; delete h.first;
+    if (h.gone !== undefined) { delete h.gone; h.again = 1; }
+    return undefined;
+  }
   h.first = Math.min(h.first ?? now, now);
   h.out = h.out === undefined || run > h.out ? now : Math.min(h.out, now);
   if (!told && now - h.out < SIGNIN_STAND_S - SLACK_S && now - h.first < SIGNIN_CAP_S - SLACK_S) return "open";

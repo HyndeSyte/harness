@@ -6,8 +6,8 @@ setDefaultTimeout(30_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Hourly, limitInTranscript, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
-import { type Faults, paths, runPass, signinLook, TAIL_MAX, transcriptTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
+import { alarmFor, type Hourly, limitInTranscript, type Pass, pass, screenOf, shouldPing, signedOut, transcriptSays } from "../rootfs/opt/cain/probe/core";
+import { type Faults, paths, runPass, signinLook, TAIL_MAX, transcriptTail, watchedTail, type PassDeps } from "../rootfs/opt/cain/probe/main";
 import { signinState, type SigninState } from "../rootfs/opt/cain/c1/signin-facts";
 
 const NOTICE = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
@@ -32,13 +32,14 @@ const NONE = { refused: 0, worked: 0 };
 function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
   const p = paths({ PROBE_DIR: join(dir, "probe"), PROBE_RUN: join(dir, "run"), CHECKIN_DELIVERED: join(dir, "delivered"), PROBE_GATEWAY: join(dir, "gw") });
   const w = {
-    dir, p, said: [] as string[], pings: 0, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
-    lines: [] as string[] | null, capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
+    dir, p, said: [] as string[], pings: 0, tmux: true, code: 0, mode: "own", file: "ok" as SigninState, faults: {} as Faults,
+    lines: [] as string[] | null, other: null as string[] | null, sid: "s1", capture: IDLE, prompt: "ready", claude: "works" as "works" | "refused" | null,
     async pass(at: number) {
       writeFileSync(join(dir, "delivered"), `${at - 60}\n`); writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
-      const tail = w.lines?.join("\n") ?? "", view = { capture: w.capture, prompt: w.prompt };
-      const d: PassDeps = { p, now: at, tz: "America/New_York", mode: w.mode, plugin: () => true, tmux: () => true, screen: () => screenOf(w.capture, w.prompt),
-        view: () => view, transcript: () => w.lines ? { sig: String(tail.length), tail } : null, signin: () => w.file, faults: w.faults,
+      const tail = w.lines?.join("\n") ?? "", newest = (w.other ?? w.lines)?.join("\n") ?? "", view = { capture: w.capture, prompt: w.prompt };
+      const d: PassDeps = { p, now: at, tz: "America/New_York", mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => screenOf(w.capture, w.prompt),
+        view: () => view, transcript: () => w.other ?? w.lines ? { sig: String(newest.length), tail: newest } : null,
+        session: () => w.lines ? { id: w.sid, tail } : null, signin: () => w.file, faults: w.faults,
         ping: async () => { w.pings++; return true; }, notice: (...a) => { if (a[1] !== "fresh-lock") w.said.push(a.slice(0, 2).join(" ")); return w.code; } };   // fresh-lock: a machine without flock
       const r = await runPass(d);
       if (existsSync(p.ask) && w.claude) {
@@ -55,7 +56,7 @@ function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
   w.session(T - 3600);
   return w;
 }
-const TOLD = "tell needs-signin", OVER = "clear probe";
+const TOLD = "tell needs-signin", OVER = "clear login";
 
 describe("never while he works", () => {
   test("a long healthy turn whose output is full of refusal text, on his screen and in a tool result", async () => {
@@ -88,7 +89,7 @@ describe("never while he works", () => {
     await w.pass(T);
     w.lines!.push(refusal(T + 4 * MIN)); w.pings = 0;
     const r = await w.pass(T + 5 * MIN);
-    expect([r.ok, r.status, w.pings, w.hourly().asked]).toEqual([false, "failed", 1, T + 5 * MIN]);
+    expect([r.ok, r.status, w.pings, w.hourly().asked]).toEqual([true, "pending", 1, T + 5 * MIN]);
     await w.run(T + 10 * MIN, T + 60 * MIN);
     expect([w.said, w.hourly().out]).toEqual([[], undefined]);
   });
@@ -205,21 +206,26 @@ describe("told once when it is refused or gone, and once when it is over", () =>
     expect(w.said).toEqual([]);
     expect(transcriptSays(`${refusal(T).slice(40)}\nnot json\n{"type":"assistant"}\n`, T)).toEqual(NONE);
   });
-  test("the file holds no sign-in and nothing works since; while he still works nobody is told, and a new session must show it again", async () => {
+  test("the file holds no sign-in: a success ends that wait, but the file still out is judged again, and told once it stays gone past the wait", async () => {
     const w = world();
     await w.pass(T);
-    w.file = "out";
-    await w.run(T + 5 * MIN, T + 60 * MIN);
-    expect(w.said).toEqual([]);                                            // the token he holds in memory still works
-    w.session(T + 62 * MIN); w.claude = null; w.prompt = "other"; w.capture = "Select login method:\n";
-    await toldOnce(w, T + 65 * MIN);
-    w.file = "ok";                                                         // signed in, and then he answers
-    const back = T + 5 * 60 * MIN;
-    await w.pass(back);
+    w.file = "out";                                                        // he still works, on the token he holds in memory
+    await w.pass(T + 5 * MIN);                                             // seen out: asked at once, and answered
+    expect([w.said, w.hourly().again]).toEqual([[], undefined]);
+    await w.pass(T + 10 * MIN);                                            // that success ends the wait; the file is judged again
+    expect([w.said, w.hourly().again, w.hourly().gone]).toEqual([[], 1, undefined]);
+    await w.pass(T + 15 * MIN);                                            // still out: a new wait, which no success ends
+    expect(w.hourly().gone).toBe(T + 15 * MIN);
+    await w.run(T + 20 * MIN, T + 20 * MIN);
+    expect(w.said).toEqual([]);
+    await w.pass(T + 25 * MIN);
     expect(w.said).toEqual([TOLD]);
-    w.claude = "works"; w.prompt = "ready"; w.capture = IDLE;
-    await w.run(back + 5 * MIN, back + 60 * MIN);
+    await w.run(T + 30 * MIN, T + 90 * MIN);
+    expect(w.said).toEqual([TOLD]);                                        // once, though he answers every check
+    w.file = "ok";                                                         // signed in again: the file, then what works
+    await w.run(T + 95 * MIN, T + 150 * MIN);
     expect(w.said).toEqual([TOLD, OVER]);
+    expect(w.hourly().again).toBeUndefined();
   });
   test("a file good again before he is told takes back what only it said; one that can't be read changes nothing", () => {
     const h: Hourly = {};
@@ -234,7 +240,7 @@ describe("told once when it is refused or gone, and once when it is over", () =>
     w.claude = "refused"; w.lines!.push(refusal(T + 60)); w.code = 1;
     await w.run(T + 5 * MIN, T + 20 * MIN);
     expect(w.said).toEqual([TOLD, TOLD]);
-    w.code = 0; w.faults.write = (f) => { if (f === w.p.alarmed) throw new Error("the App ended here"); };
+    w.code = 0; w.faults.write = (f) => { if (f === w.p.signinTold) throw new Error("the App ended here"); };
     await expect(w.pass(T + 25 * MIN)).rejects.toThrow();
     w.faults = {};
     await w.run(T + 30 * MIN, T + 90 * MIN);
@@ -255,6 +261,72 @@ describe("told once when it is refused or gone, and once when it is over", () =>
       await w.run(T, T + 60 * MIN);
       expect([mode, w.said, w.pings]).toEqual([mode, [], mode === "old" ? 13 : 0]);
     }
+  });
+});
+
+describe("review round 1 of the sign-in alarm", () => {
+  const tells = (w: { said: string[] }, what: string) => w.said.filter((x) => x === what).length;
+  test("1. a sign-in pending is not a failed pass: a refusal at 0, passes at 0, 5 and 10 minutes, only the sign-in told at 10", async () => {
+    const w = world(); w.lines = [refusal(T)]; w.claude = "refused";
+    const rs = [await w.pass(T), await w.pass(T + 5 * MIN)];
+    expect(rs.map((r) => [r.ok, r.status])).toEqual([[true, "pending"], [true, "pending"]]);
+    expect(w.said).toEqual([]);
+    expect((await w.pass(T + 10 * MIN)).status).toBe("signin");
+    expect(w.said).toEqual([TOLD]);
+    await w.run(T + 15 * MIN, T + 60 * MIN);
+    expect([tells(w, "tell probe"), tells(w, TOLD)]).toEqual([0, 1]);
+    // Never in the count of failed passes in a row, nor an all-clear's pass.
+    const at = (status: Pass["status"], failed: string[] = []): Pass => ({ at: T, ok: failed.length === 0, failed, hourly: "none", status });
+    expect([alarmFor([at("pending"), at("failed", ["tmux"])]), alarmFor([at("signin"), at("failed", ["tmux"])]), alarmFor([at("failed", ["tmux"]), at("failed", ["tmux"])])]).toEqual([null, null, "probe"]);
+    expect(pass({ now: T, plugin: true, tmux: false, gateway: { state: "connected", ack: T }, delivered: null, slot: null } as any, {}, { out: "open" }).status).toBe("failed");
+  });
+  test("1. a refusal that clears at 5 minutes raises nothing at all", async () => {
+    const w = world(); w.lines = [refusal(T)];
+    await w.run(T, T + 60 * MIN);
+    expect([w.said, w.hourly().out]).toEqual([[], undefined]);
+  });
+  test("2. an old refusal in his transcript, with a good file and no new refusal, raises nothing; nor one from before a new session's start", async () => {
+    const w = world(); w.lines = [reply(T - 7200), refusal(T - 3600)]; w.claude = null;
+    await w.run(T, T + 60 * MIN);
+    expect(tells(w, TOLD)).toBe(0);
+    w.sid = "s2"; w.session(T + 62 * MIN); w.lines = [refusal(T + 61 * MIN)];
+    await w.run(T + 65 * MIN, T + 120 * MIN);
+    expect(tells(w, TOLD)).toBe(0);
+  });
+  test("2. another session's newer success doesn't hide a refusal in the watched one", async () => {
+    const w = world(); w.claude = null;
+    await w.pass(T);
+    w.lines!.push(refusal(T + 60)); w.other = [reply(T + 120), reply(T + 9 * MIN)];
+    await w.run(T + 5 * MIN, T + 30 * MIN);
+    expect(w.said).toEqual([TOLD]);
+  });
+  test("2. the watched transcript is the one named by his session's id, never the newest", () => {
+    const d = mkdtempSync(join(tmpdir(), "signin-sid-")), id = "0f2b6a3c-1d4e-4f5a-8b6c-7d8e9f0a1b2c";
+    writeFileSync(join(d, `${id}.jsonl`), refusal(T) + "\n");
+    writeFileSync(join(d, "b.jsonl"), reply(T + 1) + "\n");
+    const sid = join(d, "claude.sid");
+    expect(watchedTail(d, sid)).toBeNull();                               // no id: nothing
+    writeFileSync(sid, `${id}\n`);
+    expect(transcriptSays(watchedTail(d, sid)!.tail, T + 9)).toEqual({ refused: T * 1000, worked: 0 });
+    expect(transcriptSays(transcriptTail(d)!.tail, T + 9).worked).toBe((T + 1) * 1000);
+    writeFileSync(sid, "../b\n");
+    expect(watchedTail(d, sid)).toBeNull();
+  });
+  test("4. the sign-in keeps its own told and over: another alarm, in either way, neither repeats it nor loses it", async () => {
+    const w = world();
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    expect(w.said).toEqual([TOLD]);
+    w.mode = "old"; w.tmux = false;                                        // the old way, and his parts fail
+    await w.run(T + 20 * MIN, T + 30 * MIN);
+    w.tmux = true;
+    await w.run(T + 35 * MIN, T + 45 * MIN);
+    w.mode = "own"; w.tmux = false;                                        // the new way, still refused, another failure
+    await w.run(T + 50 * MIN, T + 60 * MIN);
+    w.tmux = true; w.claude = "works";
+    await w.run(T + 65 * MIN, T + 120 * MIN);
+    expect(w.said).toEqual([TOLD, "tell probe", "clear probe", "tell probe", "clear probe", OVER]);
   });
 });
 
@@ -355,16 +427,28 @@ describe("notice.sh sends it once and its end once", () => {
     for (let i = 0; i < 3; i++) expect(s.run("tell", "needs-signin", "")).toBe(0);
     expect([s.lines("bot").length, s.lines("ha").length]).toEqual([1, 1]);
     expect(s.lines("bot")[0]).toContain("Only you can sign him in.");
-    expect(s.run("clear", "probe")).toBe(0); s.run("clear", "probe");
-    expect(s.lines("bot").slice(1)).toEqual(["Cain's Claude sign-in works again, and his liveness checks pass."]);
+    expect(s.run("clear", "login")).toBe(0); s.run("clear", "login");
+    expect(s.lines("bot").slice(1)).toEqual(["Cain's Claude sign-in works again."]);
+  });
+  test("4. its own group: a liveness alarm and its end leave it standing, and its end comes once", () => {
+    const s = sender(false);
+    expect(s.run("tell", "needs-signin", "")).toBe(0);
+    expect(s.run("tell", "probe", "his tmux isn't running")).toBe(0);
+    expect(s.run("clear", "probe")).toBe(0);
+    expect(s.run("tell", "needs-signin", "")).toBe(0);                     // still raised: nothing sent again
+    expect(s.run("clear", "login")).toBe(0); s.run("clear", "login");
+    const bot = s.lines("bot");
+    expect(bot.length).toBe(4);
+    expect([bot[0], bot[3]].map((l) => l.includes("sign"))).toEqual([true, true]);
+    expect(bot[3]).toBe("Cain's Claude sign-in works again.");
   });
   test("its end isn't lost while his bot is down: it stays raised, and is said once the bot is back", () => {
     const s = sender(false);
     expect(s.run("tell", "needs-signin", "")).toBe(0);
     writeFileSync(join(s.d, "down"), "");
-    expect(s.run("clear", "probe")).toBe(5);
+    expect(s.run("clear", "login")).toBe(5);
     rmSync(join(s.d, "down"));
-    expect(s.run("clear", "probe")).toBe(0);
+    expect(s.run("clear", "login")).toBe(0);
     expect(s.lines("bot").length).toBe(2);
   });
 });
