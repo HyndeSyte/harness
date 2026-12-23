@@ -1624,7 +1624,10 @@ describe("one window over every start, asked restarts over a day, alarm texts th
   test("the run script never execs: his session is started as a child (under tmux), never in the run script's place", () => {
     const run = src("rootfs/etc/services.d/cain/run");
     const code = run.split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s#.*$/, ""));
-    expect(code.filter((l) => /(^|[;&|({]\s*|\s)exec(\s|$)/.test(l))).toEqual([]);
+    // Cain 0.35.4: one exec, in serve, which is only ever the last line of a part's own background subshell (its
+    // supervisor takes that subshell's place, so the run script is its parent; cain/tests/serve.test.ts).
+    expect(code.filter((l) => /(^|[;&|({]\s*|\s)exec(\s|$)/.test(l))).toEqual(['serve() { SERVE_PARENT=$$ exec setpriv --pdeathsig TERM "$OPT/serve.sh" "$@"; }']);
+    expect(run.match(/^.*\bserve [a-z]+ ".*$/gm)!.every((l) => /^  serve [a-z]+ "/.test(l) || l.startsWith("svc_broker() { ( serve broker "))).toBe(true);
     const start = run.slice(run.indexOf("start_session() {"), run.indexOf("\n}\n", run.indexOf("start_session() {")));
     expect(start).toContain("new-session -d -s cain");
     expect(start).not.toMatch(/\bexec\b/);

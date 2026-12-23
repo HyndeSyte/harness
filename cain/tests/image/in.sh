@@ -896,5 +896,37 @@ signin-restart)
   done
   note "a sign-in typed into his session as the Cain page types it was saved where the run script reads it, and a restart started signed in, also after his folder had been root's"
   ;;
-*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart" ;;
+serve)
+  # serve.sh (Cain 0.35.4) with the image's own flock and setpriv, as root: the run script killed outright, then a
+  # supervisor killed outright whose part ignores the TERM. Looked at ten times a second: never two copies.
+  g=/tmp/serve; rm -rf "$g"; mkdir -p "$g"
+  export SERVE_DIR="$g/locks" SERVE_NOTICE=/bin/true SERVE_SUP_S=10 SERVE_OLD_S=2
+  printf '%s\n' '#!/bin/bash' 'echo $$ >> /tmp/serve/pids' '[ "$1" != deaf ] || trap "" TERM' 'while true; do sleep 0.2 & wait $!; done' > "$g/part"
+  chmod 0755 "$g/part"
+  up() { kill -0 "$1" 2>/dev/null && ! grep -qs '^State:.*Z' "/proc/$1/status"; }
+  copies() { local n=0 p; for p in $(cat "$g/pids" 2>/dev/null); do ! up "$p" || n=$((n + 1)); done; echo "$n"; }
+  started() { [ "$(cat "$g/pids" 2>/dev/null | wc -l)" = "$1" ] && [ "$(copies)" = 1 ]; }
+  starter() {   # a stand-in run script: the supervisor started as the run script starts it, then it stays up
+    bash -c 'echo $$ > /tmp/serve/run.pid
+      ( SERVE_PARENT=$$ exec setpriv --pdeathsig TERM /opt/cain/serve.sh part "the test part" 0 /tmp/serve/part "$0" > /tmp/serve/log 2>&1 ) &
+      echo $! > /tmp/serve/sup.pid; while true; do sleep 1; done' "$1" &
+  }
+  never_two() { local i; for i in $(seq 1 "$1"); do [ "$(copies)" -le 1 ] || fail "serve: two copies of the part ran at once ($2)"; sleep 0.1; done; }
+  starter deaf; waitfor 10 "serve: the part didn't start" started 1
+  first="$(cat "$g/pids")"; sup="$(cat "$g/sup.pid")"
+  kill -KILL "$sup"; sleep 0.5
+  up "$first" || fail "serve: a part that ignores the TERM ended with its supervisor (the test's own premise)"
+  kill -KILL "$(cat "$g/run.pid")"; starter run
+  never_two 40 "after the supervisor was killed"
+  started 2 || fail "serve: the next supervisor didn't end the leftover part and start one copy: $(tail -n 3 "$g/log" | tr '\n' ' ')"
+  ! up "$first" || fail "serve: the leftover part is still running"
+  second="$(tail -n 1 "$g/pids")"; sup="$(cat "$g/sup.pid")"
+  kill -KILL "$(cat "$g/run.pid")"; starter run
+  never_two 30 "after the run script was killed"
+  started 3 || fail "serve: the next run script's supervisor didn't start one copy"
+  ! up "$second" && ! up "$sup" || fail "serve: the killed run script's supervisor or its part is still running"
+  kill -KILL "$(cat "$g/run.pid")"
+  note "serve.sh kept the part to one copy across a killed supervisor and a killed run script, with the image's flock and setpriv"
+  ;;
+*) fail "usage: in.sh points|template|switch [point]|final|alarm|plant-connector|unplant-connector|unlist-connectors|journal-there|legacy-here|record-write|build-hook|ship-card|surface-feed|signin-restart|serve" ;;
 esac

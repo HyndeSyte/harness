@@ -79,6 +79,8 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
+# Since 0.35.4, "service" (kind "service": a long-running part of the App keeps ending; its supervisor, serve.sh,
+# raises it once, naming the part; the tick takes it down after an hour in which no part ended).
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -149,7 +151,7 @@ OPTIONS="${NOTICE_OPTIONS:-$D/options.json}"
 URL="${NOTICE_URL:-http://homeassistant:8123}"
 DAY="${NOTICE_DAY_S:-86400}"
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
-GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
+GROUPS_ALL="stop session switch screen deliver phone probe restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock service"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
@@ -199,6 +201,7 @@ group_of() {
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
+    service) echo service ;;
     *) return 1 ;;
   esac
 }
@@ -231,6 +234,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App is restarting itself: ${2:-his Discord channel stayed down}. The Supervisor starts it again within a minute, and you hear when he's back. Nothing for you to do." ;;
     nginx) T="Cain's App page is down"
       M="Cain's App page and the Supervisor's health check of the App aren't running: its web server didn't start${c}. Cain himself keeps running and answering you. The App tries again at its next start, and this comes down once it starts. $DETAILS" ;;
+    service) T="A part of Cain's App keeps stopping"
+      M="One of the App's own parts has stopped several times${c}. The App starts it again by itself each time, now more slowly, up to 10 minutes apart, and this comes down after an hour without a stop. $DETAILS" ;;
     self-off) T="Cain needs one switch turned on"
       M="Cain's App can't restart itself: his Discord channel stayed down${c}, and the Supervisor's Watchdog switch for the Cain App is off, so a restart would leave him down. That switch is the one thing only you can turn on: Home Assistant, Settings, Apps, Cain, Watchdog. Meanwhile the App keeps restarting his session by itself. With it on, the App also comes back by itself after a crash or a kill." ;;
     self-refused) T="Cain's App couldn't restart itself"
@@ -355,6 +360,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     turn) CT="Cain's long turn ended"; CM="Cain's long turn ended: his screen is free again." ;;
     watchdog) CT="Cain's App can restart itself again"; CM="The Supervisor's Watchdog switch for the Cain App is on: the App can restart itself, and comes back by itself after a crash or a kill." ;;
     selfrestart) CT="Cain's App stays up"; CM="Cain's App is up, and his Discord channel is connected." ;;
+    service) CT="Cain's App parts stay up"; CM="No part of Cain's App has stopped for an hour." ;;
     panel) CT="Cain's App page is back"; CM="Cain's App page and its health check are running again." ;;
     tamper) CT="Cain's probe folders are right again"; CM="Cain's probe folders are the App's alone again, and its liveness checks run." ;;
     review) CT="Cain's review safeguards are back on"; CM="Cain's review-round cap and usage guard are on again, and Ship decisions resume: their files are the App's alone." ;;
@@ -670,7 +676,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers) groups="$1" ;;
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|service) groups="$1" ;;
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
@@ -757,6 +763,11 @@ tick() {
     if [ $(( $(date +%s) - $(stat -c %Y "$fs") )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed stopped writing its status" || rc=1
     else clear_groups surfacewd || rc=1; fi
   elif [ $(( $(date +%s) - boot )) -gt "$FEED_STALE_S" ]; then tell surface-stopped "the feed has written no status since the App started" || rc=1; fi
+  # The App's supervised parts (serve.sh, 0.35.4): each touches its .bad mark when it ends once too often. A mark
+  # an hour old goes; with none left, and the App up an hour (a new container starts with no marks), the alarm clears.
+  local sd="${NOTICE_SERVE_DIR:-/run/cain/serve}"
+  find "$sd" -maxdepth 1 -name '*.bad' -mmin +60 -delete 2>/dev/null || true
+  if [ -z "$(find "$sd" -maxdepth 1 -name '*.bad' 2>/dev/null | head -n 1)" ] && [ $(( $(date +%s) - boot )) -gt 3600 ]; then clear_groups service || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi

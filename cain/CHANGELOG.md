@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.4
+
+- Seven of Cain's helper programs now start again by themselves after a crash: his Discord connection, the record keeper, the site feed, the PC job keeper, the review runner, the security watch and the liveness checks. Before, one that stopped on an error stayed down until the whole App restarted, and nothing told you.
+- Each has one small supervisor of its own that starts it again within seconds. If it stops 3 times in a row, or 5 times in 4 hours, you are told once, in plain words, on Discord and your phone. The App keeps trying after that, more slowly, up to 10 minutes apart, and the alarm comes down by itself after an hour without a stop.
+- Only one copy of a helper ever runs, even if the App's start script or a supervisor is killed outright. A leftover copy is ended first, then the new one starts.
+- Not changed: the part that takes your taps already restarted itself and stays as it was. A helper that hangs without stopping is still not noticed by this; the outside heartbeats cover two of them. The Discord inbox upkeep no longer stops for good at its first error.
+- Nothing to set and nothing new to look at.
+
 ## 0.35.3
 
 - Cain can send you files again. Every attachment failed because the part of the App that talks to Discord wasn't allowed to open the folder where the files waited. That folder now sits where it can. Nothing else about sending changes: the same limits on number and size, and Cain can still attach only files he can read himself.
