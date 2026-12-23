@@ -129,6 +129,6 @@ def test_a_listed_schools_mail_is_read_whatever_its_subject(h):
     (1, "Due to snow, our # is cancelled."), (0, "The # is not cancelled."),
     (0, "#: dress rehearsal moved to Dec 9"), (0, "The rehearsal for the # is cancelled."),
     (0, "Picture day is cancelled, and the # is Dec 10."), (0, "The # is cancelled for Room 4."),
-    (0, "The # is cancelled. Please ignore our last message.")])
+    (1, "The # is cancelled. Thank you."), (0, "The # is cancelled. Kidding!"), (0, "The # is cancelled. Update: the # is on.")])
 def test_the_words_that_tell_a_change_of_this_very_thing(ok, text):
     assert bool(says(text.replace("#", "winter concert"), "Winter concert")) == ok

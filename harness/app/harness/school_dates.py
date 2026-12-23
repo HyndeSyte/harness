@@ -190,8 +190,10 @@ _KNOWN = (rf"(?:{_CHANGE}|{_NEARBY}|(?:qn|qq|the|an?|our|this|that|to|for|of|on|
           r"has|have|had|must|we|its?|originally|previously|scheduled|planned|set|held|due|because|snow|storm|ice|weather|"
           r"illness|low|staffing|safety|power|outage|school|year|unfortunately|sadly|sorry|say|announced?|please|note|important|"
           r"news|about|reminder|update|date|day|time|place|same|new|until|till)\b)")
+_THANKS = r"(?:thanks?|you|your|understanding|patience|any|inconvenience|a|will|be|follow|shared?|sent|soon|more|details|refunds?)\b"
 _GOES_ON = re.compile(r"(?i)(?:it|this|that|only|instead|(?:the |its |our )?new (?:date|day|time))\b")
-_TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|error|correction|back on|still on|ahead|as planned)\b")
+_TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|error|wrong\w*|correct\w*|apolog\w+|oops|not true|"
+                         r"(?:back|still|go(?:es)?|is|are) on|after all|ahead|as planned)\b(?! (?:\w+day|\w+\.? \d))")
 _PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
 
 
@@ -209,12 +211,13 @@ def says(text: str, what: str, off: bool = False) -> str:
     for part in _sentences(text):
         t = re.sub(rf"(?i)\b{name}\b", "qn", _CLOCK.sub(" qq ", _DATE.sub(" qq ", part)))
         named = re.search(r"\bqn\b", t)
-        if not named and not (last and _GOES_ON.match(part)):
+        if not named and not (last and ("qq" not in t or _GOES_ON.match(part))):     # what comes right after may undo it
             last = False
             continue
-        if re.search(r"[\w?]", re.sub(rf"(?i)\b{_KNOWN}", "", t)):
-            return ""
         last = not named or bool(re.search(rf"(?i)\b{_OFF if off else _CHANGE}", t))
+        if re.search(r"[\w?]", re.sub(rf"(?i)\b(?:{_KNOWN}{'' if named else '|' + _THANKS})", "", t)) or not last and re.search(
+                r"(?i)\b(?:is|are|will|has|have)\b|\bon\W*$", t):       # "the concert is on", after all
+            return ""
         out += [part] * last
     return "" if _TAKEN_BACK.search(text) else " ".join(out)
 
