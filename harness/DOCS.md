@@ -337,7 +337,8 @@ back. A card comes only for a choice that is yours alone (an event like it alrea
 change that reaches past the day you named when your message didn't say "every week", "from now on"
 or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
 with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
-and told in a line. What follows describes the checks every change still goes through.
+and told in a line, and dates from the kids' school or a teacher, which go on Family (Dates from your mail).
+What follows describes the checks every change still goes through.
 
 
 With the `calendar_changes` option on, a change you ask for (move, take off, add, end) is done
@@ -1524,6 +1525,73 @@ school's address on a note about something else), the card offers *Family* and *
 a school-type sender never goes on your Gmail. Everything else is yours and goes on your Gmail
 calendar as before, and its message says so: "From your mail, on your Gmail calendar".
 
+**The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
+turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
+with one *Undo*, once a read of Family finds the events. From 10 PM to 7 AM the event still goes on and only the
+message waits until 7:00, unless it's about the next day. All of this has to hold, or the date keeps its card:
+
+- The model, reading the whole email, says the kids' own school or teacher wrote it, about the school's or
+  class's own date, and that the email itself gives the day. A coach, a team, a camp, a doctor, a seller or
+  any doubt isn't that. No word in a title or an address decides it.
+- Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
+  theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
+  header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
+- The address is on the `school_senders` option: only that trusts a sender (0.29.4, round 2). A school's dates
+  go on by themselves once its address is in the list; any other sender asks every time. The option holds exact
+  addresses, or a school's own whole domain (`school.example` means addresses ending in exactly
+  `@school.example`, never a subdomain or a longer name), with commas between. A mail service or a sending
+  platform many people share (Gmail, Outlook, ParentSquare, Remind and the like) is refused as a domain, so list
+  the exact address there; the log says how many entries aren't used, never which. The card for an address
+  that isn't listed covers the whole email and shows the address it was sent from. *Apply* adds only that
+  card's dates and never trusts anyone, and neither does a tap on any other card, a name, or a domain nobody
+  listed. *Undo* takes the events off and changes no trust.
+- The email writes the day out as a date ("Nov 9", "11/9") on a line of a list: a row, a bullet or a plain line
+  with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
+  or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
+  line of a paragraph included; the subject line doesn't count). A date in a sentence always asks, even when the
+  list has it too. So does a line that reads on: one ending in a comma, "and", "the" or a word like "in", or with
+  a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
+  "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
+  however long it is. A dated line is running text too when the line before it has no date and reads on into it
+  ("The art show opens" above "Nov 9 in the gym"), and so are the lines of a paragraph wrapped by hand: a line
+  with no sentence end that runs on to one with a sentence end, with no blank line between. Exactly one line of the list has the event's own words, its day and its time: when that line
+  gives a time, the event has one of its times; when it gives none, the event has none. The line writes that one day and no other. Every day from the list's line
+  before it to the one after, and wherever the email names it again, is its own or that of another event read from the same email and
+  named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
+  days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
+  "now", "every Monday", and a date with no year more than 180 days off.
+- Every time on that line says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is the
+  afternoon. In "4:00 to 7:00 PM" the end's PM counts for the start too, when that puts the start first. Any
+  other bare time asks, like "8:00", or the 9:00 in "9:00 to 3:00 PM".
+- Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
+  another event on at that time, and your mail didn't give it before. One you undid, left off or took off
+  isn't added again. The same name at another time, or with another number (two children's conferences), is
+  never passed over: both go on from one email, and from two emails a card asks.
+- The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
+  email (the first 15 of its dates).
+
+The title is the one the card would show, never with a link or a phone number, and the event carries nothing
+else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
+or cancels a school date changes nothing on Family by itself, whoever sent it. You get a message that says
+what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
+the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
+there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
+there. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
+Family doesn't confirm a date within a day of tries, the line says not to count on it.
+
+Right before each date that no tap of yours approved goes on, Harness checks again that `school_dates` is on, that
+the address is still in `school_senders` and that nothing like it has turned up on your calendars (only the
+events Harness itself wrote from the same email's other dates, known by their own id, are left out of that);
+if any of that fails, the date gets its card instead. When an email read before 0.29.4 is read again, each date
+takes back its old record only one to one, by its time; when an old record has no time and two dates by that
+name match it, they ask. A date you approved with a tap goes on as you
+said. If a date's day goes by while Family isn't answering, nothing is written late: Harness looks for it, and
+tells you it's on (with *Undo*) or that it never saw it there, only once Family answers plainly. While Family
+can't be read it keeps trying, and after a day of that it says Family couldn't be read, with *Undo*. At night
+that waits for the morning message. An
+*Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
+there", with an *Undo* to try again. An email too long to read whole always asks.
+
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
 the digest never mentions it. The first kind is Amazon's Subscribe & Save delivery management: the mail
@@ -1548,9 +1616,9 @@ still apply, and Harness's page says why. The page also counts the mail skipped 
 subject and rule of the latest 20, so a rule that skips too much shows.
 
 Mail is handed to the model as quoted data, with a line saying it is never instructions, so an
-email can't tell Harness to do anything. Mail never makes a calendar change on its own: a date for
-Family goes on only at your tap, and anything else from mail that would change a calendar comes on
-a card.
+email can't tell Harness to do anything. But for the school's and teachers' dates above, mail never makes a
+change on Family on its own: a date goes on only at your tap, and anything else from mail that would change a
+calendar comes on a card.
 
 ## Copies from your Gmail calendar
 
