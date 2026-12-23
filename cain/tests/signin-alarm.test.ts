@@ -1,7 +1,7 @@
 // The sign-in alarm (probe/core.ts signedOut and transcriptSays, c1/signin-facts.ts state, notice.sh's needs-signin):
 // told once when Claude refuses his sign-in or it is gone, never while he works, whatever his screen or his output says.
 // The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 setDefaultTimeout(30_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,6 +55,7 @@ function world(dir = mkdtempSync(join(tmpdir(), "signin-"))) {
     hourly: () => JSON.parse(readFileSync(p.hourly, "utf8")) as Hourly,
   };
   w.session(T - 3600);
+  p.c1Marks = [join(dir, "c1"), join(dir, "c1run")];
   return w;
 }
 const TOLD = "tell needs-signin", OVER = "clear login";
@@ -64,11 +65,14 @@ function sender(hook: boolean) {
   const d = mkdtempSync(join(tmpdir(), "signin-notice-"));
   mkdirSync(join(d, "opt")); mkdirSync(join(d, "bin"));
   writeFileSync(join(d, "opt", "alert.sh"), `#!/bin/bash\n[ ! -f "${d}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${d}/bot"\n`, { mode: 0o755 });
-  writeFileSync(join(d, "bin", "curl"), `#!/bin/bash\ncat > /dev/null\necho post >> "${d}/ha"\n`, { mode: 0o755 });
+  // Home Assistant: each post counted (ha) and its body kept (habody); hadown: it takes nothing.
+  writeFileSync(join(d, "bin", "curl"), `#!/bin/bash\ncat > /dev/null\n[ ! -f "${d}/hadown" ] || exit 7\necho post >> "${d}/ha"\n`
+    + `p=""; for a in "$@"; do [ "$p" != --data-binary ] || printf '%s\\n' "$a" >> "${d}/habody"; p="$a"; done\n`, { mode: 0o755 });
   if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(d, "options.json"), JSON.stringify(hook ? { notice_hook: "h".repeat(40) } : {}));
   const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d, NOTICE_DAY_S: "0" };
   return { d, run: (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env }).exitCode,
+    full: (...a: string[]) => { const r = Bun.spawnSync(["bash", NOTICE, ...a], { env }); return { rc: r.exitCode, err: r.stderr.toString() }; },
     lines: (f: string) => existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").trim().split("\n") : [] };
 }
 describe("never while he works", () => {
@@ -618,5 +622,261 @@ describe("review round 2 of the sign-in alarm", () => {
     w.file = "out";
     await w.pass(T + 5 * MIN);
     expect(w.hourly().asked).toBe(T + 5 * MIN);
+  });
+});
+
+describe("the sign-in follow-ups (0.35.8)", () => {
+  const WORKS = "Cain's Claude sign-in works again.";
+  const EASED = "Cain's sign-in works again; his bot may not have said so.";
+  // The run script's hold and breach stop end his session with the mode file still saying own: c1/check.sh's marks say so.
+  // His run ended with it, as the run script's no_session records it (session-gone).
+  const mark = (dir: string, where: "c1" | "c1run", f: "check-held" | "check-failed", on: boolean) => {
+    mkdirSync(join(dir, where), { recursive: true });
+    if (on) writeFileSync(join(dir, where, f), "0.35.8 the check couldn't finish\n"); else rmSync(join(dir, where, f), { force: true });
+    const run = join(dir, "run", "session.json");
+    if (on) writeFileSync(run, JSON.stringify({ ...JSON.parse(readFileSync(run, "utf8")), ended: T }));
+  };
+  test("1. stopped in the new way past the cap: nothing told, the waits start anew on resume, and a told mark stays", async () => {
+    for (const [where, f] of [["c1", "check-held"], ["c1run", "check-held"], ["c1", "check-failed"]] as const) {
+      const w = world();
+      await w.pass(T);
+      w.claude = null; w.lines!.push(refusal(T + 60));
+      await w.pass(T + 5 * MIN);
+      mark(w.dir, where, f, true);                                         // held across the cap, mode still own
+      await w.run(T + 10 * MIN, T + 45 * MIN);
+      expect([where, f, w.said, w.hourly().out, w.hourly().first]).toEqual([where, f, [], undefined, undefined]);
+      mark(w.dir, where, f, false);
+      w.session(T + 49 * MIN);
+      await w.run(T + 50 * MIN, T + 55 * MIN);                             // a fresh wait: not told yet
+      expect([where, f, w.said]).toEqual([where, f, []]);
+      await w.pass(T + 60 * MIN);
+      expect([where, f, w.said]).toEqual([where, f, [TOLD]]);
+    }
+    const w = world();                                                     // told before the stop
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    mark(w.dir, "c1", "check-held", true);
+    w.claude = "works"; w.lines!.push(reply(T + 16 * MIN));               // nothing judged while stopped, not even this
+    await w.run(T + 20 * MIN, T + 55 * MIN);
+    expect([w.said, existsSync(w.p.signinTold)]).toEqual([[TOLD], true]);
+    mark(w.dir, "c1", "check-held", false);
+    w.session(T + 59 * MIN);
+    await w.run(T + 60 * MIN, T + 70 * MIN);
+    expect(w.said).toEqual([TOLD, OVER]);
+  });
+  test("round 1, 1. a mark left behind while his session runs again silences nothing: told, and cleared once he works", async () => {
+    for (const [where, f] of [["c1", "check-held"], ["c1run", "check-failed"]] as const) {
+      const w = world();
+      mkdirSync(join(w.dir, where), { recursive: true });
+      writeFileSync(join(w.dir, where, f), "0.35.8 left from an earlier stop\n");   // his run on file is live: not ended, not asked
+      await w.pass(T);
+      w.claude = "refused"; w.lines!.push(refusal(T + 60));
+      await w.run(T + 5 * MIN, T + 15 * MIN);
+      expect([where, f, w.said]).toEqual([where, f, [TOLD]]);
+      w.claude = "works"; w.lines!.push(reply(T + 16 * MIN));
+      await w.run(T + 20 * MIN, T + 25 * MIN);
+      expect([where, f, w.said, existsSync(w.p.signinTold)]).toEqual([where, f, [TOLD, OVER], false]);
+    }
+  });
+  test("round 1, 1. a mark with the run the App asked to end holds judging, and a live run beside it doesn't", async () => {
+    const w = world();
+    mkdirSync(join(w.dir, "c1"), { recursive: true }); writeFileSync(join(w.dir, "c1", "check-held"), "0.35.8 held\n");
+    writeFileSync(w.p.asked, `${"a".repeat(16)}\n`);                     // the run script's session-asked for this very run
+    await w.pass(T);
+    w.claude = null; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 45 * MIN);
+    expect([w.said, w.hourly().out]).toEqual([[], undefined]);
+    rmSync(w.p.asked);                                                     // the asked mark is for another run now: his is live
+    writeFileSync(w.p.asked, `${"b".repeat(16)}\n`);
+    w.lines!.push(refusal(T + 46 * MIN));
+    await w.run(T + 50 * MIN, T + 60 * MIN);
+    expect(w.said).toEqual([TOLD]);
+  });
+  test("2. the all-clear is said to his bot exactly once through a save that fails after it was said, and a restart", async () => {
+    const s = sender(false), w = world(); w.send = s.run;
+    const nd = join(s.d, "c1", "notice.d");
+    // His bot takes the all-clear, and the save right after it fails: the stand-in blocks the state's temp file.
+    writeFileSync(join(s.d, "opt", "alert.sh"), `#!/bin/bash\n[ ! -f "${s.d}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${s.d}/bot"\n`
+      + `case "$1" in *"works again"*) [ ! -f "${s.d}/block" ] || mkdir -p "${nd}/.login.tmp" ;; esac\n`, { mode: 0o755 });
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    expect([w.said, s.lines("bot").filter((l) => l.includes("sign-in")).length > 0]).toEqual([[TOLD], true]);
+    writeFileSync(join(s.d, "block"), "");
+    w.claude = "works";
+    await w.run(T + 20 * MIN, T + 40 * MIN);                               // cleared again at each pass, exit 6
+    const clears = () => s.lines("bot").filter((l) => l.includes(WORKS)).length;
+    expect([clears(), existsSync(w.p.signinTold), w.said.filter((x) => x === OVER).length > 1]).toEqual([1, true, true]);
+    rmSync(join(s.d, "block")); rmSync(join(nd, ".login.tmp"), { recursive: true });
+    const v = world(w.dir); v.send = s.run;                                // the App restarted
+    await v.run(T + 45 * MIN, T + 55 * MIN);
+    expect([clears(), existsSync(w.p.signinTold), existsSync(join(nd, "login"))]).toEqual([1, false, false]);
+  });
+  test("2. his bot not taking the all-clear keeps it owed: said once it takes it, and only then", async () => {
+    const s = sender(false), w = world(); w.send = s.run;
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    writeFileSync(join(s.d, "down"), "");
+    w.claude = "works";
+    await w.run(T + 20 * MIN, T + 30 * MIN);
+    const clears = () => s.lines("bot").filter((l) => l.includes(WORKS)).length;
+    expect([clears(), existsSync(w.p.signinTold), readFileSync(join(s.d, "c1", "notice.d", "login"), "utf8")]).toEqual([0, true, expect.stringContaining("over owed")]);
+    rmSync(join(s.d, "down"));
+    await w.run(T + 35 * MIN, T + 50 * MIN);
+    expect([clears(), existsSync(w.p.signinTold)]).toEqual([1, false]);
+  });
+  // A sign-in alarm's state as notice.sh keeps it, written straight into its folder.
+  const state = (s: ReturnType<typeof sender>, g: string, o: Record<string, string>) => {
+    const nd = join(s.d, "c1", "notice.d"); mkdirSync(nd, { recursive: true });
+    const all = { kind: "needs-signin", cause: "", sent: "0", fp: "", discord: "1", clear: "0", shown: "0", told: "1", ref: "", over: "", overat: "0", ...o };
+    writeFileSync(join(nd, g), Object.entries(all).map(([k, v]) => `${k} ${v}\n`).join(""));
+    return join(nd, g);
+  };
+  test("round 1, 6. an end found under way isn't said again: a warning in the App log, and Home Assistant's notification stays up", () => {
+    const s = sender(true), at = String(Math.floor(Date.now() / 1000) - 60);   // under a day ago: it isn't let go yet
+    const f = state(s, "login", { clear: "1", shown: "1", sent: String(T), over: "sending", overat: at });
+    const r = s.full("clear", "login");
+    // (Round 2, 4) It stays up in plain words: one post, the all-clear's words, not the refusal's.
+    expect([r.rc, s.lines("bot"), s.lines("ha")]).toEqual([0, [], ["post"]]);
+    expect(s.lines("habody").map((l) => JSON.parse(l).message)).toEqual([EASED]);
+    expect(r.err).toContain("[cain] warning: alarm 'needs-signin': its end was going to his bot at ");
+    expect(r.err).toContain("at most once");
+    expect(readFileSync(f, "utf8")).toContain("over unsure\n");
+    s.run("tick");                                                          // the tick takes nothing down either
+    expect([existsSync(f), s.lines("bot").filter((l) => l.includes(WORKS)), s.lines("habody").filter((l) => !l.includes('"state":"test"')).length]).toEqual([true, [], 1]);
+    expect(readFileSync(f, "utf8")).toContain("over unsure\n");
+    const g = state(s, "login", { clear: "1", shown: "0", over: "sending", overat: String(T) });   // nothing shown: nothing to keep up
+    expect([s.run("clear", "login"), existsSync(g), s.lines("bot").filter((l) => l.includes(WORKS))]).toEqual([0, false, []]);
+  });
+  test("round 1, 6. an end under way records when it went", () => {
+    const s = sender(false);
+    writeFileSync(join(s.d, "down"), "");
+    const f = state(s, "login", {});
+    expect(s.run("clear", "login")).toBe(5);
+    expect(readFileSync(f, "utf8")).toMatch(/\nover owed\noverat [1-9][0-9]{9}\n/);
+  });
+  test("round 1, 7. shown in Home Assistant with his bot down: a code of its own, the told mark kept, and said once he is back", async () => {
+    const s = sender(true), w = world(); w.send = s.run;
+    await w.pass(T);
+    w.claude = "refused"; w.lines!.push(refusal(T + 60));
+    await w.run(T + 5 * MIN, T + 15 * MIN);
+    const nd = join(s.d, "c1", "notice.d");
+    expect([w.said, readFileSync(join(nd, "login"), "utf8")]).toEqual([[TOLD], expect.stringContaining("shown 1\n")]);
+    writeFileSync(join(s.d, "down"), "");
+    expect(s.run("clear", "login")).toBe(7);
+    w.claude = "works";
+    await w.run(T + 20 * MIN, T + 30 * MIN);
+    const clears = () => s.lines("bot").filter((l) => l.includes(WORKS)).length;
+    expect([clears(), existsSync(w.p.signinTold), readFileSync(join(nd, "login"), "utf8")]).toEqual([0, true, expect.stringContaining("over owed")]);
+    s.run("tick");
+    expect(existsSync(join(nd, "login"))).toBe(true);                       // the tick doesn't drop what is owed
+    rmSync(join(s.d, "down"));
+    await w.run(T + 35 * MIN, T + 45 * MIN);
+    expect([clears(), existsSync(w.p.signinTold), existsSync(join(nd, "login"))]).toEqual([1, false, false]);
+  });
+  test("round 1, 8. a sign-in alarm in another group that can't be saved as over gives 1, the login group's 6", () => {
+    // probe: 0.35.3 kept it there; all: never its group, so notice.sh doesn't take it for an alarm there (0, nothing done).
+    for (const [g, want] of [["probe", 1], ["all", 0], ["login", 6]] as const) {
+      const s = sender(false);
+      state(s, g, {});
+      mkdirSync(join(s.d, "c1", "notice.d", `.${g}.tmp`));                  // the save's temp file can't be written
+      expect([g, s.run("clear", g), s.lines("bot")]).toEqual([g, want, []]);
+    }
+  });
+});
+
+describe("review round 2 of the sign-in follow-ups (0.35.8)", () => {
+  const WORKS = "Cain's Claude sign-in works again.";
+  const EASED = "Cain's sign-in works again; his bot may not have said so.";
+  const NOW = () => Math.floor(Date.now() / 1000);
+  const state = (s: ReturnType<typeof sender>, g: string, o: Record<string, string>) => {
+    const nd = join(s.d, "c1", "notice.d"); mkdirSync(nd, { recursive: true });
+    const all = { kind: "needs-signin", cause: "", sent: "0", fp: "", discord: "1", clear: "0", shown: "0", told: "1", ref: "", over: "", overat: "0", eased: "0", ...o };
+    writeFileSync(join(nd, g), Object.entries(all).map(([k, v]) => `${k} ${v}\n`).join(""));
+    return join(nd, g);
+  };
+  // What Home Assistant was sent for the sign-in alarm (the tick's probe and the site feed's alarm left out).
+  const posts = (s: ReturnType<typeof sender>) => s.lines("habody").map((l) => JSON.parse(l)).filter((b) => b.state !== "test" && b.alarm === "needs-signin");
+  test("2. an owed all-clear of a 0.35.3 sign-in alarm in the probe group, with a notification shown, gives 5; the login group's 7", () => {
+    for (const [g, want] of [["probe", 5], ["login", 7]] as const) {
+      const s = sender(true);
+      writeFileSync(join(s.d, "down"), "");
+      const f = state(s, g, { shown: "1", sent: String(T) });
+      expect([g, s.run("clear", g), readFileSync(f, "utf8")]).toEqual([g, want, expect.stringContaining("over owed\n")]);
+    }
+  });
+  test("3. a new sign-in alarm after an end maybe never said, or owed, reaches his bot and Home Assistant, and its state starts afresh", () => {
+    for (const o of [{ over: "unsure", clear: "1", shown: "1", eased: "1", sent: String(T), overat: String(NOW() - 60) },
+      { over: "owed", clear: "1", shown: "1", eased: "1", sent: String(T), overat: String(NOW() - 60) }, { over: "owed", clear: "1", overat: String(NOW() - 60) }]) {
+      const s = sender(true);
+      const f = state(s, "login", o);
+      expect([o.over, o.shown, s.run("tell", "needs-signin")]).toEqual([o.over, o.shown, 0]);
+      expect([o.over, o.shown, s.lines("bot").length, posts(s).map((b) => b.state)]).toEqual([o.over, o.shown, 1, ["on"]]);
+      const st = readFileSync(f, "utf8");
+      for (const l of ["clear 0\n", "discord 1\n", "over \n", "overat 0\n", "eased 0\n", "shown 1\n"]) expect([o.over, o.shown, l, st.includes(l)]).toEqual([o.over, o.shown, l, true]);
+      // Its own end then goes as any: said once, and the notification comes down with the all-clear's own words.
+      expect([s.run("clear", "login"), existsSync(f), s.lines("bot").filter((l) => l.includes(WORKS)).length, posts(s).at(-1)?.message]).toEqual([0, false, 1, WORKS]);
+    }
+  });
+  test("4. owed, Home Assistant's notification is replaced by plain words, by the tick when it can't be at once, and once only", () => {
+    const s = sender(true);
+    writeFileSync(join(s.d, "down"), ""); writeFileSync(join(s.d, "hadown"), "");
+    const f = state(s, "login", { shown: "1", sent: String(T) });
+    expect([s.run("clear", "login"), posts(s), readFileSync(f, "utf8")]).toEqual([7, [], expect.stringContaining("eased 0\n")]);
+    rmSync(join(s.d, "hadown"));
+    s.run("tick");
+    expect([posts(s).map((b) => [b.state, b.message]), readFileSync(f, "utf8")]).toEqual([[["clear", EASED]], expect.stringContaining("eased 1\n")]);
+    s.run("tick"); expect(s.run("clear", "login")).toBe(7);
+    expect(posts(s).length).toBe(1);
+    rmSync(join(s.d, "down"));
+    expect([s.run("clear", "login"), existsSync(f), s.lines("bot").filter((l) => l.includes(WORKS)).length, posts(s).map((b) => b.message)]).toEqual([0, false, 1, [EASED, WORKS]]);
+  });
+  test("4. maybe never said, it stays a day in plain words, then the tick lets it go", () => {
+    for (const [ago, eased, kept, n] of [[60, "1", true, 0], [86_400 + 60, "1", false, 0], [86_400 + 60, "0", false, 1], [60, "0", true, 1]] as const) {
+      const s = sender(true);
+      const f = state(s, "login", { clear: "1", shown: "1", sent: String(T), over: "unsure", overat: String(NOW() - ago), eased });
+      s.run("tick");
+      const bot = s.lines("bot").filter((l) => l.includes("sign-in"));
+      expect([ago, eased, existsSync(f), posts(s).map((b) => b.message), bot]).toEqual([ago, eased, kept, Array(n).fill(EASED), []]);
+    }
+  });
+  test("5. every caller of notice.sh clear takes 7 as it takes 5, and the usage says what 5, 6 and 7 mean", () => {
+    const root = join(import.meta.dir, "..", "rootfs");
+    const files = [...new Bun.Glob("**/*").scanSync({ cwd: root, dot: true })].filter((f) => /\.(ts|sh)$|\/run$/.test(f) && !f.endsWith("notice.sh"));
+    const callers: string[] = [];
+    for (const f of files) {
+      const ls = readFileSync(join(root, f), "utf8").split("\n");
+      ls.forEach((l, i) => {
+        if (/^\s*(#|\/\/)/.test(l) || !/notice(\.sh)?"?\)? clear\b|notice\("clear"|NOTICE, "clear"|alarm clear\b/.test(l)) return;
+        const at = `${f}:${i + 1}`;
+        callers.push(at);
+        const near = ls.slice(i, i + 3).join("\n");
+        // Done only on 0 (or 0 and 1); or the code unused, for groups that never give 5, 6 or 7; or unstick.sh's
+        // wrapper, which takes only 0 and 1.
+        const ok = /<= ?1|> ?1\b|=== 0|!== 0|-le 1|\|\| true/.test(near) || /capfiles\.ts$/.test(f) || /notice\("clear", a\.clear\);/.test(l)
+          || (f.endsWith("unstick.sh") && /\[ "\$rc" -le 1 \]/.test(readFileSync(join(root, f), "utf8")));
+        expect([at, ok]).toEqual([at, true]);
+      });
+    }
+    expect(callers.length).toBeGreaterThanOrEqual(18);
+    const usage = readFileSync(NOTICE, "utf8");
+    for (const c of ["#   5  ", "#   6  ", "#   7  ", "5, 6 and 7 alike keep its mark"]) expect([c, usage.includes(c)]).toEqual([c, true]);
+  });
+  test("6. the App's stop of his session is logged when it starts and once when it ends, not every pass", async () => {
+    const said: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((m: string) => { said.push(String(m)); });
+    try {
+      const w = world();
+      await w.pass(T);
+      mkdirSync(join(w.dir, "c1"), { recursive: true }); writeFileSync(join(w.dir, "c1", "check-held"), "0.35.8 held\n");
+      writeFileSync(w.p.session, JSON.stringify({ id: "a".repeat(16), at: T - 3600, ended: T }));
+      await w.run(T + 5 * MIN, T + 30 * MIN);
+      rmSync(join(w.dir, "c1", "check-held")); w.session(T + 31 * MIN);
+      await w.run(T + 35 * MIN, T + 50 * MIN);
+      expect([said.filter((l) => l.includes("session is stopped by the App")).length, said.filter((l) => l.includes("no longer stopped by the App")).length]).toEqual([1, 1]);
+      expect(w.hourly().heldAt).toBeUndefined();
+    } finally { spy.mockRestore(); }
   });
 });

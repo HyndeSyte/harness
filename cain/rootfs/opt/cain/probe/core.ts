@@ -257,7 +257,8 @@ export function failedWords(p: Pass): string {
 // time proves nothing, and with no proof either way nothing changes.
 // Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out. sid: the
 // watched session; base: its start, kept with it, and its entries before it are a baseline.
-export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number; sid?: string; base?: number }
+// heldAt (0.35.8, round 2, 6): when the App's stop of his session in the new way began, so the probe says it once.
+export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number; sid?: string; base?: number; heldAt?: number }
 const SIGNIN_ERRORS = ["authentication_failed", "oauth_org_not_allowed"];
 // The newest time of each in the transcript's tail, by the entries' own times, not their order. Any other error (a usage
 // limit, the network, a login Claude Code held back itself for an organization's settings: stored_login_refused, which
