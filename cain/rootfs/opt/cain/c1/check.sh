@@ -35,7 +35,11 @@ MIN="${C1_CHECK_MIN:-45}"
 NOANSWER='{"ok": true, "failed": [], "unchecked": ["the check gave no answer"], "checks": 0}'
 once() {
   local raw n rc=0
-  raw="$(timeout 60 "$OPT/as-cain" bun "$OPT/c1/check.ts" 2>/dev/null | tail -n 1)" || rc=$?
+  # Started in the App's own folder ($OPT, /opt/cain) by full paths, with an empty environment but for the five
+  # named here and a home that doesn't exist: no variable of root's or of as-cain's (a PATH, a Bun setting)
+  # and no file of his shapes the run, only the image's own.
+  raw="$(timeout 60 "$OPT/as-cain" /usr/bin/env -i -C "$OPT" HOME=/nonexistent PATH=/usr/local/bin:/usr/bin:/bin \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=America/New_York /usr/local/bin/bun "$OPT/c1/check.ts" 2>/dev/null | tail -n 1)" || rc=$?
   if ! printf '%s' "$raw" | jq -e 'type == "object" and (.ok | type == "boolean") and (.failed | type == "array") and (.unchecked | type == "array") and (.checks | type == "number")' >/dev/null 2>&1; then
     printf '%s' "$NOANSWER"; return
   fi

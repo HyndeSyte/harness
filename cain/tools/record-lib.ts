@@ -94,9 +94,8 @@ export function check(raw: string, c: Clone, at = new Date()): Check {
   const { req, error } = parseRequest(raw);
   if (error || !req) return { state: "rejected", line: `rejected: ${error}`, req };
   if (req.from === "cain" || req.id.startsWith("cain-")) return { state: "rejected", line: "rejected: requests in inbox/ can't speak for Cain", req };
-  if (req.kind === "note" && req.from !== "page") return { state: "rejected", line: "rejected: notes come only from Dane's page", req };
+  if (req.from === "page" || req.kind === "note") return { state: "rejected", line: "rejected: the record takes nothing sent as the page, and no notes for Cain", req };
   if (logLines(c).some((o) => o.id === req.id)) return { state: "rejected", line: "rejected: an id that was already used", req };
-  if (req.kind === "note") return { state: "ok", line: "ok: a note for Cain", req };
   const out = plan(req, treeAt(c), { at, holds: holdsAt(c) });
   if (out.state !== "ok") return { state: out.state, line: `${out.state}: ${out.reason}`, req };
   const parts = [...out.writes.keys()];

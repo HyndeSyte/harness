@@ -125,8 +125,11 @@ type Paths = ReturnType<typeof paths>;
 function guard(p: string): void { const d = dirname(p); if (GUARDED.has(d)) checkFolder(d); }
 // A file under the probe's folders is opened without following a link (O_NOFOLLOW; Bun has no openat,
 // so it is the path under the folder just looked at) and read only when it is a plain file.
+// A file's body a lenient pass couldn't write (null: couldn't remove), until an operation on it works.
+const unkept = new Map<string, string | null>();
 const text = (p: string) => {
   const d = dirname(p);
+  if (unkept.has(p)) { guard(p); return unkept.get(p)!; }
   if (!GUARDED.has(d)) { try { return readFileSync(p, "utf8"); } catch { return null; } }
   checkFolder(d);
   let fd: number;
@@ -134,7 +137,7 @@ const text = (p: string) => {
   try { return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : null; } catch { return null; } finally { closeSync(fd); }
 };
 const json = <T>(p: string): T | null => { const t = text(p); try { return t === null ? null : JSON.parse(t) as T; } catch { return null; } };
-const exists = (p: string) => { guard(p); try { lstatSync(p); return true; } catch { return false; } };
+const exists = (p: string) => { guard(p); if (unkept.has(p)) return unkept.get(p) !== null; try { lstatSync(p); return true; } catch { return false; } };
 // Tests only: a removal or a write made to fail on purpose (follow-ups 3 and 4). Never kept in module state
 // (round 2, H; round 3, 4): a pass or a take builds its own file operations from its dependencies
 // (PassDeps.faults, TakeIO.faults) with ioOf, and hands them down to every write and removal it makes, so two
@@ -286,6 +289,23 @@ export interface PassDeps {
 // Stop changes none of it: his session runs and answers through a Stop. Only the App's own stopped
 // mode (mode none: the App stopped his session on purpose and has told him) silences the alarm and
 // the ping.
+// The same operations, but one that fails (no room left on the disk) is logged and the pass goes on, so its
+// alarm is still decided and told. What couldn't be put on the disk is kept by this process instead (unkept),
+// where text and exists read it first: the next pass builds on this one, not on an older saved one, and an
+// alarm it told isn't told again. An operation that works drops the kept copy. `failed` counts the ones that
+// didn't. A folder that isn't the probe's own still ends the pass.
+function lenient(io: Io): Io & { failed: number } {
+  const keep = (f: string, body: string | null, op: () => void) => {
+    try { op(); unkept.delete(f); }
+    catch (e) {
+      if (e instanceof FolderTampered) throw e;
+      lax.failed++; unkept.set(f, body);
+      log(`couldn't ${body === null ? "remove" : "write"} ${f}, so it is kept in memory for now: ${String(e).slice(0, 80)}`);
+    }
+  };
+  const lax = { failed: 0, rm: (f: string) => keep(f, null, () => io.rm(f)), write: (f: string, body: string, mode?: number) => keep(f, body, () => io.write(f, body, mode)) };
+  return lax;
+}
 export async function runPass(d: PassDeps): Promise<Pass> { return passOnce(d, ioOf(d.faults)); }
 async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const { p, now } = d;
@@ -415,12 +435,20 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
       if (h.turnTold === undefined) delete h.busy;
     }
   }
+  const lax = lenient(io), ping = d.ping;
+  io = lax;
+  // A pass that couldn't keep its records sends no heartbeat: the outside check then tells of it.
+  d = { ...d, ping: async () => { if (!lax.failed) return ping(); log("this pass couldn't keep its records, so its outside heartbeat isn't sent"); return true; } };
+  // What an earlier pass couldn't put on the disk (an alarm's mark, or its removal) is tried again first, every
+  // pass, until it is there: a fresh process then reads what was told, and the heartbeat waits for it.
+  for (const [f, body] of [...unkept]) {
+    if (dirname(f) !== p.dir && dirname(f) !== p.run) continue;
+    if (body === null) io.rm(f); else io.write(f, body);
+  }
   io.write(p.hourly, JSON.stringify(h));
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
-  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
-  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : result.status === "signin" ? "his screen waits at a sign-in" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   // The alarm, once a stretch per kind, and its clearing.
   const recent: Pass[] = [...old.slice(-5).map((l) => { try { return JSON.parse(l) as Pass; } catch { return null; } }).filter((x): x is Pass => !!x), result];
   const kind = alarmFor(recent);
@@ -432,6 +460,9 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   } else if (result.status === "ok" && had) {
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  // The heartbeat last, once the alarm's mark is written too.
+  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
+  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : result.status === "signin" ? "his screen waits at a sign-in" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   return result;
 }
 

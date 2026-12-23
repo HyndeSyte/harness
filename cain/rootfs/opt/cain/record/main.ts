@@ -25,11 +25,15 @@ export type Config = {
   holds?: string;   // the keeper's own copy of the holds; default /data/record-holds.json (next to the queue)
   link?: string;    // the link's records, for his answers and taps (commitments); default /data/link/state.json
   stallKey?: string;   // the stall check's key (core.ts stallMark); default /data/record-stall.key, root's 0600
+  gitTimeoutMs?: number;   // how long one git call may take; default GIT_TIMEOUT_MS
+  cloneTimeoutMs?: number;   // how long the first download may take; default CLONE_TIMEOUT_MS
 };
 
 const MAX_RAW = 1_000_000;
 const MAX_NOTE = 2_000;
 const DOWN_AFTER_MS = 5 * 60_000;   // this long between good rounds counts as keeper downtime
+export const GIT_TIMEOUT_MS = 120_000;   // a git call with no answer by then is ended, and the round tried again
+export const CLONE_TIMEOUT_MS = 20 * 60_000;   // the first download of the whole record has its own, longer limit
 const KEEPER = "Cain's record keeper";   // the name on the keeper's own commits
 const log = (m: string) => console.log(`[record] ${m}`);
 
@@ -40,7 +44,9 @@ export function blobSha(content: string): string {
 
 class GitError extends Error {}
 
-function git(cfg: Config, args: string[], cwd = cfg.dir): string {
+function git(cfg: Config, args: string[], cwd = cfg.dir, limit = cfg.gitTimeoutMs ?? GIT_TIMEOUT_MS): string {
+  // No git call runs in a copy while an earlier ended call's cleanup there waits: it could take or meet that call's locks.
+  if (cwd === cfg.dir && !clearEnded(cfg.dir)) throw new GitError(`git ${args[0]}: not run, ${PENDING_CLEANUP}`);
   const env: Record<string, string> = { ...process.env as any, GIT_TERMINAL_PROMPT: "0" };
   if (cfg.token) {
     // Rewritten every time, so nothing planted there is ever used, and kept in root's own
@@ -55,19 +61,96 @@ function git(cfg: Config, args: string[], cwd = cfg.dir): string {
   }
   // Byte-exact files (the shas writers send are of the bytes as committed), links
   // checked out as plain files, and no hooks from the copy's own config.
-  const p = Bun.spawnSync(["git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
+  // Run under timeout(1), which makes its own process group and, at the limit, ends the whole group (git and
+  // every child it started: a transport, a pack writer), KILL 5 seconds after TERM. Bun's own limit is only a
+  // backstop. The group is the timeout's pid.
+  const p = Bun.spawnSync(["timeout", "-k", "5s", `${limit / 1000}s`, "git", "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null",
     "-c", `user.name=${KEEPER}`, "-c", "user.email=HyndeSyte@users.noreply.github.com", ...args],
-    { cwd, env, stdout: "pipe", stderr: "pipe" });
+    { cwd, env, stdout: "pipe", stderr: "pipe", timeout: limit + 15_000 });
+  if (p.exitedDueToTimeout || p.exitCode === 124 || p.exitCode === 137) {
+    // A call ended mid-update can leave git's locks (the index's, a ref's) in the keeper's private copy, and
+    // every later round would then fail on them. Cleared only once nothing of that call runs any more.
+    if (cwd === cfg.dir) {
+      ended.set(cfg.dir, p.pid);
+      if (!clearEnded(cfg.dir, 5_000)) log("an ended git call may still have a process running, so its locks are left for a later round");
+    }
+    throw new GitError(`git ${args[0]}: no answer in ${Math.round(limit / 1000)} seconds, so it was ended`);
+  }
   let out = (p.stdout.toString() + p.stderr.toString()).trim();
   if (cfg.token) out = out.split(cfg.token).join("<token>");
   if (p.exitCode !== 0) throw new GitError(`git ${args[0]}: ${out.split("\n")[0]}`);
   return out;
 }
 
+// By copy: the group of the call that was ended at its limit there, while its locks wait to be cleared. It stays
+// until that group has stopped and its cleanup succeeded, and no git call runs in that copy meanwhile.
+const ended = new Map<string, number>();
+const PENDING_CLEANUP = "an ended git call in this copy may still run, so its locks wait to be cleared";
+// How a process's stat is read; replaced only by tests.
+export const proc = { stat: (pid: string): string => readFileSync(`/proc/${pid}/stat`, "utf8") };
+const code = (e: unknown) => (e as { code?: string })?.code;
+// Whether any process of a group may still run (a zombie has ended). Only a confirmed disappearance counts as
+// ended: a stat file gone, or a signal-0 check that says no such process. Any other failure can't be told apart
+// from a member of the group, so the group counts as running. Without /proc nothing can be confirmed.
+function groupRuns(group: number): boolean {
+  let pids: string[];
+  try { pids = readdirSync("/proc").filter((n) => /^\d+$/.test(n)); } catch { return true; }
+  for (const pid of pids) {
+    let stat: string;
+    try { stat = proc.stat(pid); } catch (e) {
+      if (code(e) === "ENOENT") continue;   // ended meanwhile
+      try { process.kill(Number(pid), 0); } catch (k) { if (code(k) === "ESRCH") continue; }
+      return true;
+    }
+    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");   // state, ppid, pgrp, ...
+    if (Number(f[2]) === group && f[0] !== "Z") return true;
+  }
+  return false;
+}
+// Once the ended call's group has no process left: its index lock and ref locks (HEAD's, ORIG_HEAD's,
+// FETCH_HEAD's, packed-refs', and any under refs/) go. Waits up to `waitMs`; otherwise the next round tries again.
+// Says whether nothing waits any more in that copy.
+function clearEnded(dir: string, waitMs = 0): boolean {
+  const group = ended.get(dir);
+  if (group === undefined) return true;
+  const until = Date.now() + waitMs;
+  while (groupRuns(group)) {
+    if (Date.now() >= until) return false;
+    Bun.sleepSync(100);
+  }
+  const g = join(dir, ".git");
+  const locks = ["index.lock", "HEAD.lock", "ORIG_HEAD.lock", "FETCH_HEAD.lock", "packed-refs.lock"].map((n) => join(g, n));
+  const walk = (d: string) => {
+    let names: string[];
+    try { names = readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const f = join(d, n);
+      let dir = false;
+      try { dir = lstatSync(f).isDirectory(); } catch { continue; }
+      if (dir) walk(f); else if (n.endsWith(".lock")) locks.push(f);
+    }
+  };
+  walk(join(g, "refs"));
+  try {
+    for (const f of locks) if (existsSync(f)) { rmSync(f, { force: true }); log(`cleared ${f.slice(g.length + 1)}, left by the git call that was ended`); }
+  } catch (e) { log(`couldn't clear the ended git call's locks: ${(e as Error).message}`); return false; }
+  ended.delete(dir);
+  return true;
+}
+
 function sync(cfg: Config) {
+  // Before anything touches the copy (the index lock below included): while that cleanup waits, the round is skipped.
+  if (!clearEnded(cfg.dir)) throw new GitError(`round skipped with no git call run: ${PENDING_CLEANUP}`);
+
   if (!existsSync(join(cfg.dir, ".git"))) {
     mkdirSync(dirname(cfg.dir), { recursive: true });
-    git(cfg, ["clone", "--quiet", "-c", "core.symlinks=false", "-c", "core.autocrlf=false", cfg.remote, cfg.dir], dirname(cfg.dir));
+    // Downloaded beside the copy's place and moved in only when whole, so a download that was ended leaves
+    // nothing the next round would take for the copy: it starts again from nothing.
+    const part = `${cfg.dir}.part`;
+    rmSync(part, { recursive: true, force: true });
+    git(cfg, ["clone", "--quiet", "-c", "core.symlinks=false", "-c", "core.autocrlf=false", cfg.remote, part], dirname(cfg.dir), cfg.cloneTimeoutMs ?? CLONE_TIMEOUT_MS);
+    rmSync(cfg.dir, { recursive: true, force: true });
+    renameSync(part, cfg.dir);
   }
   rmSync(join(cfg.dir, ".git", "index.lock"), { force: true });   // left by a restart mid-commit
   git(cfg, ["fetch", "--quiet", "origin", cfg.branch]);
@@ -205,6 +288,8 @@ export function startStallKey(cfg: Config): string {
   } catch (e) { log(`couldn't make the stall check's key: ${(e as Error).message}`); return "failed"; }
 }
 
+const NO_PAGE = "the record takes nothing sent as the page: his words reach Cain through Discord or his site's signed messages";
+const NO_NOTES = "the record takes no notes for Cain: write to an item with the note op, or reach him through Discord";
 const jsonNames = (d: string) => readdirSync(d).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
 
 function pending(cfg: Config): Pending[] {
@@ -216,7 +301,7 @@ function pending(cfg: Config): Pending[] {
     const r = readRequest(local);
     // The local queue is Cain's alone: what's in it is from Cain, never a note from Dane.
     if (r.req && r.req.from !== "cain") r.error = "the local queue only takes requests from cain";
-    else if (r.req?.kind === "note") r.error = "notes come only from Dane's page";
+    else if (r.req?.kind === "note") r.error = NO_NOTES;
     out.push({ ...(r.error ? { error: r.error, req: r.req } : r), local, name });
   }
   const inbox = join(cfg.dir, "inbox");
@@ -225,7 +310,10 @@ function pending(cfg: Config): Pending[] {
     const { body, utf8, ...r } = readRequest(join(inbox, name));
     let keyed = false, logId: string | undefined, markBad = false;
     if (r.req && (r.req.from === "cain" || r.req.id.startsWith("cain-"))) r.error = "requests in inbox/ can't speak for Cain";
-    else if (r.req?.kind === "note" && r.req.from !== "page") r.error = "notes come only from Dane's page";
+    // No request speaks for the owner: the sender name "page" and the kind "note" carry no proof of who wrote
+    // them, so both are refused, logged, and never relayed to Cain.
+    else if (r.req?.from === "page") r.error = NO_PAGE;
+    else if (r.req?.kind === "note") r.error = NO_NOTES;
     if (r.req && (r.req.from === STALL || STALL_ID.test(r.req.id))) {
       // The stall check's name and its ids are its alone: without its good mark, rejected whole, and
       // logged under another id so the check's own request with that id still goes through.
@@ -489,17 +577,11 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
   log(`${o.id} from ${o.from}: ${o.state}${o.reason ? ` (${o.reason})` : ""}`);
   if (o.state === "done" && req) {
     for (const line of [...passLines(req, o), ...more]) relay(cfg, line);
-  } else if (o.state === "relayed" && req?.note) {
-    const about = req.note.about ? ` about ${clean(req.note.about, 120)}` : "";
-    const text = clean(req.note.text, MAX_NOTE);
-    relay(cfg, `Dane's page sent a note${about} (request ${o.id}). His words, as typed: «${text}»`);
   } else if (o.state === "conflict" || o.state === "rejected") {
     if (local) relay(cfg, `Your record change ${o.id} ("${o.summary}") was not applied: ${o.state}, ${o.reason}. Re-read the files and send it again if it's still needed.`);
-    else if (o.from === "page" && !unreadable) relay(cfg, `A change Dane made on his page (${o.id}, "${o.summary}") couldn't be saved: ${o.reason}. Apply what he meant yourself and tell him it's done.`);
     else log(`inbox request ${o.id} from ${o.from} was ${o.state}; recorded in log/requests`);
   } else if (o.state === "refused") {
     if (local) relay(cfg, `Your record change ${o.id} ("${o.summary}") was refused: ${o.reason}. That item has another holder; don't send it again.`);
-    else if (o.from === "page") relay(cfg, `A change Dane made on his page (${o.id}, "${o.summary}") wasn't saved: ${o.reason}. If the item is yours, apply what he meant yourself; if someone else holds it, file his words as a note on it.`);
     else log(`inbox request ${o.id} from ${o.from} was refused; recorded in log/requests`);
   }
 }
