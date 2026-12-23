@@ -5,6 +5,7 @@ Google. The model's reading is a table (ANSWERS by subject): what it would say o
 show what plain code does with that reading, right or wrong. Whether it reads that way is for a live check. All names,
 schools and addresses are invented. Today is Wed Oct 21, 2026, 9 AM."""
 import json
+import re
 from datetime import date
 
 import pytest
@@ -81,8 +82,19 @@ def tick(s, **later):
     s.md.run(paused=False)
 
 
-def get(s, subject, text, *items, frm=OFFICE, **kw):
-    """One email arrives, is read, and what comes of it is acted on."""
+GONE = [item("Acorn hunt", "2026-10-01"), item("Cider stand", "2026-10-02")]
+
+
+def rows(text):
+    """A list: each sentence on a line of its own, between two dates gone by."""
+    lines = [p.rstrip(".") for line in text.split("\n") for p in re.split(r"(?<=[.!?]) ", line)]
+    return "\n".join(["Oct 1: Acorn hunt", *lines, "Oct 2: Cider stand"])
+
+
+def get(s, subject, text, *items, frm=OFFICE, running=False, **kw):
+    """One email arrives, is read, and what comes of it is acted on. A text of one line comes as a list, unless `running`."""
+    if "\n" not in text and not running and "kind" not in kw:
+        text, items = rows(text), [*items, *GONE]
     n = len(s.inbox.mail) + 1
     s.inbox.mail[n] = raw(n, subject, text, frm, **kw)
     s.engine.answers[subject] = list(items)
@@ -126,7 +138,7 @@ def only_a_card(s):
 
 
 CONCERT = item("Winter concert", "2026-12-10", "18:30", was="2026-12-09")       # a stray "was" changes nothing
-CONCERT_TEXT = "The winter concert is Thursday, December 10 at 6:30 PM in the gym."
+CONCERT_TEXT = "The winter concert is Thursday, December 10 at 6:30 PM."
 PUT = ["20261210T233000Z On: Winter concert"]
 
 
@@ -161,11 +173,11 @@ TEN = [item("Picture day", "2026-11-02"), item("Book fair opens", "2026-11-05"),
        item("Report cards", "2026-12-11"), item("Pajama day", "2026-12-18")]
 
 
-def test_of_a_newsletters_ten_dates_nine_go_on_in_one_message_and_a_bare_time_asks(s):
-    get(s, "Maple School news", NEWSLETTER, *TEN)                    # "4:00 to 7:00 p.m.": 4:00 itself says neither
-    assert len(family(s)) == 9
-    [(text, buttons)] = [m for m in told(s) if "now on Family" in m[0]]
-    assert text.count("\n") == 9 and buttons == ["Undo these"] and "onference" not in text
+def test_a_newsletters_ten_dates_go_on_in_one_message(s):
+    get(s, "Maple School news", NEWSLETTER, *TEN)
+    assert len(family(s)) == 10
+    [(text, buttons)] = told(s)
+    assert text.count("\n") == 10 and buttons == ["Undo these"] and "Thu Nov 12 at 4:00 PM" in text
     tap(s, "Undo these")
     assert family(s) == []
 
@@ -201,20 +213,36 @@ IN_PARAGRAPH = [item("Farm field trip", "2026-11-09", "09:00"), CONCERT]
     (BULLETS, IN_BULLETS, "plain"),
     ("<p>Mark your calendars:</p><ul>" + "".join(f"<li>{x[4:]}</li>" for x in BULLETS.splitlines() if "*" in x) + "</ul>",
      IN_BULLETS, "html"),
-    (PARAGRAPH, IN_PARAGRAPH, "plain"), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html")])
-def test_dates_one_to_a_line_or_a_sentence_all_go_on(s, text, items, kind):
+])
+def test_dates_one_to_a_line_all_go_on(s, text, items, kind):
     get(s, "Maple School news", text, *items, kind=kind)
     assert len(family(s)) == len(items) and [b for _, b in told(s)] == [["Undo these"]]
 
 
-@pytest.mark.parametrize("text, kind", [
-    ("Book fair\nDec 7\nto Dec 11", "plain"), ("Book fair opens Dec 7\n\nin the library\n\nCloses Dec 11", "plain"),
-    ("<p>Book fair opens Dec 7</p><p>Closes Dec 11</p>", "html"), ("<li>Book fair Dec 7<br>through Friday</li>", "html"),
-    ("The book fair opens Dec 7. " + "Books are on sale in the library. " * 200 + "It closes Dec 11.", "plain"),
-    ("The book fair opens Dec 7. " + "Books are on sale in the library. " * 2000 + "It closes Dec 11.", "plain")])
-def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind):
-    get(s, "School book fair", text, item("Book fair", "2026-12-07"), kind=kind)
-    only_a_card(s)
+@pytest.mark.parametrize("text, items, kind", [
+    (PARAGRAPH, IN_PARAGRAPH, "plain"), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html"), (NEWSLETTER, TEN, "plain"),
+    (CONCERT_TEXT, [CONCERT], "plain"), (CONCERT_TEXT[:-1], [CONCERT], "plain"),
+    (f"{rows('Hats and scarves')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain"),
+    (f"{rows('Dec 10: Winter concert, 6:30 PM')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain")])
+def test_dates_in_running_text_always_ask(s, text, items, kind):
+    get(s, "Maple School news", text, *items, running=True, kind=kind)
+    assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
+
+
+LONG = "Book fair opens Dec 7\n" + "Books are on sale in the library\n" * 200
+
+
+@pytest.mark.parametrize("text, kind, asks", [
+    ("Book fair\nDec 7\nto Dec 11", "plain", True), ("Book fair opens Dec 7\n\nin the library\n\nCloses Dec 11", "plain", True),
+    ("<p>Book fair opens Dec 7</p><p>Closes Dec 11</p>", "html", True), ("<li>Book fair Dec 7<br>through Friday</li>", "html", True),
+    ("<p>Book fair opens Dec 7</p><p>in the library</p>", "html", False),
+    (LONG, "plain", False), (LONG + "Closes Dec 11", "plain", True), (LONG + LONG.split("\n", 1)[1] * 10 + "Closes Dec 11", "plain", True)])
+def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind, asks):
+    gone = "<p>Oct 1: Acorn hunt</p><p>Oct 2: Cider stand</p>" if kind == "html" else "Oct 1: Acorn hunt\nOct 2: Cider stand\n"
+    get(s, "School book fair", gone + text, item("Book fair", "2026-12-07"), *GONE, kind=kind)
+    if asks:
+        only_a_card(s)
+    assert len(family(s)) == (not asks)
 
 
 @pytest.mark.parametrize("name, subject, text, items, frm, kw, lands", [
@@ -269,7 +297,7 @@ N = "2026-11-09"                                            # a Monday
 
 @pytest.mark.parametrize("text, day, at, ok", [
     ("Nov 9", N, "", True), ("the 9th of November", N, "", True), ("Monday, November 9th, 2026", N, "", True),
-    ("Weekly news. Nov 9", N, "", True), ("This month: Nov 9", N, "", False), ("Dec 10, 5th grade concert", "2026-12-10", "", True),
+    ("Weekly news: Nov 9", N, "", True), ("This month: Nov 9", N, "", False), ("Dec 10, 5th grade concert", "2026-12-10", "", True),
     ("Friday, Nov 9", N, "", False), ("Nov 9, 2025", N, "", False), ("June 9", "2027-06-09", "", False),
     ("June 9, 2027", "2027-06-09", "", True), ("Nov 19", N, "", False), ("2/11/9", N, "", False),
     ("Nov 9, Mondays", N, "", False), ("Ask Mary 5 questions", "2027-03-05", "", False),
@@ -278,8 +306,11 @@ N = "2026-11-09"                                            # a Monday
     ("6:30 PM on Nov 9", N, "18:30", True), ("Nov 9 - 10 AM", N, "10:00", True), ("Nov 9 at 6 p.m. in the gym", N, "18:00", True),
     ("Nov 9 at noon", N, "12:00", True), ("Nov 9 at midnight", N, "00:00", True), ("Nov 9, 9 AM to noon", N, "09:00", True),
     ("Nov 9, 6 PM - 7:30 PM", N, "18:00", True), ("Nov 9 at 1:30", N, "13:30", True), ("Nov 9 at 12:15", N, "12:15", True),
-    ("Nov 9 at 1:30", N, "01:30", False), ("Nov 9 at 12:00 midnight", N, "12:00", False), ("Nov 9 at 12:00 to 6:00 AM", N, "12:00", False),
-    ("11/9 at 6:00-7:30 PM", N, "18:00", False), ("Nov 9, 11-1 PM", N, "11:00", False), ("Nov 9 at 9:15", N, "09:15", False),
+    ("Nov 9 at 1:30", N, "01:30", False), ("Nov 9, 12:00 to 12:30 AM", N, "12:00", False), ("Nov 9 at 12:00 midnight", N, "12:00", False), ("Nov 9 at 12:00 to 6:00 AM", N, "12:00", False),
+    ("11/9 at 6:00-7:30 PM", N, "18:00", True), ("Nov 9, 9:00 to 11:30 a.m.", N, "09:00", True),
+    ("Nov 9, 12:30 to 2:00 PM", N, "12:30", True), ("Nov 9, 9:00 to 3:00 PM", N, "09:00", False),
+    ("Nov 9, 9:00 to 3:00 PM", N, "21:00", False), ("Nov 9, 11:00 to 12:30 PM", N, "11:00", False),
+    ("Nov 9, 6:00-7:30", N, "18:00", False), ("Nov 9, 6:00, then 7:30 PM", N, "18:00", False), ("Nov 9, 11-1 PM", N, "11:00", False), ("Nov 9 at 9:15", N, "09:15", False),
     ("Nov 9 at 9:15", N, "", False), ("Nov 9 at 6:00", N, "18:00", False), ("Nov 9 at 13:30", N, "13:30", False),
     ("Nov 9 at 6", N, "18:00", False), ("Nov 9 at 6", N, "", False), ("Nov 9 at 6 PM", N, "19:00", False),
     ("Nov 9 at 8:00, doors at 7:30 PM", N, "19:30", False),
@@ -295,7 +326,11 @@ N = "2026-11-09"                                            # a Monday
     ("moved to Dec 10 through Dec 12", "2026-12-10", "", False),
     ("Book fair starts Dec 7 in the library and runs through Dec 11", "2026-12-07", "", False)])
 def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok):
-    assert stated(text, date.fromisoformat(day), at, date(2026, 10, 21)) is ok
+    assert stated(rows(text), date.fromisoformat(day), at, date(2026, 10, 21), "Zoo visit", GONE) is ok
+
+
+OTHERS = [item("Book fair", "2026-12-07"), item("School play", "2026-12-11"), item("Soon", "soon"), item("Later", None), "?",
+          *GONE]
 
 
 @pytest.mark.parametrize("text, day, ok", [
@@ -316,12 +351,14 @@ def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok)
     ("The book fair kicks off Dec 7 and wraps up Dec 11.", "2026-12-07", False),
     # days next to its own that nobody accounts for, or that no date writes
     ("The book fair opens Dec 7. It closes Dec 11.", "2026-12-07", False), ("The book fair opens Dec 7. Come by! It closes Dec 11.", "2026-12-07", False),
-    ("The book fair opens Dec 7. Last call is Friday.", "2026-12-07", False), ("The book fair opens Dec 7. See you Monday!", "2026-12-07", True),
+    ("The book fair opens Dec 7. Last call is Friday.", "2026-12-07", False), ("The book fair opens Dec 7. See you Monday!", "2026-12-07", False),
     ("The book fair opens Dec 7. The 11th is the end.", "2026-12-07", False), ("Book fair Dec 7. Ends the eleventh.", "2026-12-07", False),
     ("The book fair opens Dec 7 and ends in January.", "2026-12-07", False), ("The book fair opens Dec 7. It goes on all week.", "2026-12-07", False),
     ("The book fair opens Dec 7. Come by! It goes on all week.", "2026-12-07", False), ("Three days of books! The book fair opens Dec 7.", "2026-12-07", False),
     ("The book fair opens Dec 7.\n\nOpen daily.", "2026-12-07", False),
-    ("The book fair opens Dec 7.\n\nThank you.\n\nOffice hours: Monday to Friday", "2026-12-07", True),
+    ("The book fair opens Dec 7.\n\nThank you.\n\nOffice hours: Monday to Friday", "2026-12-07", False),
+    ("The book fair opens Dec 7! Help us set up. Bring a friend. We pack up on the 11th.", "2026-12-07", False),
+    ("The play is Dec 11. Come early. Bring a friend. The book fair is Dec 7.", "2026-12-07", True),
     ("The book fair opens Dec 7. Open daily.", "2026-12-07", False), ("The book fair opens Dec 7. Weeks of fun.", "2026-12-07", False),
     ("The book fair is a two-day event, Dec 7.", "2026-12-07", False), ("Book fair Dec 7 until winter break.", "2026-12-07", False),
     ("The book fair opens Dec 7 and closes before winter break.", "2026-12-07", False), ("Book fair Dec 7 onward.", "2026-12-07", False),
@@ -338,19 +375,34 @@ def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok)
     ("The book fair is Dec 7 and the play is Dec 11.", "2026-12-07", False), ("Dec 11 play, Dec 7 book fair.", "2026-12-07", False),
     ("The book fair has moved to the library and opens Dec 7.", "2026-12-07", True)])
 def test_a_day_goes_on_only_when_every_day_by_it_is_accounted_for(text, day, ok):
-    others = [item("Book fair", "2026-12-07"), item("School play", "2026-12-11"), item("Soon", "soon"), item("Later", None), "?"]
-    assert stated(text, date.fromisoformat(day), "", date(2026, 10, 21), "Book fair", others) is ok
+    day = date.fromisoformat(day)
+    assert stated(rows(text), day, "", date(2026, 10, 21), "Book fair", OTHERS) is ok
+    assert not stated(text, day, "", date(2026, 10, 21), "Book fair", OTHERS)              # never as running text
+
+
+@pytest.mark.parametrize("text, ok", [
+    ("Dec 11: play\nDec 7: book fair\nDec 11: play\nThe 13th: cans", True),
+    ("Dec 11: play\nDec 7: book fair\nCans: the 13th\nDec 11: play", False),
+    ("Dec 11: play\nCans: the 13th\nDec 7: book fair\nDec 11: play", False),
+    ("Dec 7: book fair\nDec 11: play\nThe 13th: cans", False),                            # two lines are no list
+    ("Dec 7: book fair\nDec 11: play\nDec 11: play\nThe 13th: book fair ends", False),     # named again further on
+    (3 * "Dec 11: play\n" + "The book fair is Dec 7.\nDec 11: play", False),              # a sentence by a list
+    (3 * "Dec 11: play\n" + "Books! Book fair Dec 7\nDec 11: play", False),
+    ("Dec 11: play\nDec 7: book fair\nDec 11: play\nBring a friend to the fair on Dec 7.", False),
+    ("Dec 11: play\nDec 7: book fair\nBooks!\nCloses Dec 12\nDec 11: play", False)])
+def test_a_line_of_a_list_looks_as_far_as_the_next_one_with_a_day(text, ok):
+    assert stated(text, date(2026, 12, 7), "", date(2026, 10, 21), "Book fair", OTHERS) is ok
 
 
 def test_a_range_in_the_subject_asks_too(s):
-    get(s, "School book fair Dec 7-11", "Dear families, the book fair opens Dec 7.", item("Book fair", "2026-12-07"))
+    get(s, "School book fair Dec 7-11", "The book fair opens Dec 7.", item("Book fair", "2026-12-07"))
     only_a_card(s)
 
 
 def test_a_name_that_is_itself_more_than_a_day_asks():
     for what, ok in (("Spirit week", False), ("Movie nights", False), ("Spirit day", True)):
-        assert stated("It begins Dec 14.", date(2026, 12, 14), "", date(2026, 10, 21), what) is ok
-    assert stated("The Halloween parade is Oct 30.", date(2026, 10, 30), "", date(2026, 10, 21), "Halloween parade")
+        assert stated(rows("It begins Dec 14"), date(2026, 12, 14), "", date(2026, 10, 21), what, GONE) is ok
+    assert stated(rows("The Halloween parade is Oct 30"), date(2026, 10, 30), "", date(2026, 10, 21), "Halloween parade", GONE)
 
 
 @pytest.mark.parametrize("text, at", [
@@ -456,9 +508,9 @@ def test_a_tap_on_another_family_card_lets_no_one_through(s):
 
 
 def test_a_strangers_mail_with_the_same_message_id_stands_on_its_own_sender(s):
-    s.inbox.mail[1] = raw(77, "Winter concert", CONCERT_TEXT)
-    s.inbox.mail[2] = raw(77, "School gala", "Gala is Dec 20. Do come to the winter concert too.", "x@evil.example")
-    s.engine.answers.update({"Winter concert": [CONCERT], "School gala": [item("Gala", "2026-12-20")]})
+    s.inbox.mail[1] = raw(77, "Winter concert", rows(CONCERT_TEXT))
+    s.inbox.mail[2] = raw(77, "School gala", rows("Gala is Dec 20. Do come to the winter concert too."), "x@evil.example")
+    s.engine.answers.update({"Winter concert": [CONCERT, *GONE], "School gala": [item("Gala", "2026-12-20"), *GONE]})
     for _ in range(5):
         tick(s, minutes=3)
     assert family(s) == PUT
@@ -729,9 +781,9 @@ def test_the_models_reading_is_asked_for_and_only_a_plain_yes_counts():
     props = mail_dates.output_schema()["properties"]["output"]["properties"]["items"]["items"]
     assert set(props["required"]) == set(props["properties"]) >= {"school", "sure", "cancelled", "was"}
     assert "judged from the whole email" in mail_dates.SYSTEM
-    m = mail_dates.Message(1, "<1@x>", f"School <{OFFICE}>", "Trip", None, "The trip is Nov 9.", OFFICE, "The trip is Nov 9.")
+    m = mail_dates.Message(1, "<1@x>", f"School <{OFFICE}>", "Trip", None, "The trip is Nov 9.", OFFICE, rows("The trip is Nov 9."))
     for answer, direct in ((True, True), ("true", False), (None, False)):
-        [f] = mail_dates.parse_items({"items": [{**item("Trip", "2026-11-09"), "school": answer}]}, date(2026, 10, 21), m)
+        [f] = mail_dates.parse_items({"items": [{**item("Trip", N), "school": answer}, *GONE]}, date(2026, 10, 21), m)
         assert f.direct is direct
 
 
