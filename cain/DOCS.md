@@ -393,7 +393,26 @@ against the filter, the added terms and your enabled file on every use. The App 
 writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
 and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
 0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
-may still ask for a dry run. A failed check runs again at the next change of the record or the
+may still ask for a dry run. Since 0.35.7 what a carry protects is a row's words, not its number: for each row held
+back at your approval the App keeps a digest of the words of its line in `state/surface.md` (title, status, waits,
+done) as the dry run you approved read them, by root from the record itself, and adds the words of every later check that still held it. Under a
+carry such a row goes up only with words never held, as it would under your own approval, and the App log says
+so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
+out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
+Only a row whose first words were kept at your approval may go up reworded: each kept digest says whether it was
+taken at your approval or at a later check, and at most the newest 32 are kept a row (a row that loses its first
+one that way is refused from then on); a row closed in the record loses its words. **An install from before 0.35.7
+kept no words at your approval, so until your next approval of a dry run every rewording of a held row under a
+carry is refused and asks for a dry run, as before 0.35.7.** Your next Turn it on starts a baseline that keeps them.
+Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
+counts toward the jump in rows left out, when it was never on your site: new rows are added all day. A row that was
+on your site at the last upload, is still open and isn't up now (a truncated or badly merged `state/surface.md`) still counts,
+so that upload stops. When the App can't tell which rows were on your site (an upload from before 0.35.7 whose
+report doesn't match it), every row with no line counts, as before, and the upload that follows saves its count without
+them (none is on your site after it). Counts of rows left out saved before 0.35.7
+(the last upload's, a dry run's) counted those rows too: they are worked out again from that upload's or dry run's
+held rows (never higher than a count made now), and where they can't be, the next upload waits on a fresh dry run.
+A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried
@@ -425,6 +444,33 @@ variables that script reads.
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
    `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   (0.35.8: the enabled file names the dry run's id and its run's token. An id alone, written after the pending file
+   names that run, is bound by the feed to that run, and never turns on a later run of the same report.)
+   Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
+   way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
+   card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
+   stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
+   newest filter run can be turned on: when the filter changes, or a newer dry run fails under any filter (a fresh dry
+   run follows when the filter goes back), the feed takes the pending
+   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. Each
+   dry run's card carries a token of its own, new at each run, named with the dry run's id in the pending file: a card
+   from an earlier run of the same filter, the same report again, turns nothing on (0.35.8), and a tap's approval counts
+   for its own run alone: a later run of the same report asks again. A dry run from before 0.35.8 whose counts come from
+   its message gives words and other reasons as one number on the card. While the App can't tell
+   which rows are on your site, a dry run's count of rows left out leaves out every row with no line yet, and the
+   upload after your tap counts a row that was up in that dry run and has lost its line, so rows that turn private
+   before your tap still stop it. His
+   tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
+   checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
+   goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
+   hour, the App tells Cain once, through the link's own relay, to open an item in his record, and once more when it
+   clears; it counts as told only once the link takes the line. A setup wait or the backoff after a failed dry run
+   doesn't start the half hour alone, but two in a row do, and a pause already running goes on through them, so a dry
+   run that keeps failing is told too (0.35.8). When a carried approval ends because a held row would go up, the line
+   says why. A tap the link can't check against the pending file (it can't be read) says so and keeps the button; only
+   a pending file that is gone or names another run makes the card stale. The feed alike: a pending file it can't read
+   keeps the card, logged once, and is read again next tick. An exporter from before 0.35.8, whose report doesn't list
+   its rows with no line, has those rows counted as left out in the saved count, said in one log line.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added

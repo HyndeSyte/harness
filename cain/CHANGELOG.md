@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.9
+## 0.35.10
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,18 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.9
+
+- Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
+- Until your next Turn it on, a reworded row that was held back still asks for a dry run, as before: this version can only tell words apart from the ones it saw at your approval, and an earlier install saw none.
+- New work no longer pauses your site either. A row that has never been on your site and has no line for it yet no longer counts toward the check that stops an upload when many rows are suddenly left out. Rows newly held back for a private term still count, and so does a row that was on your site and lost its line, so a broken list stops the upload.
+- When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. An older card loses its button and says it was replaced. Nothing to type at the Pi.
+- If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again. A filter run that keeps failing, or setup that never finishes, counts too.
+- The Turn it on card counts every row that stays home, with the reason for each. If the App can't read what the card waits on, your tap tells you so and the button stays, so you can tap again.
+- When an update after your approval can't let a held row up, Cain's note says why: for example the row was reworded more than 32 times, or it left your list and came back.
+- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi counts for the filter run waiting when you type it, and that run alone.
+- A card for a filter run from an earlier version names words and other reasons together, instead of saying none were held back for a word.
 
 ## 0.35.8
 
