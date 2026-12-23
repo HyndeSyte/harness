@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.5
+
+- Cain tells you before his Claude sign-in ends: once at 30 days or fewer and once more at 7, each with the date and the steps.
+- Signing in again takes the warning back within minutes. You then normally hear nothing until 7 days before the new date.
+- If the App can't read the date, it tells you that once.
+
 ## 0.35.4
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.
