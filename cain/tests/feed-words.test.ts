@@ -1,4 +1,4 @@
-// Cain 0.35.9: the baseline of a carried approval is a row's words, not its number; the dry run his card is for; and
+// Cain 0.35.7: the baseline of a carried approval is a row's words, not its number; the dry run his card is for; and
 // the pause told to Cain once. The rules alone, on invented rows (the loop is in surface-feed.test.ts).
 import { describe, expect, test } from "bun:test";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
@@ -62,7 +62,7 @@ describe("the baseline under a carried approval", () => {
     C.noteUp(b, rows([S], [R]), {});
     expect(b.out).toEqual({});
   });
-  test("no words kept for the row, none readable now, or a baseline from before 0.35.9: refused as before", () => {
+  test("no words kept for the row, none readable now, or a baseline from before 0.35.7: refused as before", () => {
     const no = (bb: C.Base | undefined, r: { held: string[]; up: string[] } | null, now?: C.Texts) => C.baseRefuses(bb, r, now, true);
     expect(no(base(), rows([S], [R]), w1)).toBe(REFUSED);
     expect(no(base({ [S]: ["0".repeat(16)] }), rows([S], [R]), w1)).toBe(REFUSED);
@@ -89,7 +89,7 @@ describe("the baseline under a carried approval", () => {
     C.noteHeld(b, rows([U], [R]), { ...w1, [U]: "f".repeat(16) });
     C.noteHeld(b, rows([S], []), w1);
     expect(b.texts).toEqual({ [R]: [w0[R], w2[R]] });
-    // A baseline from before 0.35.9 learns a row's words only from a check that held it.
+    // A baseline from before 0.35.7 learns a row's words only from a check that held it.
     const old = base();
     C.noteHeld(old, rows([R, S], []), w0);
     expect([C.baseRefuses(old, rows([S], [R]), w0, true), C.baseRefuses(old, rows([S], [R]), w1, true)]).toEqual([REFUSED, null]);
@@ -121,5 +121,27 @@ describe("the dry run his card is for, and the pause told to Cain", () => {
     const told = { since: t0, told: true };
     expect(C.pauseStep(told, false, t0 + C.DAY)).toEqual({ pause: told });
     expect(C.pauseStep(told, true, t0 + C.DAY)).toEqual({ pause: told, say: "back" });
+  });
+});
+
+describe("0.35.7: rows with no line yet and the jump rule", () => {
+  // The exporter's own two lines, as surface/export/index.ts prints them.
+  const err = (rowsIn: number, term: number, other: number, noLine: number) => `Dry run: 3 items (0 stale), ${rowsIn - term - other - 3} counted by theme, ${term} rows left out, 0 skipped, ${noLine} with no line in state/surface.md yet. Nothing written.\n`
+    + `unattended: ${rowsIn} in, ${term} term, 0 word, ${other} other, ${rowsIn - term - other} up, 0 by the vocabulary, 0 by the allow list.\n`;
+  test("161 rows with 8 out, then 174 with 8 for terms and 19 with no line: no jump; 8 to 27 by private terms: a jump", () => {
+    const first = C.countsOf(err(161, 8, 0, 0))!, work = C.countsOf(err(174, 8, 19, 19))!, terms = C.countsOf(err(174, 27, 0, 0))!;
+    expect([C.heldOf(first), C.leftOf(work), C.heldOf(work), C.heldOf(terms)]).toEqual([8, 27, 8, 27]);
+    expect(C.gate(work, C.heldOf(first), [], [], 0)).toBe("ok");
+    expect(C.gate(terms, C.heldOf(first), [], [], 0)).toBe("jump");
+    // Rows held for a term beside the new ones with no line still trip it.
+    expect(C.gate(C.countsOf(err(180, 20, 19, 19))!, 8, [], [], 0)).toBe("jump");
+  });
+  test("a count the exporter's lines don't bear out is not taken: more than its other rows, or no such line", () => {
+    expect(C.countsOf(err(174, 8, 19, 20))!.noLine).toBeUndefined();
+    expect(C.heldOf(C.countsOf(err(174, 8, 19, 20))!)).toBe(27);
+    expect(C.heldOf(C.countsOf(err(174, 8, 19, 19).split("\n")[1] + "\n")!)).toBe(27);
+    // A carried check counts rows in as the last upload kept them, so rows up still grow no faster than rows in.
+    const last = { owner: "o", added: "a", left: 8, up: 147, rowsIn: 174, prints: [], held: [] };
+    expect(C.carryHolds({ ...C.countsOf(err(174, 8, 0, 0))!, up: 166 }, [], last, { held: [], up: [] })).toBe("166 up against 147, with 174 rows in against 174");
   });
 });

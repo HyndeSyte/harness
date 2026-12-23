@@ -169,6 +169,7 @@ if (a.includes("--keygen")) {
       + (c.noId === null ? "" : ${JSON.stringify(C.HELD_NO_ID)} + (c.noId ?? 0) + "\\n")));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
+  if (c.unwritten) console.error("Dry run: 0 items (0 stale), 0 counted by theme, 0 rows left out, 0 skipped, " + c.unwritten + " with no line in state/surface.md yet. Nothing written.");
   if (!c.noCounts) console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
   if (!c.noApproval) console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
@@ -183,7 +184,7 @@ if (a.includes("--keygen")) {
   let now = Date.parse("2026-12-01T00:00:00Z");
   const worker_ = { active: new Set([oldId]) };
   const answer = (kid: string) => (worker_.active.has(kid) ? worker(400, C.TOO_OLD + "; export again") : worker(403, C.SIGNATURE));
-  // Cain 0.35.9: the link's card route as the feed calls it (what it was asked, and its answer; null: the link is down).
+  // Cain 0.35.7: the link's card route as the feed calls it (what it was asked, and its answer; null: the link is down).
   const card = { answer: null as string | null, asked: [] as object[] };
   const e: Env = {
     queue: join(R, "relay.queue"), card: (b) => (card.asked.push(b), card.answer),
@@ -2424,7 +2425,7 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(r.puts().length).toBe(2);
     expect(st_(r).carry).toBeUndefined();
   });
-  // Cain 0.35.9: the baseline is a row's words. P7 is held at his approval and under the carry that follows.
+  // Cain 0.35.7: the baseline is a row's words. P7 is held at his approval and under the carry that follows.
   const P7 = rowIdPrint({ id: "P7", raw: "" });
   const site = (title: string, area = "home") => `| id | area | theme | title | status | waits | done | move | asked | written |\n|--|--|--|--|--|--|--|--|--|--|\n| P7 | ${area} | | ${title} | open | | when it is booked | you | | |\n`;
   const LET_UP = { words: "let up", counts: [10, 0, 1, 0, 9], held: [H2], up: [U1, P7] };
@@ -2439,7 +2440,7 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     if (carry) { code(r, "export, updated"); expect(await r.tick()).toBe("uploaded"); expect(st_(r).carry).toBeDefined(); }
     return r;
   }
-  test("0.35.9: under a proven carry a baseline row reworded in the record goes up with no ask; its old words put back are refused", async () => {
+  test("0.35.7: under a proven carry a baseline row reworded in the record goes up with no ask; its old words put back are refused", async () => {
     const r = await approved(true);
     const before = asks(r), puts = r.puts().length;
     r.ctl(LET_UP);
@@ -2455,7 +2456,7 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(await r.tick()).toBe("dry run sent");
     expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts + 2, undefined]);
   });
-  test("0.35.9: a baseline row let up with its words unchanged is refused, whatever else of the record moved", async () => {
+  test("0.35.7: a baseline row let up with its words unchanged is refused, whatever else of the record moved", async () => {
     const r = await approved(true);
     const before = asks(r), puts = r.puts().length;
     r.ctl(LET_UP);
@@ -2464,7 +2465,7 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(await r.tick()).toBe("dry run sent");
     expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts, undefined]);
   });
-  test("0.35.9: words a carried check still held are refused later; and a new exporter's first upload lets no held row up, reworded or not", async () => {
+  test("0.35.7: words a carried check still held are refused later; and a new exporter's first upload lets no held row up, reworded or not", async () => {
     const r = await approved(true);
     r.ctl({ held: [P7, H2] });
     r.commit("state/surface.md", site("Juniper again"));
@@ -2504,7 +2505,7 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
   });
 });
 
-describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
+describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
   const st = (r: ReturnType<typeof rig>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
   const WAITS = "uploads are off until the owner enables the dry run";
   test("a passing dry run asks the link for the card and names its id in root's pending file; no plain notice; his tap uploads and retires it", async () => {
@@ -2530,7 +2531,7 @@ describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
     expect(st(r).card).toBeUndefined();
     expect(feedEnable(r.e.feed, id).ok).toBe(false);
   });
-  test("the link down or stopped: the notice goes as before, and the card is asked for each tick, for a dry run from before 0.35.9 too", async () => {
+  test("the link down or stopped: the notice goes as before, and the card is asked for each tick, for a dry run from before 0.35.7 too", async () => {
     const r = await rotated();
     expect(await r.tick()).toBe("dry run sent");
     const id = r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2];
@@ -2560,6 +2561,21 @@ describe("0.35.9: his card for a dry run, and the pause told to Cain", () => {
     expect(r.puts().length).toBe(0);
     expect(st(r).card).not.toBe(id);
     expect(readFileSync(join(r.e.feed, "pending"), "utf8").trim()).toBe(st(r).card);
+  });
+  test("0.35.7: rows with no line yet never count as a jump, under his fresh approval; rows newly held for a private term do", async () => {
+    const r = await rotated();
+    r.ctl({ counts: [161, 8, 0, 0, 153] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    r.ctl({ counts: [174, 8, 0, 19, 147], unwritten: 19 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P60 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect([st(r).last.left, st(r).last.rowsIn]).toEqual([8, 174]);
+    r.ctl({ counts: [174, 27, 0, 0, 147] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P61 |\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(2);
   });
   test("a site behind for half an hour is told to Cain once, with no row text, and once more when it updates again", async () => {
     const r = await enabled();

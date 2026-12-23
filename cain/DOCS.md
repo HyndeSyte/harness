@@ -368,12 +368,14 @@ against the filter, the added terms and your enabled file on every use. The App 
 writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
 and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
 0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
-may still ask for a dry run. Since 0.35.9 what a carry protects is a row's words, not its number: for each row held
+may still ask for a dry run. Since 0.35.7 what a carry protects is a row's words, not its number: for each row held
 back at your approval the App keeps a digest of the words of its line in `state/surface.md` (title, status, waits,
 done), read by root from the record itself, and adds the words of every later check that still held it. Under a
 carry such a row goes up only with words never held, as it would under your own approval, and the App log says
 so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
 out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
+Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
+counts toward the jump in rows left out: it can't be on your site, and new rows are added all day.
 A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
@@ -406,7 +408,7 @@ variables that script reads.
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
    `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
-   Since 0.35.9 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
+   Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
    way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
    card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
    stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. The feed still

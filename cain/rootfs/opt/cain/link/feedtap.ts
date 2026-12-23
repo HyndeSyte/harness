@@ -1,4 +1,4 @@
-// Cain 0.35.9: his Turn it on tap on the site feed's dry run card (core.ts feedTap), kept as root. The feed's enabled
+// Cain 0.35.7: his Turn it on tap on the site feed's dry run card (core.ts feedTap), kept as root. The feed's enabled
 // file gets the card's id only when that is the id the feed is waiting on now: its pending file, root's, read through
 // one descriptor with no link followed. Anything else writes nothing. The feed still checks the id against the filter
 // in force before any upload (feed/main.ts), so a tap can only turn on the dry run it was shown for.

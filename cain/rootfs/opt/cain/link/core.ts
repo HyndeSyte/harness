@@ -122,7 +122,7 @@ export const DRILL_PREFIX = "k:drill:";
 // Keeper 0.1.15 item 8: the refused-drill page's one button: his tap clears the refused intent, so installs go as usual again.
 export const DRILL_CLEAR_LABEL = "Clear the drill";
 export const DRILL_CLEAR = "k:drill-clear";
-// Cain 0.35.9: the site feed's dry run card (feed/main.ts askCard). Only his tap on it turns that dry run on.
+// Cain 0.35.7: the site feed's dry run card (feed/main.ts askCard). Only his tap on it turns that dry run on.
 export const FEED_LABEL = "Turn it on";
 export const FEED_PREFIX = "k:feed-on:";
 export const FEED_STALE = "that filter run is no longer the one waiting";
@@ -519,7 +519,7 @@ export interface Shown {
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
   drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
-  feedDry?: { id: string };                        // (Cain 0.35.9) the site feed's dry run card: his tap turns that dry run on (feedTap)
+  feedDry?: { id: string };                        // (Cain 0.35.7) the site feed's dry run card: his tap turns that dry run on (feedTap)
   drillPage?: { key: string; clear?: boolean };   // (Keeper 0.1.14) a drill that installed nothing, told to him once per key (drill.ts); 0.1.15: clear, its Clear button
   space?: { pr: number; head: string; app: string; version: string };   // the free-space card (Keeper 0.1.10, ship-pass.ts; 0.1.11: no button)
   retry?: { attempt: string; what: "claim" | "cancel" };   // the card offering a retry after a keeper answer that wasn't a plain success (Keeper 0.1.11)
@@ -999,7 +999,7 @@ export interface Deps {
   attestRotation?: (id: string) => Promise<{ ok: boolean; why: string }>;
   // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
-  // Cain 0.35.9: his Turn it on tap, kept by root as the feed's enabled file, only for the id the feed is waiting on (feedtap.ts)
+  // Cain 0.35.7: his Turn it on tap, kept by root as the feed's enabled file, only for the id the feed is waiting on (feedtap.ts)
   enableFeed?: (id: string) => { ok: boolean; why: string };
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
@@ -2145,7 +2145,7 @@ export class Link {
     return "rotation attested";
   }
 
-  // -- the site feed's dry run (Cain 0.35.9) --
+  // -- the site feed's dry run (Cain 0.35.7) --
   // Root's feed asks, on root's socket only (/feed-dry): one card for the dry run it names, in the link's own words and
   // six whole numbers, with one button. A card for another dry run is replaced and loses its button; with no id every
   // open one is retired (the site is updating again). It turns nothing on: only his tap does (feedTap).
@@ -3607,7 +3607,7 @@ export class Link {
     if (rec.rotation && cid === `${ROTATION_PREFIX}${rec.rotation.id}`) return this.underKey(`rotation:${rec.rotation.id}`, () => this.rotationTap(it, msgId));
     // Keeper 0.1.13: his tap on a drill card, under that card's own lock
     if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
-    // Cain 0.35.9: his tap on the site feed's dry run card, under that card's own lock
+    // Cain 0.35.7: his tap on the site feed's dry run card, under that card's own lock
     if (rec.feedDry && cid === `${FEED_PREFIX}${rec.feedDry.id}`) return this.underKey(`feed:${rec.feedDry.id}`, () => this.feedTap(it, msgId));
     // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
     if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));

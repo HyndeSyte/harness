@@ -337,7 +337,7 @@ const link = new Link({
   keeperSent: (at) => { noteAt(KEEPER_SENT, at); },
   // Keeper 0.1.13: his tap on the drill card, signed with the Ship key here and kept by root as the one-shot drill flag (drill.ts)
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
-  // Cain 0.35.9: his Turn it on tap on the site feed's dry run card, only for the id the feed is waiting on (feedtap.ts)
+  // Cain 0.35.7: his Turn it on tap on the site feed's dry run card, only for the id the feed is waiting on (feedtap.ts)
   enableFeed: (id) => feedEnable("/data/surface-feed", id),
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },

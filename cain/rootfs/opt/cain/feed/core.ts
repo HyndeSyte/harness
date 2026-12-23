@@ -67,14 +67,19 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 // The exporter's counts line (surface/export --unattended --dry-run).
 // vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
 // name-like word would have left out but for the owner's allow list (round 2, point 5).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
+// noLine (Cain 0.35.7): how many of `other` are open rows with no line in state/surface.md yet, from the exporter's own
+// dry run line; such a row can't be on the site, and new work adds them all day, so they never count as a jump (heldOf).
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number; noLine?: number }
 export function countsOf(stderr: string): Counts | null {
   const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
   const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
-  return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
+  if (rowsIn !== term + word + other + up || vocab > up || allow > up) return null;
+  const nl = Number(/^Dry run: .* (\d{1,9}) with no line in state\/surface\.md yet\./m.exec(stderr)?.[1] ?? 0);
+  return { rowsIn, term, word, other, up, vocab, allow, ...(nl > 0 && nl <= other ? { noLine: nl } : {}) };
 }
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
+export const heldOf = (c: Counts) => leftOf(c) - (c.noLine ?? 0);
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
 
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
@@ -110,7 +115,7 @@ export function newRows(prints: string[], known: string[]): number {
 }
 export function gate(c: Counts, base: number, prints: string[], known: string[], ref: number): "ok" | "jump" | "vocab" | "empty" {
   if (c.rowsIn === 0 || c.up === 0) return "empty";
-  if (isJump(leftOf(c), base)) return "jump";
+  if (isJump(heldOf(c), base)) return "jump";
   return isJump(ref + newRows(prints, known), ref) ? "vocab" : "ok";
 }
 
@@ -120,7 +125,7 @@ export function gate(c: Counts, base: number, prints: string[], known: string[],
 // terms, his enabled file as it stood, the last upload's commit still there, that upload's row digests and held row
 // digests at hand, and the last upload still a carry source (noCarry: a change to his enabled file, the filter or the
 // added terms since it was made ends that for good, even once the old value is back).
-export interface LastUp { owner: string; added: string; left: number; up: number; prints?: string[]; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean }
+export interface LastUp { owner: string; added: string; left: number; up: number; rowsIn?: number; prints?: string[]; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean }
 export function mayCarry(last: LastUp | undefined, now: { enabled: string; filter: string; added: string; owner: string }, gone: boolean): boolean {
   return !!last && !gone && !last.noCarry && now.enabled !== "" && last.enabled === now.enabled && !!last.filter && last.filter === now.filter
     && last.added === now.added && last.owner !== now.owner && !!last.prints;
@@ -136,9 +141,9 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
   if (out) return `${out} row${out === 1 ? "" : "s"} the last upload held back would go up`;
   const g = gate(c, last.left, prints, last.prints ?? [], (last.prints ?? []).length);
   if (g === "empty") return "the list is empty";
-  if (g === "jump") return `rows left out jumped: ${leftOf(c)} against ${last.left}`;
+  if (g === "jump") return `rows left out jumped: ${heldOf(c)} against ${last.left}`;
   if (g === "vocab") return "many new rows up only through a word list";
-  const before = last.left + last.up;
+  const before = last.rowsIn ?? last.left + last.up;
   if (c.up - last.up > Math.max(0, c.rowsIn - before)) return `${c.up} up against ${last.up}, with ${c.rowsIn} rows in against ${before}`;
   return null;
 }
@@ -147,7 +152,7 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
 // say. Every upload under a carry is refused (null when it may go) when a row about to go up is one of them, or when
 // the baseline, its stable ids or the check's row digests are missing.
 export interface Base { id: string; held?: string[]; noId: boolean; texts?: Record<string, string[]>; out?: Texts }
-// Cain 0.35.9: what he held back is a row's words, not its number. texts keeps, per baseline row, every digest of its
+// Cain 0.35.7: what he held back is a row's words, not its number. texts keeps, per baseline row, every digest of its
 // words (feed/main.ts rowTexts) it was held back with: at his approval, and at each later check that still held it
 // (noteHeld). out keeps the baseline rows the last upload sent up, with the words they went up with (noteUp).
 // A baseline row may go up when it is on his site already with these very words; and, under a carry that has
@@ -175,16 +180,16 @@ export function noteUp(base: Base | undefined, rows: { up: string[] } | null, no
   const up = new Set(rows?.up ?? []);
   base.out = Object.fromEntries(base.held.filter((x) => up.has(x) && now[x]).map((x) => [x, now[x]]));
 }
-// Cain 0.35.9: the dry run his Turn it on card is for (the link's /feed-dry): the newest passing one made under this
+// Cain 0.35.7: the dry run his Turn it on card is for (the link's /feed-dry): the newest passing one made under this
 // filter since the last upload, with its six card numbers (rows in, private term, word, up, vocabulary, allow list); a
-// dry run from before 0.35.9 kept none, so they are read from its notice as it was raised. No numbers, no card.
+// dry run from before 0.35.7 kept none, so they are read from its notice as it was raised. No numbers, no card.
 export const dryNumbers = (cause: string | undefined, id: string): number[] | undefined =>
   new RegExp(`^${id}( \\d{1,9}){6}( again)?$`).test(cause ?? "") ? cause!.split(" ").slice(1, 7).map(Number) : undefined;
 export function standingDry<T extends { owner: string; pass: boolean; prints?: string[]; at: number }>(dry: Record<string, T>, owner: string, since: number): [string, T] | null {
   const xs = Object.entries(dry).filter(([k, x]) => /^[0-9a-f]{16}$/.test(k) && x.pass && !!x.prints && x.owner === owner && x.at > since);
   return xs.sort((a, b) => b[1].at - a[1].at)[0] ?? null;
 }
-// Cain 0.35.9: a site that stays behind is put in front of Cain once, to write where he reads at every check-in (an
+// Cain 0.35.7: a site that stays behind is put in front of Cain once, to write where he reads at every check-in (an
 // item in his record), and once more when it clears. `ok`: the tick uploaded or had nothing due. Told only after
 // PAUSE_TELL, so a retry that heals says nothing; the caller keeps `told` only once its line is queued.
 export const PAUSE_TELL = 30 * MIN;

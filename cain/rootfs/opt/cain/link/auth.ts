@@ -73,7 +73,7 @@ export const CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answ
 // appends only a real refusal to the guard's log, which Cain can no longer write.
 // Root's services, on the unix socket only: what Cain sent (his edit allowlist) and the cards.
 // The review runner's decision card at the round cap (0.16.0): root's alone, so Cain can't post it.
-// /feed-dry (0.35.9): the site feed's card for a dry run; root's alone, so Cain can neither ask for it nor retire it.
+// /feed-dry (0.35.7): the site feed's card for a dry run; root's alone, so Cain can neither ask for it nor retire it.
 export const ROOT_ROUTES = new Set(["/sent", "/cards", "/check", "/reuse", "/pc-notice", "/decision", "/guard-hold", "/feed-dry"]);
 
 export function sameKey(a: string, b: string): boolean {

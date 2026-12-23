@@ -1,4 +1,4 @@
-// Cain 0.35.9: the card that turns a site dry run on. Root's feed asks for it on root's socket; only the owner's own tap
+// Cain 0.35.7: the card that turns a site dry run on. Root's feed asks for it on root's socket; only the owner's own tap
 // on the card for the dry run the feed is waiting on writes the feed's enabled file. Invented values only.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";

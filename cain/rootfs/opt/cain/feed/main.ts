@@ -20,7 +20,7 @@ export interface Env {
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
-  // Cain 0.35.9: the App's relay queue (lines typed to Cain), and the link's card route (linkCard; the tests' stand-in).
+  // Cain 0.35.7: the App's relay queue (lines typed to Cain), and the link's card route (linkCard; the tests' stand-in).
   queue?: string; card?: (body: { id?: string; n?: number[] }) => string | null;
 }
 const id = (n: string, f: string) => Number(Bun.spawnSync(["id", f, n]).stdout.toString().trim() || -1);
@@ -213,7 +213,7 @@ export interface State {
   // Cain 0.29.1: filter (the filter digest, C.mayCarry) and enabled (the owner's enabled file) as they stood at the
   // upload; held, the stable digests of the rows it held back; noCarry, set for good once a tick saw the enabled file,
   // the filter or the added terms move since (C.endsCarry).
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; rowsIn?: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
   // Cain 0.29.1: an approval carried to a new exporter (code only moved): the owner's enabled id, the filter and added
   // terms digests it was made under, the new exporter's owner digest, and the dry run id its first check made. Kept
   // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
@@ -222,7 +222,7 @@ export interface State {
   // Review round 2: the held rows of the upload that followed his own approval of a dry run (C.baseRefuses); carried
   // uploads never replace it.
   base?: C.Base;
-  // Cain 0.35.9: card, the dry run his Turn it on card is up for (the link took it); pause, since when an upload has
+  // Cain 0.35.7: card, the dry run his Turn it on card is up for (the link took it); pause, since when an upload has
   // been due and not sent, and whether Cain was told (C.pauseStep).
   card?: string; pause?: C.Pause;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
@@ -299,7 +299,7 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
   };
 }
 
-// Cain 0.35.9: each row's words as the exporter judges them (the title, status, waits and done of its one line in the
+// Cain 0.35.7: each row's words as the exporter judges them (the title, status, waits and done of its one line in the
 // record's site file), as a digest under the row's stable digest. Root reads them itself from the pinned commit, never
 // from the uploader's report. A row with no line or more than one has none, and a file that can't be read gives none.
 export function rowTexts(text: string | null): C.Texts {
@@ -635,11 +635,11 @@ export function makeFeed(e: Env) {
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
   function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
+    st.dry[c.id] = { owner, pass, left: c.counts ? C.heldOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     const n = c.counts, six = pass && n ? [n.rowsIn, n.term, n.word + n.other, n.up, n.vocab, n.allow] : undefined;
     st.dry[c.id].n = six;
-    // Cain 0.35.9: his card with its one button is the ask; the plain notice goes only when the link didn't take it.
+    // Cain 0.35.7: his card with its one button is the ask; the plain notice goes only when the link didn't take it.
     if (six && askCard(c.id, six)) return pass;
     raise("surface-dryrun", six ? `${c.id} ${six.join(" ")}${again ? " again" : ""}`
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
@@ -748,7 +748,7 @@ export function makeFeed(e: Env) {
     // and counting it would block that rerun for good.
     const waits = appr ? null : C.standingDry(st.dry, d2.owner, st.last?.at ?? 0);
     if (waits) {
-      // Cain 0.35.9: asked each tick while it waits (the link posts only when none is up, so a card it lost comes
+      // Cain 0.35.7: asked each tick while it waits (the link posts only when none is up, so a card it lost comes
       // again), for a dry run from before this version too.
       askCard(waits[0], waits[1].n ?? C.dryNumbers(st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause, waits[0]));
       return "uploads are off until the owner enables the dry run";
@@ -779,13 +779,13 @@ export function makeFeed(e: Env) {
     let cand: C.Carry & { dry: Dry } | undefined;
     if (may && held === null) {
       cand = { enabled, owner: d2.owner, id: c.id, filter: d2.filter, added: d2.addedHash,
-        dry: { owner: d2.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
+        dry: { owner: d2.owner, pass: true, left: C.heldOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
       appr = cand.dry;
       log(`the approval ${enabled} may carry to the new exporter (filter unchanged): ${c.counts!.rowsIn} rows in, ${C.leftOf(c.counts!)} left out, ${c.counts!.up} up`);
     } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
     // Review round 2: every upload under a carry, the one that makes it and every later one, is checked against the
     // baseline; a refusal ends the carry and the dry run ask goes out.
-    // Cain 0.35.9: by its words (C.baseRefuses), read by root from the pinned commit. Only a carry that uploaded before
+    // Cain 0.35.7: by its words (C.baseRefuses), read by root from the pinned commit. Only a carry that uploaded before
     // (no candidate this tick) lets a baseline row up for new words; the words each is held with now are kept.
     const good = !!appr && c.code === 0 && !!c.counts && !!c.approval && !!c.prints;
     const texts = good ? rowTexts(g(mirror, ["show", `${tip}:${SURFACE_FILE}`])) : {};
@@ -847,11 +847,11 @@ export function makeFeed(e: Env) {
       if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.heldOf(c.counts), up: c.counts.up, rowsIn: c.counts.rowsIn, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
       ...(c.rows ? { held: c.rows.held } : {}) };
     if (enabledOk && st.base?.id !== enabled) { st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 }; C.noteHeld(st.base, c.rows, texts); }
     C.noteUp(st.base, c.rows, texts);
-    // Cain 0.35.9: nothing waits on his tap now, so the pending id and any card still up are retired.
+    // Cain 0.35.7: nothing waits on his tap now, so the pending id and any card still up are retired.
     rmSync(p("pending"), { force: true });
     if (st.card && (e.card ?? linkCard)({}) !== null) st.card = undefined;
     if (cand) {
@@ -898,7 +898,7 @@ export function makeFeed(e: Env) {
         finally {
           try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
-          // Cain 0.35.9: a site that has uploaded before and stays behind is told to Cain once, for his record, and
+          // Cain 0.35.7: a site that has uploaded before and stays behind is told to Cain once, for his record, and
           // once when it clears (C.pauseStep). Counts and the status words only, never a row's text.
           const ps: ReturnType<typeof C.pauseStep> = st.last ? C.pauseStep(st.pause, why === "uploaded" || why === "up to date", e.now()) : {};
           const line = ps.say === "paused" ? `His site has not updated since ${t(ps.pause!.since)} UTC: ${why.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}. The App told him itself${st.card ? ", on a card with a Turn it on button" : ""}. `
