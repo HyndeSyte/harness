@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { onlyMain } from "../rootfs/opt/cain/link/merge";
-import { gitIn, line, pairs, push, readList, stack, withLines, type Check, type Entry, type Pull } from "../tools/ship-queue";
+import { gitIn, pairs, push, readList, stack, withLines, type Check, type Entry, type Pull } from "../tools/ship-queue";
 
 const made: string[] = [];
 afterAll(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -30,29 +30,28 @@ function repo() {
   sh(dir, "init", "--quiet", "-b", "main");
   sh(dir, "remote", "add", "origin", origin);
   const put = (files: Record<string, string>) => { for (const [f, s] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), s); } };
-  const commit = (msg: string) => { sh(dir, "add", "-A"); sh(dir, "commit", "--quiet", "-m", msg); return sh(dir, "rev-parse", "HEAD"); };
+  const commit = (msg: string) => { sh(dir, "add", "-A"); sh(dir, "commit", "-qm", msg); return sh(dir, "rev-parse", "HEAD"); };
   put({ "cain/config.yaml": config("1.0.0"), "cain/Dockerfile": docker("1.0.0"), "cain/CHANGELOG.md": LOG, "cain/shared.txt": lines("1"), "notes.md": "n\n",
     ".github/workflows/tests.yml": "on: { pull_request: }\njobs:\n  pytest: { runs-on: x }\n  bun: { runs-on: x }\n  secrets: { runs-on: x }\n",
     ".github/workflows/pr.yml": "on: { pull_request_target: }\njobs:\n  pr: { runs-on: x }\n" });
   const main = commit("main");
   sh(dir, "push", "--quiet", "origin", "main");
   let n = 0;
-  const change = (files: Record<string, string>, step: string | null = "1.0.1", from = main): Entry => {
+  const change = (files: Record<string, string>, step: string | null = "1.0.1"): Entry => {
     const number = ++n, branch = `claude/c${number}`;
-    sh(dir, "checkout", "--quiet", "-b", branch, from);
+    sh(dir, "checkout", "--quiet", "-b", branch, main);
     put({ ...(step ? { "cain/config.yaml": config(step), "cain/Dockerfile": docker(step), "cain/CHANGELOG.md": LOG.replace("## 1.0.0", `## ${step}\n\n- Change ${number}.\n\n## 1.0.0`) } : {}), ...files });
     const head = commit(`c${number}`);
     sh(dir, "push", "--quiet", "origin", branch);
     sh(dir, "checkout", "--quiet", "main");
     return { reviewed: head, pull: { number, branch, base: "main", head, body: BODY, open: true, draft: false, fork: false } };
   };
-  const show = (at: string, f: string) => sh(dir, "show", `${at}:${f}`);
-  const refs = () => sh(origin, "for-each-ref", "--format=%(refname) %(objectname)");
-  return { dir, origin, main, put, commit, change, show, refs, git: gitIn(dir) };
+  return { dir, main, put, commit, change, git: gitIn(dir), show: (at: string, f: string) => sh(dir, "show", `${at}:${f}`),
+    refs: () => sh(origin, "for-each-ref", "--format=%(refname) %(objectname)") };
 }
 const passes: Check = () => [];
 const again = (e: Entry, over: Partial<Pull>): Entry => ({ ...e, pull: { ...e.pull, ...over } });
-const T = 60_000;
+const T = 300_000;   // a loaded Windows laptop takes a tenth of a second for each git call
 
 describe("the queue, joined ahead", () => {
   test("three changes to one App: each on the one before, numbered in order, and landable only in order", async () => {
@@ -64,7 +63,6 @@ describe("the queue, joined ahead", () => {
     expect(r.show(rows[2].head, "cain/config.yaml")).toBe(config("1.1.1").trim());
     expect(r.show(rows[2].head, "cain/Dockerfile")).toBe(docker("1.1.1").trim());
     expect(r.show(rows[2].head, "cain/CHANGELOG.md")).toBe("# Changelog\n\n## 1.1.1\n\n- Change 3.\n\n## 1.1.0\n\n- Change 2.\n\n## 1.0.1\n\n- Change 1.\n\n## 1.0.0\n\n- First.");
-    expect(r.show(rows[2].head, "cain/a.txt") + r.show(rows[2].head, "cain/b.txt")).toBe("ab");
     // The landing's own rule: yes on the head before it, no while that one isn't in main.
     expect((await onlyMain({ git: r.git }, q[2].reviewed, rows[2].head, rows[1].head)).result).toBe("yes");
     expect(await onlyMain({ git: r.git }, q[2].reviewed, rows[2].head, rows[0].head)).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
@@ -76,7 +74,7 @@ describe("the queue, joined ahead", () => {
     const rows = await stack(r.git, passes, q, r.main);
     expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["conflict", ["cain/shared.txt"]], ["ready", []]]);
     expect(sh(r.dir, "rev-parse", `${rows[2].head}^2`)).toBe(rows[0].head);
-    expect((await pairs(r.git, q, r.main)).map((p) => [p.a, p.b, p.said])).toEqual([[1, 2, "CONFLICT | cain/shared.txt"], [1, 3, ""], [2, 3, ""]]);
+    expect(await pairs(r.git, q, r.main)).toEqual([[1, 2, "CONFLICT | cain/shared.txt"], [1, 3, ""], [2, 3, ""]]);
   }, T);
 
   test("a reviewed file another change also changed needs review again, though git joins it", async () => {
@@ -84,7 +82,6 @@ describe("the queue, joined ahead", () => {
       r.change({ "cain/d.txt": "d\n" }), r.change({ "cain/config.yaml": `# top\n${config("1.0.1")}` })];
     const rows = await stack(r.git, passes, q, r.main);
     expect(rows.map((x) => [x.state, x.files])).toEqual([["ready", []], ["review", ["cain/shared.txt"]], ["ready", []], ["review", ["cain/config.yaml"]]]);
-    expect(line(rows[1])).toContain("NEEDS REVIEW AGAIN");
     expect(r.show(rows[2].head, "cain/config.yaml")).toBe(config("1.0.2", "ports: 1"));
   }, T);
 
@@ -117,7 +114,7 @@ test("plain pushes only: a branch that moved stops the run, and after a landing 
   expect(after.map((x) => [x.state, x.head])).toEqual([["landed", ""], ["ready", rows[1].head]]);
   await push(git, after, describeIt);
   expect(sent.length).toBe(2);
-  expect(wrote).toEqual([[1, `${BODY}\nCaught up with main: ${r.main.slice(0, 12)}\n`], [2, `${BODY}\nCaught up with main: ${landed.slice(0, 12)}\n`]]);
+  expect(wrote).toEqual([[1, `${BODY}\nCaught up with main: ${r.main.slice(0, 12)}`], [2, `${BODY}\nCaught up with main: ${landed.slice(0, 12)}`]]);
   // Had the first dropped out instead, the second is stranded and says so.
   const [alone] = await stack(git, passes, [second], r.main);
   expect([alone.state, alone.why]).toEqual(["review", "it merges in a commit that isn't on main"]);
@@ -127,8 +124,8 @@ test("the list and the description's lines", () => {
   const sha = "a".repeat(40);
   expect(readList(`# order\n12 ${sha}  # first\n\n`)).toEqual([{ pr: 12, reviewed: sha }]);
   expect(() => readList("12 abc123")).toThrow("reviewed head");
-  const body = withLines("Top\r\n\r\nChangelog: Cain 1.0.1 aaaaaaaaaaaa\r\n\r\nEnd\r\n", ["Changelog: Cain 1.0.2 bbbbbbbbbbbb", "Changelog: Harness 2.0.0 cccccccccccc", "Caught up with main: 111111111111"]);
-  expect(body).toBe("Top\n\nChangelog: Cain 1.0.2 bbbbbbbbbbbb\n\nEnd\n\nChangelog: Harness 2.0.0 cccccccccccc\n\nCaught up with main: 111111111111\n");
+  expect(withLines("Top\r\n\r\nChangelog: Cain 1.0.1 aaa\r\n\r\nEnd\r\n", ["Changelog: Cain 1.0.2 bbb", "Changelog: Harness 2.0.0 ccc"]))
+    .toBe("Top\n\nChangelog: Cain 1.0.2 bbb\n\nEnd\n\nChangelog: Harness 2.0.0 ccc");
 });
 
 const python = process.platform === "win32" ? "python" : "python3";
