@@ -2,7 +2,7 @@
 // and late error exits of his session, starts of his App's container) and their alarms. Alarms only:
 // no restore code ships, no Supervisor access, no map and no switch in config.yaml.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,7 +19,8 @@ import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } fr
 import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
 import { readWeekUsed } from "../rootfs/opt/cain/plan-usage";
-import { usageJudge, type UsageKept } from "../rootfs/opt/cain/probe/week-used";
+import { keep } from "../rootfs/opt/cain/statusline";
+import { type UsageKept, usageWarn } from "../rootfs/opt/cain/probe/week-used";
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);          // a Friday, 10:00 in New York
@@ -172,7 +173,7 @@ describe("the week's plan usage is told once at 80 percent and once when it is a
     for (const [i, u] of used.entries()) {
       const now = (o.from ?? T) + i * 3600;
       world(dir, now);
-      const { d } = passDeps(dir, { now, mode: o.mode ?? "own", usage: () => u === null ? null : { used: u, resets: o.resets ?? END } });
+      const { d } = passDeps(dir, { now, mode: o.mode ?? "own", usage: () => u === null ? null : { used: u, resets: o.resets ?? END, at: now } });
       await runPass({ ...d, notice: (...a) => { if (!a[1].startsWith("usage")) return 0; notices.push(a); return o.code?.(notices.length) ?? 0; } });
     }
     return { dir, notices };
@@ -219,29 +220,83 @@ describe("the week's plan usage is told once at 80 percent and once when it is a
       expect((await hours([null], { dir, from: resets + 60 })).notices).toEqual([over]);
     }
   });
-  test("a lower or another window's reading that doesn't stand, or a wobble under the stage told, repeats nothing", () => {
-    const say: string[] = [];
-    let k: UsageKept | null = null;
-    const look = (at: number, used: number | null, resets = END) => {
-      const j = usageJudge(k, used === null ? null : { used, resets }, T + at * 60, TZ);
-      k = j.k;
-      if (j.tell) say.push(`${at} ${j.tell[0]}`);
-      if (j.clear) say.push(`${at} clear`);
-    };
-    for (const [at, used, resets] of [[0, 81], [5, 40], [10, 40], [30, 81], [35, 76], [90, 77], [95, 80], [100, 10, END + 2 * 86400], [125, 82], [130, 100], [135, 99], [300, 96], [305, 100]] as const) look(at, used, resets);
-    expect(say).toEqual(["0 usage-most", "130 usage-all"]);
-    look(310, 95); look(315, null); look(335, 95);                     // 25 minutes, by half a pass of slack not yet
-    expect(say.length).toBe(2);
-    look(340, 95); look(345, 95); look(350, 95);                       // stood: the count starts again, and it is over 80 already
-    expect(say.slice(2)).toEqual(["340 clear", "345 usage-most"]);
-    // Another window took over; one more reading of the old one, told already, says nothing.
-    k = null; say.length = 0;
-    look(400, 100); look(405, 3, END + 3 * 86400); look(435, 3, END + 3 * 86400); look(440, 100); look(445, 80, END + 3 * 86400); look(450, 100); look(455, 81, END + 3 * 86400);
-    expect(say).toEqual(["400 usage-all", "435 clear", "445 usage-most"]);
-    // The clock set back while it stood: counted from there, never at once.
-    k = { resets: END, stage: 80, low: T + 9999 }; say.length = 0;
-    look(0, 5); look(25, 5); look(30, 5);
-    expect(say).toEqual(["30 clear"]);
+  // Real reading shapes: what Claude Code hands his status line goes through statusline.ts into plan-usage.json, and is read
+  // back by readWeekUsed at a pass every 5 minutes. A write: hours after Friday 10 AM, the percentage, the reset.
+  type Write = readonly [number, number, number?];
+  function said(writes: readonly Write[], to: number, o: { k?: UsageKept; fail?: (h: number) => boolean } = {}) {
+    const file = join(tmp(), "plan-usage.json"), out: string[] = [], left = [...writes];
+    let kept = o.k ? JSON.stringify(o.k) : "null";
+    for (let now = T; now <= T + to * 3600; now += 300) {
+      while (left.length && T + left[0][0] * 3600 <= now) {
+        const [h, used, resets = END] = left.shift()!, at = new Date((T + h * 3600) * 1000);
+        keep({ model: { id: "x" }, rate_limits: { five_hour: { used_percentage: 3, resets_at: T + h * 3600 + 9000 }, seven_day: { used_percentage: used, resets_at: resets } } }, at, file);
+        utimesSync(file, at, at);
+      }
+      const h = Math.round((now - T) / 36) / 100;
+      const next = usageWarn(JSON.parse(kept), readWeekUsed({ file, uid: process.getuid?.() ?? 0, now: new Date(now * 1000) }), now, TZ, (...a) => {
+        if (o.fail?.(h)) return 5;
+        out.push(`${h} ${a[0] === "tell" ? `${a[1]} ${a[2]}` : a.join(" ")}`);
+        return 0;
+      });
+      if (next) kept = JSON.stringify(next);
+    }
+    return out;
+  }
+  const D = 86400, NIGHT = 13, NINE = 23;            // Friday 11 PM, and Saturday 9 AM
+  test("at night neither line is sent: the higher one alone comes at 9 AM, though no reading came since", () => {
+    expect(said([[NIGHT, 80], [NIGHT + 1, 91.5], [NIGHT + 2, 100]], 30)).toEqual([`${NINE} usage-all ${WHEN}`]);
+    expect(said([[NIGHT, 82]], 30)).toEqual([`${NINE} usage-most ${WHEN}`]);
+    expect(said([[9, 80], [NIGHT, 100]], 30)).toEqual([`9 usage-most ${WHEN}`, `${NINE} usage-all ${WHEN}`]);
+    // To the minute: 8:55 PM is told, 9 PM waits; 8:55 AM waits.
+    expect(said([[10.9, 80]], 30)).toEqual([`10.92 usage-most ${WHEN}`]);
+    expect(said([[11, 80]], 30)).toEqual([`${NINE} usage-most ${WHEN}`]);
+    // One his bot didn't take in the evening waits for the morning too, its reading 2 hours old at 9 PM.
+    expect(said([[8.98, 80]], 30, { fail: (h) => h < 12 })).toEqual([`${NINE} usage-most ${WHEN}`]);
+  });
+  test("a reset in the night, the week's own or a free one, leaves nothing to say in the morning", () => {
+    const six = T + 20 * 3600;                                       // the week resets at 6 AM
+    expect(said([[NIGHT, 85, six], [NIGHT + 1, 100, six]], 30)).toEqual([]);
+    expect(said([[NIGHT, 85, six], [NIGHT + 1, 100, six], [21, 1, six + 7 * D], [22.5, 4, six + 7 * D]], 30)).toEqual([]);
+    for (const resets of [END, T + 7 * D + 15 * 3600]) {
+      expect(said([[NIGHT, 100], [15, 0, resets], [16, 2, resets]], 30)).toEqual([]);
+      expect(said([[NIGHT, 100], [15, 0, resets]], 30)).toEqual([]);  // seen low once, then nothing: not known to be true
+      expect(said([[NIGHT, 100], [22, 1, resets], [22.75, 82, resets]], 30)).toEqual([expect.stringContaining(`${NINE} usage-most on `)]);
+    }
+  });
+  test("a free reset, then hours without a reading: the first ones after it may be over 80 again, and each line comes once more", () => {
+    for (const [resets, when] of [[END, WHEN], [T + 7 * D + 4 * 3600, "on Friday, November 27 at 2:00 PM"]] as const) {
+      const spent = [[0, 81], [2, 97.4], [3, 100]] as const, was = [`0 usage-most ${WHEN}`, `3 usage-all ${WHEN}`];
+      // All used by 1 PM, reset, nothing read until 6 PM.
+      expect(said([...spent, [8, 82, resets], [8.25, 83, resets], [8.6, 84, resets], [10, 100, resets]], 12))
+        .toEqual([...was, "8.67 clear usage", `8.75 usage-most ${when}`, `10 usage-all ${when}`]);
+      expect(said([...spent, [8, 96, resets], [8.6, 97, resets], [10, 100, resets]], 12).slice(2)).toEqual(["8.67 clear usage", `8.75 usage-most ${when}`, `10 usage-all ${when}`]);
+      // Near zero, then the climb: the usual shape. Overnight: the climb past 80 waits for the morning.
+      expect(said([...spent, [4, 0, resets], [5, 1.5, resets], [7, 40, resets], [9, 80, resets]], 12).slice(2)).toEqual(["5 clear usage", `9 usage-most ${when}`]);
+      expect(said([...spent, [4, 0, resets], [5, 1.5, resets], [NIGHT, 88, resets], [22.9, 90, resets]], 30).slice(2)).toEqual(["5 clear usage", `${NINE} usage-most ${when}`]);
+      // Only 80 was told, and the count is a few points under what it had reached: still a fall.
+      expect(said([[0, 81], [2, 95], [8, 85, resets], [9, 86, resets]], 12)).toEqual([`0 usage-most ${WHEN}`, "9 clear usage", `9.08 usage-most ${when}`]);
+    }
+    // Another window needs no fall: 81 told, then 84 of a later one.
+    expect(said([[0, 81], [8, 84, T + 7 * D], [9, 85, T + 7 * D]], 12).slice(1)).toEqual(["9 clear usage", "9.08 usage-most on Friday, November 27 at 10:00 AM"]);
+  });
+  test("one odd low reading says nothing, however long it stays in the file, nor does one of another window or a wobble", () => {
+    const told = [`0 usage-most ${WHEN}`];
+    expect(said([[0, 85], [1, 2], [2.9, 85.5]], 4)).toEqual(told);                    // the only one for 2 hours
+    expect(said([[0, 85], [1, 2]], 8)).toEqual(told);
+    expect(said([[0, 85], [1, 2], [1.4, 86], [2, 3], [2.4, 86]], 4)).toEqual(told);   // twice, the window's own between
+    expect(said([[0, 85], [1, 2], [1.25, 2]], 4)).toEqual(told);                      // written again within half an hour
+    expect(said([[0, 85], [1, 9, END + 3 * D], [1.5, 86], [3, 86]], 4)).toEqual(told);
+    expect(said([[0, 81], [1, 78.5], [2, 78.5], [3, 80]], 4)).toEqual(told);
+    // A reset time read an hour later than before, then nothing more: the window ends by the last one read.
+    expect(said([[0, 85], [1, 86, END + 3600]], 50)).toEqual([...told, "49 clear usage"]);
+    // And it doesn't hold the next stage back.
+    expect(said([[0, 85], [1, 2], [2, 100]], 4)).toEqual([...told, `2 usage-all ${WHEN}`]);
+    // The new window under way, one more reading of the old one repeats neither line.
+    const next = END + 3 * D, on = "on Wednesday, November 25 at 10:00 AM";
+    expect(said([[0, 100], [1, 3, next], [2, 4, next], [3, 100], [3.2, 80, next], [4, 100], [4.2, 81, next]], 6))
+      .toEqual([`0 usage-all ${WHEN}`, "2 clear usage", `3.25 usage-most ${on}`]);
+    // The clock set back since the first low one: counted from there.
+    expect(said([[0, 5], [0.25, 5], [0.5, 5]], 1, { k: { resets: END, stage: 80, top: 85, low: T + 9999 } })).toEqual(["0.5 clear usage"]);
   });
   test("one notice.sh didn't take is told at the next pass, and one it took to retry itself (1) isn't repeated; the App's own stop says nothing", async () => {
     expect((await hours([80, 80, 80], { code: (n) => n === 1 ? 5 : 0 })).notices).toEqual([most, most]);
@@ -253,7 +308,7 @@ describe("the week's plan usage is told once at 80 percent and once when it is a
     const read = (later = 0) => readWeekUsed({ file, uid: process.getuid?.() ?? 0, now: new Date(now.getTime() + later) });
     expect(read()).toBeNull();
     writeFileSync(file, JSON.stringify({ used_percentage: 80, resets_at, at: now.toISOString() }));
-    expect(read()).toEqual({ used: 80, resets: resets_at });
+    expect(read()).toEqual({ used: 80, resets: resets_at, at: Math.floor(now.getTime() / 1000) });
     expect(read(121 * 60_000)).toBeNull();
     writeFileSync(file, JSON.stringify({ used_percentage: 80, resets_at: Math.floor(now.getTime() / 1000) + 60, at: now.toISOString() }));
     expect(read(61_000)).toBeNull();

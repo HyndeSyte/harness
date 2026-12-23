@@ -772,6 +772,9 @@ check_readback() {
   esac
   return 0
 }
+# His waking hours, as probe/signin-ends.ts awake: a line told ahead of time that didn't get through in the evening
+# isn't sent at night.
+waking() { local h="${NOTICE_HOUR:-$(date +%-H)}"; [ "$h" -ge 9 ] && [ "$h" -lt 21 ]; }
 stands() { load "$1" && [ "$clear" != 1 ]; }   # a group's alarm is up
 tick() {
   local rc=0 last fp="" fp_last g h
@@ -799,7 +802,9 @@ tick() {
     tell surface-behind "$([ "$cur" = 0 ] || date -d "@$cur" '+%A at %-I:%M %p')" || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
-    if [ "$clear" = 1 ]; then finish_clear || rc=1; else deliver || rc=1; fi
+    if [ "$clear" = 1 ]; then finish_clear || rc=1; continue; fi
+    case "$g" in usage|signinend) waking || continue ;; esac
+    deliver || rc=1
   done
   return "$rc"
 }

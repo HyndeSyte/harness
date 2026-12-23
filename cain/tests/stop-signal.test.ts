@@ -378,7 +378,7 @@ describe("while raised (point 6)", () => {
     const pushes = (w: ReturnType<typeof world>) => w.notices.filter((n) => n[0] === "tell").map((n) => n[1]);
     const stop = { capture: LIMIT_SCREEN, prompt: "ready", screen: "ready" } as View;   // the 5-hour limit's own line
     for (const [first, want] of [["stop", ["usage-limit", "usage-all"]], ["usage", ["usage-all", "usage-limit"]]] as const) {
-      const w = world(), spent = () => ({ used: 100, resets: T + 86400 });
+      const w = world(), spent = () => ({ used: 100, resets: T + 86400, at: w.now });
       await w.pass(T);
       w.answers = false;
       if (first === "usage") w.usage = spent; else w.view = stop;
@@ -391,10 +391,36 @@ describe("while raised (point 6)", () => {
     }
     // Only 80 percent used: the stop is another limit (the 5-hour one), and is told.
     const w = world();
-    w.usage = () => ({ used: 85, resets: T + 86400 });
+    w.usage = () => ({ used: 85, resets: T + 86400, at: w.now });
     await w.pass(T); w.view = stop; await run(w, T + 300, T + 3600);
     expect(pushes(w)).toEqual(["usage-most", "usage-limit"]);
   });
+  test("the allowance running out at night: his session's stop is told then, on what the liveness check runs into; the usage line waits for 9 AM", async () => {
+    const line = "You've hit your weekly limit · resets Nov 22, 10am (America/New_York)";
+    const entry = JSON.stringify({ type: "assistant", uuid: "u-week-1", isApiErrorMessage: true, message: { model: "<synthetic>", role: "assistant", content: [{ type: "text", text: line }] } });
+    const night = T + 16 * 3600, nine = T + 23 * 3600;                    // Saturday 2 AM and 9 AM
+    for (const seen of ["screen", "transcript"]) {
+      const w = world(), ends: number[] = [];
+      w.boot = night - 86400;
+      w.usage = () => w.now < night + 7200 ? { used: 100, resets: T + 2 * 86400, at: Math.min(w.now, night) } : null;
+      await run(w, night - 1800, night);
+      expect([seen, w.notices.filter((n) => n[0] === "tell")]).toEqual([seen, []]);   // all used, and he sat idle: nothing pushes
+      w.answers = false;                                                  // the next liveness check meets the limit
+      let asked = 0;
+      for (let t = night + 300; t < nine; t += 300) {
+        await w.pass(t);
+        if (!asked && existsSync(w.p.ask)) {
+          asked = t;
+          if (seen === "screen") w.view = { capture: LIMIT_SCREEN.replace("5-hour limit reached ∙ resets 3pm", line), prompt: "ready", screen: "ready" }; else w.transcript = entry;
+        }
+        if (w.toldAt !== null) ends.push(w.toldAt);
+      }
+      expect([seen, w.notices.filter((n) => n[0] === "tell").map((n) => n[1])]).toEqual([seen, ["usage-limit"]]);
+      expect([seen, ends[0] - night <= 20 * 60, ends[0] - asked]).toEqual([seen, true, 300]);
+      await w.pass(nine);
+      expect(w.notices.at(-1)).toEqual(["tell", "usage-all", "on Sunday, November 22 at 10:00 AM"]);
+    }
+  }, 60_000);
   test("frozen is upgraded once to usage-limit when the limit shows, and only once", async () => {
     const w = world();
     w.answers = false;

@@ -10,10 +10,12 @@ import { localTime } from "./core";
 export interface SigninKept { day?: string; end?: number; told?: number; at?: number; misses?: number; unread?: true; over?: true }
 const DAY = 86400, SIGNIN_STAGES = [7, 30], SIGNIN_HOUR = 9, SIGNIN_LATE = 21, SIGNIN_MISSES = 3, SIGNIN_FULL = 29 * DAY;
 const dayIn = (s: number, tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(s * 1000);
-export function signinDue(k: SigninKept, now: number, tz: string): boolean {
-  const day = dayIn(now, tz), [y, m, d] = day.split("-").map(Number), at = (h: number) => localTime(y, m, d, h, 0, tz);
-  return k.day !== day && now >= at(SIGNIN_HOUR) && now < at(SIGNIN_LATE);
+// His waking hours: what may push him ahead of time does so only then (this, and probe/week-used.ts; notice.sh waking).
+export function awake(now: number, tz: string): boolean {
+  const [y, m, d] = dayIn(now, tz).split("-").map(Number), at = (h: number) => localTime(y, m, d, h, 0, tz);
+  return now >= at(SIGNIN_HOUR) && now < at(SIGNIN_LATE);
 }
+export function signinDue(k: SigninKept, now: number, tz: string): boolean { return k.day !== dayIn(now, tz) && awake(now, tz); }
 export function signinJudge(k: SigninKept, f: SigninState, now: number, tz: string): { k: SigninKept; tell?: [string, string]; clear?: true } {
   const day = dayIn(now, tz), [last, first] = SIGNIN_STAGES, end = f.end, was = k.at ?? k.end;
   if (f.state === "out" || (end ?? k.end ?? Infinity) <= now) {

@@ -112,11 +112,11 @@ function world(o: { bot?: "ok" | "none" | "joined"; ha?: boolean; notice?: strin
   if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   // Home Assistant unavailable: no notice_hook set.
   writeFileSync(join(d, "options.json"), JSON.stringify(o.ha === false ? {} : { notice_hook: "h".repeat(40) }));
-  const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
+  const env: Record<string, string | undefined> = { ...process.env, NOTICE_HOUR: "12", PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
     NOTICE_OPTIONS: join(d, "options.json"), NOTICE_PROBED: join(d, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
   const run = (...a: string[]) => Bun.spawnSync(["bash", o.notice ?? NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" });
   const lines = (f: string) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").split("\n").filter(Boolean) : []);
-  return { d, run, lines };
+  return { d, run, lines, hour: (h: number) => { env.NOTICE_HOUR = String(h); } };
 }
 // tells takes the restart alarms only: a copy of notice.sh whose tells also takes exited stands in for a moment that
 // holds an alarm of another kind that needs him.
@@ -260,6 +260,17 @@ describe("the week's plan usage in notice.sh", () => {
     up();
     w.run("tick");
     expect(w.lines("bot").filter((l) => l.includes("all used"))).toEqual([]);
+  }, 60_000);
+  test("one that didn't get through in the evening isn't sent by a tick at night; the stop's own alarm is", () => {
+    const w = world({ ha: false }), alert = join(w.d, "opt", "alert.sh"), ok = readFileSync(alert, "utf8");
+    writeFileSync(alert, "#!/bin/bash\nexit 1\n");
+    for (const [k, c] of [["usage-all", "on Sunday"], ["signin-ends", "on or about Sunday"], ["usage-limit", "seen on his screen"]]) w.run("tell", k, c);
+    writeFileSync(alert, ok);
+    w.hour(21); w.run("tick");
+    w.hour(8); w.run("tick");
+    expect(w.lines("bot").map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
+    w.hour(9); w.run("tick"); w.run("tick");
+    expect(w.lines("bot").slice(1).map((l) => l.split("** ")[0]).sort()).toEqual(["push|**Cain's sign-in ends soon", "push|**The week's Claude allowance is all used"]);
   }, 60_000);
 });
 

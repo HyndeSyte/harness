@@ -141,13 +141,13 @@ export function lineTokens(line: string, since: number): number {
   return n;
 }
 
-// The week's figure alone, as a percentage, and when its window resets (epoch seconds): for the probe, which looks every
+// The week's figure alone, as a percentage, when its window resets and when it was read (epoch seconds): for the probe, which looks every
 // 5 minutes and needs no transcript read. null: unknown.
-export type WeekUsed = { used: number; resets: number };
+export type WeekUsed = { used: number; resets: number; at: number };
 export function readWeekUsed(o: { file?: string; uid?: number; now?: Date } = {}): WeekUsed | null {
   const f = readPlanFile(o.file ?? planFile(), o.uid ?? planUid());
   const p = !f || typeof f === "string" ? null : planFraction(f.text, o.now ?? new Date(), f.mtimeMs);
-  return p && p.fraction !== null ? { used: p.fraction * 100, resets: p.resets } : null;
+  return p && p.fraction !== null ? { used: p.fraction * 100, resets: p.resets, at: Math.floor(Date.parse(p.at) / 1000) } : null;
 }
 
 export function readPlanUsage(o: { dir?: string; file?: string; uid?: number; now?: Date } = {}): PlanReading {
