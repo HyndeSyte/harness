@@ -254,8 +254,11 @@ describe("the real provider", () => {
     fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
     (globalThis as { fetch?: unknown }).fetch = fetchMock;
   });
+  // The Worker has alerts, as it says when asked: nothing is posted there before.
+  const hasAlerts = () => fetchMock.mockImplementation(async (u: string) => ({ ok: true, status: u === "/alerts" ? 200 : 202, type: "basic", redirected: false, headers: { get: () => "application/json" }, json: async () => ({ v: 1 }) }));
 
   test("an ordinary tap: Sent at once, signed by this device's key, posted to /answers with the write header, kept in localStorage", async () => {
+    hasAlerts();
     const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const ls = memoryStorage();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
