@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { canonical, SCHEMA_V8, wellFormed } from "../shared/canonical";
 import { keyList, verifyVerdict } from "../shared/snapshot";
 import { SIGNED_FIELDS_V8 } from "../shared/v8";
-import { buildSnapshot, checkSigned, laterOf, makeKeyPair, makePolicy, parseSite, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
+import { buildSnapshot, checkSigned, laterOf, LATE_MAX, LATER_MAX, makeKeyPair, makePolicy, parseSite, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
 
 const FIX = join(import.meta.dir, "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -46,6 +46,11 @@ describe("what is put off, from the record", () => {
     const bad = ["Fence for Juniper", "Fence for JUNIPER's pony", "Lunch with Robin", "Ask Morgan Vale", "Save $4,000 for a roof", "Call 555 014 2368 99", "Find a lawyer", "Roof #private"];
     const { later } = read(bad.map((t, i) => `| L${i} | home | ${t} |  | 2026-12-05 |\n`).join("") + "| L90 | home |  | #private | 2026-12-05 |\n| L91 | home | Roof |  | 2026-12-05 |\n");
     expect([later!.excluded, later!.list.map((r) => String(r.title))]).toEqual([9, ["Roof"]]);
+  });
+
+  test("a runaway file never makes an upload too big: past the most listed, a row is only counted", () => {
+    const { later, held } = read(Array.from({ length: LATER_MAX + 2 }, (_, i) => `| L${i} | home | Idea ${i} |  | 2026-12-05 |\n`).join("") + "| L999 | home |  |  | 2026-12-05 |\n");
+    expect([later!.list.length, String(later!.list.at(-1)!.title), later!.excluded, later!.unwritten, held.length]).toEqual([LATER_MAX, `Idea ${LATER_MAX - 1}`, 2, 1, 2]);
   });
 
   test("no file, no such table or two of them can't be shown; a table with no rows is a real nothing", () => {
@@ -86,7 +91,8 @@ describe("version 8 built, signed and checked", () => {
 
   test("the waiting file's overdue is null or a list of items and days late; anything else is null, and holds nothing up", () => {
     expect([parseWaiting(waiting(null)).overdue, parseWaiting(waiting([{ item: "P1", days: 2, text: "x" }])).overdue, "overdue" in parseWaiting(waiting(undefined))]).toEqual([null, [{ item: "P1", days: 2 }], false]);
-    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }]]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
+    expect(parseWaiting(waiting(Array(LATE_MAX).fill({ item: "P1", days: 2 }))).overdue).toHaveLength(LATE_MAX);
+    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }], Array(LATE_MAX + 1).fill({ item: "P1", days: 2 })]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
   });
 });
 
