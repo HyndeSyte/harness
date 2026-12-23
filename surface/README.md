@@ -556,7 +556,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
   (`feed/core.ts`, `lateOf`) and hands it to the exporter in the waiting file's `overdue`: item and days only, null
-  when the keeper marked it stale or it is over an hour old.
+  when no promise was ever recorded, when the keeper marked it stale or when it is over an hour old.
 - **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
