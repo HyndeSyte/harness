@@ -53,7 +53,7 @@
 // keeps running through a Stop); the App's own stopped mode (the mode file says none) does.
 // Before every read or write under /data/probe or /run/cain/probe the folder is looked at
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
@@ -66,6 +66,7 @@ import {
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
+import { lateJobs } from "./late";
 import type { SigninState } from "../c1/signin-facts";
 
 const env = process.env;
@@ -117,6 +118,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
+    // Late cloud jobs (late.ts): Cain's file of each run, who was told of it, and the lines typed to him.
+    jobs: e.JOBS_DIR ?? "/data/jobs", late: join(D, "late.json"), relay: e.RELAY_QUEUE ?? "/data/relay.queue",
     // His session's log (session.sh's stderr): its last line goes into an exit alarm, plain and short.
     sessionLog: e.PROBE_SESSION_LOG ?? "/data/session.log",
     proc: e.PROBE_PROC ?? "/proc",
@@ -1149,6 +1152,15 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
   } catch { return false; }
 }
 
+export function checkLate(p: Paths, now: number, tz: string, notice: PassDeps["notice"]): void {
+  lateJobs({ now, tz, dir: p.jobs, kept: json(p.late), keep: (jobs) => writeWhole(p.late, JSON.stringify(jobs)),
+    relay: (text) => appendFileSync(p.relay, JSON.stringify({ text }) + "\n"), say: (line) => notice("say", line), log });
+}
+// A round's checks, each on its own: one that throws is logged, and the next still runs.
+export async function eachCheck(notice: PassDeps["notice"], checks: [string, () => unknown][]): Promise<void> {
+  for (const [name, run] of checks) try { await run(); } catch (e) { if (!onTamper(e, notice)) log(`${name} failed: ${(e as Error).name}`); }
+}
+
 if (import.meta.main) {
   const p = paths();
   const url = env.PROBE_PING_URL;
@@ -1172,9 +1184,11 @@ if (import.meta.main) {
       for (;;) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
-        try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
-        try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
-        catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
+        await eachCheck(noticeCall(p), [
+          ["a pass", () => runPass(deps())],
+          ["the start count", () => { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }],
+          ["the late jobs check", () => checkLate(p, Date.now(), tz, noticeCall(p))],
+        ]);
         await Bun.sleep(PASS_EVERY_S * 1000);
       }
     } else if (cmd === "pass") {

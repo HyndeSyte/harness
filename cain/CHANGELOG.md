@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.8
+
+- A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM. One that finishes in the meantime is never mentioned.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.

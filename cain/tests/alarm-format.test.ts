@@ -240,6 +240,13 @@ describe("round 1: notice.sh say pushes unless its caller says quiet", () => {
     const keeper = readFileSync(join(CAIN, "probe", "keeper.ts"), "utf8");
     expect(keeper).toContain('p.notice, "say", line]');
   });
+  test("a line that ran out of time ends 28, may have gone; any other failure ends 1", () => {
+    const w = world();
+    for (const [bot, said] of [[28, 28], [1, 1], [7, 1]]) {
+      writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nexit ${bot}\n`, { mode: 0o755 });
+      expect(w.run("say", "A line.").exitCode).toBe(said);
+    }
+  });
 });
 
 // Review round 1 fixes, raised for real through notice.sh and the real alert.sh: a stand-in curl plays Discord

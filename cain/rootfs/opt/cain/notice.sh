@@ -800,13 +800,16 @@ case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}"
   hooked) hook >/dev/null; exit ;;
   # (0.19.0) One line to his bot, as it is, once per call: the probe calls it once per line and keeps
   # which line it said (probe/keeper.ts; since 0.25.2 also the day's quiet heals, probe/main.ts runPass,
-  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery.
+  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery; 28 when it
+  # ran out of time and may have gone (alert.sh), which a caller that must not say it twice counts (probe/late.ts).
   say) l="$(printf '%s' "${2:-}" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
     [ -n "$l" ] || exit 2
     # (round 1, 4) It pushes unless its caller says the line is quiet: only the self-healing ones do.
     q=""; [ "${3:-}" = quiet ] && q=quiet
-    if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
-    echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
+    rc=0; discord_send "$l" "$q" || rc=$?
+    if [ "$rc" = 0 ]; then echo "[cain] a line went to his bot"; exit 0; fi
+    echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2
+    [ "$rc" = 28 ] && exit 28; exit 1 ;;
   *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.
