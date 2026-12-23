@@ -105,7 +105,8 @@ export function questionsOf(snap: Snap | null | undefined): string[] {
 const above = (a: string, b: string) => BigInt(a) > BigInt(b);
 // By push address, the device's name. An address works only with the key it was made for: with another in place
 // (`pub`) those before it are nobody's, and each device gives a new one the next time he opens the site there.
-interface Devices { pub?: string; on: Record<string, string> }
+// `had`: how many were on when the key went and their addresses with it.
+interface Devices { pub?: string; on: Record<string, string>; had?: number }
 const devicesOf = async (s: DOStorage, pub: string | undefined) => {
   const held = (await s.get(DEVICES)) as Devices | undefined;
   return held?.pub === pub ? (held?.on ?? {}) : {};
@@ -141,9 +142,10 @@ export async function setDevice(state: DOState, pub: string | undefined, url: st
     // The setting isn't a key just now: nothing can go on or off, and the list is kept for when it is one again.
     if (!pub) return false;
     if (on && !all[url] && Object.keys(all).length >= DEVICES_MAX) return "full";
+    const was = url in all;
     if (on) all[url] = name;
     else delete all[url];
-    await state.storage.put(DEVICES, { pub, on: all } satisfies Devices);
+    if (on || was) await state.storage.put(DEVICES, { pub, on: all } satisfies Devices);
     // Turned off or on afresh: what failed or stopped before says nothing any more.
     const s = await stateOf(state.storage);
     if (s?.bad?.[url] || s?.stopped?.[name]) {
@@ -167,18 +169,23 @@ export async function settle(state: DOState, ids: readonly string[] | null, answ
   // What he did stands, whatever becomes of this.
   await state.blockConcurrencyWhile(() => change().catch(() => {}));
 }
-// With no key alerts are off: no address and nothing about the questions is kept.
+// With no key alerts are off: no address and nothing about the questions is kept, only how many devices were on.
 export async function forget(storage: DOStorage): Promise<void> {
-  for (const k of [DEVICES, STATE]) await storage.delete(k);
+  const had = Object.keys(((await storage.get(DEVICES)) as Devices | undefined)?.on ?? {}).length;
+  if (had) await storage.put(DEVICES, { on: {}, had } satisfies Devices);
+  await storage.delete(STATE);
 }
 // What the last alert was about, how many devices alerts are on for, how sending last failed (to this device, or with
-// none named to any device on), and the names of the devices whose alerts stopped, each with when.
-export async function lastAlert(storage: DOStorage, pub: string | undefined, now: number, url?: string): Promise<{ last: string[]; devices: number; failed: Failed | null; stopped: Record<string, string> }> {
+// none named to any device on), and the names of the devices whose alerts stopped, each with when. `had`: with none on
+// for this key, how many were on for the one before it, so a lost key is told from alerts nobody turned on yet.
+export async function lastAlert(storage: DOStorage, pub: string | undefined, now: number, url?: string): Promise<{ last: string[]; devices: number; had: number; failed: Failed | null; stopped: Record<string, string> }> {
   const s = await stateOf(storage);
   const on = Object.keys(await devicesOf(storage, pub));
+  const held = (await storage.get(DEVICES)) as Devices | undefined;
+  const had = held && (!pub || held.pub !== pub) ? held.had || Object.keys(held.on).length : 0;
   const bad = on.filter((d) => !url || d === url).flatMap((d) => s?.bad?.[d] ?? []);
   const stopped = Object.fromEntries(Object.entries(s?.stopped ?? {}).filter(([, at]) => now - Date.parse(at) < STOPPED_MS));
-  return { last: s?.sent ?? [], devices: on.length, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
+  return { last: s?.sent ?? [], devices: on.length, had, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
 }
 
 // --- sending -------------------------------------------------------------------------------------------

@@ -92,7 +92,7 @@ async function ring(at = now) {
 }
 const post = async (url: string, on?: boolean, name?: string) => {
   const res = await store.fetch(new Request("https://store/alerts", { method: "POST", body: JSON.stringify({ url, on, name }) }));
-  return (await res.json()) as { on: boolean | "full"; last: string[]; devices: number; failed: unknown; stopped: Record<string, string> };
+  return (await res.json()) as { on: boolean | "full"; last: string[]; devices: number; had: number; failed: unknown; stopped: Record<string, string> };
 };
 const last = async () => (await post(PHONE)).last;
 
@@ -360,11 +360,11 @@ test("another key in place of the first: the addresses made for that one count f
   restart();
   await upload([1]);
   expect(await ring()).toEqual([]);
-  expect((await ask("GET"))[1]).toMatchObject({ key: expect.any(String), devices: 0 });
+  expect((await ask("GET"))[1]).toMatchObject({ key: expect.any(String), devices: 0, had: 2 });
   // One opened again since is on at its new address, alone.
   await post(`${PHONE}2`, true);
   await upload([2, 1]);
-  expect([await ring(), (await post(PC)).devices]).toEqual([[`${PHONE}2`], 1]);
+  expect([await ring(), await post(PC)]).toMatchObject([[`${PHONE}2`], { devices: 1, had: 0 }]);
 });
 
 test("a key that is broken for a while drops no device, whatever is asked meanwhile", async () => {
@@ -497,7 +497,8 @@ test("without the key nothing is noted or sent", async () => {
   await upload([1]);
   await upload([2, 1]);
   expect([alarm, [...mem.keys()]]).toEqual([null, ["latest"]]);
-  // Taken away again, the devices and what was kept of the questions go at the next upload.
+  expect((await ask("GET"))[1].had).toBe(0);
+  // Taken away again, the devices and what was kept of the questions go at the next upload; only how many there were stays.
   env.PUSH_KEY = PUSH_KEY;
   restart();
   await post(PHONE, true);
@@ -505,8 +506,20 @@ test("without the key nothing is noted or sent", async () => {
   expect([mem.has(DEVICES), mem.has(STATE)]).toEqual([true, true]);
   delete env.PUSH_KEY;
   restart();
-  await upload([4, 3, 2, 1]);
-  expect([...mem.keys()]).toEqual(["latest"]);
+  expect((await ask("GET"))[1]).toMatchObject({ key: null, devices: 0, had: 1 });
+  for (const n of [4, 5]) await upload([n, 3, 2, 1]);
+  expect([[...mem.keys()].sort(), mem.get(DEVICES)]).toEqual([[DEVICES, "latest"], { on: {}, had: 1 }]);
+  expect((await ask("GET"))[1]).toMatchObject({ key: null, had: 1 });
+  // A key again: none is on for it, though one was before. Once one is, that is over.
+  env.PUSH_KEY = PUSH_KEY;
+  restart();
+  await upload([6]);
+  expect((await ask("GET"))[1]).toMatchObject({ key: expect.any(String), devices: 0, had: 1 });
+  await post(PC, false); // a device first gives up the address it had
+  expect((await ask("GET"))[1].had).toBe(1);
+  await post(PHONE, true);
+  await post(PHONE, false);
+  expect((await ask("GET"))[1]).toMatchObject({ devices: 0, had: 0 });
 });
 
 const b64 = (v: string | Uint8Array) => Buffer.from(v).toString("base64url");
@@ -522,7 +535,7 @@ async function ask(method: string, body?: unknown, over: Record<string, string> 
 
 test("the route: the owner alone turns a device on, asks and turns it off; no answer carries an address", async () => {
   const [status, got] = await ask("GET");
-  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [], devices: 0, failed: null, stopped: {} }]);
+  expect([status, got]).toEqual([200, { v: 1, key: expect.stringMatching(/^[\w-]{87}$/), on: false, last: [], devices: 0, had: 0, failed: null, stopped: {} }]);
   expect(await ask("POST", { url: PHONE, on: true, name: "Safari on iPhone" })).toEqual([200, { ...got, on: true, devices: 1 }]);
   expect(await ask("POST", { url: PHONE })).toEqual([200, { ...got, on: true, devices: 1 }]);
   expect(await ask("GET")).toEqual([200, { ...got, devices: 1 }]); // how many, never which
@@ -555,7 +568,7 @@ test("the route: the owner alone turns a device on, asks and turns it off; no an
 test("not set up, with no key or a broken one: said so, and nothing can be turned on", async () => {
   for (const key of [undefined, "", "{}", "not a key"]) {
     env.PUSH_KEY = key;
-    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [], devices: 0, failed: null, stopped: {} }]);
+    expect(await ask("GET")).toEqual([200, { v: 1, key: null, on: false, last: [], devices: 0, had: 0, failed: null, stopped: {} }]);
     expect((await ask("POST", { url: PHONE, on: true }))[0]).toBe(503);
   }
   expect(mem.get(DEVICES)).toBe(undefined);

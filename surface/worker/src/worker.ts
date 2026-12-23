@@ -1187,7 +1187,7 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
 }
 
 // /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
-// aren't set up, the questions the last alert was about, how many devices alerts are on for (never which), how the last
+// aren't set up, the questions the last alert was about, how many devices alerts are on for (never which), or with none how many were for the key before (had), how the last
 // send failed ({status, at}, null once one goes through), and by name the devices whose alerts stopped, with when. POST {url, on?, name?}, with the same guard as
 // the other writes: turns the device with that push address on or off, or with no `on` only says whether it is on; what
 // failed is then that device's own. POST {opened: true}: he opened what the last alert was about, or {opened: [ids]}:
@@ -1208,7 +1208,7 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
   if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
   const r = await askQueue(env, "/alerts", ask);
   if (r?.on === "full") return json(507, { error: DEVICES_FULL });
-  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, failed: r?.failed, stopped: r?.stopped });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped });
 }
 
 // The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.

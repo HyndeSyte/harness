@@ -1117,7 +1117,7 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
   and are sent nothing.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
-kept about the questions. `worker/push-key.ts` can only make a new key, never bring one back.
+kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
 
 **Going back** to a Worker from before alerts: delete the key first, see GET `/alerts` answer `"key":null`, wait until the
 site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
@@ -1530,7 +1530,7 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 
 **The alerts route.** GET `/alerts` answers the owner `{"v":1,"key":<the public half, or null>,"on":false,
-"last":[<ids the last alert was about>],"devices":<how many alerts are on for>,"failed":<null, or the {"status","at"} of the last
+"last":[<ids the last alert was about>],"devices":<how many alerts are on for>,"had":<how many were on for the key before this one, while none is on for it>,"failed":<null, or the {"status","at"} of the last
 send that failed>,"stopped":{<a device's name>:<when>}}`, a
 status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
 or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
