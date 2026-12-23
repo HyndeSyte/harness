@@ -147,10 +147,10 @@ to Discord through Cain's link.
 
 Holds no calendar titles, places, mail or messages: it reads App and backup information only. Its
 backups of watched Apps hold their whole `/data` (tokens included), encrypted, deleted 48 hours after a
-claim ends, at most 2 kept (`core.ts:248-251`). Its state is `/data/state.json` (attempts kept with no
+claim ends, at most 2 kept (`core.ts:249-252`). Its state is `/data/state.json` (attempts kept with no
 expiry found; spent tokens and drill nonces capped at 500). Secrets: the Healthchecks read-only key in
 `/data/hc-key` (0600, left out of backups), per-backup passwords deleted with their backup, the
-Supervisor token dropped from the environment at start. Its log carries App slugs, versions and backup
+Supervisor token dropped from the environment at start. Since Keeper 0.3.0 its install watch keeps, in that state until Healthchecks takes them, the messages it owes the owner's phone about a Harness version (the version and what it saw, no personal text), and the `harness_alert` option holds that check's ping URL. Its log carries App slugs, versions and backup
 names, and one-time codes (valid 24 hours) in plain text by design.
 
 ## Surface (`surface/`)
