@@ -114,8 +114,9 @@ describe("the dry run his card is for, and the pause told to Cain", () => {
     // Round 2, point 1: filter A passed, B failed after it, back to A: A's old run is not the one waiting.
     expect(C.standingDry({ ["a".repeat(16)]: d("o1", 5), ["b".repeat(16)]: d("o2", 6, false) }, "o1", 0)).toBeNull();
     const id = "0123456789abcdef";
-    expect(C.dryNumbers(`${id} 212 9 5 198 3 2`, id)).toEqual([212, 9, 5, 198, 3, 2]);
-    expect(C.dryNumbers(`${id} 212 9 5 198 3 2 again`, id)).toEqual([212, 9, 5, 198, 3, 2]);
+    // 0.35.8 round 1, point 5: the notice's word and other together go in as other.
+    expect(C.dryNumbers(`${id} 212 9 5 198 3 2`, id)).toEqual([212, 9, 0, 198, 3, 2]);
+    expect(C.dryNumbers(`${id} 212 9 5 198 3 2 again`, id)).toEqual([212, 9, 0, 198, 3, 2]);
     for (const c of [undefined, "failed exit 1", `${"f".repeat(16)} 1 2 3 4 5 6`, `${id} 1 2 3 4 5`, `${id} 1 2 3 4 5 x`]) expect(C.dryNumbers(c, id)).toBeUndefined();
   });
   test("told once after half an hour behind, not for a retry that heals, and once more when it clears", () => {
@@ -128,7 +129,7 @@ describe("the dry run his card is for, and the pause told to Cain", () => {
     expect(C.pauseStep(a.pause, false, t0 + C.PAUSE_TELL)).toEqual({ pause: { since: t0 }, say: "paused" });
     const told = { since: t0, told: true };
     expect(C.pauseStep(told, false, t0 + C.DAY)).toEqual({ pause: told });
-    expect(C.pauseStep(told, true, t0 + C.DAY)).toEqual({ pause: told, say: "back" });
+    expect(C.pauseStep(told, true, t0 + C.DAY)).toEqual({ say: "back" });
   });
 });
 
@@ -187,14 +188,14 @@ describe("review round 1", () => {
   });
   test("point 3: only a row never on his site leaves the count; one that was on it and lost its line counts as left out", () => {
     const onSite = new Set([R, S, U]);
-    // P8 lost its line and is still open; P9 closed; P7 still up.
-    expect(C.lostRows(onSite, rows([], [R]), new Set([R, S]))).toBe(1);
-    // The open table unread: every row gone from the check counts, closed or not.
-    expect(C.lostRows(onSite, rows([], [R]), null)).toBe(2);
-    expect(C.lostRows(null, rows([], [R]), null)).toBeNull();
-    expect(C.lostRows(onSite, null, null)).toBeNull();
-    // Round 2, point 3: a row that was up and is held now (skipped for a cut line) is lost too.
-    expect(C.lostRows(onSite, rows([S], [R]), new Set([R, S]))).toBe(1);
+    // 0.35.8 round 1, point 4: P8 lost its line (the exporter's no line digests); P9 closed; P7 still up; a new row with
+    // no line was never on the site.
+    expect(C.lostRows(onSite, { noLine: [S, "9".repeat(16)] })).toBe(1);
+    expect(C.lostRows(null, { noLine: [S] })).toBeNull();
+    expect(C.lostRows(onSite, null)).toBeNull();
+    expect(C.lostRows(onSite, rows([], [R]))).toBeNull();
+    // A row that was up and is held now for another reason is counted where it is held, not as lost.
+    expect(C.lostRows(onSite, { ...rows([S], [R]), noLine: [] })).toBe(0);
     const e = "Dry run: 0 items (0 stale), 0 counted by theme, 0 rows left out, 0 skipped, 22 with no line in state/surface.md yet. Nothing written.\nunattended: 50 in, 5 term, 0 word, 22 other, 23 up, 0 by the vocabulary, 0 by the allow list.\n";
     const at = (lost: number | null) => C.leftOf(C.lineRows(C.countsOf(e), e, lost)!);
     expect([at(0), at(10), at(22), at(30), at(null)]).toEqual([5, 15, 27, 27, 27]);
@@ -205,22 +206,21 @@ describe("review round 1", () => {
     expect(C.leftBase({ left: 35 }, undefined)).toBeNull();
     expect(C.leftBase({ left: 35, basis: 1 }, null)).toBeNull();
   });
-  test("point 6: a setup wait or the failed dry run's backoff is no pause: it neither starts one nor ends one told", () => {
+  test("point 6: a setup wait or the failed dry run's backoff alone starts no pause, and ends none told", () => {
     const t0 = 1_000_000;
     expect([C.tickKind("uploaded", false), C.tickKind("up to date", false), C.tickKind("the dry run failed; it runs again later", false), C.tickKind("no record yet", true),
       C.tickKind("uploads are off until the owner enables the dry run", false), C.tickKind("the upload failed", false)]).toEqual(["ok", "ok", "benign", "benign", "paused", "paused"]);
-    const a = C.pauseStep(undefined, "paused", t0);
-    expect(C.pauseStep(a.pause, "benign", t0 + C.PAUSE_TELL)).toEqual({ pause: a.pause });
-    expect(C.pauseStep(undefined, "benign", t0)).toEqual({});
+    // 0.35.8 round 1, point 1: a single benign tick leaves only a soft pause, which an ok tick ends.
+    expect(C.pauseStep(undefined, "benign", t0)).toEqual({ pause: { since: t0, soft: true } });
+    expect(C.pauseStep({ since: t0, soft: true }, "ok", t0 + C.HOUR)).toEqual({});
     const told = { since: t0, told: true };
     expect(C.pauseStep(told, "benign", t0 + C.DAY)).toEqual({ pause: told });
-    expect(C.pauseStep(told, "ok", t0 + C.DAY)).toEqual({ pause: told, say: "back" });
+    expect(C.pauseStep(told, "ok", t0 + C.DAY)).toEqual({ say: "back" });
   });
 });
 describe("0.35.7 review round 2", () => {
-  test("point 4: a pause outlives benign ticks between failed ones, and is told after half an hour; a benign tick starts none", () => {
+  test("point 4: a pause outlives benign ticks between failed ones, and is told after half an hour", () => {
     const t0 = 1_000_000;
-    expect(C.pauseStep(undefined, "benign", t0)).toEqual({});
     let p: C.Pause | undefined, told = -1;
     for (let i = 0; i < 12 && told < 0; i++) {
       const s = C.pauseStep(p, i % 2 ? "benign" : "paused", t0 + i * 5 * C.MIN);
@@ -228,5 +228,55 @@ describe("0.35.7 review round 2", () => {
       if (s.say === "paused") told = i * 5 * C.MIN;
     }
     expect([told, p]).toEqual([C.PAUSE_TELL, { since: t0 }]);
+  });
+});
+describe("0.35.8 review round 1", () => {
+  const t0 = 1_000_000;
+  test("point 1: benign ticks in a row start the clock from the first, and a pause advances to its tell on them", () => {
+    let p: C.Pause | undefined, says: string[] = [];
+    for (let i = 0; i <= 8; i++) { const s = C.pauseStep(p, "benign", t0 + i * 5 * C.MIN); p = s.say ? { ...s.pause!, told: true } : s.pause; if (s.say) says.push(`${s.say} ${i}`); }
+    expect([says, p]).toEqual([["paused 6"], { since: t0, told: true }]);
+    // A paused tick after a lone benign one starts the clock at itself.
+    expect(C.pauseStep({ since: t0, soft: true }, "paused", t0 + C.HOUR)).toEqual({ pause: { since: t0 + C.HOUR } });
+    // An existing pause reaches its tell on a benign tick.
+    expect(C.pauseStep({ since: t0 }, "benign", t0 + C.PAUSE_TELL)).toEqual({ pause: { since: t0 }, say: "paused" });
+  });
+  test("point 2: consecutive ok ticks after a told pause give one back: the pause is not handed back with it", () => {
+    let p: C.Pause | undefined = { since: t0, told: true };
+    const says: (string | undefined)[] = [];
+    for (let i = 1; i <= 3; i++) { const s = C.pauseStep(p, "ok", t0 + i * C.MIN); says.push(s.say); p = s.pause; }
+    expect(says).toEqual(["back", undefined, undefined]);
+  });
+});
+describe("0.35.8 review round 1, point 7: a refusal names its cause", () => {
+  const rows = (held: string[], up: string[]) => ({ held, up });
+  const REFUSED = "1 row the last approved upload held back would go up";
+  const A = words(line("P7", "Juniper visit")), W = words(line("P7", "A plain visit"));
+  const nth = (i: number) => ({ [R]: `${i}`.padStart(16, "c") });
+  test("the 33rd rewording: 32 rewordings pushed his approval's record out, and the refusal says so", () => {
+    const b: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(b, rows([R, S], []), A, "approval");
+    for (let i = 1; i <= 31; i++) C.noteHeld(b, rows([R], []), nth(i));
+    // 31 rewordings: the approval is still the first record, so the 33rd words may go up.
+    expect([C.baseRefuses(b, rows([S], [R]), W, true), b.cut]).toEqual([null, undefined]);
+    C.noteHeld(b, rows([R], []), nth(32));
+    expect(C.baseRefuses(b, rows([S], [R]), W, true)).toBe(REFUSED);
+    expect(C.whyRefused(b, rows([S], [R]), W, true)).toEqual([`a row held back at his approval was reworded more than ${C.SAID_MAX} times, which pushed out its record of his approval`]);
+  });
+  test("a row that left the open list and reopened: refused, and said so", () => {
+    const b: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(b, rows([R, S], []), A, "approval");
+    C.noteHeld(b, rows([S], []), {}, "held", new Set([S]));
+    C.noteHeld(b, rows([R, S], []), A, "held", new Set([R, S]));
+    expect(C.baseRefuses(b, rows([S], [R]), W, true)).toBe(REFUSED);
+    expect(C.whyRefused(b, rows([S], [R]), W, true)).toEqual(["a row held back at his approval left the open list and reopened, so its words at his approval are gone"]);
+  });
+  test("the other causes, each once; nothing when nothing is refused", () => {
+    const b: C.Base = { id: "e", held: [R, S], noId: false };
+    C.noteHeld(b, rows([R, S], []), { ...A, [S]: "5".repeat(16) }, "approval");
+    expect(C.whyRefused(b, rows([], [R, S]), { ...A, [S]: "5".repeat(16) }, true)).toEqual(["a row's words now are words held back before"]);
+    expect(C.whyRefused(b, rows([S], [R]), W, false)).toEqual(["a new exporter's first upload lets up no row held back at his approval"]);
+    expect(C.whyRefused(b, rows([S], [R]), {}, true)).toEqual(["a row's words can't be read now"]);
+    expect(C.whyRefused(b, rows([S], [R]), W, true)).toEqual([]);
   });
 });

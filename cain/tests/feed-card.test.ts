@@ -39,6 +39,25 @@ describe("the site feed's dry run card", () => {
     expect((await s.r.link.feedCard(A, N)).status).toBe("stopped");
     expect(s.r.posts()).toBe(0);
   });
+  test("0.35.8 round 1, point 5: the card's total is every row left out, other included; counts that don't add up are refused", async () => {
+    const { r } = feedRig();
+    const out = await r.link.feedCard(A, [212, 9, 5, 180, 0, 0]);
+    expect(r.msg(out.message!).content).toContain("Of 212 rows, 180 would go up and 32 stay home (9 for a private term, 5 for an unknown or name-like word, 18 for another reason, such as a row skipped or with no line yet).");
+    for (const n of [[212, 9, 5, 199, 0, 0], [10, 11, 0, 0, 0, 0], [10, 0, 0, 5, 6, 0], [10, 0, 0, 5, 0, 6]])
+      await expect(r.link.feedCard(B, n)).rejects.toThrow(/don't add up/);
+    expect(r.posts()).toBe(1);
+  });
+  test("0.35.8 round 1, point 5: two overlapping calls never leave two live cards", async () => {
+    const { r } = feedRig();
+    const [a, b] = await Promise.all([r.link.feedCard(A, N), r.link.feedCard(B, N)]);
+    expect([a.status, b.status]).toEqual(["posted", "posted"]);
+    const live = Object.values(r.state().messages).filter((m) => m.feedDry && !m.outcome);
+    expect(live.map((m) => m.feedDry!.id)).toEqual([B]);
+    expect(r.buttons(a.message!)).toEqual([]);
+    const [c, d] = await Promise.all([r.link.feedCard(A, N), r.link.feedCard(undefined, undefined, "replaced")]);
+    expect([c.status, d.status]).toEqual(["posted", "retired"]);
+    expect(Object.values(r.state().messages).filter((m) => m.feedDry && !m.outcome)).toEqual([]);
+  });
   test("his tap writes exactly that id, once: the card says so and loses its button, and a second tap is dead", async () => {
     const { r, pending, enabled } = feedRig();
     const out = await r.link.feedCard(A, N);

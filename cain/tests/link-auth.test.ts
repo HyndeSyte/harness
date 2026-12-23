@@ -4,6 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { linkRoutes, rootFetch } from "../rootfs/opt/cain/link/http";
+import { rig } from "./link-rig";
 import { CAIN_ROUTES, checkRequest, KEEP_MS, RequestLog, requestId, ROOT_ROUTES, routeAllowed, signRequest, signResponse, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
 
 const KEY = "a".repeat(64);
@@ -84,6 +86,19 @@ describe("each caller opens only its own routes", () => {
     expect([...ROOT_ROUTES].sort()).toEqual(["/cards", "/check", "/decision", "/feed-dry", "/guard-hold", "/pc-notice", "/relay", "/reuse", "/sent"]);   // (0.35.7) the site feed's line for Cain; the PC job keeper's two, the review runner's decision card and the guard's hold (0.16.0), root's
     expect(routeAllowed("root", "/card")).toBe(false);
     expect(routeAllowed("root", "/ship")).toBe(false);
+  });
+
+  // 0.35.8 review round 1, point 6: /relay is handled in http.ts (linkRoutes), and root's own socket (rootFetch) may
+  // POST it: the site feed's line for Cain. Cain himself may not: a line he queued would reach him as the App's own.
+  test("root's socket can POST /relay, and the line is queued; Cain's key can't", async () => {
+    const r = rig();
+    const root = rootFetch({ link: r.link, toHarness: async () => true });
+    const res = await root(new Request("http://link/relay", { method: "POST", body: JSON.stringify({ text: "His site has not updated" }) }));
+    expect([res.status, await res.json(), r.relayed]).toEqual([200, { status: "ok" }, ["His site has not updated"]]);
+    expect([routeAllowed("root", "/relay"), routeAllowed("cain", "/relay"), CAIN_ROUTES.has("/relay")]).toEqual([true, false, false]);
+    const raw = JSON.stringify({ text: "from Cain" });
+    const cain = await linkRoutes({ link: r.link, toHarness: async () => true })(new Request("http://link/relay", { method: "POST", body: raw }), new URL("http://link/relay"), "cain", raw);
+    expect([cain.status, r.relayed]).toEqual([403, ["His site has not updated"]]);
   });
 
   test("an unknown caller opens nothing", () => {

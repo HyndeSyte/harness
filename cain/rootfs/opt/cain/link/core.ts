@@ -2158,19 +2158,26 @@ export class Link {
   // open one is retired (the site is updating again). It turns nothing on: only his tap does (feedTap).
   // Review round 1, point 4: retire, why an open card comes off with no id ("replaced": a newer filter run, or a newer
   // dry run that failed; otherwise the site is updating again); its words say which.
-  async feedCard(id?: unknown, n?: unknown, retire?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
+  // 0.35.8 review round 1, point 5: the six are rows in, private term, word, up, vocabulary, allow list; the rest left
+  // out is other (rows in less up, term and word), so the card's total is every row that stays home. Counts that don't
+  // add up are refused. Find, post and retire run under one lock (feed:card), so overlapping calls leave one live card.
+  feedCard(id?: unknown, n?: unknown, retire?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
+    return this.underKey("feed:card", () => this.feedCardLocked(id, n, retire));
+  }
+  private async feedCardLocked(id?: unknown, n?: unknown, retire?: unknown): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
     const ask = id !== undefined && id !== null;
     if (ask && (typeof id !== "string" || !FEED_ID.test(id))) throw new Refusal("a dry run's id is 16 hex digits");
     const c = Array.isArray(n) && n.length === 6 && n.every((x) => Number.isSafeInteger(x) && x >= 0) ? n as number[] : null;
     if (ask && !c) throw new Refusal("a dry run card takes six whole numbers");
+    if (ask && c && (c[0] - c[3] - c[1] - c[2] < 0 || c[4] > c[3] || c[5] > c[3])) throw new Refusal("a dry run card's counts don't add up");
     const open = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry && !m.outcome);
     const prior = ask ? open.find(([, m]) => m.feedDry!.id === id) : undefined;
     if (prior) return { status: "open", message: prior[0] };
     if (ask && this.stopped().stopped) return { status: "stopped" };
     let msg: any;
     if (ask && c) {
-      const [rowsIn, term, word, up, vocab, allow] = c;
-      const text = `**Your site is paused: turn the new filter run on?**\nOf ${rowsIn} rows, ${up} would go up and ${term + word} stay home (${term} for a private term, ${word} for an unknown or name-like word).`
+      const [rowsIn, term, word, up, vocab, allow] = c, other = rowsIn - up - term - word;
+      const text = `**Your site is paused: turn the new filter run on?**\nOf ${rowsIn} rows, ${up} would go up and ${rowsIn - up} stay home (${term} for a private term, ${word} for an unknown or name-like word${other ? `, ${other} for another reason, such as a row skipped or with no line yet` : ""}).`
         + (vocab || allow ? ` Of those going up, ${vocab} pass only through the large word list and ${allow} only through your allow list.` : "")
         + " Your site stays as it is until you tap.";
       msg = await this.post(text, rows([[[FEED_LABEL, `${FEED_PREFIX}${id}`]]], "k:"), { nonce: stableNonce("feed-dry", String(id)) });

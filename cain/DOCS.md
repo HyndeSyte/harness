@@ -434,9 +434,12 @@ variables that script reads.
    tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
    checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
    goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
-   hour (a setup wait, or the backoff after a failed dry run, neither starts the half hour nor ends it), the App tells Cain once, through the
-   link's own relay, to open an item in his record, and once more when it clears; it counts as told only once the
-   link takes the line.
+   hour, the App tells Cain once, through the link's own relay, to open an item in his record, and once more when it
+   clears; it counts as told only once the link takes the line. A setup wait or the backoff after a failed dry run
+   doesn't start the half hour alone, but two in a row do, and a pause already running goes on through them, so a dry
+   run that keeps failing is told too (0.35.8). When a carried approval ends because a held row would go up, the line
+   says why. A tap the link can't check against the pending file (it can't be read) says so and keeps the button; only
+   a pending file that is gone or names another run makes the card stale.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
