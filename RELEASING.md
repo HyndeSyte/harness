@@ -258,7 +258,8 @@ error, timeout, missing commit, shallow copy or answer in an unexpected shape re
   with exactly two parents, its second on `main`, or a one-parent commit.
 - Every three-way merge uses the one base `git merge-base --all` gives; a criss-cross refuses.
 - The exempt paths come from the base, R and that `main` only (never from H): for each App above,
-  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`. Any conflict
+  exactly `<app>/config.yaml`, `<app>/Dockerfile` and `<app>/CHANGELOG.md`, and for Harness its
+  `__init__.py` (its `__version__` line alone may differ). Any conflict
   `git merge-tree` reports elsewhere (contents, rename/delete, modify/delete, mode, binary) refuses, on
   every merge of the chain and on R merged with `main`.
 - Whole tree entries (mode, type, object) are compared: every other path in each merge equals git's own
@@ -272,18 +273,19 @@ none for an App (Cain or Harness, no other) whose shipped files it changes, H ma
 App only, and only this: that App's version exactly one patch step above the newest `main` H merged (R's
 own `main` when it merged none), the same on its Dockerfile's label, and one new section headed with it on
 top of that `main`'s `CHANGELOG.md`, every byte below unchanged. It may sit in its own commit or in the merge, and a later `main`
-asks for a new number the same way. Every other file is held to the rules above, so an App whose version is
-also written elsewhere (Harness's `__init__.py` and replay tests) needs a review of its stepped head; the
-refusal names the file. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
+asks for a new number the same way. Harness says its number once more, on the one line `__version__ = "X"` of
+`harness/app/harness/__init__.py`: that line is held to the same number, here and when a reviewed step is
+renumbered, and any other change to that file refuses. Every other file is held to the rules above; the
+refusal names the file. A merge of a `main` the reviewed head already has refuses beside a step. No review read the section, so it must be one to 8 lines, each `- ` and plain words:
 unaccented letters, digits, spaces and `.,;:!?'"()/%+$-`, no link, web address, file name or `:emoji:`, at most
-1000 characters. Those are rules of form: ordinary words pass, and only a sentence that claims a review
-("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
+1000 characters. Those are rules of form: ordinary words pass, other words about a review among them, and only a sentence that
+reads as a review's verdict ("Reviewed:", "Gemini approved this") is refused for what it says. The Ship card shows the section whole, word
 for word, as a quotation with the mark on every line, between a heading of the card's own (the App's own words
-about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI or
-Gemini among them, none stood in for by Claude, and the same for every review on record of that head; never a
-cut check. The record keeps no trace of a reviewer that failed with no stand-in, of a review that ended
-incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one need a
-review.
+about itself, added after the review, checked by no reviewer) and a line that ends it; if it can't, there is no card. Only a clean review may be followed by a step: every reviewer approved, OpenAI and
+Gemini both among them, neither stood in for by Claude (so one that failed and left no line refuses it too), and
+the same for every review on record of that head; never a cut check. The record keeps no trace of a review that
+ended incomplete, or of one over 30 days old, so the link can't refuse for those. Two Apps that both lack one
+need a review, also when the head steps only one of them.
 A head H already in `main` (it landed but never installed, so its card is shown again, Cain 0.20.2)
 is judged the same way against the `main` it landed on, never against `main` now or its history (a
 fast-forward can put a side branch on `main`'s first-parent line and hide a real merge of `main`): the

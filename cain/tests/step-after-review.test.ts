@@ -67,6 +67,7 @@ const DOCK = (v: string) => `FROM base\nLABEL \\\n    io.hass.version="${v}" \\\
 const LOG = (...s: [string, string][]) => `# Changelog\n\n${s.map(([v, t]) => `## ${v}\n\n${t}\n`).join("\n")}`;
 const app = (a: string, v: string, log: string): Files => ({ [`${a}/config.yaml`]: CFG(v), [`${a}/Dockerfile`]: DOCK(v), [`${a}/CHANGELOG.md`]: log });
 const OLD: [string, string] = ["0.5.0", "- **Old** things, see https://example.com."], THEIRS: [string, string] = ["0.5.1", "- Main's own change."];
+const PKG = "harness/app/harness/__init__.py", INIT = (v: string, more = "") => `"""Harness."""\n${more}__version__ = "${v}"\n`;
 const NOTES = "- Messages reach you sooner.\n- One alarm, not two (it says why).";
 
 // main at A; R, reviewed, changes both Apps' code (Cain's settings too) and steps neither; main moves on to N, Cain 0.5.1.
@@ -75,14 +76,14 @@ let first: ReturnType<typeof made> | undefined;
 function made(files: Files) {
   const g = repo();
   const A = g.commit([], { ...app("cain", "0.5.0", LOG(OLD)), ...app("harness", "0.5.0", LOG(OLD)), ...app("keeper", "0.5.0", LOG(OLD)),
-    "cain/code.ts": "one\n", "cain/tests/a.test.ts": "t\n", "harness/run.py": "one\n" });
+    "cain/code.ts": "one\n", "cain/tests/a.test.ts": "t\n", "harness/run.py": "one\n", [PKG]: INIT("0.5.0") });
   const R = g.commit([A], files);
   const N = g.commit([A], { ...app("cain", "0.5.1", LOG(THEIRS, OLD)), "cain/other.ts": "o\n" });
   const M = g.merge(R, N);
   const at = (c: string, a = "cain") => CFG("X", g.read(c, `${a}/config.yaml`).split("slug: app\n")[1]);
   // The step for an App on commit c, over the CHANGELOG sections main has.
   const step = (v: string, below: [string, string][], c = M, a = "cain", notes = NOTES): Files =>
-    ({ ...app(a, v, LOG([v, notes], ...below)), [`${a}/config.yaml`]: at(c, a).replace("X", v) });
+    ({ ...app(a, v, LOG([v, notes], ...below)), [`${a}/config.yaml`]: at(c, a).replace("X", v), ...(a === "harness" ? { [PKG]: g.read(c, PKG).replace(/"[\d.]+"/, `"${v}"`) } : {}) });
   return { ...g, A, R, N, M, step };
 }
 const YES = (version: string, notes = NOTES, name = "Cain") => ({ result: "yes", added: { app: name, version, notes } });
@@ -131,7 +132,7 @@ describe("a version step added after the review", () => {
 
   test("refused: anything else in the step or on the way, even when a later commit takes it back", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]);
-    const other: [Files, string][] = [[{ "cain/code.ts": "more\n" }, "cain/code.ts"], [{ "harness/app/harness/__init__.py": "x\n" }, "harness/app/harness/__init__.py"],
+    const other: [Files, string][] = [[{ "cain/code.ts": "more\n" }, "cain/code.ts"], [{ [PKG]: INIT("0.5.1") }, PKG],
       [{ "cain/code.ts": ["100755", "mine\n"] }, "cain/code.ts"], [{ "cain/code.ts": null, "cain/moved.ts": "mine\n" }, "cain/code.ts"],
       [{ "\u0441ain/config.yaml": CFG("0.5.2") }, "?ain/config.yaml"], [{ "say (yes) `now`.md": "x\n" }, "say??yes???now?.md"]];
     await each(other, async ([more, path]) => expect(await g.judge(g.R, g.commit([g.M], { ...files, ...more }), g.N)).toEqual(also(path)));
@@ -151,10 +152,44 @@ describe("a version step added after the review", () => {
     const both = start({ "cain/code.ts": "mine\n", "harness/run.py": "mine\n", "keeper/config.yaml": CFG("0.5.0", "x: 1\n") });
     expect(await both.judge(both.R, both.commit([both.M], { ...both.step("0.5.2", [THEIRS, OLD]), ...harness }), both.N))
       .toEqual({ result: "no", why: "it adds more than one version step after the review" });
-    expect(await both.judge(both.R, both.commit([both.M], harness), both.N)).toEqual(YES("0.5.1", NOTES, "Harness"));
+    // Two Apps changed and one stepped: the other would land with no step, so it needs a review.
+    expect(await both.judge(both.R, both.commit([both.M], harness), both.N))
+      .toEqual({ result: "no", why: "Cain's files changed too, and it has no version step: two Apps that both lack one need a review" });
     expect(await both.judge(both.R, both.commit([both.M], both.step("0.5.1", [OLD], both.M, "keeper")), both.N)).toEqual(NOT_MAIN);
     const tests = start({ "cain/tests/a.test.ts": "more\n" });
     expect(await tests.judge(tests.R, tests.commit([tests.M], tests.step("0.5.2", [THEIRS, OLD])), tests.N)).toEqual(NOT_MAIN);
+  });
+
+  test("Harness's step takes the one line of its package that says the number, and nothing else in that file", async () => {
+    const g = start({ "harness/run.py": "mine\n", [PKG]: INIT("0.5.0", "import os\n") }), files = g.step("0.5.1", [OLD], g.M, "harness");
+    const why = "harness's version, added after the review, isn't 0.5.1, one patch step above main's 0.5.0, on its version line alone";
+    expect(files[PKG]).toBe(INIT("0.5.1", "import os\n"));                                  // the reviewed head's own edit stays
+    expect(await g.judge(g.R, g.commit([g.M], files), g.N)).toEqual(YES("0.5.1", NOTES, "Harness"));
+    expect(await g.judge(g.R, g.commit([g.M], { [PKG]: files[PKG] }), g.N)).toEqual(NOT_MAIN);              // that line alone is no step
+    for (const text of [INIT("0.5.0", "import os\n"), INIT("0.5.2", "import os\n"), INIT("0.5.1"), INIT("0.5.1", "import os\nimport sys\n"), `${files[PKG]}x = 1\n`,
+      `${files[PKG]}# __version__\n`, (files[PKG] as string).replace(" = ", "="), (files[PKG] as string).replace("\n__v", "\r\n__v")])
+      expect([text, await g.judge(g.R, g.commit([g.M], { ...files, [PKG]: text }), g.N)]).toEqual([text, { result: "no", why }]);
+    for (const mode of ["100755", "120000"])
+      expect(await g.judge(g.R, g.commit([g.M], { ...files, [PKG]: [mode, files[PKG] as string] }), g.N)).toEqual({ result: "no", why: `${PKG} isn't a plain file in it` });
+    // Cain has no such line: a file by that name under cain/ is another file.
+    const c = start(), mine = "cain/app/harness/__init__.py";
+    expect(await c.judge(c.R, c.commit([c.M], { ...c.step("0.5.2", [THEIRS, OLD]), [mine]: INIT("0.5.2") }), c.N)).toEqual(also(mine));
+    // A step the review saw is renumbered on that line too, when main took its number.
+    const own = start({ "harness/run.py": "mine\n", ...app("harness", "0.5.1", LOG(["0.5.1", "- Read by a review."], OLD)), [PKG]: INIT("0.5.1") });
+    const N2 = own.commit([own.A], { ...app("harness", "0.5.1", LOG(THEIRS, OLD)), [PKG]: INIT("0.5.1"), "harness/other.py": "o\n" });
+    const again = { ...app("harness", "0.5.2", LOG(["0.5.2", "- Read by a review."], THEIRS, OLD)), [PKG]: INIT("0.5.2") };
+    expect(await own.judge(own.R, own.merge(own.R, N2, again), N2)).toEqual({ result: "yes" });
+    expect((await own.judge(own.R, own.merge(own.R, N2, { ...again, [PKG]: INIT("0.5.1") }), N2)).result).toBe("no");
+    expect((await own.judge(own.R, own.merge(own.R, N2, { ...again, [PKG]: INIT("0.5.2", "import os\n") }), N2)).result).toBe("no");
+  });
+
+  test("a merge of a main the reviewed head already has can't make main's changes count as its own", async () => {
+    const g = repo(), A = g.commit([], { ...app("cain", "0.5.0", LOG(OLD)), "docs/x.md": "x\n" });
+    const N = g.commit([A], { "cain/DOCS.md": "main's own\n" }), R = g.commit([N], { "docs/x.md": "mine\n" });   // R never touched Cain
+    const step = { ...app("cain", "0.5.1", LOG(["0.5.1", NOTES], OLD)) };
+    expect(await g.judge(R, g.commit([R], step), N)).toEqual(NOT_MAIN);
+    expect(await g.judge(R, g.commit([g.commit([R, A], {})], step), N)).toEqual({ result: "no", why: "it merges in a main it already has, and adds a version step" });
+    expect(await g.judge(R, g.commit([R, A], step), N)).toEqual({ result: "no", why: "it merges in a main it already has, and adds a version step" });
   });
 
   test("a reviewed head that has its own step, or its own CHANGELOG words, gets no second one", async () => {
@@ -248,14 +283,17 @@ describe("the Ship card for it", () => {
       // No reviewer from outside, or one that didn't answer as itself.
       "Reviewed: Claude, approve (not independent).", "Reviewed: Perplexity, approve; Claude, approve (not independent).",
       "Reviewed: Claude standing in for OpenAI, approve (not independent); Claude standing in for Gemini, approve (not independent).",
-      "Reviewed: Gemini, approve; Claude standing in for OpenAI, approve (not independent).", "Reviewed: OpenAI, approve (not independent)."]) {
+      "Reviewed: Gemini, approve; Claude standing in for OpenAI, approve (not independent).", "Reviewed: OpenAI, approve (not independent).",
+      // One of the two outside reviewers missing: the line leaves out a reviewer that failed, so both must be on it.
+      "Reviewed: Gemini, approve with changes.", "Reviewed: OpenAI, approve; Claude, approve (not independent).", "Reviewed: OpenAI, approve; OpenAI, approve.",
+      "Reviewed: Gemini, approve; Perplexity, approve."]) {
       const { r, card } = cardRig(NOTES, line);
-      await expect(card()).rejects.toThrow("review 2026-11-11-round-3 wasn't clean (every reviewer must approve, OpenAI or Gemini among them, with none stood in for), and this head adds a version step no review saw");
+      await expect(card()).rejects.toThrow("review 2026-11-11-round-3 wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw");
       expect(r.posts()).toBe(0);
     }
   });
-  test("one independent approval is enough, and every review on record of that head has to be clean, not the named one alone", async () => {
-    const one = cardRig(NOTES, "Reviewed: Gemini, approve with changes.");
+  test("both outside reviewers alone are enough, and every review on record of that head has to be clean, not the named one alone", async () => {
+    const one = cardRig(NOTES, "Reviewed: Gemini, approve with changes; OpenAI, approve.");
     expect((await one.card()).status).toBe("posted");
     const other = (line: string, min: number, more = {}) => ({ id: "2026-11-11-round-4", line, finished_at: new Date(NOV11_8AM - min * MIN).toISOString(), pr: PR, head: SHA2, ...more });
     for (const min of [5, 60]) for (const [line, more] of [["Reviewed: OpenAI, reject; Gemini, approve.", {}], ["Cut checked: OpenAI, fail.", { cut: { pass: false, reviewed: SHA1, last: "Reviewed: OpenAI, reject." } }]] as const) {
@@ -265,7 +303,7 @@ describe("the Ship card for it", () => {
       expect(r.posts()).toBe(0);
     }
     const again = cardRig();
-    again.r.reviews.list.push(other("Reviewed: OpenAI, approve.", 60) as any, { ...other("Reviewed: OpenAI, reject.", 90), id: "2026-11-11-round-1", head: "e".repeat(40) } as any);
+    again.r.reviews.list.push(other("Reviewed: OpenAI, approve; Gemini, approve.", 60) as any, { ...other("Reviewed: OpenAI, reject.", 90), id: "2026-11-11-round-1", head: "e".repeat(40) } as any);
     expect((await again.card()).status).toBe("posted");                                    // an earlier head's reject is what was fixed
   });
   test("a card that can't be built with them is refused, never sent without them", async () => {

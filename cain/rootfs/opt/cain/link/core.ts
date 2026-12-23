@@ -1143,12 +1143,12 @@ export const addedLines = (a: AddedStep): string[] => ["The review was of an ear
 export const ADDED_END = "That's the end of the update's own words.";
 // Whether a Reviewed line (review/core.ts reviewedLine) is clean enough for a step to follow: every reviewer approved,
 // with changes or without (whether what they asked for is serious stays Cain's to sort, as for every card), and OpenAI
-// or Gemini, each answering as itself, is among them. "Claude standing in for OpenAI" says OpenAI didn't answer, so
-// that isn't clean. The line leaves out a reviewer that failed with no stand-in, so that one can't be told here.
+// and Gemini, each answering as itself, are both among them. "Claude standing in for OpenAI" says OpenAI didn't answer,
+// so that isn't clean. The line leaves out a reviewer that failed with no stand-in: asking for both by name refuses that too.
 const SAID = /^(OpenAI|Gemini|Perplexity|Claude), approve(?: with changes)?( \(not independent\))?$/;
 export function cleanFor(line: string): boolean {
   const seats = /^Reviewed: (.+)\.$/.exec(line)?.[1].split("; ").map((s) => SAID.exec(s)) ?? [];
-  return seats.every(Boolean) && seats.some((m) => /^(OpenAI|Gemini)$/.test(m![1]) && !m![2]);
+  return seats.every(Boolean) && ["OpenAI", "Gemini"].every((n) => seats.some((m) => m![1] === n && !m![2]));
 }
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
@@ -3077,7 +3077,7 @@ export class Link {
         // Every review on record of that head, not the named one alone: an older clean one can't stand for a newer reject.
         const unclean = only.added && list.find((x) => x.head === rev!.head && !(x.cut ? x.cut.pass : cleanFor(x.line)));
         if (unclean)
-          throw new Refusal(`review ${unclean.id} wasn't clean (every reviewer must approve, OpenAI or Gemini among them, with none stood in for), and this head adds a version step no review saw: get a review of this head as it is now`);
+          throw new Refusal(`review ${unclean.id} wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw: get a review of this head as it is now`);
         earlier = rev.head;
         added = only.added;
       }

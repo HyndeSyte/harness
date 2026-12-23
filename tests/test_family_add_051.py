@@ -344,7 +344,8 @@ def _mismatches():
     # Every source back at the release already out: config, package and label set to it, its CHANGELOG section gone.
     back = _set_all(files, now, released)
     back["changelog"] = back["changelog"][back["changelog"].index(f"## {released}"):]
-    older = changelog_versions(files["changelog"])[2]   # a release out before the fixture's, for the tag cases alone
+    out = changelog_versions(files["changelog"])
+    older = out[out.index(released) + 1]   # the release out before the fixture's, however many came since: for the tag cases alone
     return {   # case: (files, the release out, tags, what the failure names)
         "package differs from config":
             (_with(files, package=files["package"].replace(f'"{now}"', f'"{other}"')), released, {}, "package"),
