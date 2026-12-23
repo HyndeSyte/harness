@@ -758,11 +758,12 @@ export class Runner {
         }
         if (r.seats.some((s) => s.state === "failed" && s.error?.detail === "interrupted by a restart")) this.substitute(r);
         await this.advance(r);
-        if (!FINAL.includes(r.status) && !r.wait_told && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
-          this.relay(waitLine(r, this.cfg.tz));
-          r.wait_told = this.now().toISOString();
-        }
       } catch (e) { this.log(`review ${shownId(r)}: ${(e as Error).message}`); }
+      // Outside the try: a review that fails at every tick is told too.
+      if (!FINAL.includes(r.status) && !r.wait_told && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
+        this.relay(waitLine(r, this.cfg.tz));
+        r.wait_told = this.now().toISOString();
+      }
       r.updated_at = this.now().toISOString();
       saveReview(this.cfg.queueDir, r);
     }

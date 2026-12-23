@@ -501,6 +501,15 @@ describe("runner", () => {
     expect(readdirSync(t.cfg.queueDir)).toEqual([`${r.id}.json`]);
   });
 
+  test("a review the runner itself fails on at every round is told too", async () => {
+    const t = rig({ openai: spy(), gemini: spy(), claude: spy() });
+    t.submit(brief());
+    t.runner.advance = async () => { throw new Error("broken"); };
+    await run(t, 180, 30);
+    expect(t.relays()).toHaveLength(1);
+    expect(t.relays()[0]).toContain("It waits on OpenAI (Codex) (not tried yet, 0 tries); Gemini (");
+  });
+
   test("a call cut by a restart counts as one of the four", async () => {
     const gemini = spy();
     const t = rig({ openai: spy(), gemini, claude: spy() });
