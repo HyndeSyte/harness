@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.5
+
+- Smaller nightly backups. Copies and caches that Cain or his tools make again by themselves are left out, and come back on their own after a restore.
+- Once a day Cain clears old leftovers from his storage and logs how much it holds. If that daily upkeep fails 3 days in a row, Cain hears about it, and again after every 30 more days it keeps failing.
+
 ## 0.35.4
 
 - An item can now say who outside it waits on, since when and by when (at most 14 days from the day they were asked, or 7 from today if that is later). Past its date it counts as an overdue promise, and the list says whether they have answered.
