@@ -224,10 +224,11 @@ const opened = (id: string, from: "you" | "cain", nonce: string | null, text = "
 });
 
 describe("each sent message's line", () => {
-  test("Sending, then Home hasn't picked this up yet after three minutes, then not confirmed yet (never Not delivered) after ten", () => {
-    expect(sentStatus(sent({ state: "sending" }), [], now)).toEqual({ text: "Sending", again: false, waiting: true });
-    expect(sentStatus(sent(), [], now).text).toBe("Sending");
-    expect(sentStatus(sent({ sent: ago(4 * 60_000) }), [], now)).toEqual({ text: "Home hasn't picked this up yet", again: false, waiting: true });
+  test("Sending, Sent once the queue took it, No word back yet after three minutes, then not confirmed yet (never Not delivered) after ten", () => {
+    expect(sentStatus(sent({ state: "sending", sent: ago(30_000) }), [], now)).toEqual({ text: "Sending", again: false, waiting: true });
+    expect(sentStatus(sent({ state: "sending" }), [], now)).toMatchObject({ text: "Not confirmed yet", again: true });
+    expect(sentStatus(sent(), [], now).text).toBe("Sent. On its way to Cain.");
+    expect(sentStatus(sent({ sent: ago(4 * 60_000) }), [], now)).toEqual({ text: "Sent. No word back yet.", again: false, waiting: true });
     const late = sentStatus(sent({ sent: ago(11 * 60_000) }), [], now);
     expect(late).toEqual({ text: "Not confirmed yet", again: true, waiting: false, unknown: true });
     expect(late.text).not.toMatch(/Not delivered/);
@@ -271,7 +272,7 @@ describe("each sent message's line", () => {
     expect(lines.map((l) => (l.kind === "sent" ? ["sent", l.sent.text, l.status.text] : l.kind === "closed" ? ["closed", l.id] : [l.from, l.text, l.got]))).toEqual([
       ["closed", "1"],
       ["you", "Book it", false],
-      ["sent", "And the trailer?", "Sending"],
+      ["sent", "And the trailer?", "Sent. On its way to Cain."],
     ]);
     // Home says where his message is, whichever device sent it: no record of this device's changes it.
     const from = (sends: Sent[]) => linesOf([opened("4", "you", "f".repeat(32), "Book it", true), opened("5", "cain", null, "Booked.")], sends, [], now);
