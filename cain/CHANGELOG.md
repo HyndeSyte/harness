@@ -1,11 +1,18 @@
 # Changelog
 
-## 0.35.5
+## 0.35.6
 
 - Seven of Cain's helper programs now start again by themselves after a crash: his Discord connection, the record keeper, the site feed, the PC job keeper, the review runner, the security watch and the liveness checks. Before, one that stopped on an error stayed down until the whole App restarted, and nothing told you.
 - If one stops 3 times in a row, or 5 times in 4 hours, you are told once, on Discord and your phone. The App keeps trying, more slowly, up to 10 minutes apart, and the alarm comes down by itself after an hour without a stop.
 - Only one copy of a helper ever runs: a leftover copy is ended first.
 - Not changed: the part that takes your taps already restarted itself. A helper that hangs without stopping is still not noticed by this. Nothing to set.
+
+## 0.35.5
+
+- A message you send from your site reaches Cain in about 10 seconds instead of up to a minute, and his answer shows there sooner too.
+- The site tells you truthfully where a message is: "Sent" once it is safely with Cain, "Not confirmed yet" if the page closed before it could tell, and "Sending" in another open tab while it is still on its way.
+- A message Cain hasn't answered yet is never lost, however much is said after it. If he can't read the stored conversation, you get one alarm saying so, not many.
+- Fewer failed checks on changes: made-up keys in tests are now caught before a push instead of after it.
 
 ## 0.35.4
 
