@@ -14,17 +14,20 @@ Object.defineProperty(document.documentElement, "clientWidth", { configurable: t
 Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => 900 });
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }), usePathname: () => mockPath, Redirect: () => null }));
 const now = new Date("2026-12-03T14:02:00.000Z");
-const mockState: BoardState = { board: { ...toBoard(makeFixture(now)), asks: FIXTURE_ASKS }, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
+const wait = { text: "Is the packet filed?", link: "https://discord.com/channels/@me/100000000000000001/200000000000000001", posted: now.toISOString(), item: null };
+const boardOf = (over = {}) => ({ ...toBoard({ ...makeFixture(now, over), waiting: [wait] }), asks: FIXTURE_ASKS });
+const mockState: BoardState = { board: boardOf(), condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
 // The board and the app's one clock (a row reads only the clock: useNow).
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
 import Home from "../src/app/index";
 import { TalkBar } from "../src/components/TalkBar";
+import { FontScale } from "../src/components/Text";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const metrics = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 0, left: 0, right: 0, bottom: 0 } };
-const show = (width: number, path = "/") => {
+const show = (width: number, path = "/", scale = 1) => {
   mockWidth = width;
   mockPath = path;
   act(() => {
@@ -34,8 +37,10 @@ const show = (width: number, path = "/") => {
     <SafeAreaProvider initialMetrics={metrics}>
       <ToastProvider>
         <SheetProvider>
-          <Home />
-          <TalkBar />
+          <FontScale.Provider value={scale}>
+            <Home />
+            <TalkBar />
+          </FontScale.Provider>
         </SheetProvider>
       </ToastProvider>
     </SafeAreaProvider>,
@@ -80,6 +85,30 @@ describe("Home's layout by window width", () => {
     expect(Array.from(acts.children).map((n) => n.getAttribute("data-testid"))).toEqual(["need-F1-answer", "need-F1-ask"]);
     const basis = getComputedStyle(screen.getByTestId("need-F1-answer")).flexBasis;
     expect(basis === "240px").toBe(dir === "row");
+  });
+
+  test("with large text a card's answers stack at every width, and a lone button never runs past its card", () => {
+    for (const w of [780, 1100]) {
+      show(w, "/", 1.4);
+      expect([w, style("need-F1-acts").flexDirection]).toEqual([w, "column"]);
+      expect([w, style("wait-200000000000000001-open").maxWidth]).toEqual([w, "100%"]);
+      cleanup();
+    }
+  });
+
+  test("on a desktop what Cain is doing goes under the tiles once the cards alone fill the left", () => {
+    const order = (col: string) => screen.getAllByTestId(/^sec-/).filter((n) => screen.getByTestId(col).contains(n)).map((n) => n.getAttribute("data-testid"));
+    show(1400);
+    expect([order("split-main"), order("split-side")]).toEqual([["sec-needs", "sec-next", "sec-motion"], ["sec-areas"]]);
+    cleanup();
+    const item = makeFixture(now).items[0];
+    mockState.board = boardOf({ items: Array.from({ length: 8 }, (_, i) => ({ ...item, id: `Y${i}` })) });
+    try {
+      show(1400);
+      expect([order("split-main"), order("split-side")]).toEqual([["sec-needs"], ["sec-areas", "sec-next", "sec-motion"]]);
+    } finally {
+      mockState.board = boardOf();
+    }
   });
 
   test("the talk bar follows Home's column on a desktop, and the reading column elsewhere", () => {
