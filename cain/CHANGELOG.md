@@ -1,12 +1,24 @@
 # Changelog
 
-## 0.35.9
+## 0.35.10
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.9
+
+- Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
+- Until your next Turn it on, a reworded row that was held back still asks for a dry run, as before: this version can only tell words apart from the ones it saw at your approval, and an earlier install saw none.
+- New work no longer pauses your site either. A row that has never been on your site and has no line for it yet no longer counts toward the check that stops an upload when many rows are suddenly left out. Rows newly held back for a private term still count, and so does a row that was on your site and lost its line, so a broken list stops the upload.
+- When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. An older card loses its button and says it was replaced. Nothing to type at the Pi.
+- If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again. A filter run that keeps failing, or setup that never finishes, counts too.
+- The Turn it on card counts every row that stays home, with the reason for each. If the App can't read what the card waits on, your tap tells you so and the button stays, so you can tap again.
+- When an update after your approval can't let a held row up, Cain's note says why: for example the row was reworded more than 32 times, or it left your list and came back.
+- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi counts for the filter run waiting when you type it, and that run alone.
+- A card for a filter run from an earlier version names words and other reasons together, instead of saying none were held back for a word.
 
 ## 0.35.8
 
