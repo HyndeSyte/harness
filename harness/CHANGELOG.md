@@ -1,12 +1,5 @@
 # Changelog
 
-## 0.29.5
-
-- **A later school email now moves or cancels the date Harness put on Family, with no tap,** when the change is a line of a list, as new dates have to be. You get one line saying so, with an Undo that puts it back. It does this only for an address you trust for school dates, for the one event it added from that address, by exactly the same name.
-- **A move needs both days in the email**, given together for that event, like "The concert has moved from Dec 10 to Dec 15" or "The Dec 10 concert is now Dec 15". "The concert has moved to Dec 15" gets a card instead, and one tap on *Move it* does it.
-- **If it could mean another event, or more than one, a card asks**, one for each it may mean, with *Move it* or *Take it off*. Nothing changes until you tap.
-- **If anyone changed that event on Family, it's left as they have it**, and you're told what the email said. Any other email about a move or cancellation, like one that says it in a sentence, still only tells you, as before.
-
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own. You get one message for the email. A date in a sentence still asks, and so does anything unclear.

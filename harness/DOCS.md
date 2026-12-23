@@ -1561,26 +1561,13 @@ next day. All of this has to hold, or the date keeps its card:
   email (the first 15 of its dates).
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
-else from the email. *Undo* leaves an event anyone has changed alone, and says so. A day with no school
-still isn't an event. If Family doesn't confirm a date within a day of tries, the line says not to count on
-it.
-
-**A later school email moves or cancels what Harness added (0.29.5).** With no tap, it takes the old day off
-and puts the new one on, or takes the event off, when all of this holds: the email passes every check above
-(so the change is on a line of a list, not in running text), it comes from the same address, which you still
-trust, it uses exactly the same name (and day and time, for a cancellation), only one event Harness added fits,
-and that event is exactly as Harness wrote it. A move also needs its line to give that event's old day and new
-day together: "The concert has moved from Dec 10 to Dec 15", "The concert on Dec 10 is now Dec 15" or "The Dec
-10 concert is now Dec 15". Given that way, the old day is accounted for; any other day around the new one still
-has to be. The line you get says what changed, and *Undo* puts it back.
-
-When the email passes those checks but the name, day or time isn't exact, the old day isn't given that way,
-the address isn't trusted now, or two events fit, a card for each event it may mean (at most three) offers
-*Move it* or *Take it off*, and nothing changes until you tap. Any other move or cancellation, one in running
-text too, changes nothing: you get a message that says what the email moves or calls off, with a move's new
-day, its old one when the email writes that out, and the address the email gives as its sender. *Apply* on a
-move puts the new day on Family; an old one that's there stays until you take it off. An event anyone has
-changed is left alone, and you're told what the email said.
+else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
+or cancels a school date changes nothing on Family by itself, whoever sent it. You get a message that says
+what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
+the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
+there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
+there. A day with no school still isn't an event. If Family doesn't confirm a date within a day of tries,
+the line says not to count on it.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

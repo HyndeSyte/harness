@@ -1,4 +1,4 @@
-"""0.29.5: a date in mail from the kids' school or a teacher goes on Family with no tap; anything unclear keeps its card.
+"""0.29.4: a date in mail from the kids' school or a teacher goes on Family with no tap; anything unclear keeps its card.
 
 The whole road runs here: raw emails over a fake IMAP, Gmail's verdict read by the real code, a fake iCloud and a fake
 Google. The model's reading is a table (ANSWERS by subject): what it would say of each made-up email, so these tests
@@ -88,7 +88,7 @@ GONE = [item("Acorn hunt", "2026-10-01"), item("Cider stand", "2026-10-02")]
 def rows(text):
     """A list: each sentence on a line of its own, between two dates gone by."""
     lines = [p.rstrip(".") for line in text.split("\n") for p in re.split(r"(?<=[.!?]) ", line)]
-    return "\n\n".join(["Oct 1: Acorn hunt", *lines, "Oct 2: Cider stand"])
+    return "\n".join(["Oct 1: Acorn hunt", *lines, "Oct 2: Cider stand"])
 
 
 def get(s, subject, text, *items, frm=OFFICE, running=False, **kw):
@@ -583,7 +583,7 @@ def test_a_date_already_on_family_is_not_added_and_one_that_might_be_asks(s, tit
     assert [b for _, b in told(s)] == ([["Apply", "Leave it"]] if asks else [["Undo"]] if title == "Piano" else [])
 
 
-# -- a later email that may not act is never passed over -----------------------------------------------------------
+# -- a later email never acts alone, and is never passed over -----------------------------------------------------------
 
 def with_concert(s):
     get(s, "Winter concert", CONCERT_TEXT, CONCERT)
@@ -614,7 +614,7 @@ def concert(day="2026-12-10", time="", **kw):
     ("The winter concert is cancelled.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
      item("Winter concert rehearsal", "2026-12-10", cancelled=True), "Winter concert rehearsal\n")])
-@pytest.mark.parametrize("kw", [{"frm": TEACHER}, {"frm": "x@other.example"}, {"proven": False}])
+@pytest.mark.parametrize("kw", [{}, {"frm": TEACHER}, {"frm": "x@other.example"}, {"proven": False}])
 def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it, says, kw):
     with_concert(s)
     get(s, "Winter concert news", text, it, **kw)
@@ -622,6 +622,17 @@ def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it,
     [(said, buttons)] = told(s)
     assert says in said and "I haven't changed Family" in said and f"it's from: {kw.get('frm', OFFICE)}" in said
     assert buttons == (["Apply", "Leave it"] if it["rescheduled"] else [])
+
+
+def test_apply_puts_a_moves_new_day_on_and_leaves_the_old_one(s):
+    with_concert(s)
+    get(s, "Winter concert news", "The winter concert has moved to December 15.", concert("2026-12-15", moved=True))
+    assert "If the old one is there, it stays until you take it off" in told(s)[0][0]
+    tap(s, "Apply")
+    assert family(s) == [*PUT, "20261215 On: Winter concert"]
+    assert told(s)[0][1] == ["Undo"]
+    tap(s, "Undo")
+    assert family(s) == PUT
 
 
 def test_leave_it_on_a_move_changes_nothing_and_neither_tap_gives_trust(s):
@@ -633,11 +644,31 @@ def test_leave_it_on_a_move_changes_nothing_and_neither_tap_gives_trust(s):
     assert family(s) == ["20261111 On: Play"] and s.ledger.get_meta(school_dates.SENDER + new) is None
 
 
+def test_spirit_days_a_wrong_old_day_moves_nothing(s):
+    for n in ("06", "13"):
+        get(s, f"Spirit day {n}", f"A spirit day is Nov {n}.", item("Spirit day", f"2026-11-{n}"))
+    told(s)
+    get(s, "Spirit day change", "Spirit day has moved from Nov 6 to Nov 20.",
+        item("Spirit day", "2026-11-20", moved=True, was="2026-11-13"))
+    assert family(s) == ["20261106 On: Spirit day", "20261113 On: Spirit day"]
+    [(text, _)] = told(s)
+    assert "Fri Nov 20: On: Spirit day\n" in text
+
+
+def test_two_childrens_cancelled_conference_is_said_and_both_stay(s):
+    get(s, "Conferences", "Ana's conference is Nov 12 at 4:00 PM. Ben's conference is Nov 12 at 4:20 PM.",
+        item("Parent conference", "2026-11-12", "16:00"), item("Parent conference", "2026-11-12", "16:20"))
+    told(s)
+    get(s, "Conference off", "The parent conference on Nov 12 at 4:20 PM is cancelled.",
+        item("Parent conference", "2026-11-12", "16:20", cancelled=True))
+    assert len(family(s)) == 2 and "calls this off" in told(s)[0][0]
+
+
 def test_changes_in_one_email_are_one_message_for_each_kind_beside_its_new_dates(s):
     with_concert(s)
     get(s, "Maple School changes", "The play is Nov 9. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
-        "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True, sure=False),
-        item("Hat day", "2026-11-17", moved=True, sure=False), concert(cancelled=True, sure=False))
+        "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True),
+        item("Hat day", "2026-11-17", moved=True), concert(cancelled=True))
     assert family(s) == ["20261109 On: Play", *PUT]
     said = told(s)
     assert len(said) == 3 and sum("Gala" in t and "Hat day" in t for t, _ in said) == 1
@@ -667,242 +698,14 @@ def test_a_school_day_off_or_a_coachs_change_is_not_a_change_here(s):
     assert family(s) == [] and told(s) == []
 
 
-# -- a later email that acts --------------------------------------------------------------------------------------------
-
-MOVE = ("Concert moved", "The winter concert has moved from Thursday, December 10 to Tuesday, December 15 at 6:30 PM.",
-        item("Winter concert", "2026-12-15", "18:30", moved=True, was="2026-12-10"))
-OFF = ("Concert cancelled", "The winter concert on December 10 is cancelled.",
-       item("Winter concert", "2026-12-10", cancelled=True))
-
-
-def test_a_later_email_moves_the_event_the_app_added_and_undo_puts_it_back(s):
-    with_concert(s)
-    get(s, *MOVE)
-    assert family(s) == ["20261215T233000Z On: Winter concert"]
-    [(text, buttons)] = told(s)
-    assert text.startswith("<b>Moved on Family") and "(it was Thu Dec 10)" in text and buttons == ["Undo"]
-    assert tap(s, "Undo").startswith("Undoing that on Family now.") and family(s) == PUT
-
-
-@pytest.mark.parametrize("later", [MOVE, OFF])
-def test_a_change_in_running_text_is_only_said(s, later):
-    with_concert(s)
-    get(s, *later, running=True)
-    get(s, f"{later[0]} again", f"{rows('Hats and scarves')}\n\n{later[1]}", later[2], *GONE)
-    assert family(s) == PUT
-    assert all("I haven't changed Family" in t and b == (["Apply", "Leave it"] if later is MOVE else []) for t, b in told(s))
-
-
-def test_a_move_in_a_bullet_goes_on(s):
-    with_concert(s)
-    get(s, "Changes", "* The winter concert has moved from Dec 10 to Dec 15\n* Oct 1: Acorn hunt\n* Oct 2: Cider stand",
-        MOVE[2] | {"time": ""}, *GONE)
-    assert family(s) == ["20261215T233000Z On: Winter concert"]
-
-
-def test_a_later_email_calls_it_off_and_undo_puts_it_back(s):
-    with_concert(s)
-    get(s, *OFF)
-    assert family(s) == []
-    [(text, buttons)] = told(s)
-    assert text.startswith("<b>Off Family now") and buttons == ["Undo"]
-    tap(s, "Undo")
-    assert family(s) == PUT
-
-
-@pytest.mark.parametrize("text, was, moves", [
-    ("The winter concert has been rescheduled from Dec 10 to Dec 15.", "2026-12-10", True),
-    ("Due to snow, the winter concert has been postponed from Dec 10, to Tuesday, Dec 15 at 6:30 PM.", "2026-12-10", True),
-    ("The Dec 10 winter concert is now Dec 15.", "2026-12-10", True),
-    ("Please note that the winter concert on Dec 10 has been moved to Dec 15.", "2026-12-10", True),
-    ("The winter concert, Dec 10, is now on Dec 15.", "2026-12-10", True),
-    ("News. The winter concert was moved from 12/10 to 12/15.", "2026-12-10", True),
-    # the old day not given, not the model's, or not tied to this name
-    ("The winter concert has moved to Dec 15.", "2026-12-10", False), ("The winter concert is now Dec 15.", "", False),
-    ("The winter concert has moved from Dec 9 to Dec 15.", "2026-12-10", False),
-    ("The winter concert has moved from Friday, Dec 10 to Dec 15.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15.", "soon", False),
-    ("The winter concert has moved from Dec 10 to Dec 15.", "", False),
-    ("The winter concert rehearsal has moved from Dec 10 to Dec 15.", "2026-12-10", False),
-    ("The rehearsal for the winter concert has moved from Dec 10 to Dec 15.", "2026-12-10", False),
-    ("The rehearsal for the Dec 10 winter concert is now Dec 15.", "2026-12-10", False),
-    ("The Grade 3 winter concert has moved from Dec 10 to Dec 15.", "2026-12-10", False),
-    ("The play was Dec 10. The winter concert is now Dec 15.", "2026-12-10", False),
-    ("The winter concert moved to the gym and runs from Dec 10 to Dec 15.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15-17.", "2026-12-10", False),
-    # a day or a time nobody accounts for, around a move that is tied
-    ("The winter concert has moved from Dec 10 to Dec 15. It ends Dec 17.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15. It is on all week.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15. Tickets starting Dec 15.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15 at 7:30.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 15 and Dec 16.", "2026-12-10", False),
-    ("The winter concert has moved from Dec 10 to Dec 14. The winter concert party is Dec 15.", "2026-12-10", False)])
-def test_a_move_goes_on_only_when_the_email_gives_both_its_days(s, text, was, moves):
-    with_concert(s)
-    get(s, "Concert news", text, item("Winter concert", "2026-12-15", moved=True, was=was))
-    assert family(s) == (["20261215T233000Z On: Winter concert"] if moves else PUT)
-    [(_, buttons)] = told(s)
-    assert ("Undo" in buttons) is moves and buttons
-
-
-def test_the_models_old_day_never_picks_which_of_two_moves(s):
-    for n in ("06", "13"):
-        get(s, f"Spirit day {n}", f"A spirit day is Nov {n}.", item("Spirit day", f"2026-11-{n}"))
-    told(s)
-    get(s, "Change", "Spirit day has moved from Nov 6 to Nov 20.",
-        item("Spirit day", "2026-11-20", moved=True, was="2026-11-13"))
-    assert family(s) == ["20261106 On: Spirit day", "20261113 On: Spirit day"]
-    assert [b for _, b in told(s)] == [["Move it", "Leave it"]] * 2
-    assert tap(s, "Move it") == "Changing that on Family now."                          # the second card's
-    after = family(s)
-    assert after == ["20261106 On: Spirit day", "20261120 On: Spirit day"]
-    first = s.ledger.db.execute("SELECT target FROM choices WHERE kind='mail_dates_family' AND target LIKE 'school:m:%'"
-                                " ORDER BY rowid").fetchone()["target"]
-    assert s.md.on_choice("mail_dates_family", first) == "That one's already settled."
-    tick(s, minutes=2)
-    assert family(s) == after
-
-
-@pytest.mark.parametrize("later, says, taps", [
-    (MOVE, "A school mail moves this. I haven't changed Family:</b>\nTue Dec 15 at 6:30 PM: On: Winter concert (it was Thu Dec 10)",
-     ["Apply", "Leave it"]),
-    (OFF, "Called off by a later school mail, but someone changed it on Family, so I left it there:</b> Thu Dec 10", [])])
-def test_an_event_someone_edited_stays_as_they_left_it_and_the_change_is_said(s, later, says, taps):
-    with_concert(s)
-    [path] = s.icloud.events
-    s.icloud.human_edit(path, "END:VEVENT", "DESCRIPTION:Bring flowers\r\nEND:VEVENT")
-    get(s, *later)
-    assert family(s) == PUT and "Bring flowers" in s.icloud.events[path][1]
-    [(text, buttons)] = told(s)
-    assert says in text and buttons == taps
-
-
-def test_undoing_a_move_someone_edited_since_leaves_it_and_offers_no_move(s):
-    with_concert(s)
-    get(s, *MOVE)
-    told(s)
-    [path] = s.icloud.events
-    s.icloud.human_edit(path, "END:VEVENT", "DESCRIPTION:Bring flowers\r\nEND:VEVENT")
-    tap(s, "Undo")
-    tick(s, minutes=2)
-    assert family(s) == ["20261215T233000Z On: Winter concert"]
-    [(text, buttons)] = told(s)
-    assert text.startswith("<b>Left as it is on Family") and buttons == []
-
-
-@pytest.mark.parametrize("later", [MOVE, OFF])
-def test_someone_elses_event_is_never_moved_or_taken_off(s, later):
-    seed(s, "Winter concert", "DTSTART:20261210T233000Z", "DTEND:20261211T003000Z")
-    before = dict(s.icloud.events)
-    get(s, *later)
-    assert s.icloud.events == before
-    [(text, buttons)] = told(s)
-    assert "I haven't changed Family" in text and buttons == (["Apply", "Leave it"] if later is MOVE else [])
-
-
-@pytest.mark.parametrize("kw", [{"frm": "x@other.example"}, {"proven": False}, {"extra": "References: <a@b.example>\r\n"}])
-def test_only_the_same_proven_sender_changes_it(s, kw):
-    with_concert(s)
-    get(s, *OFF, **kw)
-    get(s, "Moved", *MOVE[1:], **kw)
-    assert family(s) == PUT
-
-
-@pytest.mark.parametrize("text, it", [
-    ("The parent conference on Nov 12 is cancelled.", item("Parent conference", "2026-11-12", cancelled=True)),
-    ("The parent conference has moved from Nov 12 to Nov 19.",
-     item("Parent conference", "2026-11-19", moved=True, was="2026-11-12"))])
-def test_a_change_to_one_of_two_by_the_same_name_asks_which(s, text, it):
-    get(s, "Conferences", "Ana's conference is Nov 12 at 4:00 PM. Ben's conference is Nov 12 at 4:20 PM.",
-        item("Parent conference", "2026-11-12", "16:00"), item("Parent conference", "2026-11-12", "16:20"))
-    told(s)
-    before = family(s)
-    get(s, "Conference news", text, it)
-    assert family(s) == before and len(before) == 2 and len(told(s)) == 2
-
-
-@pytest.mark.parametrize("text, it, taps", [
-    ("The winter concert on December 10 at 7:30 PM is cancelled.", concert(time="19:30", cancelled=True),
-     ["Take it off", "Leave it"]),
-    ("The winter concert on December 11 is cancelled.", concert("2026-12-11", cancelled=True), []),
-    ("The winter concert has moved from Dec 9 to Dec 15.", concert("2026-12-15", moved=True, was="2026-12-09"),
-     ["Apply", "Leave it"])])
-def test_a_change_to_another_day_or_time_leaves_the_event_and_is_said(s, text, it, taps):
-    with_concert(s)
-    get(s, "Concert news", text, it)
-    assert family(s) == PUT and [b for _, b in told(s)] == [taps]
-
-
-def test_a_change_that_could_mean_two_events_asks_which(s):
-    get(s, "Concerts", "Band concert Dec 10. Choir concert Dec 10.", item("Band concert", "2026-12-10"),
-        item("Choir concert", "2026-12-10"))
-    told(s)
-    get(s, "Concert cancelled", "The concert on December 10 is cancelled.", item("Concert", "2026-12-10", cancelled=True))
-    assert len(family(s)) == 2
-    [(first, buttons), (second, _)] = told(s)
-    assert "Band concert" in first and "Choir concert" in second and buttons == ["Take it off", "Leave it"]
-    assert tap(s, "Leave it") == "Left Family as it is." and len(family(s)) == 2       # the second card's
-    s.md.on_choice("mail_dates_family", s.ledger.db.execute(
-        "SELECT target FROM choices WHERE kind='mail_dates_family' ORDER BY rowid DESC").fetchone()["target"])
-    tick(s, minutes=2)
-    assert family(s) == ["20261210 On: Band concert"]
-
-
-@pytest.mark.parametrize("answer, left", [("Leave it", PUT), ("Take it off", [])])
-def test_a_cancelled_rehearsal_never_takes_the_concert_off_by_itself(s, answer, left):
-    with_concert(s)
-    get(s, "Rehearsal off", "The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
-        item("Winter concert rehearsal", "2026-12-10", cancelled=True))
-    assert family(s) == PUT
-    [(text, buttons)] = told(s)
-    assert "calls off Winter concert rehearsal" in text and buttons == ["Take it off", "Leave it"]
-    tap(s, answer)
-    assert family(s) == left
-
-
-def test_a_change_with_another_time_name_or_untrusted_address_asks(s):
-    with_concert(s)
-    get(s, "Rehearsal", "The rehearsal is now December 14.", item("Winter concert rehearsal", "2026-12-14", moved=True))
-    assert told(s)[0][1] == ["Move it", "Leave it"] and family(s) == PUT
-    tap(s, "Move it")
-    assert family(s) == ["20261214T233000Z On: Winter concert"]
-    told(s)
-    s.ledger.set_meta(school_dates.SENDER + OFFICE, "ask")
-    get(s, "Off", "The winter concert on December 14 is cancelled.", item("Winter concert", "2026-12-14", cancelled=True))
-    assert told(s)[0][1] == ["Take it off", "Leave it"] and len(family(s)) == 1
-
-
-def test_grade_2s_concert_is_not_grade_3s(s):
-    get(s, "Grade 3 concert", "The Grade 3 concert is Dec 10.", item("Grade 3 concert", "2026-12-10"))
-    get(s, "Grade 2 concert", "The Grade 2 concert on December 10 is cancelled.",
-        item("Grade 2 concert", "2026-12-10", cancelled=True))
-    assert family(s) == ["20261210 On: Grade 3 concert"]
-
-
-def test_a_date_he_already_took_off_stays_off_and_its_move_is_said(s):
-    with_concert(s)
-    s.icloud.events.clear()
-    get(s, *MOVE)
-    [(text, buttons)] = told(s)
-    assert family(s) == [] and "moves this" in text and buttons == ["Apply", "Leave it"]
-
-
-def test_a_card_that_asks_which_event_waits_out_the_night(s):
-    with_concert(s)
-    s.clock.advance(hours=13)                                       # past 10 PM
-    get(s, "Rehearsal off", "The winter concert rehearsal on December 10 is cancelled.",
-        item("Winter concert rehearsal", "2026-12-10", cancelled=True))
-    assert told(s) == []
-    tick(s, hours=9)
-    assert told(s)[0][1] == ["Take it off", "Leave it"]
-
-
 def test_undo_leaves_an_event_someone_edited(s):
-    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
+    with_concert(s)
+    get(s, "Hat day", "Hat day is Nov 9.", item("Hat day", N))
+    path = next(p for p, e in s.icloud.events.items() if "Hat day" in e[1])
+    s.icloud.human_edit(path, "END:VEVENT", "DESCRIPTION:Bring flowers\r\nEND:VEVENT")
     told(s)
-    s.icloud.human_edit(next(iter(s.icloud.events)), "END:VEVENT", "DESCRIPTION:Bring flowers\r\nEND:VEVENT")
     tap(s, "Undo")
-    assert family(s) == PUT and told(s)[0][0].startswith("<b>Left as it is on Family")
+    assert family(s) == ["20261109 On: Hat day", *PUT] and told(s)[0][0].startswith("<b>Left as it is on Family")
 
 
 # -- told only what's true, and when ----------------------------------------------------------------------------------
