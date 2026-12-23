@@ -23,11 +23,11 @@ from zoneinfo import ZoneInfo
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, LedgerBusy, iso
-from .sync_model import (CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue,
-                         Plan, Want, night)
-from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
-from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, reconcile)
+from .sync_model import (CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, SENDING,
+                         Issue, Plan, Want, night)
+from .sync_store import ACTIVE, CONNECTION, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
+from .sync_write import (CONFLICT, CREATE, DELETE, NOT_REACHED, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter,
+                         Op, caldav_block, google_block, hash_of, reconcile)
 
 log = logging.getLogger("harness.sync")
 
@@ -56,6 +56,9 @@ CYCLE = "cycle|any"                    # the health item for a cycle that raised
 WORKING = "Calendar sync is working again."
 ABOUT = "sync_about:"                  # + an outbox id: what its line is about, checked again as it goes (Outbox.stands)
 SYNC, WATCH, QUIETLY = "sync", "watch", "quiet"     # who told him of a health item (SyncStore.told)
+BEFORE = "before"                      # told through Cain by a version before 0.29.4 (ledger._rehome_sync_health)
+BACK_LINE = "sync_back_line"           # {"oid", "gen"}: the newest "working again", and the outage it closes
+GOING = timedelta(minutes=10)          # a sync line marked on its way (SENDING) longer than this was cut off
 # Meta keys.
 LAST_PLAN = "sync_last_plan"           # {"at", "hash", "same": how many plans in a row had it}
 SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its last plan
@@ -67,6 +70,16 @@ TOLD_ON = "sync_told_on"               # the build whose activation he was told 
 
 
 _OTHER = {PERSONAL: FAMILY, FAMILY: PERSONAL}
+
+
+# A read that got no answer (sync_read's words for a lost connection): the outage a failed write can follow from.
+UNREACHED = ("", "Google couldn't be read", "Family couldn't be read")
+
+
+def _write_why(got) -> str:
+    """A failed write's cause: CONNECTION when it got no answer (unknown, or no status at all); else what it was (a
+    conflict, a refusal)."""
+    return CONNECTION if got.state == "unknown" or got.why in NOT_REACHED else f"{got.state}: {got.why}"
 
 
 def _now_utc(now: datetime) -> datetime:
@@ -278,6 +291,7 @@ class SyncEngine:
             name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
             self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
                                                 f"{got.why or 'no answer'}.", now + READ_DUE[cal]))
+            self.store.note_why(key, CONNECTION if got.why in UNREACHED else got.why, now + READ_DUE[cal])
             self._failed.add(cal)
             self._read_clean.discard(cal)
             return False
@@ -472,7 +486,7 @@ class SyncEngine:
         report: dict = {"at": iso(now), "ops": {}, "wants": len(plan.wants)}
         writers = self._writers()
         failures = 0
-        failed_on: set[str] = set()
+        failed_on: dict[str, str] = {}               # calendar -> why its writes failed (_write_why)
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
             owned = self.store.owned_in(cal)
@@ -502,7 +516,9 @@ class SyncEngine:
                 got = writer.apply(op, fence)
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
-                    failed_on.add(cal)
+                    why = _write_why(got)
+                    if failed_on.get(cal, CONNECTION) == CONNECTION:
+                        failed_on[cal] = why            # one with a cause of its own makes the calendar's its own
                     log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
                 if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
                     self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
@@ -512,9 +528,12 @@ class SyncEngine:
                 name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
                 self._raise_once(Issue(f"write|{cal}", "write", f"Calendar sync couldn't make some changes on "
                                                                 f"{name}; it keeps trying.", now + WRITE_DUE))
+                self.store.note_why(f"write|{cal}", failed_on[cal], now + WRITE_DUE)
             else:
                 self.store.clear_health(f"write|{cal}")
-        self.store.clear_health("write|any")            # before 0.29.4, one for both
+        # Before 0.29.4, one for both: moved onto each calendar's own as the file is first opened (ledger), and one
+        # an earlier version writes again is let go quietly, never as over.
+        self.store.forget_health("write|any")
         if failures:
             self._count_fails(now, failures)
         digest = hashlib.sha256(json.dumps(sorted((k, w.title, str(w.start), str(w.end))
@@ -618,13 +637,14 @@ class SyncEngine:
         return bool(h and h.told_at and h.told_by == SYNC and not h.cleared_at)
 
     def _follows(self, h) -> bool:
-        """A calendar's failed writes that began within an outage of that calendar he was told of: they follow from
-        it. One that began before it, a cycle that failed, or one on the other calendar is its own."""
+        """A calendar's failed writes follow from an outage of that calendar he was told of only when both are the lost
+        connection (their recorded why) and the writes began within it. One with a cause of its own (a conflict, a
+        refusal), one that began before it, a cycle that failed, or one on the other calendar is its own."""
         cal = h.key.removeprefix("write|")
-        if cal not in CALENDARS:
+        if cal not in CALENDARS or h.why != CONNECTION:
             return False
         r = self.store.health(f"read|{cal}")
-        return bool(r and r.told_at and not r.cleared_at and
+        return bool(r and r.told_at and not r.cleared_at and r.why == CONNECTION and
                     datetime.fromisoformat(r.first_at) <= datetime.fromisoformat(h.first_at))
 
     def _tell(self, h, db) -> None:
@@ -632,7 +652,8 @@ class SyncEngine:
         oid = self.alert(h.detail, db=db)
         if oid:
             self.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"keys": [h.key]}), db)
-        self.store.told(h.key, db, by=SYNC, outbox=oid)
+        # A line with no outbox row can't be followed to him: told so, but never one to earn "working again".
+        self.store.told(h.key, db, by=SYNC if oid else QUIETLY, outbox=oid)
 
     def _health_lines(self, now: datetime) -> None:
         """Past its deadline, one line; one more when it clears. Planner issues (a place not known yet)
@@ -660,30 +681,79 @@ class SyncEngine:
                     self._tell(h, db)       # the input watch's outage is over, and this one isn't
         self._back()
 
+    @staticmethod
+    def _by_line(h) -> bool:
+        """Told by a line of the sync's own, this version's or one before."""
+        return bool(h.told_at) and h.told_by in (SYNC, BEFORE) and h.kind in ("read", "write")
+
+    def _going(self, oid, db) -> bool:
+        """A sync line on its way to him right now (Outbox._sync_now marks it): it may land or not, so nothing that
+        hangs on it is decided until it has."""
+        got = db.execute("SELECT value FROM meta WHERE key=?", (f"{SENDING}{oid}",)).fetchone() if oid else None
+        try:
+            return bool(got) and self.ledger.now() - datetime.fromisoformat(got[0]) < GOING
+        except (TypeError, ValueError):
+            return False
+
+    def _line(self, h, db) -> str:
+        """Where the sync's own line for h stands: "sent" (delivered; one told before 0.29.4 counts so), "going" (on
+        its way now), "waiting" (queued or held), or "lost" (dead, dropped, or none was queued)."""
+        if h.told_by == BEFORE:
+            return "sent"
+        r = db.execute("SELECT state FROM outbox WHERE id=?", (h.told_outbox,)).fetchone() if h.told_outbox else None
+        if r is None or r[0] not in ("sent", "queued", "held"):
+            return "lost"
+        if r[0] == "sent":
+            return "sent"
+        return "going" if self._going(h.told_outbox, db) else "waiting"
+
+    def _back_line(self, db) -> dict:
+        got = db.execute("SELECT value FROM meta WHERE key=?", (BACK_LINE,)).fetchone()
+        try:
+            out = json.loads(got[0]) if got else {}
+        except ValueError:
+            out = {}
+        return out if isinstance(out, dict) else {}
+
     def _back(self) -> None:
-        """One "working again", once every problem the sync's own lines told him of is over. One told by the input
-        watch, or said nowhere, is let go quietly; so is one whose line was still waiting to go (it is taken back)."""
+        """One "working again", once every problem the sync's own lines told him of is over, and only for a line that
+        reached him: one whose line died (the outbox's delivery-failure path tells of that) or was still waiting to
+        go (it is taken back) is let go quietly, as is one told by the input watch or said nowhere. While a line it
+        hangs on is on its way, nothing is decided: the problem's line and its "working again" go both or neither.
+        One "working again" waits at a time: a newer one takes the place of one still waiting, in one write."""
         cleared = self.store.cleared_told()
         if not cleared:
             return
-        still = any(h.told_at and h.told_by == SYNC and h.kind in ("read", "write") for h in self.store.open_health())
+        still = any(self._by_line(h) for h in self.store.open_health())
         with self.ledger.tx() as db:
+            lines = {h.key: self._line(h, db) for h in cleared if self._by_line(h)}
+            back = self._back_line(db)
+            if "going" in lines.values() or self._going(back.get("oid"), db):
+                return                      # the next pass, once it has gone or come back
             mine = []
             for h in cleared:
-                if h.told_by == SYNC and h.kind in ("read", "write") and not self._take_back(h, db):
+                how = lines.get(h.key)
+                if how == "sent":
                     mine.append(h)
-                else:
-                    self.store.forget_health(h.key, db)
+                    continue
+                if how == "waiting":
+                    self._take_back(h, db)
+                self.store.forget_health(h.key, db)
             if mine and not still:
+                gen = int(back.get("gen") or 0) + 1
+                if back.get("oid"):
+                    db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=? AND state IN ('queued', 'held')",
+                               ("a newer one took its place", back["oid"]))
                 oid = self.alert(WORKING, db=db)
                 if oid:
-                    self.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"back": True}), db)
+                    self.ledger.set_meta(f"{ABOUT}{oid}", json.dumps({"back": True, "gen": gen}), db)
+                    self.ledger.set_meta(BACK_LINE, json.dumps({"oid": oid, "gen": gen}), db)
                 for h in mine:
                     self.store.forget_health(h.key, db)
 
     def _take_back(self, h, db) -> bool:
-        """Its line, if it hasn't gone yet: then it never goes. True when it was taken back."""
-        if not h.told_outbox:
+        """Its line, if it hasn't gone yet and isn't on its way: then it never goes. True when it was taken back."""
+        if not h.told_outbox or self._going(h.told_outbox, db):
             return False
         cur = db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=? AND state IN ('queued', 'held')",
                          ("over before it went", h.told_outbox))
@@ -691,10 +761,12 @@ class SyncEngine:
 
     def stands(self, about: dict, oid: int, db) -> bool:
         """At its sending (Outbox.stands): what a line of the sync's says is still so. A problem's line whose problem
-        is over is let go with it, quietly; "working again" goes while nothing it told him of is broken."""
+        is over is let go with it, quietly; "working again" goes while nothing it told him of is broken, and only the
+        newest (BACK_LINE)."""
         if about.get("back"):
-            return not any(h.told_at and h.told_by == SYNC and h.kind in ("read", "write")
-                           for h in self.store.open_health())
+            if "gen" in about and self._back_line(db).get("gen") != about["gen"]:
+                return False
+            return not any(self._by_line(h) for h in self.store.open_health())
         keys = [k for k in about.get("keys", []) if isinstance(k, str)]
         rows = [self.store.health(k) for k in keys]
         if any(h is not None and not h.cleared_at for h in rows):

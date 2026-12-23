@@ -25,7 +25,7 @@ from .cain_relay import SEND_DEADLINE_S
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .chat import ChatError
 from .ledger import Ledger, LedgerError, iso
-from .sync_model import QUIET, night
+from .sync_model import QUIET, SENDING, night
 
 log = logging.getLogger("harness.outbox")
 
@@ -792,8 +792,24 @@ class Outbox:
     def _send(self, row) -> bool:
         if row["kind"] in ("unbutton", "rebutton"):
             return self._unbutton(row)
-        if row["kind"] == "sync" and not self._sync_now(row):
-            return False
+        if row["kind"] == "sync":
+            if not self._sync_now(row):
+                return False
+            try:
+                return self._send_line(row)
+            finally:
+                self._sent_line(row)
+        return self._send_line(row)
+
+    def _sent_line(self, row) -> None:
+        """A sync line's attempt is over, landed or not: no longer marked on its way."""
+        try:
+            with self.ledger.outbox_tx() as db:
+                db.execute("DELETE FROM meta WHERE key=?", (f"{SENDING}{row['id']}",))
+        except Exception as e:               # noqa: BLE001: the mark lapses by itself (sync_engine.GOING)
+            log.warning("couldn't clear a sync line's on-its-way mark: %s", type(e).__name__)
+
+    def _send_line(self, row) -> bool:
         buttons = json.loads(row["buttons_json"]) if row["buttons_json"] else None
         if buttons:
             buttons = [[tuple(b) for b in r] for r in buttons]
@@ -968,6 +984,8 @@ class Outbox:
             return False                     # it waits for the records to take writes again
         with self.ledger.tx() as db:
             if self.stands(row, db):
+                # On its way: the sync decides nothing that hangs on it until it has landed or come back (_send).
+                self.ledger.set_meta(f"{SENDING}{row['id']}", iso(self.ledger.now()), db)
                 return True
             db.execute("UPDATE outbox SET state='dead', last_error=? WHERE id=? AND state='queued'",
                        ("no longer so when it was to go", row["id"]))

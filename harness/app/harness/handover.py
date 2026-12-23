@@ -541,10 +541,15 @@ class Inbox:
         if self.failures >= FAILING:
             # "stuck" is the word Cain's watch (link/watch.ts) and Keeper know: he is told once, and when it's over.
             return {"status": "stuck", "failing": self.failures, "loop_age_s": None, **extra}
-        if self.beat_at is None or not self.good:
-            # A loop that has turned is not yet one that works: "starting" until a whole pass has gone through.
+        if self.beat_at is None:
             return {"status": "starting", "loop_age_s": None, **extra}
         age = time.monotonic() - self.beat_at
+        if not self.good:
+            # A loop that has turned is not yet one that works: "starting" until a whole pass has gone through. One
+            # that beat and then hung in its first pass is stuck once its beat is STUCK_S old, as ever (round 2).
+            if age >= STUCK_S:
+                return {"status": "stuck", "loop_age_s": int(age), **extra}
+            return {"status": "starting", "loop_age_s": None, **extra}
         # Fifteenth round: while a staged restore fences the records the loop still turns and is judged by its own
         # beat, marked fenced beside it, so a stall or a dead loop never passes for a staged restore.
         fenced = {"fenced": True} if self.fenced else {}

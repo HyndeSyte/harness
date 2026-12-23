@@ -508,6 +508,36 @@ def utcnow() -> datetime:
 NEEDS_HIM = ("refused", "web", "denied")
 
 
+def _rehome_sync_health(db) -> None:
+    """Once, as 0.29.4 first opens the file (round 2 of its review). What 0.29.3 told him through Cain is marked
+    told before ("before"), so it still earns its one "working again" once it is really over. Its one write item for
+    both calendars (write|any) moves onto each calendar whose last write still failed, told and with its deadline; with
+    none failing it is let go quietly, never as cleared and told. A told read outage is the input watch's where the
+    watch told him of that input and it is still down; any other is let go, to be judged afresh."""
+    db.execute("UPDATE sync_health SET told_by='before' WHERE told_at IS NOT NULL")
+    old = db.execute("SELECT * FROM sync_health WHERE key='write|any'").fetchone()
+    if old is not None:
+        db.execute("DELETE FROM sync_health WHERE key='write|any'")
+        if old["told_at"] and not old["cleared_at"]:
+            for (cal,) in db.execute("SELECT DISTINCT cal FROM sync_journal").fetchall():
+                last = db.execute("SELECT state FROM sync_journal WHERE cal=? AND state NOT IN ('planned', 'sent', 'confirmed')"
+                                  " ORDER BY id DESC LIMIT 1", (cal,)).fetchone()
+                if last is not None and last[0] in ("failed", "unknown", "conflict"):
+                    db.execute("INSERT OR REPLACE INTO sync_health(key, kind, detail, first_at, due, told_at, cleared_at,"
+                               " told_by, told_outbox, why) VALUES(?, ?, ?, ?, ?, ?, NULL, 'before', NULL, '')",
+                               (f"write|{cal}", old["kind"], old["detail"], old["first_at"], old["due"],
+                                old["told_at"]))
+    watch = {"personal": "google", "family": "family"}
+    for r in db.execute("SELECT * FROM sync_health WHERE key LIKE 'read|%' AND told_at IS NOT NULL").fetchall():
+        name = watch.get(r["key"].removeprefix("read|"))
+        i = db.execute("SELECT * FROM inputs WHERE name=?", (name,)).fetchone() if name else None
+        if r["cleared_at"] is None and i is not None and told(i) and i["failing_since"] and i["last_error_at"] and \
+                (not i["last_success_at"] or i["last_error_at"] > i["last_success_at"]):
+            db.execute("UPDATE sync_health SET told_by='watch' WHERE key=?", (r["key"],))
+        else:
+            db.execute("DELETE FROM sync_health WHERE key=?", (r["key"],))
+
+
 def told(row) -> bool:
     """He was told about this input's open outage: not about one that ended since."""
     return bool(row["told_at"]) and (not row["last_success_at"] or row["told_at"] > row["last_success_at"])
@@ -699,9 +729,13 @@ class Ledger:
             # 0.29.4: who told him of a sync health item ("sync": its own line, "watch": the input watch's,
             # "quiet": nothing to say) and the outbox row of the sync's own line, so a line still waiting is taken
             # back when its problem clears first, and "working again" follows only a line of its own.
-            "sync_health": (("told_by", "TEXT NOT NULL DEFAULT 'sync'"), ("told_outbox", "INTEGER"))}
+            # Round 2: why it failed ("connection": no answer; else what was refused), so a failed write folds into a
+            # read outage he was told of only when both are the same lost connection.
+            "sync_health": (("told_by", "TEXT NOT NULL DEFAULT 'sync'"), ("told_outbox", "INTEGER"),
+                            ("why", "TEXT NOT NULL DEFAULT ''"))}
         with self.tx() as db:              # all or nothing: a stop halfway leaves the file as it was
             unread = "reads" not in {r[1] for r in db.execute("PRAGMA table_info(meaning_receipts)")}
+            untold = "told_by" not in {r[1] for r in db.execute("PRAGMA table_info(sync_health)")}
             unseen = "seen" not in {r[1] for r in db.execute("PRAGMA table_info(family_gmail)")}
             for table, cols in added.items():
                 have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
@@ -717,6 +751,8 @@ class Ledger:
                 # and kept by versions that retired blocks gone missing, so each counts as found
                 # there, and Google later having nothing for it is his removal, never a write again.
                 db.execute("UPDATE family_gmail SET seen=1")
+            if untold:
+                _rehome_sync_health(db)
             for sql in FAMILY_COPY_REVS:
                 db.execute(sql)
             db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (CARD_MARKS_SINCE, iso(self.clock())))

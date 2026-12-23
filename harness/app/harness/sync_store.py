@@ -37,6 +37,7 @@ UNKNOWN = "unknown"
 # the read back leaves it so). Each is read by its exact id before anything for its key is tried
 # again, never written again.
 UNRESOLVED = (PLANNED, SENT, UNKNOWN, CONFIRMED)
+CONNECTION = "connection"           # a health item's why: no answer, the connection lost
 
 # Modes and meta keys.
 OFF = "off"
@@ -130,6 +131,7 @@ class HealthRow:
     cleared_at: str | None
     told_by: str = "sync"
     told_outbox: int | None = None
+    why: str = ""                   # why it failed: CONNECTION (no answer), or what was refused
 
 
 def _owned(r) -> OwnedRow:
@@ -158,7 +160,7 @@ def _journal(r) -> JournalRow:
 def _health(r) -> HealthRow:
     return HealthRow(key=r["key"], kind=r["kind"], detail=r["detail"], first_at=r["first_at"], due=r["due"],
                      told_at=r["told_at"], cleared_at=r["cleared_at"], told_by=r["told_by"],
-                     told_outbox=r["told_outbox"])
+                     told_outbox=r["told_outbox"], why=r["why"])
 
 
 class SyncStore:
@@ -331,6 +333,21 @@ class SyncStore:
             else:
                 conn.execute("UPDATE sync_health SET kind=?, detail=?, due=?, cleared_at=NULL WHERE key=?", (
                     issue.kind, issue.detail, due if r["cleared_at"] else _earlier(r["due"], due), issue.key))
+
+    def note_why(self, key: str, why: str, due: datetime, db=None) -> None:
+        """Why an open item failed this time. A failure with a cause of its own, on an item so far only the lost
+        connection, makes it its own from now: an untold one starts its clock and deadline over, so it is told for
+        itself and never folded into the outage (SyncEngine._follows). Once its own, it stays so while open."""
+        now = self._now()
+        with self._w(db) as conn:
+            r = conn.execute("SELECT why, told_at FROM sync_health WHERE key=? AND cleared_at IS NULL",
+                             (key,)).fetchone()
+            if r is None or r["why"] == why or r["why"] and r["why"] != CONNECTION:
+                return
+            if r["why"] == CONNECTION and r["told_at"] is None:
+                conn.execute("UPDATE sync_health SET why=?, first_at=?, due=? WHERE key=?", (why, now, iso(due), key))
+            else:
+                conn.execute("UPDATE sync_health SET why=? WHERE key=?", (why, key))
 
     def clear_health(self, key: str, db=None) -> None:
         """Cleared. One he was never told about is just dropped; one he was told about waits for its

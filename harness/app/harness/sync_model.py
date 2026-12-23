@@ -37,6 +37,7 @@ IMPOSSIBLE = "impossible"
 UNCLASSIFIED = "unclassified"
 RUN_OFF = "run_off"               # a school run left off for another one: he is told, once
 QUIET = (time(22, 0), time(7, 0))     # his night: a health line waits for the morning
+SENDING = "sync_sending:"              # + an outbox id: a sync line on its way to him now, since when (Outbox._sync_now)
 
 
 def night(t: time) -> bool:
