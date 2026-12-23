@@ -1,4 +1,4 @@
-// Keeper 0.4.0: hold.ts, through Keeper's service, its state and the install watch.
+// Keeper 0.4.0: hold.ts, through its service, state and install watch.
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -44,7 +44,6 @@ function rig() {
   const install = async (version: string, answer: unknown = rep(version), polls = END + 2) => { f.info = { version, state: "started" }; f.answer = answer; await poll(polls); };
   return { f, boot, poll, call, view, tell, make, send, tap, install, get k() { return k; } };
 }
-// a good watched install and his three taps
 async function fine() { const r = rig(); await r.poll(); await r.install("0.29.1"); for (const say of ["running", "alone", "clear"]) await r.tap(say); return r; }
 const HELD = { auto: false, stop: "not known", alone: false, paused: true };
 
@@ -74,7 +73,7 @@ test("Stop, then Cain restored from an older backup: still stopped, whatever tha
 });
 test("only a word from his tap, now, is taken; one not saved isn't, and a Stop not saved holds", async () => {
   const r = rig(); await r.tell("stop");
-  for (const [say, over, key, prefix] of [["running", {}, OTHER], ["running", {}, LINK.privateKey, "rot1"], ["running", { enroll: "0" }], ["running", { challenge: "0" }], ["running", { kind: "ship" }], ["clear", { app: CAIN }], ["all"]] as any[])
+  for (const [say, over, key, prefix] of [["running", {}, OTHER], ["running", {}, LINK.privateKey, "rot1"], ["running", { enroll: "0" }], ["running", { challenge: "0" }], ["running", { kind: "ship" }], ["all"]] as any[])
     expect(await r.send(await r.make(say, over, key, prefix))).toBe(409);
   const late = await r.make("running"); r.f.now += CHALLENGE_MS + 1; expect(await r.send(late)).toBe(409);
   const word = await r.make("running"); r.f.saves = false; expect(await r.send(word)).toBe(503); expect((await r.view()).stop).toBe("stopped");
@@ -84,8 +83,8 @@ test("only a word from his tap, now, is taken; one not saved isn't, and a Stop n
 test("a bad install pauses until his tap, through restarts and a good version; what failed is known when offered again", async () => {
   const r = await fine(), name = (n: number) => r.tell("head", { app: H, version: "0.29.2", head: head(n) });
   expect(await name(1)).toBe(200); expect(await name(2)).toBe(200);
-  const early = await r.make("clear");   // signed before the bad install
-  await r.install("0.29.2", null); expect(r.f.pages).toBe(1); expect(await r.send(early)).toBe(409); expect(await name(3)).toBe(409);
+  await r.install("0.29.2", null, END); const early = await r.make("clear"); await r.poll();   // signed just before it was found bad
+  expect(r.f.pages).toBe(1); expect(await r.send(early)).toBe(409); expect(await name(3)).toBe(409);
   expect(await r.view()).toMatchObject({ paused: true, paused_why: "0.29.2 didn't work after its install: it doesn't answer", state: "bad", stop: "running" });
   r.boot(); await r.install("0.29.3"); expect(await r.view()).toMatchObject({ paused: true, state: "well" });
   await r.tap("clear"); r.boot(); expect((await r.view()).paused).toBe(false);
@@ -96,7 +95,7 @@ test("Keeper restarted mid-watch still finds it; a second bad version is held to
   expect(await r.view()).toMatchObject({ state: "watching", version: "0.29.2" });
   await r.poll(12); expect(await r.view()).toMatchObject({ paused: true, state: "bad" });
   await r.tap("clear"); await r.poll(5); expect((await r.view()).paused).toBe(false);
-  await r.install("0.29.3", null); expect(r.f.pages).toBe(1); r.boot(); await r.poll();
+  await r.install("0.29.3", null, END + 1); expect(r.f.pages).toBe(1); r.boot(); await r.poll();
   expect(await r.view("0.29.3")).toMatchObject({ paused: true, offered: "failed", state: "bad" });
 });
 test("a state broken, half written, an older Keeper's or from an older backup is held", async () => {

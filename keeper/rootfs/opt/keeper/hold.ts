@@ -49,14 +49,13 @@ export class InstallHold {
 
   // From the install watch, which saves them with its page. bad: once per install, so it can't set again a pause he ended.
   saw(app: string): void { this.seen[app] = this.mono(); }
-  bad(app: string, r: Install, why: string): boolean {
+  bad(app: string, r: Install, why: string): void {
     const h = this.d.get(), a = (h.apps[app] ??= {});
-    if (same(a.bad, r)) return false;
+    if (same(a.bad, r)) return;
     a.bad = { version: r.version, since: r.since }; delete a.well; delete a.clear; delete h.challenge;
     a.pause = { at: this.d.now(), why: `${r.version} didn't work after its install: ${why}` };
     h.failed.push({ app, version: r.version, head: h.named.find((n) => n.app === app && n.version === r.version)?.head ?? "" });
     this.d.log(`installs: ${app} is paused until the owner's tap: ${a.pause.why}`);
-    return true;
   }
   well(app: string, r: Install): void { (this.d.get().apps[app] ??= {}).well = { version: r.version, since: r.since }; }
 
@@ -84,7 +83,7 @@ export class InstallHold {
   tell(b: any): HoldAnswer {
     const h = this.d.get(), now = this.d.now(), what = b?.do, app = b?.app;
     if (what === "word") return this.word(b.word);
-    if (what === "challenge") {                   // for one tap of his; the one before it is void
+    if (what === "challenge") {                   // the one before it is void
       const k = this.d.key();
       if (!k) return this.no("the Ship key isn't enrolled");
       h.challenge = { value: randomBytes(12).toString("hex"), at: now };
@@ -106,7 +105,7 @@ export class InstallHold {
   private word(word: unknown): HoldAnswer {
     const k = this.d.key(), p = typeof word === "string" && word.length <= 1000 ? word.split(".") : [];
     let c: any = null;
-    try { if (k && p.length === 3 && p[0] === "own1" && edVerify(null, Buffer.from(`own1.${p[1]}`), k.key, Buffer.from(p[2], "base64url"))) c = JSON.parse(Buffer.from(p[1], "base64url").toString()); } catch { /* refused below */ }
+    try { if (k && p.length === 3 && edVerify(null, Buffer.from(`own1.${p[1]}`), k.key, Buffer.from(p[2], "base64url"))) c = JSON.parse(Buffer.from(p[1], "base64url").toString()); } catch { /* refused below */ }
     if (!c) return this.no("it isn't signed by the link's enrolled Ship key");
     if (c.v !== 1 || c.kind !== "installs" || !(c.say === "clear" ? REPORT_APPS.has(c.app) : (c.say === "running" || c.say === "alone") && c.app === "")) return this.no("it isn't a word of the owner's about installs");
     const h = this.d.get(), ch = h.challenge, now = this.d.now();

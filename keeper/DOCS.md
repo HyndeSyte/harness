@@ -1079,8 +1079,8 @@ messages still owed to the old check are dropped.
 
 ## What Keeper holds about installs (0.4.0)
 
-For installs that may one day go in with no tap. None does today; nothing here installs, restores or lands anything, and
-Cain's link doesn't use it yet.
+For installs that may one day go in with no tap. None does today, nothing here installs or restores, and Cain's link doesn't
+use it yet.
 
 - **The pause** starts when the install watch (`harness_alert`) finds a new Harness version not working. Only your tap ends it.
 - **What failed** is kept for good: the version, and its head if the link named it before the install.
