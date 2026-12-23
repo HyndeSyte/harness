@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.3
+
+- **A second fix to the same message goes through.** When you correct something Harness already did from a message, the new fix now runs, with its own receipt and its own undo. Before, the answer was "already" and nothing changed. "Undo that" afterwards undoes the fix.
+- **Asking again changes nothing.** The same fix sent twice, or a late retry of an earlier one, answers "already" and never reverses what you corrected.
+- **A fix waits its turn.** While a card is open, a write is running or an undo is under way, the fix isn't started and Cain is asked to send it again.
+- **No doubles, and a swap goes whole or not at all.** A fix that would leave the same event on your calendar twice is turned down in words, naming any part already done or that you turned down. If one half of a swap can't be done, the other half isn't done either, and you're told.
+
 ## 0.29.2
 
 - **An emailed invitation update is applied once, and never over a change made since.** When an organizer's update or cancellation comes by email and Google's answer to it is lost, Harness tries again only if your calendar still shows the event exactly as it was. If anything changed on it since, by you, a guest or Google, Harness leaves it alone and tells you once what the organizer's mail said and what your calendar shows now.
