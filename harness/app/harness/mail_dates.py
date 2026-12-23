@@ -733,8 +733,10 @@ class Mailbox:
 
 # -- the work --------------------------------------------------------------------------
 
-def _key(message_id: str, f: Found) -> str:
-    return hashlib.sha256(f"{message_id}|{f.day.isoformat()}|{f.what.casefold()}".encode()).hexdigest()[:32]
+def _key(message_id: str, f: Found, sender: str = "") -> str:
+    """A school date's also holds its time (two children, one evening) and who sent it (a Message-ID can be copied)."""
+    own = f"|{sender}|{f.at}" if f.school else ""
+    return hashlib.sha256(f"{message_id}|{f.day.isoformat()}|{f.what.casefold()}{own}".encode()).hexdigest()[:32]
 
 
 def _words(text: str) -> frozenset[str]:
@@ -1348,7 +1350,7 @@ class MailDates:
             live = {row["message_id"] for row in db.execute(
                 "SELECT DISTINCT message_id FROM mail_dates WHERE state='live'")}
             for key_src, m, f in r.found:
-                key = _key(key_src or f"uid:{m.uid}", f)
+                key = _key(key_src or f"uid:{m.uid}", f, sender_of(m.sender))
                 mid = m.message_id or f"uid:{m.uid}"
                 if mid in live:
                     db.execute("UPDATE mail_dates SET sender=? WHERE message_id=? AND sender=''",
@@ -1401,7 +1403,7 @@ class MailDates:
         self._worked()
         log.info("mail dates: %d looked at, %d dates", r.sent_to_engine, len(r.found))
         for key_src, m, f in r.found:              # the log stays on the Pi: it's how a batch is checked
-            key = _key(key_src or f"uid:{m.uid}", f)
+            key = _key(key_src or f"uid:{m.uid}", f, sender_of(m.sender))
             row = self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (key,)).fetchone()
             if row is not None and row["state"] == "found" and self._already(row):
                 self._set(key, "skipped")
@@ -1702,13 +1704,16 @@ class MailDates:
     def _already(self, row) -> bool:
         """The same thing from two emails (an order and its shipping notice, two insurers' notes
         on one renewal): once. Same day and kind, and a name in common: "Pay water bill" and
-        "Pay electric bill" are two. Compared with what's live or found before it."""
+        "Pay electric bill" are two. Compared with what's live or found before it. For Family, two dates of one
+        email or at two times are two (two children's conferences)."""
         mine = _names(row["what"])
         for other in self.ledger.db.execute(
-                "SELECT what FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
+                "SELECT * FROM mail_dates WHERE day=? AND kind=? AND key<>? AND (state='live'"
                 " OR (state='found' AND rowid<(SELECT rowid FROM mail_dates WHERE key=?)))",
                 (row["day"], row["kind"], row["key"], row["key"])):
-            if mine & _names(other["what"]):
+            two = row["cal"] == FAMILY_CAL and (other["message_id"] == row["message_id"] or (
+                _at(row) and _at(other) and _at(row) != _at(other)))
+            if mine & _names(other["what"]) and not two:
                 return True
         return False
 
@@ -2113,8 +2118,8 @@ class MailDates:
     def _post_card(self, row, text: str, options, db) -> None:
         """A card for this date with these buttons, his to answer."""
         buttons = []
-        for label, kind in options:
-            nonce = choices.mint(self.ledger, kind=kind, target=row["key"], chat_id=self.chat_id,
+        for label, kind, *target in options:
+            nonce = choices.mint(self.ledger, kind=kind, target=(target or [row["key"]])[0], chat_id=self.chat_id,
                                  ttl_s=ASK_TTL_S, db=db)
             buttons.append((label, choices.callback_data(nonce), nonce))
         self.ledger.enqueue(chat_id=self.chat_id, kind="reply", text=render.fit(text),

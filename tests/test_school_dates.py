@@ -11,7 +11,7 @@ import pytest
 
 from harness import choices, mail_dates, school_dates
 from harness.mail_dates import MailDates, Mailbox
-from harness.school_dates import stated
+from harness.school_dates import listed, stated
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from fakes import SyncExecutor
 from test_family_add import on, rig  # noqa: F401
@@ -136,7 +136,7 @@ def test_a_school_date_goes_on_family_with_one_line_and_an_undo_that_is_remember
     [(text, buttons)] = told(s)
     assert text == "<b>From school mail, now on Family:</b> Thu Dec 10 at 6:30 PM: On: Winter concert"
     assert buttons == ["Undo"] and s.google.live() == {}
-    assert tap(s, "Undo") == "Undoing that on Family now." and family(s) == []
+    assert tap(s, "Undo").startswith("Undoing that on Family now.") and family(s) == []
     get(s, "A reminder", CONCERT_TEXT, CONCERT)                     # a later mail says it again
     assert family(s) == [] and told(s) == []
 
@@ -215,15 +215,37 @@ def test_made_up_mails(s, name, subject, text, items, frm, kw, lands):
     assert [b for _, b in told(s)] == ([["Undo"]] if lands else [])
 
 
+N = "2026-11-09"                                            # a Monday
+
+
 @pytest.mark.parametrize("text, day, at, ok", [
-    ("Nov 9", "2026-11-09", "", True), ("the 9th of November", "2026-11-09", "", True),
-    ("Monday, November 9th, 2026", "2026-11-09", "", True), ("11/9 at 6:00-7:30 PM", "2026-11-09", "18:00", True),
-    ("Nov 9 at noon", "2026-11-09", "12:00", False), ("Weekly news. Nov 9", "2026-11-09", "", True),
-    ("Friday, Nov 9", "2026-11-09", "", False),            # Nov 9 is a Monday
-    ("Nov 9, 2025", "2026-11-09", "", False), ("June 9", "2027-06-09", "", False), ("June 9, 2027", "2027-06-09", "", True),
-    ("Nov 19", "2026-11-09", "", False), ("2/11/9", "2026-11-09", "", False), ("Nov 9 at 6:00", "2026-11-09", "18:00", False),
-    ("Nov 9, Mondays", "2026-11-09", "", False)])
-def test_only_a_day_and_time_the_email_writes_out(text, day, at, ok):
+    ("Nov 9", N, "", True), ("the 9th of November", N, "", True), ("Monday, November 9th, 2026", N, "", True),
+    ("Weekly news. Nov 9", N, "", True), ("this month Nov 9", N, "", True), ("Dec 10, 5th grade concert", "2026-12-10", "", True),
+    ("Friday, Nov 9", N, "", False), ("Nov 9, 2025", N, "", False), ("June 9", "2027-06-09", "", False),
+    ("June 9, 2027", "2027-06-09", "", True), ("Nov 19", N, "", False), ("2/11/9", N, "", False),
+    ("Nov 9, Mondays", N, "", False), ("Ask Mary 5 questions", "2027-03-05", "", False),
+    ("Maybe 5 of you can help", "2027-05-05", "", False), ("You may 5", "2027-05-05", "", False),
+    # a time, with AM or PM, in words, or with one reading in school hours
+    ("11/9 at 6:00-7:30 PM", N, "18:00", True), ("6:30 PM on Nov 9", N, "18:30", True), ("Nov 9 - 10 AM", N, "10:00", True),
+    ("Nov 9 at noon", N, "12:00", True), ("Nov 9 at midnight", N, "00:00", True), ("Nov 9, 9 AM to noon", N, "09:00", True),
+    ("Nov 9, 11-1 PM", N, "11:00", True), ("Nov 9, 11-1 PM", N, "23:00", False), ("Nov 9 at 9:15", N, "09:15", True),
+    ("Nov 9 at 1:30", N, "13:30", True), ("Nov 9 at 6:00", N, "18:00", False), ("Nov 9 at 7:00", N, "07:00", False),
+    ("Nov 9 evening concert 8:00", N, "08:00", False),
+    # each day with its own time
+    ("Concert Dec 10 at 6:30 PM. Picture day Dec 11 at 8:00 AM.", "2026-12-11", "18:30", False),
+    ("Concert Dec 10 at 6:30 PM. Picture day Dec 11 at 8:00 AM.", "2026-12-11", "08:00", True),
+    ("Concert Dec 10 at 6:30 PM Picture day Dec 11 at 8:00 AM", "2026-12-10", "08:00", False),
+    ("At 6 PM Dec 10 and at 8 AM Dec 11", "2026-12-11", "08:00", True),
+    ("At 6 PM Dec 10 and at 8 AM Dec 11", "2026-12-10", "08:00", False),
+    # more days than one never land as one
+    ("Book fair Dec 7-11 in the library", "2026-12-07", "", False), ("Dec 7-11: book fair", "2026-12-07", "", False),
+    ("Book fair 12/7-12/11", "2026-12-11", "", False), ("Dec 21 - Jan 1: winter break", "2026-12-21", "", False),
+    ("Dec 7 through Friday, Dec 11", "2026-12-11", "", False), ("Dec 7, 8 and 9", "2026-12-07", "", False),
+    ("Between Dec 7 and Dec 11", "2026-12-11", "", False), ("Dec 7 at 6 PM to Dec 8 at 9 AM", "2026-12-07", "18:00", False),
+    ("Book fair the week of Dec 7", "2026-12-07", "", False), ("Movie night Dec 10 to Dec 12", "2026-12-10", "", False),
+    ("moved to Dec 10 through Dec 12", "2026-12-10", "", False),
+    ("moved from Dec 10 to Dec 15 at 6:30 PM", "2026-12-15", "18:30", True)])
+def test_only_a_day_and_its_own_time_as_the_email_writes_them(text, day, at, ok):
     assert stated(text, date.fromisoformat(day), at, date(2026, 10, 21)) is ok
 
 
@@ -234,12 +256,86 @@ def test_a_new_senders_first_email_is_one_card_and_apply_lets_the_next_go_on(s):
     get(s, "Oak School news", "Art show Nov 9. Play Nov 10.", item("Art show", "2026-11-09"), item("Play", "2026-11-10"),
         frm=new)
     text = only_a_card(s)
-    assert "Art show" in text and "Play" in text and "go straight on" in text
+    assert "Art show" in text and "Play" in text and f"Sent from: {new}" in text and "exact address go straight on" in text
     assert tap(s, "Apply") == "Putting that on Family now."
     assert family(s) == ["20261109 On: Art show", "20261110 On: Play"]
     told(s)
     get(s, "Dress rehearsal", "Rehearsal is Nov 6.", item("Rehearsal", "2026-11-06"), frm=new)
     assert len(family(s)) == 3 and told(s)[0][1] == ["Undo"]
+
+
+@pytest.mark.parametrize("option, frm, on", [
+    ("maple2.example", "j.new@maple2.example", True), ("x@y.example, @MAPLE2.example", "j.new@maple2.example", True),
+    ("office@gmail.com", "office@gmail.com", True), ("gmail.com", "office@gmail.com", False),
+    ("parentsquare.com", "a@mail.parentsquare.com", False), ("mail.parentsquare.com", "a@mail.parentsquare.com", False),
+    ("yahoo.co.uk", "a@yahoo.co.uk", False), ("maple2.example", "a@mail.maple2.example", False),
+    ("maple2.example", "a@xmaple2.example", False), ("maple2.example", "a@maple2.example.net", False), ("", OFFICE, False)])
+def test_only_an_exact_address_or_a_schools_own_exact_domain_counts_as_listed(option, frm, on):
+    assert listed(option, frm) is on
+
+
+def test_a_listed_school_needs_no_first_tap_and_undo_puts_that_address_back_to_asking(s, caplog):
+    new, other = "j.new@pine.example", "k.also@pine.example"
+    (s.data / "options.json").write_text(json.dumps({"school_senders": "pine.example, gmail.com"}))
+    get(s, "Pine School art", "Art show Nov 9.", item("Art show", N), frm=new)
+    assert family(s) == ["20261109 On: Art show"]
+    assert "1 not used" in caplog.text and "pine" not in caplog.text and "gmail" not in caplog.text
+    told(s)
+    assert tap(s, "Undo") == f"Undoing that on Family now. School dates from {new} ask you first again."
+    get(s, "Pine School play", "Play Nov 10.", item("Play", "2026-11-10"), frm=new)
+    assert "You undid one from this address" in only_a_card(s)
+    get(s, "Pine School hats", "Hat day Nov 12.", item("Hat day", "2026-11-12"), frm=other)
+    assert family(s) == ["20261112 On: Hat day"]
+    told(s)
+    get(s, "Pine School game", "Game Nov 13.", item("Game", "2026-11-13", school=False), frm=other)
+    get(s, "Pine School walk", "Walk Nov 14.", item("Walk", "2026-11-14"), frm=other, proven=False)
+    assert family(s) == ["20261112 On: Hat day"] and len(told(s)) == 2
+
+
+def test_a_tap_on_another_family_card_lets_no_one_through(s):
+    who = "coach2@rec.example"
+    s.ledger.db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, batch, created_at, sender,"
+                        " place, cal) VALUES('k1','<old@x>','Soccer game','2026-10-25','event','family','e','b',"
+                        "'2026-10-01T00:00:00+00:00',?,'','family')", (who,))
+    s.ledger.db.commit()
+    get(s, "Team party", "Team party at school is Nov 9.", item("Team party", N), frm=who)
+    only_a_card(s)
+
+
+def test_a_strangers_mail_with_the_same_message_id_stands_on_its_own_sender(s):
+    s.inbox.mail[1] = raw(77, "Winter concert", CONCERT_TEXT)
+    s.inbox.mail[2] = raw(77, "School gala", "Gala is Dec 20. The winter concert is December 10 at 6:30 PM.", "x@evil.example")
+    s.engine.answers.update({"Winter concert": [CONCERT], "School gala": [item("Gala", "2026-12-20")]})
+    for _ in range(5):
+        tick(s, minutes=3)
+    assert family(s) == PUT
+    cards = [t for t, b in told(s) if b == ["Apply", "Leave it"]]
+    assert len(cards) == 1 and "Gala" in cards[0] and "Sent from: x@evil.example" in cards[0]
+
+
+@pytest.mark.parametrize("second", ["4:20", "4:10"])
+def test_two_children_at_one_event_both_get_on(s, second):
+    at = f"16:{second[-2:]}"
+    get(s, "Conferences", f"One conference is Nov 12 at 4:00 PM. The other conference is Nov 12 at {second} PM.",
+        item("Parent conference", "2026-11-12", "16:00", kind="appointment"),
+        item("Parent conference", "2026-11-12", at, kind="appointment"))
+    assert len(family(s)) == 2 and "4:00 PM" in (text := told(s)[0][0]) and f"{second} PM" in text
+
+
+@pytest.mark.parametrize("second", ["4:00", "4:10", "4:20"])
+def test_a_second_childs_event_from_another_teacher_is_asked_about_and_goes_on(s, second):
+    get(s, "Conference", "Your conference is Nov 12 at 4:00 PM.", item("Grade 2 conference", "2026-11-12", "16:00"))
+    told(s)
+    get(s, "School conference", f"Your conference is Nov 12 at {second} PM.",
+        item("Grade 3 conference", "2026-11-12", f"16:{second[-2:]}"), frm=TEACHER)
+    [(text, buttons)] = told(s)
+    assert buttons == ["Apply", "Leave it"] and "Grade 3" in text and len(family(s)) == 1
+
+
+def test_two_childrens_unproven_dates_are_two_cards(s):
+    get(s, "Conferences", "Nov 12 at 4:00 PM. Nov 12 at 4:20 PM.", item("Parent conference", "2026-11-12", "16:00"),
+        item("Parent conference", "2026-11-12", "16:20"), proven=False)
+    assert len(told(s)) == 2
 
 
 def test_leave_it_puts_nothing_on_and_lets_no_one_through(s):
@@ -300,7 +396,7 @@ def test_a_later_email_moves_the_event_the_app_added_and_undo_puts_it_back(s):
     assert family(s) == ["20261215T233000Z On: Winter concert"]
     [(text, buttons)] = told(s)
     assert text.startswith("<b>Moved on Family") and "(it was Thu Dec 10)" in text and buttons == ["Undo"]
-    assert tap(s, "Undo") == "Undoing that on Family now." and family(s) == PUT
+    assert tap(s, "Undo").startswith("Undoing that on Family now.") and family(s) == PUT
 
 
 def test_a_later_email_calls_it_off_and_undo_puts_it_back(s):
@@ -341,12 +437,39 @@ def test_only_the_same_proven_sender_changes_it(s, kw):
     assert family(s) == PUT
 
 
-def test_a_change_that_could_mean_two_events_changes_neither(s):
+def test_a_change_that_could_mean_two_events_asks_which(s):
     get(s, "Concerts", "Band concert Dec 10. Choir concert Dec 10.", item("Band concert", "2026-12-10"),
         item("Choir concert", "2026-12-10"))
     told(s)
     get(s, "Concert cancelled", "The concert on December 10 is cancelled.", item("Concert", "2026-12-10", cancelled=True))
-    assert len(family(s)) == 2 and "I left Family as it is" in told(s)[0][0]
+    assert len(family(s)) == 2
+    assert [b for _, b in told(s)] == [["Take off: Band concert", "Take off: Choir concert", "Leave it"]]
+    tap(s, "Take off: Choir concert")
+    assert family(s) == ["20261210 On: Band concert"]
+
+
+@pytest.mark.parametrize("answer, left", [("Leave it", PUT), ("Take it off", [])])
+def test_a_cancelled_rehearsal_never_takes_the_concert_off_by_itself(s, answer, left):
+    with_concert(s)
+    get(s, "Rehearsal off", "The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
+        item("Winter concert rehearsal", "2026-12-10", cancelled=True))
+    assert family(s) == PUT
+    [(text, buttons)] = told(s)
+    assert "calls off Winter concert rehearsal" in text and buttons == ["Take it off", "Leave it"]
+    tap(s, answer)
+    assert family(s) == left
+
+
+def test_a_change_with_another_time_name_or_untrusted_address_asks(s):
+    with_concert(s)
+    get(s, "Rehearsal", "The rehearsal is now December 14.", item("Winter concert rehearsal", "2026-12-14", moved=True))
+    assert told(s)[0][1] == ["Move it", "Leave it"] and family(s) == PUT
+    tap(s, "Move it")
+    assert family(s) == ["20261214T233000Z On: Winter concert"]
+    told(s)
+    s.ledger.set_meta(school_dates.SENDER + OFFICE, "ask")
+    get(s, "Off", "The winter concert on December 14 is cancelled.", item("Winter concert", "2026-12-14", cancelled=True))
+    assert told(s)[0][1] == ["Take it off", "Leave it"] and len(family(s)) == 1
 
 
 def test_grade_2s_concert_is_not_grade_3s(s):

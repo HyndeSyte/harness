@@ -1535,21 +1535,30 @@ next day. All of this has to hold, or the date keeps its card:
   any doubt isn't that. No word in a title or an address decides it.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, or from a list others can post to.
-- You've put a date from that exact address on Family before, or tapped *Apply* on its first card. That
-  first card covers the whole email and says what *Apply* allows. A name or a domain alone never counts.
-- The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit,
-  and the time with AM or PM if there is one. "Every Monday", "next Friday" and a date with no year more than
-  180 days off ask.
+- The address is one you trust for school dates: it's on the `school_senders` option, or you tapped *Apply* on
+  its first card. That option holds exact addresses, or a school's own whole domain (`school.example` means
+  addresses ending in exactly `@school.example`, never a subdomain or a longer name), with commas between. A
+  mail service or a sending platform many people share is refused as a domain, so list the exact address there;
+  the log says how many entries aren't used, never which. The first card covers the whole email, shows the address it was sent from and
+  says what *Apply* allows. A tap on any other card, a name, or a domain nobody listed never counts. *Undo* on
+  a line takes the trust back from that one address, listed or not: it asks first until you tap *Apply* again.
+- The email writes the day out as a date ("Nov 9", "11/9"), with any weekday and year beside it that fit, and
+  the time as that day's own, in its own sentence: with AM or PM, as noon or midnight, or with neither when
+  school hours leave one reading (8:00 to 11:59 is morning, 12:00 to 3:59 afternoon, unless the sentence
+  speaks of an evening). Days that run together ("Dec 7-11", "Dec 7 and 8", "the week of Dec 7"), "every
+  Monday", "next Friday" and a date with no year more than 180 days off ask.
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
-  isn't added again.
+  isn't added again. The same name at another time, or with another number (two children's conferences), is
+  never passed over: both go on from one email, and from two emails a card asks.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
-else from the email. A later email from the same address that moves or cancels a date it added takes the old
-one off, and puts the new day on, only while the event is exactly as Harness wrote it and it's plain which
-one is meant; the line says so, and *Undo* puts it back. An event anyone has changed is left alone, and the
+else from the email. A later email from the same address, while it's trusted, that moves or cancels a date it
+added, by exactly the same name, day and time, takes the old one off and puts the new day on, only while the event is
+exactly as Harness wrote it; the line says so, and *Undo* puts it back. When the name, day or time isn't
+exact, or two events fit, one card asks which one is meant and changes nothing until you tap. An event anyone has changed is left alone, and the
 line says that. A day with no school still isn't an event. If Family doesn't confirm a date within a day of
 tries, the line says not to count on it.
 
