@@ -5,15 +5,15 @@
 // find nothing due: the mark in /data says when the last run began, so a restart neither repeats a run nor puts one off.
 // A run counts as failed from its beginning until it ends well, so one that is cut off counts too. Cain hears, through
 // the App's relay queue, when TOLD_AFTER in a row failed, and again after each AGAIN more; a run that ends well starts the
-// count over. With no place to keep the mark nothing runs, and Cain hears from the run in the day's first ten minutes (UTC).
+// count over, and he hears only once the day's mark is kept. With no place to keep the mark nothing runs, and Cain hears
+// that once, then again after each AGAIN days while it lasts (noMark).
 import { appendFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const DAY = 86_400_000;
 export const TOLD_AFTER = 3, AGAIN = 30;
-const TICK = 10 * 60_000;
 export const SETTLE = 30 * 60_000;
-const MARK = "data-upkeep.json";
+const MARK = "data-upkeep.json", STAMP = "data-upkeep-told.json";
 
 // Each lies directly in one named folder, is a leftover by its own tool's naming, and is old by find's -mtime (+30: over 30
 // days). What lies in Cain's folder is deleted as him, never as root.
@@ -79,6 +79,24 @@ const installing = (e: Env) => existsSync(join(e.run, "self-restart")) || ["trus
 // owner and mode.
 export const relay = (queue: string, text: string) => appendFileSync(queue, JSON.stringify({ text }) + "\n", { mode: 0o600 });
 
+const say = (e: Env, text: string, next: string) => {
+  try { relay(e.queue, `${text} File it as a note on P384 for the laptop session. Nothing to tell him.`); return true; }
+  catch { e.log(`Cain couldn't be told of it: tried again at the next ${next}`); return false; }
+};
+
+// With no mark every tick comes this far, so the notice keeps its own stamp: the UTC day Cain last heard it, in memory and,
+// where it takes one, in /run. It is tried on each tick until it is queued, then again after each AGAIN days.
+let toldDay: number | null = null;
+export const restart = () => { toldDay = null; };    // for tests: what a new process starts from
+function noMark(e: Env, text: string) {
+  const stamp = join(e.run, STAMP), today = Math.floor(e.now / DAY);
+  const last = toldDay ?? (() => { try { return Number(JSON.parse(readFileSync(stamp, "utf8")).day); } catch { return NaN; } })();
+  if (Math.abs(today - last) < AGAIN || !say(e, text, "tick")) return;   // either way round, as for the mark
+  toldDay = today;
+  try { writeFileSync(stamp, JSON.stringify({ day: today }), { mode: 0o600 }); }
+  catch { e.log("/run takes no stamp of the notice, so a restart may tell Cain again"); }
+}
+
 export function upkeep(e: Env): "not due" | "waits" | "done" | "failed" {
   // The mark is kept in /run only while /data can't take it (a full disk), so such a day has one run too.
   const [spare, kept] = [join(e.run, MARK), join(e.data, MARK)];
@@ -88,33 +106,33 @@ export function upkeep(e: Env): "not due" | "waits" | "done" | "failed" {
   const save = (m: Mark) => {
     const put = (f: string) => { writeFileSync(`${f}.tmp`, JSON.stringify(m), { mode: 0o600 }); renameSync(`${f}.tmp`, f); };
     try { put(kept); } catch { return put(spare); }
-    rmSync(spare, { force: true });
+    try { rmSync(spare, { force: true }); } catch { /* a spare left behind is older than the kept mark, which is read */ }
   };
-  const old = read(spare) ?? read(kept);
+  // Nothing before the first save can throw: read takes any mark it can't read as none, and the newer mark is the one read.
+  const old = [read(spare), read(kept)].reduce<Mark | null>((a, b) => (a && (!b || a.at >= b.at) ? a : b), null);
   // Either way round: a clock set back by a day or more must not put the next run off until it has caught up.
   if (old && Math.abs(e.now - old.at) < DAY) return "not due";
   let before = "";               // what went wrong before the run could begin: a failure like any other
   try { if (installing(e)) return "waits"; } catch (x) { before = `before the run: ${(x as Error).message.slice(0, 100)}`; }
   const m: Mark = { at: e.now, failed: old?.failed ?? 0, told: Number(old?.told) || 0 };
-  const say = (text: string) => {
-    try { relay(e.queue, `${text} File it as a note on P384 for the laptop session. Nothing to tell him.`); return true; }
-    catch { e.log("Cain couldn't be told of it: tried again at the next run"); return false; }
+  const tell = (why: string, n = m.failed) => {
+    if (n < TOLD_AFTER || (m.told && n - m.told < AGAIN)) return;
+    if (say(e, `The Cain App's daily upkeep of /data failed ${n} days in a row (${why}), so old leftovers stay and backups may grow.`, "run")) { m.told = n; save(m); }
   };
-  const tell = (why: string) => {
-    if (m.failed < TOLD_AFTER || (m.told && m.failed - m.told < AGAIN)) return;
-    if (say(`The Cain App's daily upkeep of /data failed ${m.failed} days in a row (${why}), so old leftovers stay and backups may grow.`)) m.told = m.failed;
-  };
-  tell("the last run was cut off, or this couldn't be told then");
+  const cut = m.failed;
   m.failed++;
-  if (before) { e.log(`failed (${m.failed} days in a row): ${before}`); tell(before); }
+  if (before) e.log(`failed (${m.failed} days in a row): ${before}`);
   try { save(m); }               // before anything is deleted: with no mark there is no run
   catch (x) {
     const why = `neither /data nor /run takes its mark: ${(x as Error).message.slice(0, 100)}`;
     e.log(`didn't run: ${why}`);
-    if (e.now % DAY < TICK) say(`The Cain App's daily upkeep of /data can't run (${before ? `${before}; ` : ""}${why}), so old leftovers stay and backups may grow.`);
+    noMark(e, `The Cain App's daily upkeep of /data can't run (${before ? `${before}; ` : ""}${why}), so old leftovers stay and backups may grow.`);
     return "failed";
   }
-  if (before) return "failed";
+  toldDay = null;
+  try { rmSync(join(e.run, STAMP), { force: true }); } catch { /* the stamp only holds the notice back AGAIN days */ }
+  tell("the last run was cut off, or this couldn't be told then", cut);
+  if (before) { tell(before); return "failed"; }
   const failed = clear(e);
   const du = e.exec(["du", "-0xk", "--max-depth=3", e.data]);
   let line = sizeLine(du.out, e.data);

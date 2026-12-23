@@ -827,20 +827,23 @@ which is included in Home Assistant backups.
 
 ### What a backup leaves out
 
-A backup takes all of `/data` but `config.yaml`'s `backup_exclude`. After a restore, what it leaves out comes back by itself:
+A backup takes all of `/data` but `config.yaml`'s `backup_exclude`. The folders it leaves out are ones their tools build
+again when they need them; nothing here checks that they do:
 
-| Left out of `/data` | After a restore |
+| Left out of `/data` | Built again by |
 |---|---|
-| the two keys and the drill flags | new keys (RELEASING.md, "If the deploy key is remade"); no drill armed |
-| `surface-feed/mirror` | the site feed clones the record again at its next look, within 5 minutes |
-| `surface-feed/run` | made again before each check and upload |
-| `link/repo.git` | made at the link's first git step; it only holds what GitHub has |
-| `codex/.tmp` | Codex downloads its plugins again |
-| `.cache`, `cain/.cache` | each tool fills its own cache again |
-| `.bun/install/cache`, `cain/.bun/install/cache` | Bun fetches and compiles again |
+| the two keys and the drill flags | new keys are made by hand (RELEASING.md, "If the deploy key is remade"); no drill is armed |
+| `surface-feed/mirror` | the site feed, which clones the record when it has no copy |
+| `surface-feed/run` | the site feed, before each check and upload |
+| `link/repo.git` | the link, at its first git step; it only holds what GitHub has |
+| `codex/.tmp` | Codex, which downloads its plugins when it needs them |
+| `.cache`, `cain/.cache` | each tool, into its own cache |
+| `.bun/install/cache`, `cain/.bun/install/cache` | Bun, which fetches and compiles again |
 
 Once a day `data-upkeep.ts` clears Bun's compiled copies over 30 days old and Codex's half-made downloads over 7 days old,
 and logs one `[data]` line: how much `/data` holds and its biggest folders, with the count of failed days in a row. After 3 failed days in a row Cain hears, and again after each 30 more.
+If neither `/data` nor `/run` can keep its mark, nothing runs and Cain hears that once, then again after each 30 days while it lasts
+(a small stamp in `/run` keeps a restart from telling him twice).
 
 ### Your Claude sign-in across restarts (since 0.27.2)
 

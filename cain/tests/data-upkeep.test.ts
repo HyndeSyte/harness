@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AGAIN, LEFTOVERS, SETTLE, relay, sizeLine, upkeep, type Env, type Run } from "../rootfs/opt/cain/data-upkeep.ts";
+import { AGAIN, LEFTOVERS, SETTLE, relay, restart, sizeLine, upkeep, type Env, type Run } from "../rootfs/opt/cain/data-upkeep.ts";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.now();
 const real: Run = (cmd) => { const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" }); return { code: p.exitCode ?? 99, out: p.stdout.toString(), err: p.stderr.toString() }; };
@@ -12,6 +12,7 @@ afterAll(() => { for (const d of made) try { rmSync(d, { recursive: true, force:
 function rig(exec: Run = real, asCain = "env") {
   const R = mkdtempSync(join(tmpdir(), "data-upkeep-")).replaceAll("\\", "/"), log: string[] = [], runs: string[][] = [];
   made.push(R);
+  restart();
   for (const d of ["data", "run"]) mkdirSync(`${R}/${d}`);
   const e: Env = { data: `${R}/data`, run: `${R}/run`, queue: `${R}/data/relay.queue`, asCain, now: T0, log: (m) => log.push(m), exec: (c) => (runs.push(c), exec(c)) };
   const put = (rel: string, days: number, dir = false) => {
@@ -116,6 +117,16 @@ describe("when it runs", () => {
     expect(r.runs).toEqual([]);
     expect(r.log.at(-1)).toMatch(/^didn't run: neither \/data nor \/run takes its mark/);
   });
+  test("a mark it can't read is none, and a spare it can't take away is no failure", () => {
+    const r = rig(good);
+    mkdirSync(`${r.e.data}/data-upkeep.json`);                // /data's mark can't be read or written
+    writeFileSync(`${r.e.run}/data-upkeep.json`, "null");
+    expect([r.at(0), r.at(HOUR), r.at(DAY)]).toEqual(["done", "not due", "done"]);
+    const s = rig(good);
+    mkdirSync(`${s.e.run}/data-upkeep.json`);                 // the spare is in the way and can't be removed
+    expect([s.at(0), s.at(HOUR), s.at(DAY), s.at(DAY + HOUR)]).toEqual(["done", "not due", "done", "not due"]);
+    expect(s.told()).toEqual([]);
+  });
 });
 
 describe("who hears", () => {
@@ -156,14 +167,66 @@ describe("who hears", () => {
     expect(r.told()[0]).toMatch(/failed 3 days in a row \(before the run: .*ENOTDIR/);
     expect(r.log.at(-1)).toMatch(/^failed \(3 days in a row\): before the run/);
   });
-  test("with no place for its mark, Cain still hears, once a day", () => {
-    const r = rig(good), start = DAY - (T0 % DAY);         // the first midnight (UTC) after T0
-    writeFileSync(`${r.e.data}/probe`, "");
-    for (const d of [r.e.data, r.e.run]) mkdirSync(`${d}/data-upkeep.json.tmp`);
-    for (let t = start; t < start + 3 * DAY; t += 10 * 60_000 + 7_000) r.at(t);
-    expect(r.runs).toEqual([]);
-    expect(r.told().length).toBe(3);
-    expect(r.told()[0]).toMatch(/can't run \(before the run: .*; neither \/data nor \/run takes its mark/);
+  describe("with no place for its mark", () => {
+    const start = DAY - (T0 % DAY), TICK = 10 * 60_000;    // the first midnight (UTC) after T0
+    const nomark = (exec: Run = good) => {
+      const r = rig(exec);
+      writeFileSync(`${r.e.data}/probe`, "");                // and a failure before the run
+      for (const d of [r.e.data, r.e.run]) mkdirSync(`${d}/data-upkeep.json.tmp`);
+      return r;
+    };
+    test("Cain hears once, then again after each 30 days while it lasts", () => {
+      const r = nomark();
+      for (let t = start; t < start + 3 * DAY; t += TICK + 7_000) r.at(t);
+      expect(r.runs).toEqual([]);
+      expect(r.told().length).toBe(1);
+      expect(r.told()[0]).toMatch(/can't run \(before the run: .*; neither \/data nor \/run takes its mark/);
+      for (let d = 3; d <= 2 * AGAIN + 1; d++) r.at(start + d * DAY + HOUR);
+      expect(r.told().length).toBe(3);
+    });
+    test("two ticks in the day's first ten minutes are one notice", () => {
+      const r = nomark();
+      for (const t of [start + 60_000, start + 9 * 60_000]) r.at(t);
+      expect(r.told().length).toBe(1);
+    });
+    test("ticks that miss the day's first ten minutes still tell", () => {
+      const r = nomark();
+      const ticks = Array.from({ length: 85 }, (_, i) => start - 5 * 60_000 + i * 16 * 60_000);   // around midnight: -5 and +11 minutes
+      expect(ticks.filter((t) => (T0 + t) % DAY < TICK)).toEqual([]);
+      for (const t of ticks) r.at(t);
+      expect(r.told().length).toBe(1);
+    });
+    test("a notice that couldn't be queued is tried at the next tick", () => {
+      const r = nomark();
+      mkdirSync(r.e.queue);
+      r.at(start + HOUR);
+      expect(r.log.at(-1)).toBe("Cain couldn't be told of it: tried again at the next tick");
+      rmSync(r.e.queue, { recursive: true });
+      r.at(start + HOUR + TICK);
+      r.at(start + HOUR + 2 * TICK);
+      expect(r.told().length).toBe(1);
+    });
+    test("a restart the same day doesn't tell again while /run keeps the stamp; a kept mark ends it", () => {
+      const r = nomark();
+      r.at(start + HOUR);
+      restart();
+      r.at(start + 2 * HOUR);
+      expect(r.told().length).toBe(1);
+      rmSync(`${r.e.data}/data-upkeep.json.tmp`, { recursive: true });
+      rmSync(`${r.e.data}/probe`);
+      expect(r.at(start + 3 * HOUR)).toBe("done");
+      expect(existsSync(`${r.e.run}/data-upkeep-told.json`)).toBe(false);
+    });
+    test("two failed days before it: no 3rd-failure notice each tick, at most one notice a day", () => {
+      const r = rig(bad);
+      folders(r);
+      for (const d of [0, 1]) r.at(d * DAY);
+      for (const d of [r.e.data, r.e.run]) mkdirSync(`${d}/data-upkeep.json.tmp`);
+      writeFileSync(`${r.e.data}/probe`, "");
+      for (let t = 2 * DAY; t < 3 * DAY; t += TICK) r.at(t);
+      expect(r.told().length).toBe(1);
+      expect(r.told()[0]).toContain("can't run");
+    });
   });
   test("a failure that lasts is said again after each 30 more failed days", () => {
     const r = rig(bad);
