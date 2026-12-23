@@ -1,11 +1,16 @@
 // Listen (surface/README.md, Listen): reads the parts of a screen aloud with the browser's own speech, one at a
 // time. Only a voice that is on the device is used: a browser may also offer voices made by a service, which would be
 // sent every word, so with none on the device there is no Listen. It starts only from his tap, stops at each decision until he taps
-// Next, and stops for good when he leaves (stopListening, called by components/Visits.tsx).
+// Next, falls silent when a sheet opens (hushListening, src/sheet.tsx) and stops for good when he leaves
+// (stopListening, components/Visits.tsx).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sentences } from "./components/Parts";
 import { askId, liveAsks, moreAsks, moreLine, needsYou, stateLine } from "./model";
 import type { Board } from "./snapshot";
+
+// A link is read as its words, or as "a link": never letter by letter as an address.
+const ADDRESS = /<?\b(?:https?:\/\/|www\.|(?:[\w-]+\.)+[a-z]{2,}\/)[^\s<>]*>?/gi;
+export const spoken = (text: string) => text.replace(/\[([^\]]+)\]\(\S+?\)/g, "$1").replace(ADDRESS, (m) => `a link${/[.,;:!?)\]'"]*$/.exec(m)![0]}`);
 
 // What is read, in Home's own order: the state line, then each thing that needs him, one decision each,
 // with the id of the card it is on ("" for the ones past those sent, which have none).
@@ -17,10 +22,13 @@ export function script(b: Board, now: Date): { state: string; decisions: string[
       ...liveAsks(b).map((w) => w.text),
       ...(more ? [moreLine(more)] : []),
       ...needsYou(b).map((i) => sentences(b.asks?.[i.id]?.question ?? i.title, i.waits?.trim() || null)),
-    ],
+    ].map(spoken),
     cards: [...liveAsks(b).map(askId), ...(more ? [""] : []), ...needsYou(b).map((i) => i.id)],
   };
 }
+
+// Where a card that was read is now: on this screen, behind Show all, or gone (he answered it, say).
+export const placeOf = (card: string, b: Board, now: Date, shown: readonly string[]) => (!script(b, now).cards.includes(card) ? "gone" : shown.includes(card) ? "here" : "all");
 
 const speech = () => (typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window ? window.speechSynthesis : null);
 
@@ -54,10 +62,18 @@ export function useCanListen(): boolean {
   return can;
 }
 
-// paused: a decision was read and waits for him. at: which decision, from 1 (0 is the state line).
-export type Listening = { phase: "idle" | "failed" } | { phase: "speaking" | "paused"; at: number; of: number };
+// paused: a decision was read and waits for him; cut: the reading of it was cut short. at: which decision, from 1 (0
+// is the state line).
+export type Listening = { phase: "idle" | "failed" } | { phase: "speaking"; at: number; of: number } | { phase: "paused"; at: number; of: number; cut?: boolean };
 let stopNow: (() => void) | null = null;
+let hushNow: (() => void) | null = null;
 export const stopListening = () => stopNow?.();
+// Silent at once, his place kept: the decision being read waits for him as if it had ended.
+export const hushListening = () => hushNow?.();
+// A phone call, or a voice that goes away, can end the reading with no event at all. It is over after this many
+// looks, a second apart, with nothing being said, or at a length no voice takes.
+const QUIET = 3;
+const longest = (text: string) => 10_000 + 250 * text.length;
 
 // The card being read, or just read and waiting for him, so Home can bring it into view and mark it.
 let reading: string | null = null;
@@ -76,11 +92,18 @@ export function useListen() {
   const cards = useRef<string[]>([]);
   // Held while it is spoken: a browser may drop one nothing points to, and then never says it ended.
   const said = useRef<SpeechSynthesisUtterance | null>(null);
+  const watch = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   const stop = useCallback(() => {
     said.current = null;
     speech()?.cancel();
     setState({ phase: "idle" });
+  }, []);
+  // Cut short: at a decision it waits there, on the card; before the first, what is left is `none`.
+  const cut = useCallback((none: "idle" | "failed") => {
+    said.current = null;
+    speech()?.cancel();
+    setState((s) => (s.phase !== "speaking" ? s : s.at ? { ...s, phase: "paused", cut: true } : { phase: none }));
   }, []);
   const say = useCallback((at: number) => {
     const of = words.current.length - 1;
@@ -96,30 +119,37 @@ export function useListen() {
       if (said.current !== u) return; // stopped, or moved on
       if (at === 0 && of) return say(1);
       said.current = null;
-      setState(at < of ? { phase: "paused", at, of } : { phase: "idle" });
+      setState(at ? { phase: "paused", at, of } : { phase: "idle" });
     };
-    u.onerror = () => {
-      if (said.current !== u) return;
-      said.current = null;
-      setState({ phase: "failed" });
-    };
+    u.onerror = () => void (said.current === u && cut("failed"));
     said.current = u;
     setState({ phase: "speaking", at, of });
     speech()!.speak(u);
-  }, []);
+    clearInterval(watch.current);
+    const over = Date.now() + longest(u.text);
+    let quiet = 0;
+    watch.current = setInterval(() => {
+      if (said.current !== u) return clearInterval(watch.current);
+      const s = speech();
+      quiet = s && (s.speaking || s.pending) && !s.paused ? 0 : quiet + 1;
+      if (quiet >= QUIET || Date.now() > over) cut("failed");
+    }, 1000);
+  }, [cut]);
   const start = useCallback(
     (b: Board, now: Date) => {
       const { state: line, decisions: d, cards: c } = script(b, now);
       cards.current = c;
       words.current = [line, ...d.map((t, i) => `${d.length > 1 ? `${i + 1} of ${d.length}. ` : ""}${t}`)];
       stopNow = stop;
+      hushNow = () => cut("idle");
       say(0);
     },
-    [say, stop],
+    [say, stop, cut],
   );
   useEffect(
     () => () => {
-      if (stopNow === stop) stopNow = null;
+      if (stopNow === stop) stopNow = hushNow = null;
+      clearInterval(watch.current);
       if (said.current) speech()?.cancel();
       said.current = null;
     },

@@ -1150,14 +1150,18 @@ browser ends the alerts of a site that does that a few times.
 ### Listen
 
 The button at the top of Home reads the state line and then each thing that needs him, in Home's order
-(`app/src/speech.ts`). It stops at each decision, so he can answer it, and goes on when he taps Next; Next while it
-speaks moves on, and Stop ends it. The card it is on is scrolled into view and outlined, until the next one or Stop, and
-its line says to answer there; one that isn't on Home is marked at Show all. Its own buttons stay under the bar meanwhile.
+(`app/src/speech.ts`). It stops at each decision, the last one too, so he can answer it, and goes on when he taps Next;
+Next while it speaks moves on, and Stop (Done, after the last) ends it. The card it is on is scrolled into view and
+outlined, until the next one or Stop, and its line says to answer there; one that isn't on Home is marked at Show all, and
+once it is answered and gone nothing is. Its own buttons stay under the bar meanwhile. A double tap counts as one.
 
 - **It is the browser's own speech, with a voice that is on the device**: no service, no cost, and the words go
   nowhere. A browser may also offer voices made by a service (Edge and Chrome do); those are never used. His language
   comes first, then any English.
-- **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it.
+- **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it. Opening a sheet
+  silences it and keeps his place. A phone call can end the reading with no event, so it also looks every second whether
+  anything is still being said, and waits at that card when nothing is.
+- A link is read as its words or as "a link", never as an address.
 - What is read is what the page held at his tap, so an update never changes it midway.
 - A device with no voice of its own shows no button. A voice that fails says so in a line.
 
@@ -1166,7 +1170,7 @@ its line says to answer there; one that isn't on Home is marked at Show all. Its
 Each screen he opens adds one to a count, so it can be seen whether the site is used
 (`app/src/counts.ts`, `worker/src/counts.ts`). A count is a screen's name, a kind of device ("iPhone") and a day, and
 nothing else: no area, item, words, address or time of day. The Worker takes only the names it knows, adds the day
-itself (home's day), and drops each day after 90. Coming back after 5 minutes away counts as opening the screen again.
+itself (home's day), and with each count drops the days past 90; reading them changes nothing. Coming back after 5 minutes away counts as opening the screen again.
 The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
 
 The last 7 days' total is GET `/counts`, for the owner only. To go live it needs only the usual deploy:
@@ -1588,7 +1592,7 @@ last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It
 key, 507 with 10 devices already on.
 
 **The counts route.** POST `/counts` `{"screen":<a known screen>,"device":<a known kind>}` answers 202, with the same
-checks (`X-Surface-Reset: counts`); anything else in the body is 400. GET `/counts` answers `{"v":1,"days":7,
+checks (`X-Surface-Reset: counts`); anything else in the body is 400, and 503 when it can't be written down. GET `/counts` answers `{"v":1,"days":7,
 "total":<n>,"screens":{...},"devices":{...}}`.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs

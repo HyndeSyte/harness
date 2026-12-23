@@ -31,29 +31,33 @@ export interface Week {
   devices: Record<string, number>;
 }
 
-// Adds a visit, or with none only reads; either way days past KEEP_DAYS are dropped. Answers the last 7 days' total.
-export async function countVisit(state: DOState, visit: Visit | null, now: number): Promise<Week> {
-  return state.blockConcurrencyWhile(async () => {
-    const today = dayOf(now);
-    const held = ((await state.storage.get(COUNTS)) as Days | undefined) ?? {};
-    const kept: Days = Object.fromEntries(Object.entries(held).filter(([d]) => d > before(today, KEEP_DAYS)));
-    if (visit) {
-      const key = `${visit.screen} ${visit.device}`;
-      const day = (kept[today] ??= {});
-      day[key] = (day[key] ?? 0) + 1;
+// Adds a visit and drops the days past KEEP_DAYS, or with none only reads and writes nothing. Answers the last 7
+// days' total, or null when the storage refused: caught inside, since an error that leaves the lock restarts the whole
+// store, and the snapshot with it.
+export async function countVisit(state: DOState, visit: Visit | null, now: number): Promise<Week | null> {
+  return state.blockConcurrencyWhile(() => add(state, visit, now).catch(() => null));
+}
+
+async function add(state: DOState, visit: Visit | null, now: number): Promise<Week> {
+  const today = dayOf(now);
+  const held = ((await state.storage.get(COUNTS)) as Days | undefined) ?? {};
+  const kept: Days = Object.fromEntries(Object.entries(held).filter(([d]) => d > before(today, KEEP_DAYS)));
+  if (visit) {
+    const key = `${visit.screen} ${visit.device}`;
+    const day = (kept[today] ??= {});
+    day[key] = (day[key] ?? 0) + 1;
+    await state.storage.put(COUNTS, kept);
+  }
+  const week: Week = { days: WEEK_DAYS, total: 0, screens: {}, devices: {} };
+  for (const [d, seen] of Object.entries(kept)) {
+    if (d <= before(today, WEEK_DAYS)) continue;
+    for (const [key, n] of Object.entries(seen)) {
+      const at = key.indexOf(" ");
+      const screen = key.slice(0, at), device = key.slice(at + 1);
+      week.total += n;
+      week.screens[screen] = (week.screens[screen] ?? 0) + n;
+      week.devices[device] = (week.devices[device] ?? 0) + n;
     }
-    if (visit || Object.keys(kept).length < Object.keys(held).length) await state.storage.put(COUNTS, kept);
-    const week: Week = { days: WEEK_DAYS, total: 0, screens: {}, devices: {} };
-    for (const [d, seen] of Object.entries(kept)) {
-      if (d <= before(today, WEEK_DAYS)) continue;
-      for (const [key, n] of Object.entries(seen)) {
-        const at = key.indexOf(" ");
-        const screen = key.slice(0, at), device = key.slice(at + 1);
-        week.total += n;
-        week.screens[screen] = (week.screens[screen] ?? 0) + n;
-        week.devices[device] = (week.devices[device] ?? 0) + n;
-      }
-    }
-    return week;
-  });
+  }
+  return week;
 }

@@ -11,7 +11,7 @@ import { useBoard } from "../data";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
-import { useReading } from "../speech";
+import { placeOf, useReading } from "../speech";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
 
@@ -64,7 +64,7 @@ export default function Home() {
                   </Read>
                 ))}
                 {total > cardsShown ? (
-                  <Read on={reading !== null && !shown.includes(reading)}>
+                  <Read on={reading !== null && placeOf(reading, board, state.now, shown) === "all"}>
                     <LinkRow
                       title={`Show all ${total}`}
                       line={`${total - cardsShown} more need you.`}

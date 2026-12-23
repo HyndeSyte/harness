@@ -80,14 +80,29 @@ test("only the owner, from the site, and only known names and nothing more", asy
   expect(mem.size).toBe(0);
 });
 
-test("a day is home's day, and goes after 90, on a read too", async () => {
+test("a day is home's day, and is gone after 90: a read leaves it out and writes nothing, the next visit drops it", async () => {
   expect([dayOf(Date.parse("2027-03-21T03:59:00Z")), dayOf(Date.parse("2027-03-21T04:00:00Z"))]).toEqual(["2027-03-20", "2027-03-21"]);
   const visit = { screen: "home", device: "iPad" };
   await countVisit(stateOf(), visit, NOON);
-  await countVisit(stateOf(), null, NOON + 89 * DAY);
-  expect(Object.keys(mem.get(COUNTS) as object)).toEqual(["2027-03-20"]);
-  expect((await countVisit(stateOf(), null, NOON + 90 * DAY)).total).toBe(0);
-  expect(mem.get(COUNTS)).toEqual({});
+  await countVisit(stateOf(), visit, NOON + 89 * DAY);
+  const days = () => Object.keys(mem.get(COUNTS) as object);
+  expect(days()).toEqual(["2027-03-20", "2027-06-17"]);
+  expect((await countVisit(stateOf(), null, NOON + 90 * DAY))?.total).toBe(1);
+  expect(days()).toHaveLength(2);
+  await countVisit(stateOf(), visit, NOON + 90 * DAY);
+  expect(days()).toEqual(["2027-06-17", "2027-06-18"]);
+});
+
+test("a storage that refuses is 503, and its error never leaves the lock, which would restart the store", async () => {
+  let left = 0;
+  const { storage, blockConcurrencyWhile } = stateOf();
+  const refuse = async () => { throw new Error("storage full"); };
+  const broken = { storage: { ...storage, put: refuse }, blockConcurrencyWhile: <T>(f: () => Promise<T>) => blockConcurrencyWhile(() => f().catch((e) => { left++; throw e; })) };
+  const store = new SnapshotStore(broken, {}, { fetch, now: () => now });
+  env.STORE = { idFromName: (n) => n, get: () => store };
+  expect([(await ask("POST", HOME))[0], (await ask("GET"))[0]]).toEqual([503, 200]);
+  broken.storage.get = refuse;
+  expect([(await ask("GET"))[0], left]).toEqual([503, 0]);
 });
 
 test("every kind of device the app can name is one the Worker takes", () => {

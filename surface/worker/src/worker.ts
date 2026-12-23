@@ -1222,6 +1222,7 @@ async function counts(request: Request, env: Env, deps: Deps): Promise<Response>
   if (sent instanceof Response) return sent;
   if (sent.body !== null && !isVisit(sent.body)) return json(400, { error: "the body must be a known screen and a known kind of device, and nothing else" });
   const week = await askQueue(env, "/counts", { visit: sent.body });
+  if (!week) throw new Unavailable("the use counts could not be read or written");
   return sent.body ? json(202, { counted: true }) : json(200, { v: 1, ...week });
 }
 

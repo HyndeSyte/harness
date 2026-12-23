@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import Home from "../src/app/index";
@@ -10,7 +11,8 @@ import { FIXTURE_ASKS, makeFixture } from "../src/dev/fixture";
 import { liveAsks, moreAsks, needCount, needsYou, stateLine } from "../src/model";
 import { AWAY_MS } from "../src/offline";
 import { toBoard, type Board } from "../src/snapshot";
-import { pickVoice, script } from "../src/speech";
+import { SheetProvider, useSheet } from "../src/sheet";
+import { pickVoice, script, spoken as read } from "../src/speech";
 
 let mockPath = "/";
 jest.mock("expo-router", () => ({ usePathname: () => mockPath, useRouter: () => ({ push: jest.fn() }) }));
@@ -43,16 +45,33 @@ const Voice = ({ of = board }: { of?: Board }) => (
     <Listen board={of} now={now} shown={["100000000000000001"]} />
   </SafeAreaProvider>
 );
+let clock = 0;
+let synth: { speaking?: boolean; pending?: boolean; paused?: boolean };
 beforeEach(() => {
   spoken = [];
   cancelled = 0;
+  jest.spyOn(performance, "now").mockImplementation(() => clock);
   voices = [voice("Far", "en-US", false, { default: true }), voice("Near", "en-US")];
   mockPath = "/";
-  Object.assign(window, { SpeechSynthesisUtterance: Said, speechSynthesis: { speak: (u: Said) => spoken.push(u), cancel: () => void cancelled++, getVoices: () => voices, addEventListener: (_: string, f: () => void) => (changed = f), removeEventListener: () => {} } });
+  synth = { speaking: true };
+  HTMLElement.prototype.scrollIntoView = () => {};
+  Object.assign(window, { SpeechSynthesisUtterance: Said, speechSynthesis: Object.assign(synth, { speak: (u: Said) => spoken.push(u), cancel: () => void cancelled++, getVoices: () => voices, addEventListener: (_: string, f: () => void) => (changed = f), removeEventListener: () => {} }) });
 });
 const said = () => spoken.map((u) => u.text);
 const ends = () => act(() => spoken[spoken.length - 1].onend?.());
-const tap = (id: string) => fireEvent.click(screen.getByTestId(id));
+const tap = (id: string, later = 1000) => {
+  clock += later;
+  fireEvent.click(screen.getByTestId(id));
+};
+const line = () => screen.queryByTestId("listen-line")?.textContent ?? null;
+const marked = () => [...document.querySelectorAll("[aria-current]")].map((el) => el.querySelector("[data-testid^='wait-'], [data-testid^='need-'], [data-testid='show-all']")?.getAttribute("data-testid"));
+const stateOf = (b: Board): BoardState => ({ board: b, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} });
+const home = (more: ReactNode = null) => (
+  <SafeAreaProvider initialMetrics={METRICS}>
+    <Home />
+    {more}
+  </SafeAreaProvider>
+);
 
 test("it reads in Home's order: the state line, what waits on his tap, then what else needs him", () => {
   const { state, decisions } = script(board, now);
@@ -63,7 +82,7 @@ test("it reads in Home's order: the state line, what waits on his tap, then what
   expect(decisions).toHaveLength(needCount(board));
 });
 
-test("nothing is said before his tap; it stops at each decision until Next, and ends after the last", () => {
+test("nothing is said before his tap; it stops at each decision until Next, and at the last until Done", () => {
   render(<Voice />);
   expect(said()).toEqual([]);
   const of = script(board, now).decisions.length;
@@ -79,16 +98,18 @@ test("nothing is said before his tap; it stops at each decision until Next, and 
     if (n === of) expect(screen.queryByTestId("listen-next")).toBeNull();
     ends();
   }
+  expect([line(), screen.getByTestId("listen-stop").textContent, screen.queryByTestId("listen-next")]).toEqual([`That was ${of} of ${of}. It is under Show all, outlined below.`, "Done", null]);
+  tap("listen-stop");
   expect([said().length, !!screen.getByTestId("listen-start"), said().length - 1 === liveAsks(board).length + needsYou(board).length]).toEqual([of + 1, true, true]);
 });
 
 test("on Home, the card being read is brought into view and outlined; one not on Home is Show all; its buttons stay in view", () => {
   const full = boardOf([1, 2, 3, 4, 5]);
-  mockState = { board: full, condition: "ready", reason: null, refreshing: false, now, refresh: async () => {} };
+  mockState = stateOf(full);
   const into: [string | undefined, unknown][] = [];
   const of = (el: Element) => el.querySelector("[data-testid^='wait-'], [data-testid^='need-'], [data-testid='show-all']")?.getAttribute("data-testid") ?? undefined;
   HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, how) { into.push([of(this), how]); };
-  render(<SafeAreaProvider initialMetrics={METRICS}><Home /></SafeAreaProvider>);
+  render(home());
   const marked = () => [...document.querySelectorAll("[aria-current]")].map((el) => [of(el), getComputedStyle(el).outlineStyle]);
   const shown = screen.getAllByTestId(/^(wait|need)-[^-]+$/).map((n) => n.getAttribute("data-testid")!);
   const all = script(full, now).cards;
@@ -109,7 +130,106 @@ test("on Home, the card being read is brought into view and outlined; one not on
   const box = getComputedStyle(screen.getByTestId("listen"));
   expect([box.position, box.top]).toEqual(["sticky", `${BAR}px`]);
   ends();
+  expect([marked(), line()]).toEqual([[["show-all", "solid"]], expect.stringMatching(/outlined below\.$/)]);
+  tap("listen-stop");
   expect([marked(), getComputedStyle(screen.getByTestId("listen")).position]).toEqual([[], "relative"]);
+});
+
+test("answered while it waits there: once its card is off the page, the line only says to tap Next, and nothing is outlined", () => {
+  for (const waiting of [[1, 2], [1, 2, 3, 4, 5]]) {
+    mockState = stateOf(boardOf(waiting));
+    const of = script(mockState.board!, now).cards.length;
+    const { rerender, unmount } = render(home());
+    tap("listen-start");
+    ends();
+    ends();
+    expect([line(), marked()]).toEqual([`That was 1 of ${of}. Answer it on the outlined card, or tap Next.`, ["wait-100000000000000001"]]);
+    mockState = stateOf(boardOf(waiting.slice(1)));
+    rerender(home());
+    expect([line(), marked()]).toEqual([`That was 1 of ${of}. Tap Next.`, []]);
+    unmount();
+  }
+  // The only one: it waits there too, and with it answered there is only Done.
+  mockState = stateOf({ ...boardOf([1]), items: [] });
+  const { rerender } = render(home());
+  tap("listen-start");
+  ends();
+  ends();
+  expect([line(), marked(), screen.queryByTestId("listen-next")]).toEqual(["That was the only one. Answer it on the outlined card.", ["wait-100000000000000001"], null]);
+  mockState = stateOf({ ...boardOf([]), items: [] });
+  rerender(home());
+  expect([line(), marked(), screen.getByTestId("listen-stop").textContent]).toEqual(["That was the only one.", [], "Done"]);
+});
+
+test("a double tap is one tap: on Listen it doesn't stop, on Next it skips nothing, on Stop it doesn't start again", () => {
+  render(<Voice />);
+  tap("listen-start");
+  tap("listen-stop", 200);
+  expect([said().length, !!screen.queryByTestId("listen-stop")]).toEqual([1, true]);
+  tap("listen-next");
+  tap("listen-next", 200);
+  expect(said()).toHaveLength(2);
+  tap("listen-stop");
+  tap("listen-start", 200);
+  expect([said().length, !!screen.queryByTestId("listen-start")]).toEqual([2, true]);
+});
+
+test("ended with no event, by a phone call, say: it waits at that card, silent; at the state line it says to try again", () => {
+  jest.useFakeTimers({ doNotFake: ["performance"] });
+  const wait = (s: number) => act(() => jest.advanceTimersByTime(s * 1000));
+  const of = script(board, now).decisions.length;
+  for (const [how, s] of [[{ speaking: false }, 4], [{ speaking: true, paused: true }, 4], [{ speaking: true }, 60]] as const) {
+    Object.assign(synth, { speaking: true, paused: false });
+    const { unmount } = render(<Voice />);
+    tap("listen-start");
+    ends();
+    wait(5);
+    expect([line(), said().length]).toEqual([null, 2]); // still being said
+    Object.assign(synth, how);
+    const before = cancelled;
+    wait(s);
+    expect([line(), cancelled]).toEqual([`Reading stopped at 1 of ${of}. Answer it on the outlined card, or tap Next.`, before + 1]);
+    ends(); // late, after the call
+    expect(said()).toHaveLength(2);
+    unmount();
+    spoken = [];
+  }
+  Object.assign(synth, { speaking: false, paused: false });
+  render(<Voice />);
+  tap("listen-start");
+  wait(4);
+  expect([line(), !!screen.queryByTestId("listen-start")]).toEqual([expect.stringMatching(/Tap Listen to try again/), true]);
+  jest.useRealTimers();
+});
+
+test("opening a sheet silences it and keeps his place", () => {
+  mockState = stateOf(board);
+  let sheet: ReturnType<typeof useSheet>;
+  const Opener = () => ((sheet = useSheet()), null);
+  const open = () => sheet.openTalk(null);
+  render(<SafeAreaProvider initialMetrics={METRICS}><SheetProvider>{home(<Opener />)}</SheetProvider></SafeAreaProvider>);
+  tap("listen-start");
+  const before = cancelled;
+  act(() => open());
+  expect([cancelled, !!screen.queryByTestId("listen-start"), line()]).toEqual([before + 1, true, null]);
+  tap("listen-start");
+  ends();
+  act(() => open());
+  expect([line(), marked()]).toEqual([expect.stringMatching(/^Reading stopped at 1 of/), ["wait-100000000000000001"]]);
+  act(() => open());
+  expect(line()).toMatch(/^Reading stopped at 1 of/);
+});
+
+test("a link is read as its words or as a link, never as an address", () => {
+  for (const [text, want] of [
+    ["Pay it at https://shop.example.com/a/b?c=1&d=2.", "Pay it at a link."],
+    ["Is [the new plan](https://example.com/x_y) right?", "Is the new plan right?"],
+    ["See <https://example.com> (or www.example.com/z), then shop.example.com/q?", "See a link (or a link), then a link?"],
+    ["Meet at 5 p.m./6 p.m., 3.5/4 done and/or e.g. later. Fine?", "Meet at 5 p.m./6 p.m., 3.5/4 done and/or e.g. later. Fine?"],
+  ])
+    expect(read(text)).toBe(want);
+  const b = boardOf([1]);
+  expect(script({ ...b, waiting: [{ ...b.waiting![0], text: "Open https://example.com/1?" }] }, now).decisions[0]).toBe("Open a link?");
 });
 
 test("Next while it speaks moves on, Stop ends it, and a late ending of what was cut off starts nothing", () => {
@@ -173,6 +293,17 @@ test("no button while only a service's voices are offered; it shows when one on 
   voices = [voices[0]];
   tap("listen-next");
   expect([said().length, screen.queryByTestId("listen-stop")]).toEqual([1, null]);
+  // Gone while it speaks, and the browser says so: silent, with nothing left that looks as if it reads.
+  voices = [near];
+  tap("listen-start");
+  ends();
+  voices = [];
+  const before = cancelled;
+  act(() => changed!());
+  expect([cancelled, screen.queryByTestId("listen")]).toEqual([before + 1, null]);
+  voices = [near];
+  act(() => changed!());
+  expect(screen.queryByTestId("listen-start")).not.toBeNull();
 });
 
 test("nothing that needs him: the state line, and that is all", () => {
