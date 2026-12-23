@@ -869,6 +869,7 @@ class Read:
     skipped_list: list | None = None       # fifteenth round: {"sender", "subject", "rule"} each, for the status page
     skip_problem: str = ""                 # fifteenth round: why mail_skip.json was ignored, or ""
     asked: tuple = ()                      # a look-up of these emails again, for their addresses
+    waiting: int = 0                       # stopped by the spending limit: the emails still to be sent
     why: str = ""                          # an unexpected failure's kind of exception, for the log only
     invites: list | None = None            # 0.28.0: (seen key, From address, imip.Invite, authenticated) of each
                                            # invitation update (authenticated: imip.sender's third value)
@@ -884,8 +885,10 @@ _ON_THE_WEB = re.compile(r"WEBALERT|(?i:web ?login|log ?in via your web browser)
 WORDS = {"refused": "Gmail refused the app password", "web": "Gmail asked for a sign-in on the web first",
          "unreachable": "couldn't reach Gmail", "error": "Gmail answered with an error",
          "unexpected": "the read stopped on an unexpected problem",
-         "engine": "Claude turned the request down (key or billing)"}
-KIND = {"unexpected": "error"}                       # its kind for the watch, where it isn't its own
+         "engine": "Claude turned the request down (key or billing)",
+         "spend_limit": "Claude's spending limit"}
+LIMIT = "spend_limit"                                # the engine's reason: its monthly spending limit is reached
+KIND = {"unexpected": "error", LIMIT: "engine"}       # its kind for the watch, where it isn't its own
 
 
 def failure(e: BaseException) -> str:
@@ -1086,6 +1089,9 @@ class MailDates:
                 out = call_with_retries(engine, system=SYSTEM, user=user_content(m, today),
                                         schema=output_schema(), budget_s=60, sleep=self.sleep,
                                         monotonic=self.monotonic)
+                if out.error is not None and out.error.reason == LIMIT:
+                    r.error = LIMIT                    # none is marked as asked: all of them again later
+                    return r
                 r.sent_to_engine += 1
                 if out.result is not None:
                     r.spend.append(out.result)
@@ -1110,6 +1116,7 @@ class MailDates:
         kinds, r.skip_problem = skip_file_check(self.data_dir)
         r.skipped_list = []
 
+        held: list = []        # (email, where the mark was): refused MAX_TRIES times by a 400 of its own, maybe
         fetched: set = set()
 
         def text_of(m):
@@ -1146,11 +1153,30 @@ class MailDates:
                     r.sent_to_engine += 1
                     if out is not None and out.result is not None:
                         r.spend.append(out.result)
+                        if held:                       # others get answers: the first held is set aside
+                            r.passed.append(held[0][0].subject[:60])
+                            r.stuck_uid = 0
+                            if len(held) > 1:          # the next one gets its own tries, from the next read
+                                r.last_uid, held = max(held[0][0].uid, held[1][1]), []
+                                break
+                            held = []
                     if out is not None and out.result is None and out.error is not None \
                             and out.error.kind == "fatal":
+                        if out.error.reason in ("http_400", "http_413"):
+                            if not held:
+                                r.stuck_uid = m.uid
+                            if held or (stuck_tries if m.uid == stuck_uid else 0) + 1 >= MAX_TRIES:
+                                held.append((m, r.last_uid))
+                                continue               # is it this email, or every request? the next one says
                         r.error = "engine"             # a key or billing problem: no message's fault
+                        if out.error.reason == LIMIT:
+                            r.error = LIMIT
+                            r.waiting = sum(x.uid >= m.uid and x.message_id not in seen
+                                            and picked(x.sender, x.subject) for x in messages)
                         break
                     if out is None or out.result is None or out.result.status != "ok":
+                        if held:
+                            break
                         tries = (stuck_tries if m.uid == stuck_uid else 0) + 1
                         if tries < MAX_TRIES:
                             r.stuck_uid = m.uid
@@ -1161,6 +1187,8 @@ class MailDates:
                 r.last_uid = m.uid
             else:
                 r.more = len(messages) >= MAX_HEADERS
+            if held:                                   # no answer after it: nothing is set aside, nothing passed
+                r.last_uid, r.error = held[0][1], r.error or "engine"
             return r
         except (OSError, imaplib.IMAP4.error, EOFError) as e:
             r.error = failure(e)
@@ -1426,7 +1454,8 @@ class MailDates:
         self.skip_problem = r.skip_problem
         self._apply_invites()
         if r.error:
-            self._failed("read", r.error, WORDS.get(r.error, WORDS["unreachable"]), r.why)
+            self._failed("read", r.error, f"Claude's spending limit; emails waiting to be read: {r.waiting}"
+                         if r.error == LIMIT else WORDS.get(r.error, WORDS["unreachable"]), r.why)
             return
         self._worked()
         log.info("mail dates: %d looked at, %d dates", r.sent_to_engine, len(r.found))

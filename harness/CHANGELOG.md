@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.5
+
+- **When Claude's monthly spending limit is reached, you're told that, once.** One message says what isn't being done meanwhile and where in the Claude Console to raise it. The morning digest names it, with how many emails wait, and says once when it works again.
+- **Nothing that waited is skipped.** Mail is read afterwards, oldest first, within the same caps, and Family events no longer use up their tries meanwhile; those that had get fresh ones, once. A short rate limit or an overloaded service is just tried again, as before.
+- **One email Claude won't take no longer holds up the rest.** After three refusals of its own, while other emails get answers, it's set aside and counted in the morning digest.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.

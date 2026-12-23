@@ -67,6 +67,7 @@ BACK_DAYS = 60
 AHEAD_DAYS = 60
 MAX_PER_TICK = 10                       # model calls started in one tick
 MAX_PER_DAY = 60                        # and in one local day
+FRESH_TRIES = "meaning_fresh_tries"     # when _fresh_tries was done
 MAX_TRIES = 3                           # a key whose answers keep failing is left until it changes
 MAX_OBLIGATIONS = 8
 MAX_CITES = 8
@@ -844,6 +845,8 @@ def store(ledger: Ledger, ev: Ev, item: caldav.Item, tz: str, j: Judgment | None
     prev = stored(ledger, ev.key)
     tries = (prev["tries"] + 1 if prev is not None and prev["fingerprint"] == ev.fingerprint
              and prev["status"] == "failed" else 1) if j is None else 0
+    if failure == "spend_limit":
+        tries = max(0, tries - 1)              # never looked at: not one of its MAX_TRIES
     if j is not None:
         obligations = json.dumps([o.as_dict() for o in j.obligations])
         cites, unsure, good = json.dumps(list(j.cites)), int(j.unsure), 1
@@ -1073,7 +1076,16 @@ class MeaningShadow:
                                      ).fetchone()
         return float(row["s"])
 
+    def _fresh_tries(self) -> None:
+        """Once (0.29.5): events whose tries went on a refusal kept as http_400, which is how a spending limit
+        read before, get them back."""
+        if not self.ledger.get_meta(FRESH_TRIES):
+            with self.ledger.tx() as db:
+                db.execute("UPDATE meaning_judgments SET tries=0 WHERE status='failed' AND failure='http_400'")
+                self.ledger.set_meta(FRESH_TRIES, iso(self.ledger.now()), db)
+
     def _start(self) -> None:
+        self._fresh_tries()
         now = self.ledger.now()
         evs = events_of(self._items, self.tz, self.name_fn())
         examples = active_examples(self.ledger)
@@ -1148,7 +1160,8 @@ class MeaningShadow:
         spec = policy.MODELS[policy.engine_for(PURPOSE)]
         day, used = self._calls_today()
         with self.ledger.tx() as db:
-            self.ledger.set_meta("meaning_calls", f"{day}:{used + len(results)}", db)
+            used += sum(err != "spend_limit" for _, _, err in results)
+            self.ledger.set_meta("meaning_calls", f"{day}:{used}", db)
         ok = bad = 0
         for key, res, err in results:
             ev, item, cand_ids, ver, feats = self._batch[key]
@@ -1170,7 +1183,9 @@ class MeaningShadow:
             ok, bad = ok + (j is not None), bad + (j is None)
         if any(err == "budget" or (res is None and err in ("billing", "spend_limit", "auth", "no_key"))
                for _, res, err in results):
-            self.ledger.input_failed("meaning", "Claude turned the request down (key or billing)", "engine")
+            limit = any(err == "spend_limit" for _, _, err in results)
+            self.ledger.input_failed("meaning", "Claude's spending limit" if limit else
+                                     "Claude turned the request down (key or billing)", "engine")
             self._backlog = False
         else:
             self.ledger.input_ok("meaning")

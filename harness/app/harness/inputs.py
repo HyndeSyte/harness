@@ -45,6 +45,7 @@ from .ledger import NEEDS_HIM, Ledger, iso, told
 log = logging.getLogger("harness.inputs")
 
 MAIL, FAMILY, GOOGLE, MEANING, MAIL_JUDGE = "mail", "family", "google", "meaning", "mail_judge"
+CLAUDE, GPT = "limit:anthropic", "limit:openai"      # each provider's monthly spending limit (engines._saw)
 FEED = "calendar:"                    # one per calendar address: calendar:<feed id>
 OK, REFUSED, WEB, DENIED, UNREACHABLE = "ok", "refused", "web", "denied", "unreachable"
 AFTER = timedelta(hours=6)            # anything else: told once a failure is seen this long after the first
@@ -103,6 +104,16 @@ SPECS = {
         "Harness can't run the mail trial", "No email has been judged",
         "The read-only trial of what your email asks of you isn't collecting anything. Nothing else is "
         "affected.", "Mail trial"),
+    CLAUDE: Spec(
+        "Claude's monthly spending limit is reached", "Claude hasn't answered Harness",
+        "Meanwhile dates in your email aren't being read, and new or changed Family events aren't being "
+        "sorted. What waits is done once Claude answers again.", "Claude, at its monthly spending limit",
+        fix="To raise it from your phone: in the Claude Console, open Spend limits and choose Adjust limit "
+            "next to Monthly spend limit. If it won't go higher, ask for more on the Rate limits page there."),
+    GPT: Spec(
+        "GPT's monthly spending limit is reached", "GPT hasn't answered Harness",
+        "Only the daily check of GPT needs it.", "GPT, at its monthly spending limit",
+        fix="To raise it from your phone: in the OpenAI Platform's settings, open Limits."),
 }
 FEED_SPEC = Spec("Harness can't read one of your calendars", "The calendar {label} hasn't been read",
                  "Its events may be out of date in the digest, and in copies and blocks made from it.",
@@ -251,7 +262,7 @@ class Watch:
                 if row["refusals"] >= 2 and row["kind"] not in kinds:
                     self._send(chat_id, [(row, label)], row["kind"], now)
                     sent += 1
-            elif not kinds and seen_for(row) >= AFTER:
+            elif not kinds and seen_for(row) >= AFTER and not self._limited(row):
                 due.append((row, label))
         quarter = now.replace(minute=now.minute - now.minute % QUARTER, second=0, microsecond=0)
         if quarter != self._quarter:
@@ -266,6 +277,12 @@ class Watch:
                 sent += 1
         self.refresh(now)                  # after: a message that just took one over lets it go
         return sent
+
+    def _limited(self, row) -> bool:
+        """Claude turned this input down, and its spending limit is why: he's told of that by itself, once.
+        Until the input's next try after Claude is back, its last failure is still the limit's."""
+        limit = self.ledger.inputs().get(CLAUDE) if row["kind"] == "engine" else None
+        return limit is not None and (down(limit) or (limit["back_at"] or "") >= row["last_error_at"])
 
     @staticmethod
     def _told(row) -> set[str]:
@@ -395,6 +412,9 @@ class Watch:
             row = rows.get(name)
             if row is None or not row["back_at"] or down(row):
                 continue
+            if name == CLAUDE and any(r["kind"] == "engine" and down(r) and r["last_error_at"] >= row["back_at"]
+                                      for r in rows.values()):
+                continue                           # past its limit, and turning requests down for something else
             what = self._named(name, label, self._spec(name).name)
             back.append(f"{what} since {render.since_words(datetime.fromisoformat(row['back_at']), now, self.tz)}")
         return f"Working again: {'; '.join(back)}." if back else ""

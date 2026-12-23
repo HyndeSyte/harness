@@ -26,11 +26,15 @@ enforced by the runner before any call.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from . import policy
 from .net import REDACT, Transport, TransportError
+
+
+LIMIT_WORDS = "requests are turned down until the limit is raised or a new month starts"
 
 
 @dataclass(frozen=True)
@@ -118,7 +122,24 @@ def system_blocks(system: str) -> list[dict]:
     return blocks
 
 
+# A 400 for a spending limit set in the Console (docs, 2026-12-23: "You have reached your specified API usage limits",
+# "... workspace API usage limits"), a little wider. It starts with whose limit, so a 400 naming a part of the
+# request ("messages.0...", "prompt is too long") is never one.
+_OWN_LIMIT = re.compile(r"\W*(?:you|your|this|the)\b.{0,60}\breached\b.{0,60}\bAPI\s+usage\s+limit", re.I | re.S)
+
+
+def _saw(engine, err: EngineError | None = None) -> EngineError | None:
+    """Tells the watch on inputs (inputs.Seen, as engine.seen) that the provider's monthly spending limit turned
+    the call down, or that it isn't the cause: an answer, or a definite refusal for something else. One to try
+    again (a rate limit, an overload) says nothing about it."""
+    if engine.seen is not None and (err is None or err.kind == "fatal"):
+        limit = err is not None and err.reason == "spend_limit"
+        engine.seen(f"limit:{engine.spec.provider}", *(("refused", LIMIT_WORDS) if limit else ()))
+    return err
+
+
 class AnthropicEngine:
+    seen = None
     VERSION = "2023-06-01"
 
     def __init__(self, spec: policy.ModelSpec, key_fn: Callable[[], str],
@@ -164,7 +185,8 @@ class AnthropicEngine:
         except TransportError as e:
             raise EngineError("retryable", e.kind, str(e)) from None
         if resp.status != 200:
-            raise self._error(resp)
+            raise _saw(self, self._error(resp))
+        _saw(self)
         try:
             data = resp.json()
         except Exception:
@@ -204,6 +226,8 @@ class AnthropicEngine:
         if st in (500, 502, 503, 504, 529):
             return EngineError("retryable", "overloaded" if st == 529 else "server_error",
                                msg, retry_after=_retry_after(resp.headers), status=st)
+        if st == 400 and _OWN_LIMIT.match(msg):
+            return EngineError("fatal", "spend_limit", msg, status=st)
         if st == 402 or etype == "billing_error" or "credit balance" in msg.lower():
             return EngineError("fatal", "billing", msg, status=st)
         if st == 401:
@@ -222,6 +246,8 @@ class AnthropicEngine:
 
 
 class OpenAIEngine:
+    seen = None
+
     def __init__(self, spec: policy.ModelSpec, key_fn: Callable[[], str],
                  transport: Transport, *, base: str = "https://api.openai.com",
                  effort: str = "low"):
@@ -268,7 +294,8 @@ class OpenAIEngine:
         except TransportError as e:
             raise EngineError("retryable", e.kind, str(e)) from None
         if resp.status != 200:
-            raise self._error(resp)
+            raise _saw(self, self._error(resp))
+        _saw(self)
         try:
             data = resp.json()
         except Exception:

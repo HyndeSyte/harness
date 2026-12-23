@@ -292,6 +292,11 @@ def gather(ledger: Ledger, config: Config, *, paused: bool,
     if dead:
         failures.append(f"{dead} message(s) couldn't be delivered")
 
+    aside = ledger.db.execute("SELECT COUNT(*) AS n FROM events WHERE kind='mail_passed' AND at>=?",
+                              (iso(since),)).fetchone()["n"]
+    if aside:
+        failures.append(f"{aside} email(s) couldn't be read for dates and were set aside")
+
     low: list[str] = []
     for provider, budget in config.monthly_budget_usd.items():
         left = budget - ledger.spend_month(provider)
