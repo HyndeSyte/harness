@@ -8,7 +8,7 @@ title or a place stays: the days travel sealed to his own devices, and he needs 
 
 What the App made itself is left out by the ledger's ids and the App's own mark, never by a title. An add he asked for
 (family_adds) carries the mark too, and is listed. An event that can't be placed never leaves its day looking free: it
-shows as UNSHOWN on its day, or, with no day to be read, its calendar keeps the time it was last read whole.
+shows as UNSHOWN on its day, or, with no day to be read, its calendar has no time of reading until it reads again.
 Nothing here can hold up or break the sync: it runs after the sync's own turn, any error is caught, and the sending has
 a thread of its own.
 """
@@ -41,7 +41,6 @@ WORK_SAID = {"failed": "Work's busy times haven't been read for over two hours, 
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
 UNSHOWN = "Something here couldn't be shown"
-WHOLE = "site_whole|"                    # + calendar, in the ledger: that time or "never"; "" while every event has a day
 NAMES = {PERSONAL: "me", FAMILY: "family"}
 BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
@@ -249,7 +248,6 @@ class SiteDays:
         self._failed_at: datetime | None = None
         self._said = False                       # a failure is logged once
         self._bad = 0                            # the count of events not shown, logged when it changes
-        self._whole: dict[str, datetime | None] = {}     # when each calendar was last read with nothing lost
         self._since: datetime | None = None      # the first of the failures still going on
         self._ill: bool | None = None            # whether its health item is open; None until looked at once
         self.me: Callable[[], set] = lambda: set()       # his own addresses, set by the caller
@@ -358,21 +356,10 @@ class SiteDays:
         return out
 
     def _read(self, read: dict, nowhere: set[str]) -> dict:
-        """When each calendar was last read whole. One with an event that has no day keeps the time from before it came,
-        over a restart too."""
-        ledger, out = self.sync.ledger, dict(read)
-        for cal in CALENDARS:
-            kept = ledger.get_meta(WHOLE + cal) or ""
-            if cal in nowhere:
-                was = self._whole.get(cal)
-                value = kept or (was.isoformat() if was else "never")
-                out[cal] = None if value == "never" else datetime.fromisoformat(value)
-            else:
-                value, self._whole[cal] = "", read[cal]
-            if value != kept:
-                with ledger.tx() as db:
-                    ledger.set_meta(WHOLE + cal, value, db)
-        return out
+        """When each calendar was last read whole. One with an event that has no day has no such time, from the turn
+        it came to the turn it reads again: it could be today, and the page counts a time as good for most of an hour.
+        A read that fails changes nothing here: the events that can't be read are the ones the sync last found."""
+        return {cal: None if cal in nowhere else at for cal, at in read.items()}
 
     def _mine(self) -> Callable:
         """Whether an event is one the App made from another: the blocks this sync owns, the old copiers' own rows, a

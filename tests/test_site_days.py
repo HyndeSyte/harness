@@ -263,19 +263,20 @@ def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
     one = w.sent[-1]["events"]
     assert [(e["t"], e["s"], e["c"]) for e in one] == [(UNSHOWN, TOMORROW.isoformat(), "family")]
     settle(w, 20)
-    good = w.sent[-1]["read"]["family"]
-    # One that repeats has no one day: Family isn't read whole any more, and keeps the time from before it came.
+    good, n = w.sent[-1]["read"]["family"], len(w.sent)
+    # One that repeats has no one day, so it could be today: Family has no time of reading from the moment it came.
     w.ic.seed(FAMILY_PATH + "odd2.ics", odd.replace("odd1", "odd2").replace("SUMMARY", "RRULE:FREQ=WEEKLY\r\nSUMMARY"))
-    settle(w, 30)
-    kept = w.sent[-1]["read"]
-    assert good <= kept["family"] < kept["me"] and len(w.sent[-1]["events"]) == 1
+    settle(w, 3)
+    assert good and w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"] and len(w.sent[-1]["events"]) == 1
+    # No message between says Family was read at a time from before it came.
+    assert [b["read"]["family"] for b in w.sent[n:] if b["read"]["family"] and b["read"]["family"] <= good] == []
     old, w.e = w.e.site, w.make()                                      # and over a restart
     w.e.site = site_days.SiteDays(w.e, old.send, spawn=old.spawn)
     settle(w, 20)
-    assert w.sent[-1]["read"]["family"] == kept["family"] < w.sent[-1]["read"]["me"]
+    assert w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"]
     w.ic.seed(FAMILY_PATH + "odd2.ics", fam_ics("odd2", "Swim", at(TOMORROW, 9), at(TOMORROW, 10)))
-    settle(w, 20)
-    assert w.sent[-1]["read"]["family"] > kept["family"] and titles(w) == [UNSHOWN, "Swim"]
+    settle(w, 3)
+    assert w.sent[-1]["read"]["family"] > good and titles(w) == [UNSHOWN, "Swim"]
     assert not any("Secret" in json.dumps(b) for b in w.sent)
 
 
@@ -285,8 +286,32 @@ def test_an_event_in_a_time_zone_that_isnt_one_has_no_day_so_family_isnt_read_wh
     good = w.sent[-1]["read"]["family"]
     bad = fam_ics("odd1", "Secret", at(TOMORROW, 11), at(TOMORROW, 12))
     w.ic.seed(FAMILY_PATH + "odd1.ics", re.sub(r"(DTSTART|DTEND):(\d+T\d+)Z", r"\1;TZID=Nowhere/Made-up:\2", bad))
-    settle(w, 30)
-    assert w.sent[-1]["events"] == [] and good <= w.sent[-1]["read"]["family"] < w.sent[-1]["read"]["me"]
+    settle(w, 3)
+    assert good and w.sent[-1]["events"] == [] and w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"]
+
+
+def test_a_read_that_fails_for_a_while_never_turns_the_time_of_reading_off_or_on(site):
+    w = site
+    w.ic.seed(FAMILY_PATH + "f1.ics", fam_ics("f1", "Picnic", at(TOMORROW, 11), at(TOMORROW, 12)))
+    settle(w, 20)
+    n = len(w.sent)
+    for minutes in (2, 6, 30):                                         # Family can't be reached, three times over
+        w.ic.fail_reports = True
+        settle(w, minutes)
+        w.ic.fail_reports = False
+        settle(w, 6)
+    assert len(w.sent) > n + 3 and all(b["read"]["family"] and b["read"]["me"] for b in w.sent[n:])
+    odd = re.sub(r"DTEND:(\d+)T\d+Z", r"DTEND;VALUE=DATE:\1", fam_ics("odd2", "Secret", at(TOMORROW, 11), at(TOMORROW, 12)))
+    w.ic.seed(FAMILY_PATH + "odd2.ics", odd.replace("SUMMARY", "RRULE:FREQ=WEEKLY\r\nSUMMARY"))
+    settle(w, 3)
+    n = len(w.sent)
+    assert w.sent[-1]["read"]["family"] is None
+    for minutes in (2, 6, 30):                                         # and with an event that has no day: never back on
+        w.ic.fail_reports = True
+        settle(w, minutes)
+        w.ic.fail_reports = False
+        settle(w, 6)
+    assert len(w.sent) > n + 2 and all(b["read"]["family"] is None and b["read"]["me"] for b in w.sent[n:])
 
 
 def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
