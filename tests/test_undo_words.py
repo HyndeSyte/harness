@@ -1,6 +1,7 @@
 """0.29.6: "undo that" reaches a change he made by tapping a card, and never one he can't have meant.
 
 All names are invented."""
+import json
 import re
 from datetime import date, timedelta
 
@@ -370,6 +371,40 @@ def test_right_after_the_undo_button_on_a_mail_message_too(m):
     later(m, minutes=1)
     out = undo(m)
     assert out["status"] == "nothing" and len(numbers(out)) == 2 and undone(m) == 0, out
+
+
+def test_a_later_read_of_the_undone_change_is_not_a_later_undo(m):
+    """A change not confirmed yet is read for again after its undo, and each read saves its row."""
+    m.tells("add the dentist 3 to 4 today", ask(DENTIST))
+    plan = json.loads(m.ledger.db.execute("SELECT settle_json FROM calendar_changes").fetchone()[0])
+    plan.update(unverified=[0], recheck=[iso(m.clock() + timedelta(minutes=n)) for n in (4, 20)])
+    with m.ledger.tx() as db:
+        db.execute("UPDATE calendar_changes SET state='unverified', settle_json=?", (json.dumps(plan),))
+    later(m, minutes=1)
+    assert undo(m)["status"] == "undone"
+    later(m, minutes=1)
+    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+    made = m.ledger.db.execute("SELECT MAX(created_at) FROM calendar_changes").fetchone()[0]
+    later(m, minutes=3)
+    m.c.tick()
+    assert m.ledger.db.execute("SELECT updated_at FROM calendar_changes WHERE undo_state='undone'").fetchone()[0] > made
+    assert undo(m)["status"] == "undone" and m.gmail_times(PT_ID) == BACK
+
+
+def test_an_older_undo_still_being_read_for_does_not_hide_a_newer_change(m):
+    m.tells("add the dentist 3 to 4 today", ask(DENTIST))
+    later(m, minutes=1)
+    assert m.cc.undo_by_words("last")[0] == "undoing"
+    for change_too in (True, False):                 # Gmail doesn't answer: the undo is read for again, and again
+        m.gmail.down = True
+        m.c.tick()
+        m.gmail.down = False
+        assert m.ledger.db.execute("SELECT 1 FROM calendar_changes WHERE undo_state='settling'").fetchone()
+        if change_too:
+            m.clock.t += timedelta(seconds=10)
+            m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+            later(m, minutes=2)
+    assert undo(m)["status"] == "undone" and m.gmail_times(PT_ID) == BACK
 
 
 def test_an_undo_still_running_is_the_newest_thing_though_its_change_is_older(m):

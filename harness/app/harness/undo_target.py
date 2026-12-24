@@ -7,6 +7,7 @@ offer what Cain can ask about, each with its number. Nothing here picks among se
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -50,11 +51,27 @@ def _root(ledger, job: str) -> str:
     return ledger.get_meta(f"job_parent:{job}") or job
 
 
+def _undo_times(db, rows: list) -> dict:
+    """When each change's undo was asked for: his words, or his tap. Never updated_at alone: later reads of a change
+    not confirmed yet (calendar_change._follow_up, _watch, _undo_not_yet) and a restart save the row again."""
+    asked = [(json.loads(e["detail"]).get("proposal"), e["at"]) for e in db.execute(
+        "SELECT detail, at FROM events WHERE kind='calendar_change_undo_by_words'").fetchall()]
+    asked += [(pid, c["consumed_at"]) for c in db.execute("SELECT target, consumed_at FROM choices WHERE"
+              " kind='calendar_change_undo' AND consumed_at IS NOT NULL").fetchall() for pid in c["target"].split()]
+    at: dict = {}
+    for pid, when in asked:
+        at[pid] = max(when, at.get(pid, ""))
+    for r in rows:                               # neither: taken off by itself after his Decline
+        at.setdefault(r["proposal_id"], json.loads(r["settle_json"] or "{}").get("undone_at") or r["updated_at"])
+    return at
+
+
 def _changes(ledger, rows: list, until: datetime) -> list[Change]:
     """Every live change he may mean, newest first."""
     db, when = ledger.db, datetime.fromisoformat
+    undo_at = _undo_times(db, rows)
     # An undo still running counts from when he asked for it, so nothing older passes for the newest meanwhile.
-    out = [Change(when(r["updated_at"] if r["undo_state"] in RUNNING else r["created_at"]), r,
+    out = [Change(when(undo_at[r["proposal_id"]] if r["undo_state"] in RUNNING else r["created_at"]), r,
                   "" if r["undo_state"] != "none" else
                   "his last change there changed nothing" if _spent(r) else
                   "the newest change isn't done yet, or can't be undone from here")
@@ -83,7 +100,7 @@ def _changes(ledger, rows: list, until: datetime) -> list[Change]:
             db.execute("SELECT text, sent_at FROM outbox WHERE kind='notice' AND state='sent' AND text LIKE ?||'%'",
                        (RUN_OFF_WORDS,)).fetchall() if when(x["sent_at"]) <= until]
     # Right after an undo, "undo that" is most likely about that undo, or said twice: never the next older change.
-    back = [r["updated_at"] for r in rows if r["undo_state"] == "undone"] + [c["consumed_at"] for c in db.execute(
+    back = [undo_at[r["proposal_id"]] for r in rows if r["undo_state"] == "undone"] + [c["consumed_at"] for c in db.execute(
         "SELECT consumed_at FROM choices WHERE kind='mail_dates_undo' AND consumed_at IS NOT NULL").fetchall()]
     if out and back and all(c.at <= when(max(back)) for c in out):
         out.append(Change(min(when(max(back)), until), None, JUST_UNDONE))
