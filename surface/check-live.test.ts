@@ -35,6 +35,7 @@ const challenge = () =>
 const workerDigest = () =>
   Response.json({ digest: "a".repeat(64), seq: 3, commit: "c".repeat(40), key_id: "k" }, { headers: { "cache-control": "private, no-store" } });
 const OUTAGES = "https://surface.example.com/outages";
+const CALENDAR = "https://surface.example.com/calendar";
 const outages = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
 const BINDINGS = [
   { type: "plain_text", name: "STORE_NAME", text: "latest" },
@@ -61,6 +62,8 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
     if (url === OUTAGES && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : outages({ v: 1, state: "off" });
+    if (url === CALENDAR && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ error: "the x-surface-device header must name this device" }, { status: 400 });
     if (over[url]) return over[url]();
     if (url.startsWith(`${API}/access/apps?`)) return Response.json({ success: true, result: apps, result_info: { total_pages: 1 } });
     if (url.startsWith(`${API}/access/apps/`)) {
@@ -87,13 +90,13 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(24);
+    expect(lines).toHaveLength(26);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(25);
+    expect(r.text).toHaveLength(27);
   });
 
-  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest and the outage count", async () => {
+  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest, the outage count and the calendar's route", async () => {
     const { f, seen } = cloudflare();
     await checkLive(S, f, noWait);
     const posts = seen.filter((r) => r.method !== "GET");
@@ -104,12 +107,12 @@ describe("the after-deploy check", () => {
     }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
-      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]).toContain(r.url);
+      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR]).toContain(r.url);
       // Nothing of the exporter's credentials is ever sent.
       for (const h of ["cf-access-client-id", "cf-access-client-secret", "x-surface-publisher"]) expect(h in r.headers).toBe(false);
     }
     // Exactly three asks carry the owner's token: the build id, the owner's digest and the outage count.
-    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]);
+    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, CALENDAR]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
     expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);
@@ -198,6 +201,11 @@ describe("the after-deploy check", () => {
     const endless = () => new Response(new ReadableStream({ pull: (c) => (++sent > 50 ? c.close() : c.enqueue(new Uint8Array(1024).fill(32))) }), { headers: { "cache-control": "private, no-store" } });
     expect((await failures({ [`owner ${OUTAGES}`]: endless }))[0]).toMatch(/not one of the Worker's three answers/);
     expect(sent).toBeLessThan(10);
+  });
+
+  test("his calendar's route: Pages answering in the Worker's place fails", async () => {
+    for (const make of [() => new Response("<html>"), () => new Response("no", { status: 404 }), () => new Response("no", { status: 400 })])
+      expect((await failures({ [`owner ${CALENDAR}`]: make }))[0]).toMatch(/does its route take \/calendar/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {

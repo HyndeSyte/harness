@@ -138,7 +138,7 @@ describe("the service worker", () => {
     const w = workerOf(a);
     await w.start();
     const before = await everything();
-    for (const p of ["/snapshot", "/answers", "/devices", "/outages", "/build-id.txt"]) expect([p, await words(await w.get(p, "cors"))]).toEqual([p, "not handled"]);
+    for (const p of ["/snapshot", "/answers", "/devices", "/outages", "/calendar", "/build-id.txt"]) expect([p, await words(await w.get(p, "cors"))]).toEqual([p, "not handled"]);
     expect(await words(await w.get("/answers", "cors", "POST"))).toBe("not handled");
     expect(await words(await w.get("/cdn-cgi/access/authorized"))).toBe("not handled");
     await w.get("/snapshot"); // typed as an address: the network's answer, kept nowhere

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.35.21
+
+- Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
+- He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
+- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, in the morning if it is night. If a device you removed can still open the last calendar sent, it comes at once, whatever the hour. Before the site can take a calendar at all, he stays quiet.
+- The alarm that answers from your site are waiting is now tried again when the first try doesn't reach you. It had been left out of the retries.
+
+## 0.35.20
+
+- More groundwork for your calendar on your site: Cain has the shape of its days and the words of its alarm. Nothing uses either yet, so you won't notice a change.
+
+## 0.35.19
+
+- Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.
+
+## 0.35.18
+
+- Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.
+- Needs you puts what has an overdue promise first, most days late first. When Cain has no current count, the site says it can't tell instead of showing none.
+
+## 0.35.17
+
+- Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
+- An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
+- When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
+- An edit to your list of saved ideas reaches the site by itself, like the other lists do.
+
 ## 0.35.16
 
 - More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
