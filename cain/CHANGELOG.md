@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.14
+
+- A part of the App that hangs, or doesn't come back, is no longer silent: the check-ins, the record, your site's feed, the jobs for your PC, the reviews and the rest that run again and again. The App starts it again by itself, and Cain hears how that went.
+- If that doesn't help, Cain puts it on his list to fix. Two hours later you get one line for all that are late, only between 7 AM and 10 PM and only when something of yours has stopped: saving changes to your list, sending jobs to your PC, or repeating alarms you haven't seen. One more line comes when it works again.
+- While Cain is at a usage limit, frozen or signed out, he isn't told of a stuck build and you aren't asked to reply OK: you have that alarm already. He hears of it once he is back.
+- The line about a stuck build or install says it hasn't been closed out, not that it isn't done: it may have finished without Cain noting it.
+- The ping to an outside service now stops when the App's own checks hang, not only when the App does. It does nothing until such a service's address is set in the App's options (heartbeat_url).
+
 ## 0.35.13
 
 - A part of the App that crashed once could stay off until the App restarted: the record, the jobs for your PC, your site's feed, the reviews and others. Now each is started again, whatever ended it, with a longer pause after each quick failure, a minute at most.

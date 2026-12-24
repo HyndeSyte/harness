@@ -11,8 +11,8 @@ const MIN = 60_000;
 export const BUILD_MS = 240 * MIN;    // the longest real one took 229 minutes, his part included
 export const INSTALL_MS = 90 * MIN;   // the longest real one took 54
 export const OWNER_MS = 120 * MIN;    // Cain's time to deal with it before the owner hears
-const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
-const DAY = [7, 22];                  // the owner's hours
+export const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
+export const DAY = [7, 22];                  // the owner's hours
 
 // cain: when he was told. owner: how many sends to the owner may have gone; at 2 it is over. said: the last send.
 // guess: the start is only when it was first seen, as the file's own time was ahead of the clock then.
@@ -34,12 +34,13 @@ export interface LateDeps {
   file: string; write: (path: string, text: string) => void;   // what was told, written whole
   mended: { at?: number };                     // when this process last set a bad file aside
   stopped: boolean;                            // the App has his session stopped: nothing he could do now
+  away: boolean;                               // a limit, a freeze or a sign-out, each with its own alarm: wait
   relay: (text: string) => void;               // a line into Cain's session
   say: (line: string) => number;               // notice.sh say: 0 it went, NOT_SENT it didn't, else it may have
   log: (m: string) => void;
 }
 
-const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
+export const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
 
 // An install's file starts with "ship". One that can't be read counts as a Build: told later, never not at all.
 function isInstall(path: string): boolean {
@@ -92,8 +93,10 @@ export function lateJobs(d: LateDeps): void {
 
   const all = Object.keys(jobs).sort((a, b) => jobs[a].start - jobs[b].start);   // the oldest first, then by name
   const k: Kept = { ...was, jobs }, open = hour >= DAY[0] && hour < DAY[1] && (!k.said || Math.abs(now - k.said) >= GAP_MS);
+  // He can't look now, and Dane heard why: nothing is said, and he gets his 2 hours once he is back.
+  if (d.away) for (const n of all) if (jobs[n].cain && (jobs[n].owner ?? 0) < 2) jobs[n].cain = now;
   const due = open ? all.filter((n) => jobs[n].cain && now - jobs[n].cain! >= OWNER_MS && (jobs[n].owner ?? 0) < 2) : [];
-  const late = all.filter((n) => !jobs[n].cain && now - jobs[n].start >= (install.has(n) ? INSTALL_MS : BUILD_MS));
+  const late = all.filter((n) => !d.away && !jobs[n].cain && now - jobs[n].start >= (install.has(n) ? INSTALL_MS : BUILD_MS));
   // Kept before anything is sent: when that fails nothing goes out, rather than the same line every pass.
   for (const n of late) jobs[n].cain = now;
   for (const n of due) { jobs[n].owner = (jobs[n].owner ?? 0) + 1; k.said = now; }
@@ -106,8 +109,8 @@ export function lateJobs(d: LateDeps): void {
     const ships = due.filter((n) => install.has(n)).length, builds = due.length - ships;
     const count = (n: number, one: string) => (n ? [`${n} ${one}${n > 1 ? "s" : ""}`] : []);
     const began = when(Math.min(...due.map((n) => jobs[n].start)));
-    const one = due.length === 1, head = one ? `${ships ? "An install" : "A build"} that started ${began} still isn't done`
-      : `${[...count(builds, "build"), ...count(ships, "install")].join(" and ")} still aren't done, the oldest started ${began}`;
+    const one = due.length === 1, head = one ? `${ships ? "An install" : "A build"} that started ${began} hasn't been closed out`
+      : `${[...count(builds, "build"), ...count(ships, "install")].join(" and ")} haven't been closed out, the oldest started ${began}`;
     const it = one ? "it" : "them";
     const rc = d.say(d.stopped ? `${head}, and Cain is stopped right now. He gets to ${it} once he is back.`
       : `${head}, and Cain hasn't sorted ${it} out. Reply OK to have him try again.`);
@@ -115,6 +118,6 @@ export function lateJobs(d: LateDeps): void {
     if (rc === 0) for (const n of due) jobs[n].owner = 2;
     else if (NOT_SENT.includes(rc)) { for (const n of due) jobs[n].owner!--; k.said = was.said; }
     if (rc === 0 || NOT_SENT.includes(rc)) keep(k);
-    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this isn't done: ${what(due)}. This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.`);
+    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this hasn't been closed out: ${what(due)}. This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.`);
   }
 }

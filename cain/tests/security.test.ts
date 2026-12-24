@@ -2,7 +2,7 @@
 // jump rule, the key record, link previews off on every posting path, and the gate's rule on
 // links in Cain's replies. Fixtures only: nothing here is anyone's real key, mail or calendar.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linkProblem, linksHits, LINKS_WHY } from "../rootfs/opt/cain/gate/cain";
@@ -48,6 +48,22 @@ describe("the outside heartbeat", () => {
     expect(calls[3].body).toBe("up 15m");
     expect(readBeat(file)).toMatchObject({ state: "ok", fails: 0, last_ok: t - PING_EVERY_MS });
     expect(statusLine(26 * 3_600_000, "0.13.0")).toBe("up 1d 2h, Cain 0.13.0");
+  });
+
+  test("held back while the probe's own passes stand still; with no address set it stays silent", async () => {
+    const dir = tmp(), logs: string[] = [], { f, calls } = fakeFetch(() => ({ ok: true, status: 200 }));
+    let n = 0;
+    const o = { fetch: f, file: join(dir, "beat.json"), log: (m: string) => logs.push(m), sleep: async () => {}, rounds: 4, may: () => ++n !== 2 && n !== 3 };
+    await beatLoop(URL_, o);
+    expect([calls.length, logs.filter((l) => l.includes("held back: the probe has finished no pass")).length]).toEqual([2, 2]);
+    n = 0; logs.length = 0;
+    await beatLoop("", o);
+    expect([calls.length, logs]).toEqual([2, []]);
+    // Wired to the probe's own mark, 20 minutes, in the App itself; a start gives the probe that long for its first pass.
+    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/security/main.ts"), "utf8")).toContain('may: () => fresh("probe", 20 * 60_000) || performance.now() < 20 * 60_000,');
+    const go = (ago: number | null) => { const d = tmp(); if (ago !== null) { writeFileSync(join(d, "probe.ran"), ""); utimesSync(join(d, "probe.ran"), Date.now() / 1000 - ago * 60, Date.now() / 1000 - ago * 60); }
+      return Bun.spawnSync([process.execPath, "-e", `console.log((await import(${JSON.stringify(join(import.meta.dir, "../rootfs/opt/cain/due.ts"))})).fresh("probe", 20 * 60_000))`], { env: { ...process.env, DUE_KEPT: d } }).stdout.toString().trim(); };
+    expect([go(5), go(25), go(null)]).toEqual(["true", "false", "false"]);
   });
 
   test("pings <url>/fail once when the App stops on an error, and never logs or keeps the URL", async () => {

@@ -222,4 +222,8 @@ docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:
   || die "renewal-drop.sh, in the image, read Claude Code's renewal notice wrong (above)"
 ran=$((ran + 1))
 
+# (Cain 0.35.14) The App's repeating jobs with real processes: killed, hung and dying at once (jobs.sh).
+docker run --rm --entrypoint /bin/bash -v "$T:/t:ro" "$IMG" /t/jobs.sh || die "the App's repeating jobs, in the image (above)"
+ran=$((ran + 1))
+
 echo "C1 image test: $ran cases passed"

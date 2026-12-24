@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { ran } from "../due.ts";
+import { fresh, ran } from "../due.ts";
 import { heldLine, KEEPER_SENT, LINK_HELD, readAt } from "../gate/held.ts";
 import { configFromEnv } from "../review/config.ts";
 import { daysFileOf, type DayLedger, type Ledger } from "../review/runner.ts";
@@ -78,12 +78,14 @@ export async function ping(raw: string | undefined, o: { fetch: Fetch; now: numb
 // The loop's heartbeat part: a ping, then a wait of PING_EVERY_MS, round after round (rounds:
 // for the tests). With heartbeat_url empty nothing is sent, ever.
 export async function beatLoop(raw: string | undefined, o: { fetch: Fetch; file: string; log: (m: string) => void; sleep: (ms: number) => Promise<void>;
-                                 now?: () => number; started?: number; rounds?: number; everyMs?: number; version?: string; between?: () => void }): Promise<void> {
+                                 now?: () => number; started?: number; rounds?: number; everyMs?: number; version?: string; between?: () => void; may?: () => boolean }): Promise<void> {
   const now = o.now ?? Date.now;
   const started = o.started ?? now();
   for (let i = 0; o.rounds === undefined || i < o.rounds; i++) {
     o.between?.();
-    try { await ping(raw, { fetch: o.fetch, now: now(), upMs: now() - started, file: o.file, log: o.log, version: o.version }); }
+    // A probe that hangs looks at nothing any more: no ping, so the service outside tells Dane.
+    if (o.may?.() === false && heartbeatUrl(raw).kind === "ok") o.log("outside heartbeat held back: the probe has finished no pass for 20 minutes");
+    else try { await ping(raw, { fetch: o.fetch, now: now(), upMs: now() - started, file: o.file, log: o.log, version: o.version }); }
     catch (e) { o.log(`heartbeat round failed: ${(e as Error).name}`); }
     await o.sleep(o.everyMs ?? PING_EVERY_MS);
   }
@@ -162,7 +164,8 @@ if (import.meta.main) {
         try { keepKeys(env, p, dayOf(new Date(), tz), log); } catch (e) { log(`couldn't keep the key record: ${(e as Error).name}`); }
         lastKeys = Date.now();
       };
-      await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version, between: () => { ran(); keys(); } });
+      await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version,
+        may: () => fresh("probe", 20 * 60_000) || performance.now() < 20 * 60_000, between: () => { ran(); keys(); } });
       break;
     }
     case "fail":

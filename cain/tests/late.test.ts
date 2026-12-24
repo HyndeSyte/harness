@@ -15,7 +15,7 @@ setDefaultTimeout(30_000);   // hundreds of passes over real files, on a busy ma
 function rig() {
   const root = mkdtempSync(join(tmpdir(), "late-")), dir = join(root, "jobs"), kept = join(root, "late.json");
   mkdirSync(dir);
-  const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; vanish?: string } = {};
+  const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; away?: boolean; vanish?: string } = {};
   let mended: { at?: number } = {};
   const stamp = (name: string, t: number) => utimesSync(join(dir, name), t / 1000, t / 1000);
   return { dir, kept, cain, owner, how, stamp, restart: () => { mended = {}; },
@@ -24,7 +24,7 @@ function rig() {
     // Passes every 5 minutes from one moment to another, both included; how many lines each heard in them.
     run: (from: number, to = from) => {
       const was = [cain.length, owner.length];
-      for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped,
+      for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped, away: !!how.away,
         get file() { if (how.vanish) rmSync(join(dir, how.vanish), { force: true }); return kept; }, mended,
         write: (f, j) => { if (how.keep === false) throw new Error("full"); writeFileSync(f, j); },
         relay: (t) => { cain.push(t); if (how.relay === false) throw new Error("full"); },
@@ -55,9 +55,9 @@ test("the owner hears 2 hours after Cain, once, in words with no title or id; a 
   expect(r.run(T + 4 * H, T + 355 * MIN)).toEqual([1, 0]);
   r.end("cse_gone");
   expect(r.run(T + 6 * H, T + 12 * H)).toEqual([1, 1]);   // Cain hears that he was told, so an OK makes sense
-  expect(r.owner).toEqual(["A build that started at 9:05 AM still isn't done, and Cain hasn't sorted it out. Reply OK to have him try again."]);
+  expect(r.owner).toEqual(["A build that started at 9:05 AM hasn't been closed out, and Cain hasn't sorted it out. Reply OK to have him try again."]);
   // His OK is never his go to install: a build is retried on a new branch, an install only gets a new Ship card.
-  expect(r.cain.at(-1)).toStartWith("Dane was just told this isn't done: ");
+  expect(r.cain.at(-1)).toStartWith("Dane was just told this hasn't been closed out: ");
   expect(r.cain.at(-1)).toEndWith(". This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
@@ -71,7 +71,7 @@ test("each job has its own time, and several owed at once are one line", () => {
   r.job("cse_c", T, "ship | x"); r.job("cse_d", T + 5 * MIN, "ship | y");
   r.run(T + 250 * MIN);
   expect(r.run(T + 370 * MIN, T + 10 * H)).toEqual([1, 1]);
-  expect(r.owner[0]).toBe("1 build and 2 installs still aren't done, the oldest started at 9:05 AM, and Cain hasn't sorted them out. Reply OK to have him try again.");
+  expect(r.owner[0]).toBe("1 build and 2 installs haven't been closed out, the oldest started at 9:05 AM, and Cain hasn't sorted them out. Reply OK to have him try again.");
 });
 
 test("jobs are named oldest first, then by name, whatever order the folder lists them in", () => {
@@ -89,7 +89,7 @@ test("nothing to the owner from 10 PM to 7 AM, then once in the morning if it is
   r.end("cse_gone");
   expect(r.run(at(2, 7, 0))).toEqual([1, 1]);
   expect(r.run(at(2, 7, 5), at(2, 21, 0))).toEqual([0, 0]);
-  expect(r.owner[0]).toStartWith("A build that started Dec 1 at 4:05 PM still");
+  expect(r.owner[0]).toStartWith("A build that started Dec 1 at 4:05 PM hasn't been closed out");
   r.job("cse_c", at(2, 15, 55));
   expect(r.run(at(2, 19, 55), at(2, 21, 55))).toEqual([2, 1]);   // 9:55 PM is still day
 });
@@ -120,7 +120,7 @@ test("a line that didn't reach the owner is tried until it does; one that may ha
   for (r.how.rc of [1, 126, 127]) { expect(r.run(t, t + 5 * MIN)).toEqual([0, 2]); t += 10 * MIN; }   // not run at all: it didn't go
   r.how.rc = 28;
   expect(r.run(T + 7 * H, T + 9 * H)).toEqual([2, 2]);
-  expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this isn't done: ");
+  expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this hasn't been closed out: ");
   expect(r.cain.at(-1)).toEndWith("If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
@@ -131,14 +131,14 @@ test("the owner gets one line an hour at most: what is owed meanwhile joins the 
   expect(r.run(T + 6 * H)).toEqual([1, 1]);
   expect(r.run(T + 365 * MIN, T + 415 * MIN)).toEqual([0, 0]);
   expect(r.run(T + 7 * H, T + 12 * H)).toEqual([1, 1]);
-  expect(r.owner[1]).toStartWith("2 builds still aren't done");
+  expect(r.owner[1]).toStartWith("2 builds haven't been closed out");
 });
 
 test("while the App has Cain stopped, the owner's line says that and asks nothing", () => {
   const r = rig();
   r.job("cse_b", T); r.run(T + 4 * H);
   r.how.stopped = true; r.run(T + 6 * H);
-  expect(r.owner).toEqual(["A build that started at 9:05 AM still isn't done, and Cain is stopped right now. He gets to it once he is back."]);
+  expect(r.owner).toEqual(["A build that started at 9:05 AM hasn't been closed out, and Cain is stopped right now. He gets to it once he is back."]);
 });
 
 test("a pass with the clock behind, or with no jobs folder, forgets nothing and tells nobody", () => {
@@ -177,7 +177,7 @@ for (const junk of [null, "", "{", "null", "[]", '{"cse_b":{"start":5}}', '{"job
     if (junk !== null) expect(readFileSync(`${r.kept}.bad`, "utf8")).toBe(junk);
     r.restart();
     expect(r.run(T + 11 * H, T + 715 * MIN)).toEqual([1, 1]);
-    expect(r.owner[0]).toStartWith("2 builds still aren't done");
+    expect(r.owner[0]).toStartWith("2 builds haven't been closed out");
   });
 }
 
@@ -255,6 +255,36 @@ test("the loop runs both checks after each pass, in one round", () => {
   const src = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/probe/main.ts"), "utf8"), loop = src.slice(src.indexOf("for (;;) {", src.indexOf('cmd === "loop"')));
   const at = ["await look(false);", "eachCheck(noticeCall(p), [", '["the start count", ', '["the late jobs check", () => checkLate(p, Date.now(), tz, mode(), noticeCall(p))]', "await restOf(p, "].map((x) => loop.indexOf(x));
   expect(at.every((x, i) => x > (at[i - 1] ?? 0))).toBe(true);
+});
+
+test("while he is at a limit, frozen or signed out nothing is said to either; once back Cain hears first, and has his 2 hours", () => {
+  const r = rig();
+  r.job("cse_a", T); r.how.away = true;
+  expect(r.run(T, T + 9 * H)).toEqual([0, 0]);
+  r.how.away = false;
+  expect(r.run(T + 9 * H + 5 * MIN, T + 11 * H)).toEqual([1, 0]);
+  // Told, and then away: his 2 hours start when he is back.
+  r.how.away = true;
+  expect(r.run(T + 11 * H + 5 * MIN, T + 23 * H)).toEqual([0, 0]);
+  r.how.away = false;
+  expect(r.run(T + 23 * H + 5 * MIN, T + 24 * H + 55 * MIN)).toEqual([0, 0]);
+  expect(r.run(T + 25 * H)[1]).toBe(1);
+});
+
+test.skipIf(process.platform === "win32")("a limit, a freeze and a sign-out, as the probe keeps each, hold both lines back", () => {
+  const root = mkdtempSync(join(tmpdir(), "late-away-")), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), JOBS_DIR: join(root, "jobs"), RELAY_QUEUE: join(root, "queue") });
+  mkdirSync(p.jobs); mkdirSync(p.dir, { mode: 0o700 }); mkdirSync(p.run, { mode: 0o700 }); writeFileSync(join(p.jobs, "cse_x"), "build | x");
+  for (const [file, text] of [[p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], [p.stuck, '{"raised":"frozen","at":5}'], [p.signinTold, `${(T + 5 * H) / 1000}\n`]]) {
+    const said: string[] = [], look = () => { writeFileSync(p.late, JSON.stringify({ jobs: { cse_x: { start: T, cain: T } } })); checkLate(p, T + 6 * H, TZ, "own", (...a) => { said.push(a.join(" ")); return 0; }); };
+    writeFileSync(file, text); look();
+    expect([said.length, existsSync(p.relay)]).toEqual([0, false]);
+    rmSync(file); look();
+    expect(said.length).toBe(1);
+    rmSync(p.relay, { force: true });
+    if (file !== p.signinTold) continue;
+    writeFileSync(file, `${(T - 19 * H) / 1000}\n`); look();   // told over a day ago and never taken back: it hides nothing more
+    expect(said.length).toBe(2);
+  }
 });
 
 test.skipIf(process.platform === "win32")("the probe's own check: when Cain counts as stopped, and one bad file set aside a day", () => {
