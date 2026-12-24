@@ -533,9 +533,11 @@ without one of those devices' box keys, so no word filter runs on it.
   device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
   entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
   `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
-- **This device's code** stands under the message box on every device he added, whatever Send can do there: the device id
+- **This device's ID** stands under the message box on every device he added, whatever Send can do there: the device id
   its messages are signed as (`shared/answer.ts` `deviceIdOf`: the first 16 hex digits of the SHA-256 of its own public
-  key), worked out on the device and never read from the snapshot. A device not added yet shows none.
+  key), worked out on the device as its key is made and kept beside it, never read from the snapshot. The Discord message
+  that asks about a change sent from a device names the same ID. A device not added yet shows none. It is not the six-digit
+  code the set-up screen and the Add it card show before a device is added.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
@@ -1086,6 +1088,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   time whose own date isn't the day it is listed under carries that date.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
+- Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and
+  lately. Its times are told against this device's date. A device that is added is never told there to add itself.
 - One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
   (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
   never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.

@@ -4,6 +4,7 @@
 // differ. A line that says nothing, only or next speaks just for the calendars read whole and lately (Read), and nothing
 // here ever says he is free.
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
+import type { Phase } from "./answering";
 import type { Calendar } from "./calendar-live";
 import type { NoticeAction } from "./model";
 import type { Reason } from "./snapshot";
@@ -200,34 +201,39 @@ export const WHY: Record<Calendar["state"], string | null> = {
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
   stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
 };
+// Added, or being looked up, while the calendar's own state still says add: never told to add it again.
+export const ADDED = "This device is added. Your calendar shows here once it comes.";
+export const CHECKING = "Checking whether this device is added…";
 export const failed = ({ reason, offline }: Pick<Calendar, "reason" | "offline">) =>
   `${offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet."} ${AGAIN}`;
 
 // The page's own title, when to leave (strong), what else is there and how old that is. Past an hour old it names nothing.
 // With no calendar here it says why; only where this browser can't have one is there no row.
-export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date): { title: string; strong: string | null; line: string } | null {
+export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date, phase: Phase = "none"): { title: string; strong: string | null; line: string } | null {
   const row = (title: string, strong: string | null, ...line: (string | false | null | undefined)[]) => ({ title, strong, line: line.filter(Boolean).join(" ") });
   const { state, days } = c;
   if (state === "off" || state === "opening") return null;
-  if (!days) return row("Your calendar", null, state === "add" || state === "removed" ? "Add this device to see it here." : c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : WHY[state]);
+  if (!days) return row("Your calendar", null, state === "add" || state === "removed" ? (phase === "ready" ? ADDED : phase === "waiting" ? "Finish adding this device to see it here." : "Add this device to see it here.") : c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : WHY[state]);
   const age = `${cap(asOf(days.made, now))}.`;
   const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
   const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];
   if (!today || late(days, now)) return row("Your calendar", null, age, stale(days, now) ? "It may be wrong about today." : "Changes since may be missing.");
-  // Home shows this device's date, not home's, so a time on another date than that carries its own.
+  // Home shows this device's date, not home's, so every time is told against that one: a time on another date carries
+  // its own. At home "Tomorrow" names the date after it.
   const here: Day = { ...today, day: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10) };
   const say = (e: Entry, d: Day) => `${cut(e.title)} at ${stamp(e.from, d)}.${leaveLine(e, now) ? ` ${leaveLine(e, now, d)}.` : ""}`;
   const title = dayHeading(here, away ? `on ${dayName(day, true)}` : "today", now);
   const next = nextOf(today, now);
   if (!next) {
     const first = tomorrow?.list.find((e) => e.his && !whole(e, tomorrow) && e.from >= tomorrow.from);
-    return row(title, null, first && `${away ? dayName(tomorrow!.day, true) : "Tomorrow"}: ${say(first, tomorrow!)}`, ...missing(days, now), age);
+    const name = first && `${away ? dayName(tomorrow!.day, true) : "Tomorrow"}${sure(tomorrow!) ? "" : ", next here"}`;
+    return row(title, null, first && `${name}: ${say(first, away ? here : tomorrow!)}`, ...missing(days, now), age);
   }
   const left = today.list.filter((e) => e !== next && !whole(e, today) && !over(e, now));
   const also = left.find((e) => e.his && e.from > now.getTime() && e.from >= next.from);
   const more = left.length - (also ? 1 : 0);
   const both = also && clash(also, today);
-  return row(title, leaveLine(next, now, here), also && `Also ${say(also, here)}`, both && `${both}.`, more > 0 && `${more} more listed.`, ...missing(days, now).filter((l) => !/work/i.test(l)), age);
+  return row(title, leaveLine(next, now, here), also && `Also ${say(also, here)}`, both && `${both}.`, more > 0 && `${more} more listed.`, ...missing(days, now), age);
 }
 
 // --- what is missing --------------------------------------------------------------------------------------
