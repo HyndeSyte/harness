@@ -29,6 +29,7 @@ import {
   configProblem,
   DOWNGRADE_V7,
   diskSource,
+  LATER_FILE,
   fetchUpstream,
   isAncestor,
   treeSource,
@@ -119,7 +120,7 @@ const USAGE = `usage:
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5, or version 6
       when the file carries the link's site file as its "site" field; README, Needs you)
-      [--overdue <file>]   (with --waiting: the overdue promises, for version 8; README, Version 8)
+      [--overdue <file>]   (with --waiting: the overdue promises; builds version 8; README, Version 8)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -717,13 +718,17 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
       `Dry run: ${s.items.length} items (${built.stale} stale), ${built.themed} counted by theme, ${s.excluded_rows} rows left out, ${s.skipped_rows} skipped, ${s.unwritten_rows} with no line in state/surface.md yet. Nothing written.`,
     );
     console.error(`Dry run, items per area: ${areaLine(built)}.`);
-    if (s.version === 5 || s.version === 6 || s.version === 7) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} held by the filter (${built.waitingGeneric ?? 0} of them shown only as "a question waits"), ${s.waiting_more} more counted only.`);
-    if ((s.version === 6 || s.version === 7) && built.site)
+    if (s.version === 5 || s.version === 6 || s.version === 7 || s.version === 8) console.error(`Dry run: ${s.waiting.length} waiting on his tap in Discord, ${built.waitingHeld ?? 0} held by the filter (${built.waitingGeneric ?? 0} of them shown only as "a question waits"), ${s.waiting_more} more counted only.`);
+    if ((s.version === 6 || s.version === 7 || s.version === 8) && built.site)
       console.error(
         `Dry run: ${built.site.offers} answerable from the site, ${built.site.offersHeld.length} offers left off; ${s.answers.length} settled answers (${built.site.whysHeld} with the reason held); ${s.devices.length} devices (${built.site.devicesHeld} left out for their label). ${s.pending ? "One enrollment" : "No enrollment"} waiting on his tap.`,
       );
-    if (s.version === 7 && built.site?.talk)
+    if ((s.version === 7 || s.version === 8) && built.site?.talk)
       console.error(`Dry run: the sealed conversation from the site, ${built.site.talk.entries} entries (${built.site.talk.dropped} oldest left off for size), copied as sealed.`);
+    if (s.version === 8)
+      console.error(
+        `Dry run: ${s.overdue ? `${s.overdue.count} promises overdue` : "no current count of overdue promises"}; put off: ${s.later ? `${s.later.list.length} listed, ${s.later.unwritten} with no title yet, ${s.later.excluded} held back or past the limit${built.laterHeld?.length ? ` (${LATER_FILE} lines ${built.laterHeld.join(", ")})` : ""}` : `${LATER_FILE} can't be read`}.`,
+      );
     if (gateRefusal) console.error(`Dry run: the gate would refuse to sign: ${gateRefusal}.`);
     // The approval: the signed-bytes file and the SHA-256 of exactly those canonical signed bytes, only
     // when they can be uploaded (a key, a record revision, the gate passes, nothing fails --strict,
