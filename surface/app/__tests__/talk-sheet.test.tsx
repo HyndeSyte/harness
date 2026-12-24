@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import { canonical } from "../../shared/canonical";
 import { shownOf } from "../../shared/tap";
+import type { postEnvelope } from "../src/answers";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
 import { BOX_NOTE_KEY, SENDING_MS, SENT_KEY, type Sent } from "../src/conversation";
 import type { BoardState } from "../src/data";
@@ -28,9 +29,11 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 const mockCopy = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ ...jest.requireActual("../src/talk"), send: (...a: unknown[]) => mockCopy(...(a as [])) }));
 
+import { unavailableLine } from "../src/components/Sheets";
 import { TalkBar } from "../src/components/TalkBar";
 import { SheetProvider, useSheet } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { countCrypto, settle } from "./fixtures/settle";
 
 const like = <T,>(v: unknown): T => v as T;
 const OTHER = "fedcba9876543210";
@@ -93,7 +96,7 @@ function Opener() {
 
 function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, about = false) {
   mockState = { board, condition: "ready", reason: null, refreshing: false, now: new Date(), refresh: jest.fn(async () => {}) };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   client.setQueryData(BOARD_KEY, board);
   const full: WebEnv = {
     credentials: like<CredentialsContainer>({ create: jest.fn(), get: jest.fn() }),
@@ -126,10 +129,10 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, a
   };
   return { ...utils, env: full, client, swap };
 }
-const flush = () =>
-  act(async () => {
-    for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0));
-  });
+// His words are sealed and signed before they are posted: a test looks only once that is done, so its post is its own.
+let last: QueryClient;
+const flush = () => settle(last);
+beforeAll(countCrypto);
 const store = (d: StoredDevice | null, addBox: (d: StoredDevice) => Promise<StoredDevice | null> = async () => null): WebEnv["store"] => ({
   load: async () => d,
   save: async () => {},
@@ -166,6 +169,8 @@ const open = async () => {
 };
 const type = (v: string) => fireEvent.change(screen.getByTestId("talk-input"), { target: { value: v } });
 
+// Far above any wait in here, as in calendar.test.tsx.
+jest.setTimeout(60_000);
 const fetchMock = jest.fn();
 const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
 const bodies = () => posts().map(([, init]) => JSON.parse(init.body as string));
@@ -328,7 +333,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
     await open();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     type("Hello");
     fireEvent.click(screen.getByTestId("talk-send"));
     await flush();
@@ -461,16 +466,63 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
   test("postTimed: no answer in time, or a network failure, is unconfirmed; an HTTP refusal is definite", async () => {
     const e = { kind: "box" } as never;
     expect(await postTimed(() => new Promise(() => {}), e, 5)).toEqual({ ok: false, failure: "unconfirmed" });
-    expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
+    expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "offline" });
     expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postTimed(async () => ({ ok: false, failure: "busy" }), e, 1000)).toEqual({ ok: false, failure: "busy" });
     expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
-    // With no connection at the tap it is a plain failure, and nothing is posted.
-    const post = jest.fn();
+    // The phone's word that it has no connection changes none of it once it was handed over.
     const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-    expect(await postTimed(post, e, 1000)).toEqual({ ok: false, failure: "offline" });
-    line.mockRestore();
-    expect(post).not.toHaveBeenCalled();
+    try {
+      expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
+      expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
+      expect(await postTimed(async () => ({ ok: false, failure: "signin" }), e, 1000)).toEqual({ ok: false, failure: "signin" });
+      expect(await postTimed(() => new Promise(() => {}), e, 5)).toEqual({ ok: false, failure: "unconfirmed" });
+    } finally {
+      line.mockRestore();
+    }
+  });
+
+  test("its time starts at the post itself, not at the small read before it", async () => {
+    let go = () => {};
+    const slow = like<typeof postEnvelope>(async (_: string, __: unknown, ___: unknown, handed = () => {}) => {
+      await new Promise((r) => setTimeout(r, 150));
+      handed();
+      return new Promise((r) => (go = () => r({ ok: true })));
+    });
+    const said = postTimed(slow, { kind: "box" } as never, 200);
+    await new Promise((r) => setTimeout(r, 260)); // past the time from the start, not from the post
+    go();
+    expect(await said).toEqual({ ok: true });
+  });
+
+  test("with no signal it says it didn't send; once handed over it never does, though the phone still says there is none", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    try {
+      const d = await storedDevice();
+      live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
+      await flush();
+      await open();
+      const sent = () => posts().filter(([u]) => u === "/answers").map(([, i]) => JSON.parse(i.body as string).message.nonce);
+      // The read that asks the site first fails: nothing went.
+      fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+      type("Hello");
+      fireEvent.click(screen.getByTestId("talk-send"));
+      await flush();
+      const status = screen.getByText("You're offline, so it didn't send.");
+      const nonce = status.getAttribute("data-testid")!.replace(/^talk-sent-|-status$/g, "");
+      expect(sent()).toEqual([]);
+      // It gets through, home takes the message, and only the word back is lost.
+      const again = async () => (fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`)), await flush(), [sent().length, text(`talk-sent-${nonce}-status`)]);
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("offline"));
+      expect(await again()).toEqual([1, "Not confirmed yet"]);
+      // Taken again, and a gateway on the way answers for it. Home knows it by its id and takes it once.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockResolvedValueOnce({ ok: false, status: 504, type: "basic", redirected: false });
+      expect(await again()).toEqual([2, "Not confirmed yet"]);
+      expect(await again()).toEqual([3, "Sent. On its way to Cain."]);
+      expect(new Set(sent())).toEqual(new Set([nonce]));
+    } finally {
+      line.mockRestore();
+    }
   });
 
   test("a second tap while a send is in flight sends nothing more; Send and Send again wait until it settles", async () => {
@@ -805,7 +857,9 @@ describe("review round 1, point 4: the box key registered with home", () => {
     await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
     await open();
     expect(ls.getItem(BOX_NOTE_KEY)).toBeNull();
-    expect(text("talk-unavailable-line")).toMatch(/^This device's message key didn't reach home\. Trying again in 1 second\./);
+    // A fault can come after it was taken, so it never says it didn't get there.
+    expect(text("talk-unavailable-line")).toMatch(/^Home hasn't confirmed this device's message key yet\. Trying again in 1 second\./);
+    expect(unavailableLine("copy", { kind: "failed", failure: "full", retryMs: 60_000 })).toMatch(/^This device's message key didn't reach home \(the queue is full\)/);
     await waitFor(() => expect(bodies().length).toBe(2), { timeout: 5_000 });
     await waitFor(() => expect(ls.getItem(BOX_NOTE_KEY)).not.toBeNull());
     expect(bodies()[1].kind).toBe("box");
@@ -858,6 +912,36 @@ describe("review round 1, point 4: the box key registered with home", () => {
 });
 
 describe("where the real path can't go yet", () => {
+  test("this device's ID is under the message box on a device he added, whatever Send can do there", async () => {
+    const [d, bare] = [await storedDevice(), await storedDevice(false)];
+    const mine = async (x: Dev) => {
+      const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", await crypto.subtle.exportKey("raw", x.pair.publicKey)));
+      return `This device's ID: ${[...sum.slice(0, 8)].map((b, i) => (i && i % 2 === 0 ? " " : "") + b.toString(16).padStart(2, "0")).join("")}`;
+    };
+    // Nothing said yet; an older snapshot with no conversation; no box key; a thread not sealed for it yet.
+    for (const [x, talk] of [[d, await talkOf([], {})], [d, undefined], [bare, await talkOf([], {})], [d, await talkOf([entry("cain", "Hi")], {})]] as const) {
+      live({ store: store(x) }, boardOf({ devices: added(x), ...(talk ? { talk } : {}) }));
+      await flush();
+      await open();
+      expect(text("talk-device-id")).toBe(await mine(x));
+      expect(text("talk-device-id")).toMatch(/: [0-9a-f]{4}( [0-9a-f]{4}){3}$/);
+      expect(screen.getByTestId("talk-input").compareDocumentPosition(screen.getByTestId("talk-device-id")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByTestId("talk-device-id").compareDocumentPosition(screen.getByTestId("talk-send")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  test("a device not added shows no code: none set up, one waiting for his OK, one the list doesn't have", async () => {
+    const d = await storedDevice();
+    for (const [x, over] of [[null, {}], [d, { enrolling: { id: d.id, code: d.code } }], [d, { devices: [{ id: OTHER, label: "Safari on iPhone" }] }]] as const) {
+      live({ store: store(x) }, boardOf({ talk: await talkOf([], {}), ...over } as Partial<Board>));
+      await flush();
+      await open();
+      expect(screen.queryByTestId("talk-device-id")).toBeNull();
+      cleanup();
+    }
+  });
+
   test("a device not added: Send offers set-up, and Open Discord instead copies and opens as before", async () => {
     live({ store: store(null) }, boardOf({ talk: await talkOf([], {}) }));
     await flush();
