@@ -3,12 +3,12 @@
 // Worker's own code for an upload and for the store (surface/worker/src/calendar.ts); made-up values only.
 import { expect, test } from "bun:test";
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
-import { bodyMax, CALENDAR_BODY, RETRY_MS, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
+import { AHEAD_MS, bodyMax, CALENDAR_BODY, RETRY_MS, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { ROOT_ROUTES, CAIN_ROUTES, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
@@ -50,9 +50,11 @@ async function setup() {
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const log = (l: string) => { logs.push(l); };
   const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: () => store.talk.key(store.talkLive()),
+    sealedFor: { load: () => store.calendarFor(), save: (ids) => store.saveCalendarFor(ids) },
     signer: () => (w.signer ? { key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") } : null) });
   const calendar = make();
-  const site = new SiteAnswers({ link: r.link as any, load: () => r.state(), store, now: () => t.now, fetch: fetch as any, tokens, log, calendar });
+  const answers = (c: SiteCalendar) => new SiteAnswers({ link: r.link as any, load: () => r.state(), store, now: () => t.now, fetch: fetch as any, tokens, log, calendar: c });
+  const site = answers(calendar);
   store.markLive(t.now); store.markTalkLive(t.now);
   const add = async (id: string) => {
     const box = await makeBoxPair();
@@ -62,7 +64,7 @@ async function setup() {
   };
   const open = async (d: { id: string; box: CryptoKeyPair }) => openCalendar(d.box.privateKey, (await store.talk.key(false))!.inbox, d.id, w.held!);
   const files = (d = dir): string => readdirSync(d).map((n) => { const p = join(d, n); return statSync(p).isDirectory() ? files(p) : readFileSync(p, "latin1"); }).join("\n");
-  return { t, w, logs, site, calendar, make, store, add, open, files, take: (d: unknown, c = calendar) => c.take(typeof d === "string" ? d : JSON.stringify(d)) };
+  return { t, w, logs, site, calendar, make, answers, store, add, open, files, take: (d: unknown, c = calendar) => c.take(typeof d === "string" ? d : JSON.stringify(d)) };
 }
 const A = "a".repeat(16), B = "b".repeat(16);
 
@@ -155,6 +157,80 @@ test("after a restart nothing is sent until the next post; without the signing k
   s.w.signer = true; s.w.down = 404; s.t.now += RETRY_MS; await idle(again);
   s.w.down = 0; s.t.now += RETRY_MS * 2; await idle(again);
   expect(await s.open(one)).toEqual(days("2027-01-05T14:00:01Z"));
+});
+
+test("removed after a restart, with no days held: a parcel for no device goes up at once, and the next post replaces it", async () => {
+  const s = await setup();
+  const one = await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  s.t.now += 60_000;
+  const again = s.make(), site = s.answers(again);
+  expect(site.remove(B)).toBe(true);              // before anything else told the new one which devices there are
+  await idle(again);
+  expect(s.w.puts).toHaveLength(2);
+  expect([s.w.held!.keys, await s.open(one)]).toEqual([{}, "not-for-this-device"]);
+  site.refresh(); await idle(again);
+  expect(s.w.puts).toHaveLength(2);               // once
+  s.t.now += 60_000;
+  s.take(days("2027-01-05T14:02:00Z"), again); await idle(again);
+  expect(Object.keys(s.w.held!.keys)).toEqual([A]);
+  expect(await s.open(one)).toEqual(days("2027-01-05T14:02:00Z"));
+});
+
+test("a removal the site never took, then a restart: it goes up at the next start, and one that landed unanswered counts", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  s.w.down = 503; s.site.remove(B); await idle(s.calendar);
+  expect(Object.keys(s.w.held!.keys)).toEqual([A, B]);
+  s.w.down = 0; s.t.now += 1000;
+  const again = s.make(); s.answers(again).refresh(); await idle(again);
+  expect(s.w.held!.keys).toEqual({});
+  const c = "c".repeat(16);
+  await s.add(c); s.w.down = 503; s.t.now += 1000;
+  s.take(days("2027-01-05T14:00:02Z")); await idle(s.calendar);
+  expect(s.store.calendarFor()).toContain(c);     // noted before it went, whatever the answer
+});
+
+test("one bad box key costs only its own device", async () => {
+  const s = await setup();
+  const one = await s.add(A); await s.add(B);
+  const bad = Buffer.from([4, ...new Array(64).fill(7)]).toString("base64");
+  s.store.saveDevices(s.store.devices().map((d) => (d.id === B ? { ...d, box: bad } : d)));
+  s.take(days()); s.site.refresh(); await idle(s.calendar);
+  expect(Object.keys(s.w.held!.keys)).toEqual([A]);
+  expect(await s.open(one)).toEqual(days());
+  expect(s.logs.filter((l) => l.includes("1 of 2 devices left out"))).toHaveLength(1);
+});
+
+test("a clock that was ahead and is right again stops nothing", async () => {
+  const s = await setup();
+  const one = await s.add(A);
+  const ahead = NOW + 6 * 3_600_000;
+  s.t.now = ahead; s.w.down = 409;                // the site's own clock is right, so it refuses these
+  expect(s.take(days("2027-01-05T20:00:00Z")).status).toBe(200); await idle(s.calendar);
+  s.t.now = NOW + 1000; s.w.down = 0;
+  expect(s.take(days()).status).toBe(200); await idle(s.calendar);
+  expect(await s.open(one)).toEqual(days());
+  expect(Math.abs(s.w.held!.n - s.t.now)).toBeLessThan(AHEAD_MS);
+});
+
+test("a device list that can't be read seals nothing new, so no device is shut out; read again, it goes on", async () => {
+  const s = await setup();
+  const one = await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  const good = readFileSync(s.store.devicesPath, "utf8");
+  for (const bad of ["", good.slice(0, 40), "{}", '[{"id":"x"}]']) {
+    writeFileSync(s.store.devicesPath, bad);
+    s.t.now += 1000; s.site.refresh();
+    s.take(days(new Date(s.t.now).toISOString().replace(".000Z", "Z"))); await idle(s.calendar);
+    const again = s.make(); s.answers(again).refresh(); await idle(again);
+  }
+  expect(s.w.puts).toHaveLength(1);
+  expect(Object.keys(s.w.held!.keys)).toEqual([A, B]);
+  writeFileSync(s.store.devicesPath, good);
+  s.site.refresh(); await idle(s.calendar);
+  expect(await s.open(one)).toEqual(days("2027-01-05T14:00:04Z"));
 });
 
 test("only a signed post reaches it, before the record on disk, and only it may be larger than the rest", () => {

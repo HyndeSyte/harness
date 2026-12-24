@@ -180,7 +180,8 @@ export function padded(d: DaysAhead): Uint8Array {
 }
 
 // Seals a body daysProblem passed for exactly the devices in `boxes` (id -> raw box public key). A device not in it
-// can't open this parcel or any later one. `n`: past every one sealed before.
+// can't open this parcel or any later one. One whose box key is no real key is left out, and costs the others nothing.
+// `n`: past every one sealed before.
 export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()): Promise<Parcel> {
   const h = { at: days.made, n, id: Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, "0")).join("") };
   const raw = randomBytes(32);
@@ -188,7 +189,8 @@ export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes:
   const { iv, ct } = await sealWith(ck, padded(onlyKnown(days)), bodyAad(h));
   const keys: Parcel["keys"] = {};
   for (const device of Object.keys(boxes).sort().slice(0, KEYS_MAX)) {
-    const wk = await agreed(inboxPriv, boxes[device], enc.encode(h.id), INFO_CALENDAR);
+    const wk = await agreed(inboxPriv, boxes[device], enc.encode(h.id), INFO_CALENDAR).catch(() => null);
+    if (!wk) continue;
     const w = await sealWith(wk, raw, keyAad(h, device));
     keys[device] = { iv: w.iv, wrapped: w.ct };
   }

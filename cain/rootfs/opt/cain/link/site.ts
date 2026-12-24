@@ -159,6 +159,19 @@ export class SiteStore {
     } catch { return null; }
   }
   devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? d as Device[] : []; }
+  // False when that list can't be trusted: no file yet, or a damaged one.
+  devicesKnown(): boolean {
+    const d = readJson<unknown>(this.devicesPath, null);
+    return Array.isArray(d) && d.every((x) => isDeviceId(x?.id) && Number.isFinite(x.last_used));
+  }
+  // The ids the calendar parcel at the site may be sealed for (calendar.ts): ids only, nothing of the calendar. None
+  // before the first; null when it can't be read.
+  get calendarForPath() { return join(this.dir, "calendar-for.json"); }
+  calendarFor(): string[] | null {
+    const f = existsSync(this.calendarForPath) ? readJson<unknown>(this.calendarForPath, null) : [];
+    return Array.isArray(f) && f.every(isDeviceId) ? f : null;
+  }
+  saveCalendarFor(ids: string[]): void { writeSecret(this.calendarForPath, JSON.stringify(ids)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }
   // A file missing a part (an older link's, or a damaged one) gives the parts it has and empty ones for the rest,
   // so nothing reading it can throw.
@@ -237,7 +250,8 @@ export interface SiteDeps {
   // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
   relay?: (text: string) => void;
   // His calendar (calendar.ts): told the devices he has added, each with its box key, at every write and after every poll.
-  calendar?: { devices: (boxes: Record<string, string>) => void };
+  // Null when that list can't be read: nothing new is sealed then, so the site tells nobody "not a device".
+  calendar?: { devices: (boxes: Record<string, string> | null) => void };
 }
 
 export class SiteAnswers {
@@ -256,7 +270,8 @@ export class SiteAnswers {
   // -- site.json ---------------------------------------------------------------
   // site.json again when its offers, answers, devices or waiting enrollment changed; seq grows on every write.
   private write(change: Partial<Pick<SiteFile, "answers" | "devices">> = {}): void {
-    this.d.calendar?.devices(this.boxes());        // first, so nothing below keeps a removed device's parcel up
+    // First, so nothing below keeps a removed device's parcel up.
+    this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null);
     const old = this.d.store.site();
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
       answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),

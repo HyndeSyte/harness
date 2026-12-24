@@ -381,7 +381,7 @@ const siteStore = new SiteStore(DIR);
 // His calendar goes up signed with the key that signs the snapshot (the feed's, in its uploader's folder; root reads it
 // for each parcel and keeps no copy).
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
-  key: () => siteStore.talk.key(siteStore.talkLive()),
+  key: () => siteStore.talk.key(siteStore.talkLive()), sealedFor: { load: () => siteStore.calendarFor(), save: (ids) => siteStore.saveCalendarFor(ids) },
   signer: () => {
     const b = readNoFollow(`${KEY_DIR}/surface.key`, 4096);
     if (typeof b === "string") return null;

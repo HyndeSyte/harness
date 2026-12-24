@@ -291,7 +291,9 @@ upload due. (surface/README.md, Answering from the site.)
 **Your calendar on your site (0.35.20).** The calendar App posts the days ahead to Cain's link, signed. The link keeps
 them in memory only, seals them for the devices you added, signs the parcel with the key that signs the snapshot, and
 sends it to the site. Nothing of it is written to disk or to a log. A device added, removed or lapsed gets a new parcel
-at once. After a restart there are none until the calendar App's next post; the site keeps the last one meanwhile.
+at once. After a restart there are none until the calendar App's next post; the site keeps the last one meanwhile,
+unless a device it may be sealed for (`/data/link/calendar-for.json`, ids only) isn't added any more: then a parcel
+with no days, for no device, takes its place at once. While the device list can't be read, nothing new is sealed.
 (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
