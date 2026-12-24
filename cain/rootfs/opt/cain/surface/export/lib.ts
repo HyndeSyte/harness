@@ -1834,9 +1834,12 @@ export interface ExportSignedV4 extends Omit<SignedV4, "key_id"> {
   themes: ExportThemeCount[];
 }
 
+// The one error a row's own text raises when it can't be sent as written (gatePlain). buildWith leaves that row
+// out alone; any other error fails the whole export, so a fault in the code or its inputs never drops rows quietly.
+export class UnsendableText extends Error {}
 // A plain cell for the snapshot: a line of at most `max` characters in the one normal form.
 export function gatePlain(text: string, max: number): GatedText {
-  if (!isLine(text, max) || normalise(text) !== text) throw new Error("gatePlain: not a line in the normal form");
+  if (!isLine(text, max) || normalise(text) !== text) throw new UnsendableText("gatePlain: not a line in the normal form");
   return mark(text);
 }
 
@@ -2663,7 +2666,15 @@ function buildWith(
     }
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
-    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+    // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone. Only
+    // UnsendableText is caught: anything else (a broken word list, bad holds or notes, a bug) fails the export.
+    let out: OutcomeV4 = { kind: "skipped", reason: "it can't be sent as written" };
+    try {
+      const o = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+      if (o.kind !== "item" || !itemProblem(o.item)) out = o;
+    } catch (e) {
+      if (!(e instanceof UnsendableText)) throw e;
+    }
     const where = `${path}:${row.line}`;
     if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
     else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }
