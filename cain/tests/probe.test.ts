@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
+  afterStart, ago, ASK_EVERY_S, allCount, allStarts, alarmFor, sinceInstall, askDue, askedCount, bootKind, tooManyAll, endKind, exitCause, type Facts, hourlyState, inWindow, type Install,
   lastCode, lastSlot, layers, localTime, logLine, parseAsked, parseBoots, parseSelf, parseStarts, parseUnseen, pass, PROBE_CHAT, PROBE_LINE,
   PROBE_REPLY, screenOf, shouldPing, startsIn, tooManyAsked, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen, unseenCount,
 } from "../rootfs/opt/cain/probe/core";
@@ -1649,5 +1649,110 @@ describe("one window over every start, asked restarts over a day, alarm texts th
       expect(d).not.toMatch(/turn it off/i);
     }
     expect(src("DOCS.md").replace(/\s+/g, " ")).toContain("a stop that took too long to finish (the stop drill timings show it)");
+  });
+});
+
+describe("an install is not a start that counts (a false \"Cain's App keeps starting\" after a morning of installs)", () => {
+  // One container's start as the run script makes it: the version, then the start. asked: the Supervisor
+  // stopped the container before it, as it does for a backup and for an update.
+  function world() {
+    const w = startsWorld();
+    let c = 0, prev = "";
+    const start = (t: number, version: string, asked = false) => {
+      const id = `${++c}`.padStart(16, "b");
+      if (asked && prev) { const q = w.at(`c${c - 1}`); stopAsked(q, t - 5, "", prev); stopFinish(q, t - 4, 256, 15); }
+      const p = w.at(`c${c}`);
+      recordInstall(p, version, t);
+      const kind = recordBoot(p, t + 1, w.n, id);
+      prev = id;
+      return kind;
+    };
+    return { ...w, start, sent: () => w.notices.map((x) => x.slice(0, 3)) };
+  }
+  const v = (i: number) => `0.35.${i}`;
+  test("five installs in a morning, each with its backup's restart and one more start, raise nothing", () => {
+    const { start, notices } = world();
+    start(T - 3 * 86400, v(0));
+    for (let i = 1; i <= 5; i++) {
+      const t = T + i * 1800;
+      expect(start(t - 120, v(i - 1), true)).toBe("asked");               // the backup before it, the old version again
+      expect(start(t, v(i))).toBe("update");
+      expect(start(t + 300, v(i))).toBe("update");                        // 15 starts in under three hours
+    }
+    expect(notices).toEqual([]);
+  });
+  test("installs whose stops were asked for don't fill the requested restarts' window either", () => {
+    const { start, notices } = world();
+    start(T - 3 * 86400, v(0));
+    for (let i = 1; i <= 14; i++) expect(start(T + i * 400, v(i), true)).toBe("asked");
+    expect(notices).toEqual([]);
+  });
+  test("a loop on one version alarms at the same limits: the ninth start in an hour, the thirteenth in a day", () => {
+    for (const [gap, limit] of [[390, 9], [3000, 13]] as const) {
+      const { start, notices } = world();
+      start(T - 3 * 86400, v(1));
+      for (let i = 1; i < limit; i++) start(T + i * gap, v(1), i % 2 === 0);
+      expect(tells(notices)).toEqual([]);
+      start(T + limit * gap, v(1));
+      expect(tells(notices)).toEqual(["start-loop"]);
+    }
+  });
+  test("a loop that begins right after an install alarms, the install itself not counted, and names the version", () => {
+    const { start, sent } = world();
+    start(T - 3 * 86400, v(1));
+    start(T, v(2));
+    for (let i = 1; i <= 8; i++) start(T + i * 390, v(2), true);
+    expect(tells(sent()).filter((k) => k === "start-loop")).toEqual([]);
+    start(T + 9 * 390, v(2), true);
+    expect(sent()).toContainEqual(["tell", "start-loop", "9 starts in an hour: 9 asked"]);
+  });
+  test("a bad new version crashing over and over alarms within minutes, and names the version", () => {
+    const { start, sent } = world();
+    start(T - 3 * 86400, v(1));
+    start(T, v(2));
+    for (let i = 1; i <= 9; i++) start(T + i * 60, v(2));
+    expect(sent()).toContainEqual(["tell", "boots", "4 in 30 minutes"]);
+    expect(sent()).toContainEqual(["tell", "update-boots", "Cain 0.35.2, installed 5 minutes ago"]);
+    expect(sent()).toContainEqual(["tell", "start-loop", "9 starts in an hour: 1 after the update, 8 plain"]);
+  });
+  test("an install in the middle of a loop: the count starts afresh, and the loop alarms again on the new version", () => {
+    const { start, notices } = world();
+    const loops = () => tells(notices).filter((k) => k === "start-loop").length;
+    start(T - 3 * 86400, v(1));
+    let t = T;
+    for (let i = 1; i <= 9; i++) start(t += 390, v(1));
+    expect(loops()).toBe(1);
+    start(t += 390, v(2));
+    expect(notices).toContainEqual(["clear", "all"]);
+    for (let i = 1; i <= 8; i++) start(t += 390, v(2));
+    expect(loops()).toBe(1);
+    start(t += 390, v(2));
+    expect(loops()).toBe(2);
+  });
+  test("his session's restarts before an install don't count toward the combined limit after it; those since do", () => {
+    const { at, start, n, notices } = world();
+    start(T - 3 * 86400, v(1));
+    for (let i = 0; i < 6; i++) recordStart(at("c1"), T + i * 550, i % 2 ? "early-1" : "self-1", n);
+    start(T + 3310, v(2));
+    for (let i = 1; i <= 8; i++) recordStart(at("c2"), T + 3310 + i * 400, i % 2 ? "early-1" : "self-1", n);
+    expect(tells(notices)).toEqual([]);
+    recordStart(at("c2"), T + 3310 + 3500, "early-1", n);
+    expect(tells(notices)).toContain("start-loop");
+  });
+  test("only a known change of version starts the count afresh: no record before, a clock behind it, or an old install take nothing off", () => {
+    const rows = Array.from({ length: 3 }, (_, i) => `${T + i * 100} boot`).join("\n");
+    const i = (at: number, previous: string | null): Install => ({ id: "x", version: "0.35.2", previous, at });
+    const left = (x: Install | null, now = T + 300) => parseBoots(sinceInstall(rows, x, now, true)).length;
+    expect(left(null)).toBe(3);
+    expect(left(i(T, null))).toBe(3);                                     // a record lost at every start can't hide a loop
+    expect(left(i(T + 400, "0.35.1"))).toBe(3);                           // the clock went back behind the install
+    expect(left(i(0, "0.35.1"))).toBe(3);
+    expect(left(i(T - 90000, "0.35.1"))).toBe(3);                         // the install's own start is no longer kept
+    expect(left(i(T, "0.35.1"))).toBe(2);
+    expect(left(i(T + 99, "0.35.1"))).toBe(1);
+    expect(parseBoots(sinceInstall(rows, i(T, "0.35.1"), T + 300, false)).length).toBe(3);
+  });
+  test("DOCS.md says an install isn't counted", () => {
+    expect(src("DOCS.md").replace(/\s+/g, " ")).toContain("The start an install makes isn't counted, and the count starts afresh there");
   });
 });
