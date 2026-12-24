@@ -18,8 +18,9 @@ RUN python3 /opt/harness/harness/buildid.py /tmp/harness-build /opt/harness > /o
     && chmod a+x /etc/services.d/harness/run /etc/services.d/harness/finish \
     && bash -n /etc/services.d/harness/run && bash -n /etc/services.d/harness/finish
 # A version that can't start or turn its loop fails here, so the one before stays installed and running (rehearse.py).
+# Quoted apart: any failed step makes Docker print the lines near it, and the Ship run searches the log for those two words.
 RUN mkdir /tmp/rehearsal && cd /opt/harness \
-    && { TMPDIR=/tmp/rehearsal python3 -m harness.rehearse || { echo "REHEARSAL FAILED: not installed"; exit 1; }; } \
+    && { TMPDIR=/tmp/rehearsal python3 -m harness.rehearse || { echo "REHEARSAL" FAILED: not installed; exit 1; }; } \
     && rm -rf /tmp/rehearsal
 
 LABEL \

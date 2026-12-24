@@ -22,8 +22,9 @@ BROKEN = {      # name: (file, what is there, what it becomes, what the build sa
     "loop fails": ("controller.py", "        self.commands.handle_pending()", "        self.commands.nothing()", "tick failed (AttributeError"),
     "loop skips its work": ("controller.py", "        if not self._discord_ready():", "        if True:", "without doing its work"),
     "an error only logged, even in the stop": ("__main__.py", "        controller.drain_on_stop() ", "        log.error('x') ", "1 error line(s)"),
-    "records don't move": ("migrate.py", "    check_steps(STEPS, ledger)\n    sweep =", "    raise OSError('x')\n    sweep =", "records didn't move over: "),
-    "Cain can't reach it": ("handover.py", "    srv = ThreadingHTTPServer(", "    raise OSError('x')\n    srv = ThreadingHTTPServer(", "it says ok: "),
+    "records don't move": ("migrate.py", "    check_steps(STEPS, ledger)\n    sweep =", "    raise OSError('x')\n    sweep =", "records didn't move over. "),
+    "Cain can't reach it": ("handover.py", "    srv = ThreadingHTTPServer(", "    raise OSError('x')\n    srv = ThreadingHTTPServer(", "it says ok. "),
+    "fails, and its scrub too": ("__main__.py", "    scrub_environment()\n    os.umask", "    from . import scrub; scrub.scrub = None; raise OSError('x')\n    os.umask", "the rehearsal failed (OSError)"),
     "hangs": ("controller.py", "        self.commands.handle_pending()", "        import time; time.sleep(999)", "Timeout"),
 }
 # Local time is New York's: month ends, both clock changes, New Year in both zones, a leap day, a far year.
@@ -101,5 +102,6 @@ def test_the_network_is_shut_whatever_is_called():
 
 def test_the_image_runs_it():
     docker = (APP.parent / "Dockerfile").read_text(encoding="utf-8")
-    assert ('&& { TMPDIR=/tmp/rehearsal python3 -m harness.rehearse || { echo "REHEARSAL FAILED: not installed"; exit 1; }; } \\\n'
+    assert ('&& { TMPDIR=/tmp/rehearsal python3 -m harness.rehearse || { echo "REHEARSAL" FAILED: not installed; exit 1; }; } \\\n'
             "    && rm -rf /tmp/rehearsal\n") in docker
+    assert "REHEARSAL FAILED" not in docker        # Docker prints lines of this file when any step fails; the log is searched for it

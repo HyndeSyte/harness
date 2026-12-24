@@ -570,7 +570,9 @@ for 2 hours, without which Cain can't start the job.
    the old version installed and running. Don't run it again. Check in Home Assistant that the App still runs its old
    version, and end with one line, which Cain passes on to Dane in the same turn: `Harness <new> can't start, so it wasn't
    installed. <old> is still running.` when the Supervisor's log says `REHEARSAL FAILED`; `Harness <new> couldn't be
-   prepared, so it wasn't installed. <old> is still running.` when it says something else or can't be read.
+   prepared, so it wasn't installed. <old> is still running.` when it says something else or can't be read. The update's
+   own answer only says an unknown error; the reason is in the Supervisor's log (`ha_get_logs`, source `system_service`,
+   slug `supervisor`, `hours_back` 1, search `REHEARSAL FAILED`).
    There is no way to install such a version anyway. If the rehearsal itself is wrong, the way out is a new version,
    shipped as usual, that drops its `RUN` step from `harness/Dockerfile` and `test_the_image_runs_it` from
    `tests/test_rehearse.py` (and the tests there that fail with it). Never press Rebuild to get around it: that removes

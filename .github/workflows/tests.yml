@@ -311,6 +311,22 @@ jobs:
             "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .
           fi
 
+  # Harness's image for the Pi's processor, the rehearsal in its build included (harness/Dockerfile), and how long the
+  # rehearsal took. Not a required check. This machine is faster than the Pi: the time there is not proven here.
+  harness-image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    concurrency:
+      group: tests-harness-image-arm64-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build Harness's image (aarch64) and time its rehearsal
+        run: |
+          set -o pipefail
+          docker build --no-cache --pull --progress=plain --platform linux/arm64 harness 2>&1 | tee build.log
+          grep -o 'rehearsal passed: .*' build.log | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The specialist's image, built as Home Assistant builds it, and its embedded build id compared with
   # the source tree's (0.24.0, tenth round): the install step keys its migration and the dry run to that
   # id, so the image and the tree must agree. Not a required check; it reports on every pull request.
