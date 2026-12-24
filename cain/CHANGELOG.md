@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.35.16
+## 0.35.17
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.16
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
 
 ## 0.35.15
 

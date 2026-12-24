@@ -216,7 +216,7 @@ attach_file() {
   for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.2; done
   bun /t/fake-claude.ts "$sock" 100000000000000001 $D/work/attach.txt > "$g/answer" 2> "$g/client.err" &
   client=$!
-  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.16),
+  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.17),
   # then holds its answer until $go.
   for i in $(seq 1 100); do [ -e "$opened" ] && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
   [ -e "$opened" ] || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
@@ -752,7 +752,7 @@ surface-feed)
     && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
   r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
   # Version 4 (Cain 0.25.0): both rows up through their plain lines; no row passes by a word list.
-  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0,"unread":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;
