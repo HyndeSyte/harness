@@ -114,7 +114,8 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
 // Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
 // warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
-// a key to know it by; never its text. Null when the report has no such part. The rows with no id are one thing between
+// a key to know it by; never its text. Null when the report has no such part, or one with a line of
+// any other shape: what isn't understood is never passed over, so the check then counts nothing and nothing is uploaded. The rows with no id are one thing between
 // them (NO_ID): a line moves with every row added above it, so no row is known by its line. The lines are only what
 // the message shows; what tells a new row from the ones already told is the short digests of the rows' own text
 // (sigs: digests only, sorted, the first 20, with the rows past them known by their count).
@@ -135,7 +136,7 @@ export function unreadNews(x: { sigs?: string[]; rows?: number }, seen?: Seen): 
 export const unreadLate = (last: number, now: number) => last > now || now - last >= DAY;
 export function unreadOf(report: string, pending: string): Unread[] | null {
   const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
-  if (part === undefined) return null;
+  if (part === undefined || part.split("\n").some((l) => l.trim() && !/^.*PENDING\.md:\d+: row (?:skipped|left out), /.test(l))) return null;
   const out: Unread[] = [], lines: string[] = [], sigs: string[] = [];
   for (const [, n] of part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)) {
     const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();

@@ -19,6 +19,7 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
+import { READS_HEADER } from "../../shared/v8";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
 import { countVisit, type Visit, visitOf } from "./counts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
@@ -397,7 +398,7 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
   }
   if (path === "/answers/list") {
     if (!isCount(body.after)) return Response.json({ result: "failed" });
-    return Response.json({ ...(await listEntries(state, body.after, now)), reads: await pageReads(state.storage) });
+    return Response.json({ ...(await listEntries(state, body.after, now)), reads: await pageReads(state.storage).catch(() => 7) });
   }
   if (path === "/answers/ack") {
     if (!isCount(body.through)) return Response.json({ result: "failed" });
@@ -407,11 +408,14 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
 }
 
 // The newest snapshot version his page last said it reads (x-surface-reads), 7 until one says more: the Worker names 8
-// to the link only after such a page. A page refused the stored snapshot lowers it, so Cain's next upload is one it reads.
+// to the link only after such a page. A page that says a lower number and is refused the stored snapshot lowers it, so
+// Cain's next upload is one it reads. One that says nothing (a tab left open since before the header) lowers nothing.
 const PAGE_READS = "page:reads";
 const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
+const NEWEST = Math.max(...READ_VERSIONS);   // a page from a newer build never has more named than this Worker takes
 async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
-  if ((reads > 7 || version > reads) && (await pageReads(storage)) !== reads) await storage.put(PAGE_READS, reads);
+  const kept = Math.min(reads, NEWEST);
+  if ((reads > 7 || version > reads) && (await pageReads(storage)) !== kept) await storage.put(PAGE_READS, kept);
 }
 
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
@@ -577,10 +581,6 @@ const json = (status: number, body: unknown, extra: Record<string, string> = {})
     status,
     headers: { "content-type": "application/json; charset=utf-8", ...extra },
   });
-// Cain 0.29.0: the snapshot versions this Worker reads, on its answer to the link's queue read, so the link makes its
-// inbox key (and the feed builds version 7) only once the Worker deployed takes version 7. A Worker from before
-// sends no such header, and an App installed ahead of it keeps uploading version 6.
-export const READS_HEADER = "x-surface-reads";
 
 class Unavailable extends Error {}
 
@@ -981,11 +981,12 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
-  const current = await readStored(env, reads);
+  const said = Math.trunc(Number(request.headers.get(READS_HEADER))) || 0;
+  const reads = Math.max(7, said);
+  const current = await readStored(env, said > 0 ? reads : undefined);
   if (!current) return json(404, { error: "no snapshot yet" });
   // A page that can't read this version is sent it all the same, and says so: a 401 made it say his sign-in ran out.
-  // The store has noted it, so the next upload is one it reads.
+  // The store has noted what it says it reads, so the next upload is one it reads.
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
@@ -1164,7 +1165,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v <= Number(r.reads)).join(",") });
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v <= (isCount(r.reads) ? r.reads : 7)).join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }

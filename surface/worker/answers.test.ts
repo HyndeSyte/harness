@@ -757,11 +757,13 @@ describe("snapshot version 7 in the store's order", () => {
     };
     expect([await upload(), await read(), await read("7"), await upload()]).toEqual([7, 200, 200, 7]);   // an older app, or none yet
     expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
-    for (const old of [undefined, "7", "x", "0"]) {
-      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, NOT, 7, 200, 7]);   // an old tab, or an older app put back
+    // An old tab that doesn't say what it reads can't read it, and changes nothing for the page beside it.
+    for (const old of [undefined, "", "x", "0", "-7"]) expect([old, await read(old), await upload(), await read(old), await upload(), await read("8")]).toEqual([old, NOT, 8, NOT, 8, 200]);
+    for (const old of ["7", "6"]) {
+      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, NOT, 7, 200, 7]);   // one that says it reads less
       expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
     }
-    // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
+    // One that says 7 left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
     for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, NOT, 7]);
     expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
     // The exporter's own reads say nothing about a page.
@@ -794,6 +796,21 @@ describe("snapshot version 7 in the store's order", () => {
     broken = true;
     const r = await worker.fetch(new Request(`${APP}/snapshot`, { headers: { "cf-access-jwt-assertion": await ownerJwt(), "x-surface-reads": "8" } }), e);
     expect([r.status, (await list(e, 0)).headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
+  });
+
+  test("a note that can't be read, or isn't a version, never keeps the link from its queue: it is told 7", async () => {
+    at(0);
+    let broken = false;
+    const map = new Map<string, unknown>();
+    const e = env({ get: async (k) => { if (broken && k === "page:reads") throw new Error("gone"); return map.get(k); }, put: async (k, v) => void map.set(k, structuredClone(v)) });
+    await worker.fetch(new Request(`${APP}/snapshot`, { headers: { "cf-access-jwt-assertion": await ownerJwt(), "x-surface-reads": "12" } }), e);
+    // No more than this Worker takes is kept, whatever a later build reads.
+    expect(map.get("page:reads")).toBe(8);
+    const said = async () => { const r = await list(e, 0); return [r.status, r.headers.get("x-surface-reads")]; };
+    expect(await said()).toEqual([200, "3,4,5,6,7,8"]);
+    for (const bad of [7.5, "x", {}, Infinity, -1]) { map.set("page:reads", bad); expect([bad, await said()]).toEqual([bad, [200, "3,4,5,6,7"]]); }
+    broken = true;
+    expect(await said()).toEqual([200, "3,4,5,6,7"]);
   });
 
   test("a version 8 whose overdue or put-off list isn't its shape is refused", async () => {

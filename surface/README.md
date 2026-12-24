@@ -574,24 +574,26 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   the held ones by line. At most 300 are listed and the rest counted as held back.
   An Asked or Written day still to come is null, as one that can't be read is, so no age is made up for it.
   No file, or not exactly one such table, is null, and never stops the rest of the upload.
-- **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
-  open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
-  is tried alone as the list is built, and one whose text can't be sent is left out or held, and counted. Any other
-  fault still fails the export.
-- **Deploying.** In any order, and either can be put back. Each page says on every read, in `x-surface-reads`, the newest
+- **A text that can't be sent never stops an upload.** The checks before signing refuse the whole snapshot, so such a
+  text is caught as its list is built, each kind in its own way: an open item, a put-off idea or a device is left out
+  and counted; a row that waits on his tap shows the general line, an answer's button is left off, and the reason an
+  answer didn't go shows its own general line. Any other fault still fails the export.
+- **Deploying.** In any order, and either can be put back (an app from before version 8: as in the last point here). Each page says on every read, in `x-surface-reads`, the newest
   version it reads. The Worker keeps what the last one said (`page:reads`) and names 8 to the link only after a page that
   reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
   (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
 - **A page that can't read version 8** (one left open on an older build, or an older app put back) is sent
   a stored one all the same, and says it can't read it: "This page is out of date" with Reload, or on a build from before
   that wording "The newest update is in a format this app doesn't know yet" with Retry. Never a 401, which every build
-  words as a sign-in that ran out. That read also stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
-  that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
-  overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
-  after the upload (Deploy by hand, step 6).
-- **Going back to a Worker from before version 8**: put the older app back first, open it
-  once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
-  version 8 it finds stored, so nothing Cain sends would go up.
+  words as a sign-in that ran out. One that says a lower version in `x-surface-reads` also stops the Worker naming 8, so
+  Cain's next upload, a minute or so later, is a version 7 it reads, until the next page that reads 8. One that says
+  nothing (every build from before the header) changes nothing: it can't take the overdue row and the saved ideas off a new
+  page beside it, and shows nothing newer until it is reloaded. Reload every open page after the upload (Deploy by hand,
+  step 6).
+- **Going back to before version 8**: put the older app back first and close every other page. That app doesn't say what
+  it reads, so open it and run `fetch("/snapshot", { headers: { "x-surface-reads": "7" } })` once in the browser's
+  console; without it, it can't show anything newer. Wait until it shows a view newer than that. Only then the Worker, if
+  that goes back too: one that old refuses a version 7 over the version 8 it finds stored, so nothing Cain sends would go up.
 
 ### Privacy: it fails closed
 
@@ -1754,7 +1756,7 @@ revision).
    ```
 
 6. **Reload every page of the site left open** in any browser the operator can reach. A page still on the build before
-   reads an older snapshot version, and until it is reloaded it can take turns with the new one (version 8, above).
+   reads an older snapshot version, and shows nothing newer until it is reloaded (version 8, above).
 
 The Worker's secrets are set by the operator with `"$W" secret put <NAME> --config
 surface/worker/wrangler.deploy.toml` (each value typed or piped in, never written to a file in the repository),

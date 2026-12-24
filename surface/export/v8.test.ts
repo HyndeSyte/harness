@@ -2,7 +2,7 @@
 // overdue promises are handed in (--overdue), which the App's feed does once the Worker reads version 8.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonical, SCHEMA_V8, wellFormed } from "../shared/canonical";
@@ -60,6 +60,23 @@ describe("what is put off, from the record", () => {
     expect([later!.list.length, String(later!.list.at(-1)!.title), later!.excluded, later!.unwritten, held.length]).toEqual([LATER_MAX, `Idea ${LATER_MAX - 1}`, 2, 1, 2]);
   });
 
+  test("whatever a row says, what is listed passes the signing gate, and a row that gate would refuse alone is held", () => {
+    const base = plainSignedCopy(build(null, []).snapshot, "0".repeat(16)) as SignedV7;
+    const signs = (later: unknown) => { try { checkSigned({ ...base, later } as never, policy); return true; } catch { return false; } };
+    const bits = ["Sort", "the garage", "Juniper", "Robin", "$5", "555 014 2368 99", "#private", "\u200d", "\u0301", "\ufdfa", "\ufb01g", "\u0007", "\u2028", "\ud800", "x".repeat(58), "Caf\u00e9", "lawyer"];
+    const days = ["", "2026-12-05", "Nov 20", "0000-00-00", "+275760-09-12T00:00:00Z", "-000001-01-01"];
+    let seed = 7, listed = 0, out = 0;
+    const pick = <T,>(a: readonly T[]) => a[(seed = (seed * 48271) % 2147483647) % a.length];
+    for (let i = 0; i < 1500; i++) {
+      const [area, title, asked, since] = [pick(["home", "farm", "Home", "garden"]), Array.from({ length: pick([1, 2, 3]) }, () => pick(bits)).join(" "), pick(days), pick(days)];
+      const { later } = read(`| L1 | ${area} | ${title} | ${asked} | ${since} |\n`);
+      expect([title, asked, since, signs(later)]).toEqual([title, asked, since, true]);
+      if (later!.list.length) listed++;
+      else if (!signs({ unwritten: 0, excluded: 0, list: [{ area: area.toLowerCase(), title, asked: null, since: null }] })) out++;
+    }
+    expect([listed > 100, out > 100]).toEqual([true, true]);
+  });
+
   test("no file, no such table or two of them can't be shown; a table with no rows is a real nothing", () => {
     for (const text of [undefined, "", "# Later\n", HEAD.replace("Title", "Name"), `${HEAD}\n${HEAD}`]) expect([text, laterOf(text, policy, 0).later]).toEqual([text, null]);
     expect(read("").later).toEqual({ unwritten: 0, excluded: 0, list: [] });
@@ -84,6 +101,13 @@ describe("version 8 built, signed and checked", () => {
     expect(await verifyVerdict({ ...signed, later: null } as never, keys)).toBe("bad");
     // Neither source to read: both can't be told, and the rest still goes.
     expect(signSnapshot(build(null, null).snapshot, pk, policy)).toMatchObject({ version: 8, overdue: null, later: null });
+    // Nor one that can't be read at all: a folder where the ideas' file should be.
+    const dir = record(null);
+    mkdirSync(join(dir, "state", "later.md"));
+    expect(signSnapshot(buildSnapshot(dir, policy, NOW, null, undefined, null, { ...parseWaiting(waiting()), overdue: [] }).snapshot, pk, policy)).toMatchObject({ version: 8, overdue: { count: 0 }, later: null });
+    // Overdue promises that came by another way than the file are held to its shape and its most, else not known.
+    for (const [list, n] of [[Array(LATE_MAX).fill({ item: "P206", days: 1 }), LATE_MAX], [Array(LATE_MAX + 1).fill({ item: "P206", days: 1 }), null], [[{ item: "P206", days: 0 }], null], [[null], null], [[{ item: 5, days: 1 }], null], ["P206", null]] as const)
+      expect((signSnapshot(build(null, list as never).snapshot, pk, policy) as SignedV7).overdue?.count ?? null).toBe(n);
   });
 
   test("the last gate reads the titles and the codes again, whatever built them", () => {

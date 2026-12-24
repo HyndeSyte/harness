@@ -245,7 +245,9 @@ export interface State {
   wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry & { unread?: number }>;
   // Cain 0.35.13: the rows that can't be read (C.unreadOf), each with when he and Cain were last told, when it broke again
   // (back) and whether it can be read now (gone, kept a day); and the last try to tell.
-  unread?: Record<string, { name: string; rows?: number; sigs?: string[]; seen?: { told?: C.Seen; cain?: C.Seen }; told?: number; cain?: number; back?: number; gone?: boolean }>; unreadTried?: number;
+  unread?: Record<string, { name: string; rows?: number; sigs?: string[]; seen?: { told?: C.Seen; cain?: C.Seen }; told?: number; cain?: number; back?: number; gone?: boolean }>;
+  // A telling not taken, his or Cain's: when it was last tried, and how often in a row.
+  unreadOwed?: { told?: { at: number; n: number }; cain?: { at: number; n: number } };
   // What their count is held against, since the last upload's moves with every one: the dry run he last turned on, or
   // the fewest since. A state from before has none: such a row refused every upload then.
   good?: { unread: number };
@@ -397,21 +399,27 @@ export function makeFeed(e: Env) {
   // rows' digests, so a row that only moves is not told again, and a new one is in the next day's line, never a line
   // of its own that day); with none left, the next one is new. What it says holds while uploads are held too:
   // the site leaves the rows out from its next update. One not taken is
-  // tried again after 5 minutes. With no rows given, only what is owed.
+  // tried again after 5 minutes, then further apart, to an hour (C.retryBackoff), and logged once; his and Cain's wait
+  // apart. With no rows given, only what is owed.
   const tellUnread = (rows?: C.Unread[]) => {
     const now = e.now(), was = st.unread ?? {};
     if (rows) st.unread = { ...Object.fromEntries(Object.entries(was).filter(([, x]) => now - Math.max(x.told ?? 0, x.cain ?? 0) < C.DAY).map(([k, x]) => [k, { ...x, gone: true }])),
       ...Object.fromEntries(rows.map((r) => [r.key, { ...was[r.key], name: r.name, rows: r.rows, sigs: r.sigs, gone: false, ...(was[r.key]?.gone ? { back: now, seen: {} } : {}) }])) };
-    else if (now - (st.unreadTried ?? 0) < 5 * C.MIN) return;
     for (const who of ["told", "cain"] as const) {
+      const owed = st.unreadOwed?.[who];
+      if (owed && now - owed.at < C.retryBackoff(owed.n)) continue;
+      st.unreadOwed = { ...st.unreadOwed, [who]: undefined };
       const fresh = Object.values(st.unread ?? {}).filter((x) => !x.gone && (x.sigs ? C.unreadLate(x[who] ?? 0, now) && C.unreadNews(x, x.seen?.[who])
         : now - (x[who] ?? 0) >= C.DAY && (x.back ?? 1) > (x[who] ?? 0)));
       // 20 to a line, which notice.sh cuts at 400 characters.
       while (fresh.length) {
         const some = fresh.splice(0, 20), names = some.map((x) => x.name).join(", ");
-        st.unreadTried = now;
         if (who === "told" ? notice("say", `Cain can't read ${names} on your list, so your site leaves ${some.reduce((a, x) => a + (x.rows ?? 1), 0) > 1 ? "them" : "it"} out from its next update until that is fixed.`, "quiet") !== 0
-          : !(e.relay ?? linkRelay)(`His site leaves out what can't be read on his list: ${names}. Fix each in the record: its row in state/PENDING.md, its line in state/surface.md or its hold. The App tells him itself.`)) break;
+          : !(e.relay ?? linkRelay)(`His site leaves out what can't be read on his list: ${names}. Fix each in the record: its row in state/PENDING.md, its line in state/surface.md or its hold. The App tells him itself.`)) {
+          st.unreadOwed[who] = { at: now, n: (owed?.n ?? 0) + 1 };
+          if (!owed) log(`${who === "told" ? "he" : "Cain"} couldn't be told which rows can't be read: tried again after 5 minutes, then further apart, up to an hour`);
+          break;
+        }
         for (const x of some) x[who] = now, x.sigs && (x.seen = { ...x.seen, [who]: C.seenOf(x) });
       }
     }
@@ -678,11 +686,11 @@ export function makeFeed(e: Env) {
     }
     // Its own try: the exporter reads a missing file as not known (null), and the snapshot keeps its version.
     if (overdue !== undefined) {
-      overduePinned = true;
       try { writeAtomic(join(run, "overdue.json"), C.overdueFile(overdue), 0o640, SG); }
       catch (x) { log(`the overdue promises weren't written (${(x as Error).message}): not known this run`); }
     }
     writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true;
+    overduePinned = overdue !== undefined;   // only beside the rows: the exporter takes --overdue with --waiting alone
   };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
@@ -696,7 +704,9 @@ export function makeFeed(e: Env) {
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
     // Cain 0.35.13: the rows that can't be read come out of the counts, into their own; a report without them counts nothing.
     const list = readNoFollow(join(run, "record", "state", "PENDING.md"), 8 << 20);
-    const bad = C.unreadOf(text.toString("utf8"), typeof list === "string" ? "" : list.toString("utf8"));
+    // With the pinned list itself unread no row can be told from another, so the check counts nothing.
+    if (typeof list === "string") log(`the run's copy of the list couldn't be read (${list}): nothing is uploaded`);
+    const bad = typeof list === "string" ? null : C.unreadOf(text.toString("utf8"), list.toString("utf8"));
     const all = r && bad ? C.readable(C.countsOf(r.err), bad.length) : null;
     if (all) tellUnread(bad!);
     rmSync(report, { force: true });
@@ -987,16 +997,18 @@ export function makeFeed(e: Env) {
     // the newer of the two, as B is.
     const known = [...flagIn.prints!, ...(last?.prints ?? [])];
     const ref = (flagIn.at > (last?.at ?? 0) ? flagIn.prints! : last?.prints ?? flagIn.prints!).length;
-    const g1 = C.gate(c.counts, B, c.prints, known, ref), lost = g1 !== "empty" && C.isJump(unread, could), gt = lost ? "jump" : g1;
+    const g1 = C.gate(c.counts, B, c.prints, known, ref), lost = g1 !== "empty" && C.isJump(unread, could), gt = lost ? "jump" : g1, vocab = g1 === "vocab";
     if (gt !== "ok") {
       st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       // The hold is always raised with its cause (raise sends nothing for the same cause), so a hold after a good
       // upload cleared the alarm is never silent; at most one dry run ask a day because of the word-list gate.
-      raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
-        : lost ? `${unread} rows on your list can't be read` : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
-      if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
+      // Two reasons at once are both said, the unreadable rows first: notice.sh's words for them alone go only by a cause
+      // that ends with them.
+      const other = vocab ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before` : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`;
+      raise(gt === "empty" ? "surface-empty" : "surface-dropped", !lost ? other : `${unread} rows on your list can't be read${g1 === "ok" ? "" : `; ${other}`}`);
+      if (vocab && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
       if (gt !== "empty") dryLine(c, d2.owner, now, false, texts);
-      if (gt === "vocab") st.asked = now;
+      if (vocab) st.asked = now;
       return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";
     }
     // Point 10 and 1: one active key, the feed's own; the policy unchanged since it was pinned.

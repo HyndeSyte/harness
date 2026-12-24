@@ -79,6 +79,12 @@ describe("the rules", () => {
     // Once a day, and no wait when the last time is ahead of the clock.
     expect([C.unreadLate(100, 100 + C.DAY - 1), C.unreadLate(100, 100 + C.DAY), C.unreadLate(100, 99), C.unreadLate(0, 0)]).toEqual([false, true, true, false]);
     expect([C.unreadOf(`a\n${C.ROW_WARNINGS}\n\nmore:\n${row(5)}`, list), C.unreadOf(row(3), list)]).toEqual([[], null]);
+    // A line of any other shape counts nothing at all, wherever it stands: never passed over.
+    for (const odd of ["/r/state/surface.md:4: row skipped, two lines for one item", "/r/state/PENDING.md:3: row dropped, new words", "  - and 3 more"])
+      for (const part of [`${row(3)}${odd}\n`, `${odd}\n${row(3)}`]) expect([odd, C.unreadOf(`a\n${C.ROW_WARNINGS}\n${part}\nmore:\n`, list)]).toEqual([odd, null]);
+    // Taken out and put back is the count as it was; more than the other rows is no count.
+    const all = { rowsIn: 9, term: 1, word: 0, other: 3, up: 5, vocab: 0, allow: 0 }, out = C.readable(all, 2);
+    expect([out, C.readable(out, -2), C.readable(all, 4), C.readable(null, 1)]).toEqual([{ ...all, rowsIn: 7, other: 1, unread: 2 }, { ...all, unread: -2 }, null, null]);
     expect(X.reportText({ areas: {}, warnings: [], leftovers: [], unknowns: [], nameLike: [] })).toContain(`\n${C.ROW_WARNINGS}\n\n`);
     expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
     expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary, 0 by the allow list.")).toBeNull();
@@ -2313,6 +2319,8 @@ describe("0.28.0: answering from the site", () => {
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("uploaded");
     expect(r.puts().at(-1)).not.toHaveProperty("o");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(r.calls().join()).not.toContain("--overdue");   // no check and no upload names one: version 7 (surface/export/v8.test.ts)
     writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
@@ -3081,6 +3089,60 @@ describe("rows that can't be read", () => {
     r.advance(5 * C.MIN);
     for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("up to date");
     expect([told(r), cain(r)]).toEqual([["P100"], ["P100"]]);
+  });
+
+  test("a telling that keeps failing is tried further and further apart, up to an hour, and logged once; his goes on without Cain's", async () => {
+    const r = await enabled();
+    r.relay.refuse = 99;
+    const lines: string[] = [], was = console.log;
+    console.log = (...x: unknown[]) => void lines.push(x.join(" "));
+    try {
+      expect(await go(r, [0])).toBe("uploaded");
+      for (let min = 0; min < 180; min += 2) await r.tick();
+    } finally { console.log = was; }
+    // At 0, 5, 15, 35, 75 and 135 minutes, each at the next tick of 2 minutes.
+    expect(r.relay.lines.filter((x) => x.startsWith("His site leaves out"))).toHaveLength(6);
+    expect(lines.filter((x) => x.includes("couldn't be told which rows can't be read"))).toHaveLength(1);
+    expect(await go(r, [0, 1])).toBe("uploaded");
+    expect(told(r)).toEqual(["P100", "P101"]);
+    r.relay.refuse = 0;
+    r.advance(C.HOUR);
+    await r.tick();
+    expect(cain(r)).toEqual(["P100, P101"]);
+  });
+
+  test("two reasons at once are both told, and new rows by a word list still ask once a day at most", async () => {
+    const r = await enabled(), prints = Array.from({ length: 5 }, (_, i) => `${i}`.repeat(16));
+    const both = async (o: object, k: number) => {
+      r.ctl({ unread: upTo(k).map((i) => 3 + i), ...o });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n${upTo(k).map((i) => `| P${100 + i} |\n`).join("")}| P${++n} |\n`);
+      return r.tick();
+    };
+    expect(await both({ counts: [37, 1, 0, 16, 20] }, 5)).toBe(HELD);
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read; 12 rows left out, 20 up");
+    const asks = () => r.card.asked.filter((x) => "n" in x).length + r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length;
+    expect(await both({ counts: [27, 1, 0, 6, 20, 5], prints }, 5)).toBe(HELD);
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read; 5 new rows up only through a word list, 0 before");
+    const n1 = asks();
+    expect(await both({ counts: [28, 1, 0, 7, 20, 5], prints }, 6)).toBe("held: many new rows up only through a word list; asked already today");
+    expect(asks()).toBe(n1);
+    const t = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dropped", "5 rows on your list can't be read; 12 rows left out, 20 up"]).stdout.toString();
+    for (const x of ["Many more rows than before would be left off your site", "5 rows on your list can't be read; 12 rows left out, 20 up"]) expect(t).toContain(x);
+  });
+
+  test("with the run's copy of the list gone the check counts nothing; with the live rows not pinned, no overdue file is named", async () => {
+    const r = await enabled();
+    r.ctl({ counts: [10, 1, 0, 3, 6], unread: [3, 4] });
+    const feed = makeFeed({ ...r.e }), pin = () => feed.pin(sh(join(r.R, "work"), "rev-parse", "HEAD"), feed.digests()!);
+    pin();
+    expect(feed.check().counts).toMatchObject({ unread: 2 });
+    rmSync(join(r.e.feed, "run", "record", "state", "PENDING.md"));
+    expect(feed.check().counts).toBeNull();
+    pin();
+    mkdirSync(join(r.e.feed, "run", "waiting.json.tmp"), { recursive: true });
+    expect(() => feed.pinWaiting("{}", undefined, [])).toThrow();
+    feed.check();
+    expect(JSON.parse(r.calls().at(-1)!).a).not.toContain("--overdue");
   });
 
   test("a report that doesn't say which rows couldn't be read, or names more than were left out, uploads nothing", async () => {

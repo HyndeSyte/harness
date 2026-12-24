@@ -1761,7 +1761,11 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
       return t === null || t > madeAt ? null : gateTime(t); // a day still to come has no age
     };
     const area = c("area").toLowerCase(), title = c("title");
-    if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (later.list.length >= LATER_MAX || !(AREAS as readonly string[]).includes(area) || !isLine(title, PLAIN_TITLE_MAX) || normalise(title) !== title || isPlainExcluded(policy, title) || namesConfigured(policy, title)))) {
+    // The signing gate's own check, on this row alone: one it would refuse is held here, never the whole upload.
+    const refused = () => {
+      try { checkLater({ unwritten: 0, excluded: 0, list: [{ area, title, asked: day("asked"), since: day("written") }] }, policy); return false; } catch { return true; }
+    };
+    if (Object.values(r.cells).some(oversize) || linePrivate(r) || (!empty(title) && (later.list.length >= LATER_MAX || refused()))) {
       later.excluded++;
       held.push(r.line);
     } else if (empty(title)) later.unwritten++;
@@ -1771,9 +1775,10 @@ export function laterOf(text: string | undefined, policy: Policy, madeAt: number
 }
 // Each overdue promise on the code of one of the snapshot's own items, or on none.
 const overdueOn = (list: LateIn[] | null, items: readonly ExportItem[]): Overdue | null => {
-  if (!list) return null;
+  const late = lateList(list);
+  if (!late) return null;
   const ids = new Map(items.map((i) => [i.id.toUpperCase(), i.id]));
-  return { count: list.length, list: list.map((e) => ({ item: ids.get(e.item.toUpperCase()) ?? null, days: e.days })) };
+  return { count: late.length, list: late.map((e) => ({ item: ids.get(e.item.toUpperCase()) ?? null, days: e.days })) };
 };
 
 // Whether a text names a configured person (owner_names or names, in any part, case or accent): the
@@ -1969,7 +1974,7 @@ export function itemOf(
   if (linePrivate(line)) return { kind: "excluded" };
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
-  if ([hold?.taken, hold?.renewed].some((t) => t && typeof t !== "string")) return { kind: "skipped", reason: "its hold has a time that isn't text" };
+  if ([hold?.taken, hold?.renewed].some((t) => t !== undefined && t !== null && typeof t !== "string")) return { kind: "skipped", reason: "its hold has a time that isn't text" };
   const at = (t: string | undefined) => toTime(t, madeAt);
   const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed), changed !== null && changed <= madeAt ? changed : null].filter(
     (t): t is number => t !== null,
@@ -2084,11 +2089,12 @@ export interface WaitingInput {
 // The overdue file (--overdue, `{count, list}` or null). One that can't be read or doesn't add up is null, never an
 // empty list, and never holds up his cards; so is one past LATE_MAX, which could grow an upload past what the Worker takes.
 export const LATE_MAX = 500;
+const lateList = (v: unknown): LateIn[] | null =>
+  Array.isArray(v) && v.length <= LATE_MAX && v.every((e) => typeof e?.item === "string" && isCount(e.days) && e.days > 0) ? v.map((e: LateIn) => ({ item: e.item, days: e.days })) : null;
 export function parseOverdue(read: () => string): LateIn[] | null {
   try {
-    const { count, list } = JSON.parse(read());
-    const ok = Array.isArray(list) && count === list.length && count <= LATE_MAX && list.every((e) => typeof e.item === "string" && isCount(e.days) && e.days > 0);
-    return ok ? list.map((e: LateIn) => ({ item: e.item, days: e.days })) : null;
+    const { count, list } = JSON.parse(read()), late = lateList(list);
+    return count === late?.length ? late : null;
   } catch {
     return null;
   }
@@ -2812,7 +2818,9 @@ function buildWith(
         snapshot = { ...snapshot, version: SNAPSHOT_VERSION_7, talk: t.talk };
         site.talk = { entries: t.talk.thread.length, dropped: t.dropped };
         if (waitingIn.overdue !== undefined) {
-          const l = laterOf(source.read(LATER_FILE), policy, madeAt);
+          let text: string | undefined;
+          try { text = source.read(LATER_FILE); } catch { /* can't be told: null, as with no file */ }
+          const l = laterOf(text, policy, madeAt);
           snapshot = { ...snapshot, version: SNAPSHOT_VERSION_8, overdue: overdueOn(waitingIn.overdue, items), later: l.later };
           laterHeld = l.held;
         }
@@ -3283,10 +3291,14 @@ function checkV8(value: unknown, policy: Policy, notices?: RecordedNotices): voi
   checkV7(v7Part(s), policy, notices);
   const op = overdueProblem(s.overdue, (s.items as Item[]).map((i) => i.id));
   if (op) throw new Error(`snapshot.overdue: ${op}`);
-  const lp = laterProblem(s.later);
+  checkLater(s.later, policy);
+}
+// The put-off list's part of it, which laterOf asks of each row too.
+function checkLater(v: unknown, policy: Policy): void {
+  const lp = laterProblem(v);
   if (lp) throw new Error(`snapshot.later: ${lp}`);
-  everyStringNormal(s.later, "snapshot.later");
-  ((s.later as Later | null)?.list ?? []).forEach((r, i) => checkPlainTexts([r.title], policy, `snapshot.later.list[${i}]`));
+  everyStringNormal(v, "snapshot.later");
+  ((v as Later | null)?.list ?? []).forEach((r, i) => checkPlainTexts([r.title], policy, `snapshot.later.list[${i}]`));
 }
 
 // --- keys and signatures ------------------------------------------------------------------

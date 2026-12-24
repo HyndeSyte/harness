@@ -92,13 +92,15 @@ describe("the vendored exporter: a processing fault fails the build", () => {
     expect(buildSnapshot(dir, policy, at).snapshot.items.length).toBe(2);
     expect(() => buildSnapshot(dir, { ...policy, names: null } as any, at)).toThrow();
     const hold = (h: unknown) => writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: h }));
-    for (const bad of [5, true, {}, ["2026-12-01"]]) for (const k of ["taken", "renewed"]) {
+    for (const bad of [5, 0, true, false, {}, ["2026-12-01"]]) for (const k of ["taken", "renewed"]) {
       hold({ holder: "laptop:x", [k]: bad });
       const b = buildSnapshot(dir, policy, at);
       expect([b.snapshot.items.map((x) => String(x.id)), b.snapshot.skipped_rows, b.upPrints?.length, b.heldPrints?.length]).toEqual([["P302"], 1, 1, 1]);
       expect(JSON.stringify(b.snapshot)).not.toContain("P301");
       expect(b.warnings).toEqual([expect.stringMatching(/PENDING\.md:5: row skipped, its hold has a time that isn't text$/)]);
     }
+    // A hold with no time at all is no fault.
+    for (const none of [{ taken: null, renewed: null }, {}]) { hold({ holder: "laptop:x", ...none }); expect(buildSnapshot(dir, policy, at).snapshot.items.length).toBe(2); }
     writeFileSync(join(dir, "state", "holds.json"), "{broken");
     expect(() => buildSnapshot(dir, policy, at)).toThrow();
   });
