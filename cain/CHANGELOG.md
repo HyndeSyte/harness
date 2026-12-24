@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.12
+
+- Cain now knows an all-day event's end is the last day it shows, so a stay should no longer run a day long. If one looks long, he checks it against your message.
+
 ## 0.35.11
 
 - An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
