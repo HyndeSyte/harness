@@ -161,11 +161,11 @@ export class SiteStore {
     } catch { return null; }
   }
   devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : []; }
-  // False when that list can't be trusted: no file yet, a damaged one, or one with no whole device in it. A single odd
-  // entry costs only itself.
+  // False when that list can't be trusted: no file yet, a damaged one, or one with a device in it, or all of it, that
+  // isn't whole. What names no device costs only itself.
   devicesKnown(): boolean {
     const d = readJson<unknown>(this.devicesPath, null);
-    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id) && Number.isFinite(x.last_used)));
+    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id))) && d.every((x) => !isDeviceId(x?.id) || Number.isFinite(x.last_used));
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
@@ -298,7 +298,7 @@ export class SiteAnswers {
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
   }
   private tellCalendar(): void {
-    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null, this.d.store.devices().map((x) => x.id)); }
+    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null, this.d.store.devices().filter((x) => !(this.d.now() - x.last_used > DEVICE_LAPSE_MS)).map((x) => x.id)); }
     catch { this.log("his calendar couldn't be told his devices"); }
   }
   private boxes(): Record<string, string> {

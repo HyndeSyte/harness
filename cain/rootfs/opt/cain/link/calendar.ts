@@ -68,7 +68,8 @@ export class SiteCalendar {
   private last: Promise<void> = Promise.resolve();
   private said = new Set<string>();                // why nothing goes, each logged once until something does
   private late: number | null = null;              // since when a parcel is unsent
-  private shut = false;                            // and it leaves out a device the site's parcel is, or may be, sealed for
+  private why = "";                                // why the last one didn't go; "" once the site holds what is wanted
+  private seen = new Set<string>();                // the devices listed in this run: who the site's parcel may be for while the note can't be read
   private unread: number | null = null;            // since when the device list can't be read while the site holds a parcel
   private raised: string | null = null;            // the alarm that stands, "" for none; null at the start: one may, from before
   constructor(private d: CalendarDeps) {}
@@ -104,6 +105,7 @@ export class SiteCalendar {
   // those a list like that still names, so one that is gone from it is shut out all the same, and everyone is when the note of who can open it can't be read either.
   devices(boxes: Record<string, string> | null, ids: string[] = []): void {
     this.boxes = boxes; this.ids = ids;
+    for (const id of boxes ? Object.keys(boxes) : ids) this.seen.add(id);
     const kept = this.kept();
     if (boxes) this.unread = null;
     else if (this.unread === null && (kept.for?.length !== 0 || (ids.length && kept.n))) this.unread = this.d.now();
@@ -148,14 +150,18 @@ export class SiteCalendar {
   private failed(why: string, w: { boxes: Record<string, string>; key: string } | null): void {
     if (!this.said.has(why)) { this.said.add(why); this.log(`not sent (${why}); trying again`); }
     const kept = w && this.kept();
-    // A note that can't be read: one was sent, and it may be sealed for anyone (a site with no route holds none).
-    if (!kept || kept.n > 0 || !NOT_YET.includes(why) || (!kept.for && why !== NO_ROUTE)) {
-      this.late ??= this.d.now();
-      if (kept && w) this.shut = !kept.for || kept.for.some((id) => !Object.hasOwn(w.boxes, id));
-    }
+    this.why = why;
+    if (!kept || kept.n > 0 || !NOT_YET.includes(why)) this.late ??= this.d.now();
     this.waits = w?.key ?? "";
     this.cancel?.();
     this.cancel = (this.d.later ?? timer)(() => { this.cancel = null; this.waits = ""; this.stepped = false; void this.send(); }, Math.min(RETRY_MS * 2 ** Math.min(this.fails++, 10), RETRY_MAX_MS));
+  }
+  // Whether a device that is gone, or lapsed, may still open the site's parcel while the next one doesn't go. With no note
+  // to read, only one this run saw go (a site with no route, that never took one, holds none).
+  private shut(): boolean {
+    const { boxes, ids } = this, kept = this.kept();
+    if (!this.why || (this.why === NO_ROUTE && !kept.n)) return false;
+    return (kept.for ?? [...this.seen]).some((id) => (boxes ? !Object.hasOwn(boxes, id) : !ids.includes(id)));
   }
   // The site holds what is wanted. `took`: it just took it. An alarm from before a restart is over then too, but with no
   // days held that isn't known.
@@ -163,15 +169,16 @@ export class SiteCalendar {
     if (took && this.said.size) this.log("it goes up again");
     if (took) this.said.clear();
     this.cancel?.(); this.cancel = null;
-    this.waits = ""; this.fails = 0; this.late = null; this.shut = false;
-    if (this.unread === null && (this.raised || ((took || this.days) && this.raised === null))) { this.raised = ""; this.d.clearAlarm(); }
+    this.waits = ""; this.fails = 0; this.late = null; this.why = "";
+    // While the list can't be read only the removal is over: the list is told again (watch).
+    if (this.unread === null ? this.raised || ((took || this.days) && this.raised === null) : took && (this.raised === REMOVED || this.raised === null)) { this.raised = ""; this.d.clearAlarm(); }
   }
   // The alarm: at once for a device still let in, for the rest after ALARM_AFTER_MS.
   private watch(): void {
     const now = this.d.now(), long = (since: number | null) => since !== null && now - since >= ALARM_AFTER_MS;
     if (this.late !== null && this.late > now) this.late = now;             // the clock was set back
     if (this.unread !== null && this.unread > now) this.unread = now;
-    const due = this.shut ? REMOVED : long(this.late) ? LATE : long(this.unread) ? UNREAD : "";
+    const due = this.shut() ? REMOVED : long(this.late) ? LATE : long(this.unread) ? UNREAD : "";
     if (!due || due === this.raised || (this.raised && due !== REMOVED)) return;
     this.raised = due;
     this.log(`alarm raised: ${due}`);
@@ -209,7 +216,7 @@ export class SiteCalendar {
       if (status === 400 || status === 409) said = (await r.json().catch(() => null)) ?? {}; else await r.body?.cancel();
     } catch { return "no answer"; }
     if (status === 200) {
-      this.past = { n: parcel.n, at: parcel.at };
+      this.past = { n: parcel.n, at: parcel.at }; this.seen = new Set(ids);
       try { this.d.store.saveCalendarFor({ for: ids, ...this.past }); } catch { /* more noted than need be, and 409 says the rest: no harm */ }
       return null;
     }

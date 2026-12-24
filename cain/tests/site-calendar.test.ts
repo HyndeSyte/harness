@@ -454,7 +454,7 @@ test("one odd entry in the device list costs only that entry", async () => {
   const s = await setup();
   const one = await s.add(A);
   const list = JSON.parse(readFileSync(s.store.devicesPath, "utf8"));
-  writeFileSync(s.store.devicesPath, JSON.stringify([null, { id: "x" }, 5, { id: B }, ...list]));
+  writeFileSync(s.store.devicesPath, JSON.stringify([null, { id: "x" }, 5, ...list]));
   s.take(days()); s.site.refresh(); await idle(s.calendar);
   expect(await s.open(one)).toEqual(days());
   expect(s.site.remove(A)).toBe(true); await idle(s.calendar);
@@ -480,7 +480,9 @@ test("a removal that fails is told at once when who the parcel is for can't be r
   s.take(days()); await idle(s.calendar);
   writeFileSync(s.store.calendarForPath, "{");
   s.w.down = 503;
-  const again = s.make(); s.answers(again).remove(B); await idle(again);
+  const again = s.make(), site = s.answers(again); site.refresh(); await idle(again);
+  expect(s.alarms.raised).toEqual([]);            // the note alone says nothing of a device
+  site.remove(B); await idle(again);              // the same parcel, for none, still waits its time: told all the same
   expect(s.alarms.raised).toEqual([REMOVED]);
   // With days held, in the same run.
   const d = await setup();
@@ -515,6 +517,8 @@ test("a list whose devices have no readable last use counts as unreadable: nothi
   expect(s.alarms.raised).toEqual([UNREAD, REMOVED]);
   s.w.down = 0; await s.fire(s.calendar);
   expect(s.w.held!.keys).toEqual({});
+  // It is shut out, so that part is over; the list is still to be told.
+  expect(s.alarms).toEqual({ raised: [UNREAD, REMOVED, UNREAD], cleared: 2 });
   // After a restart too, though the site's parcel is for nobody by now.
   s.alarms.raised.length = 0;
   const again = s.make(), site = s.answers(again); site.refresh(); s.t.now += ALARM_AFTER_MS; site.refresh(); await idle(again);
@@ -529,9 +533,55 @@ test("neither the list nor the note of who the parcel is for can be read: it goe
     writeFileSync(s.store.calendarForPath, "{");
     s.store.saveDevices(s.store.devices().map((d: any) => { const { last_used, ...rest } = d; return rest; }));
     s.w.down = down;
-    const again = s.make(); expect(s.answers(again).remove(B)).toBe(true); await idle(again);
+    const again = s.make(), site = s.answers(again); site.refresh(); await idle(again);
+    expect(s.alarms.raised).toEqual([]);
+    expect(site.remove(B)).toBe(true); await idle(again);
     expect([Object.keys(s.w.held!.keys), s.alarms.raised]).toEqual(down ? [[A, B], [REMOVED]] : [[], []]);
   }
+});
+
+test("a note that can't be read is no removed device: a failed upload then is told by day, and no key or tokens not at all", async () => {
+  for (const why of ["503", "key"]) {
+    const s = await setup();
+    await s.add(A); await s.add(B);
+    s.take(days()); await idle(s.calendar);
+    writeFileSync(s.store.calendarForPath, "{");
+    if (why === "503") s.w.down = 503; else s.store.talk.key = async () => null;
+    const again = s.make(), site = s.answers(again); site.refresh(); s.take(days("2027-01-05T14:00:01Z"), again); await idle(again);
+    await s.fire(again);
+    expect(s.alarms.raised).toEqual([]);
+    s.t.now += ALARM_AFTER_MS; await s.fire(again);
+    expect(s.alarms.raised).toEqual(why === "503" ? [LATE] : []);
+    site.remove(B); await idle(again);
+    expect(s.alarms.raised).toEqual(why === "503" ? [LATE, REMOVED] : [REMOVED]);
+  }
+});
+
+test("one device with no readable last use makes the list unreadable: nothing is sealed without it, and it is told; one that lapsed meanwhile is shut out", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  const [a, b] = s.store.devices(), { last_used, ...odd } = b;
+  s.store.saveDevices([a, odd as any]); s.site.refresh(); s.take(days("2027-01-05T14:00:01Z")); await idle(s.calendar);
+  expect(Object.keys(s.w.held!.keys)).toEqual([A, B]);
+  s.t.now += ALARM_AFTER_MS; s.site.refresh(); await idle(s.calendar);
+  expect([s.w.puts.length, s.alarms.raised]).toEqual([1, [UNREAD]]);
+  s.store.saveDevices([{ ...a, last_used: s.t.now - 121 * 86_400_000 }, odd as any]); s.site.refresh(); await idle(s.calendar);
+  expect(s.w.held!.keys).toEqual({});
+});
+
+test("after a restart, days older than the site's are refused and clear nothing, though the site is still failing", async () => {
+  const s = await setup();
+  await s.add(A);
+  s.take(days()); await idle(s.calendar);
+  s.w.down = 503; s.take(days("2027-01-05T14:00:05Z")); await idle(s.calendar);
+  s.t.now += ALARM_AFTER_MS; await s.fire(s.calendar);
+  expect(s.alarms.raised).toEqual([LATE]);
+  s.alarms.cleared = 0;
+  const again = s.make(), site = s.answers(again); site.refresh();
+  expect(s.take(days("2027-01-05T13:59:59Z"), again).status).toBe(409); await idle(again);
+  expect(s.take(days("2027-01-05T14:00:03Z"), again).status).toBe(200); await idle(again);   // newer than the site's, but not up
+  expect(s.alarms.cleared).toBe(0);
 });
 
 test("an alarm from before a restart is cleared once the site is heard to hold later days than these, and not before that is known", async () => {
