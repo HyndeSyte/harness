@@ -208,10 +208,11 @@ def test_a_message_signed_by_his_device_is_no_tap(r):
     assert out["status"] == "nothing" and "him" not in out and r.kind.claims == []
 
 
-def test_with_a_change_a_copy_is_what_it_was_before_and_with_no_kind_a_tap_still_hears_so(r):
+def test_with_a_change_a_copy_is_words_typed_on_his_site_and_with_no_kind_a_tap_still_hears_so(r):
+    # With a change it is no tap: the proof isn't read, and the change waits on a card (site_change.py).
     reads = r.reads
     out = r.m.handover(paired=OWNER, message=r.copy(r.tap()), change={"changes": [dict(DENTIST, every="", kind="")]})
-    assert out["status"] == "nothing" and "him" not in out and r.reads == reads
+    assert out["status"] == "waiting for his tap" and "him" not in out and r.reads == reads
     r.m.c.site_taps.kinds.clear()
     assert r.hands()["him"] == site_taps.NO_THING
 

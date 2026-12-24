@@ -29,11 +29,13 @@ import time
 from concurrent.futures import Executor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, site_taps, site_words, vault, waiting, watch)
+               handover, policy, provenance, render, rules, scrub, site_change, site_taps, site_words, vault, waiting,
+               watch)
 from .calendar_change import CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
@@ -194,6 +196,8 @@ class Controller:
         # His signed taps on his site (site_taps.py): a kind of thing he can answer there registers in its `kinds`.
         self.site_taps = site_taps.Taps(self.ledger, lambda: site_words.Devices(
             self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id), self._site_tap_late)
+        self.site_taps.kinds[site_change.KIND] = site_change.Change(
+            self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p))
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -3242,6 +3246,9 @@ class Controller:
         self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
+        no = site_change.refusal(self.ledger, p)
+        if no:
+            return "refused", no
         if site and cid in (STOP, RESUME):
             return "refused", "Stop and Turn back on are tapped in Discord only."
         if cid in (STOP, RESUME):
@@ -3346,7 +3353,8 @@ class Controller:
                 if got is not None:
                     h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
                     return
-            if m is None or m not in mine:
+            typed = m is not None and m not in mine and params is not None and not h.undo
+            if not typed and (m is None or m not in mine):
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
                                     "nothing was done. Nothing changed.")
                 return
@@ -3382,6 +3390,8 @@ class Controller:
                 h.finish(*got)
                 return
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
+        if m not in mine:
+            flags.append("site")                             # the link's copy of words typed on his site
         if age > FRESH_S:
             flags.append("late")                             # his tap is the go, not the handover
         if later:

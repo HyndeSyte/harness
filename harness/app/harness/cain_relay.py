@@ -152,7 +152,7 @@ class CainLink:
 
     def card(self, text: str, rows: list, kind: str, *, expires: str | None = None,
              op: str | None = None, after: int | None = None, role: str | None = None,
-             ordinary: list[str] | None = None) -> int:
+             ordinary: list[str] | None = None, site: dict | None = None) -> int:
         """A card for Cain to show. `expires` (ISO time): when its buttons lapse, so the link takes
         them off then instead of leaving dead buttons for days (Cain 0.7.0; older links ignore it).
         `op`: the operation it is (its outbox row), so every retry is the same request to the link.
@@ -167,6 +167,8 @@ class CainLink:
             body["role"] = role             # what the card is, kept per message by the link (Cain 0.27.5)
         if ordinary is not None:
             body["ordinary"] = list(ordinary)   # even empty: it marks a specialist that takes site presses
+        if site:
+            body["site"] = site             # site_change.offer; an older link leaves it out
         out = self._call("POST", "/card", body, op=op, deadline=SEND_DEADLINE_S)
         if not isinstance(out.get("id"), int):
             raise LinkError(0, "no card id")

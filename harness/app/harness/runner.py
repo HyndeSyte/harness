@@ -368,6 +368,11 @@ class Runner:
                     run = still
         else:
             seen = None
+        from . import site_change
+        site = site_change.typed_on_site(self.ledger, job["id"])
+        if site and run:
+            # Typed on his site: the words prove nothing, so every change waits for his tap.
+            decide, run = run + decide, []
         if not run and not decide:
             cc.refuse_in_words(job, receipt, "there was nothing left to change")
             return
@@ -387,10 +392,11 @@ class Runner:
             shown = cc.preview_quiet(card_job, sub)
             why = ("an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
+                   "you typed this on your site, so it waits for your tap on the exact change." if site else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
                    "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
             self._offer(card_job, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,
-                        seen=shown, replaced=False, new_family=True, decide=loose_labels or ("Apply", "Leave it"))
+                        seen=shown, replaced=False, new_family=True, decide=loose_labels or (("Do it", "Not now") if site else ("Apply", "Leave it")))
 
     def cards_for(self, job, text: str) -> list[str]:
         """Its own recent cards, as he read them, when his message points at one: the one he
@@ -752,6 +758,10 @@ class Runner:
         # 0.28.0: a change he asked for (Cain built it and handed it over, or he chose it on a mail card) runs with no
         # card; only `decide`, a choice that is his alone, comes on one card with those two buttons.
         asked = change and self.calendar_change.asked(job["id"])
+        from . import site_change
+        if change and decide is None and site_change.typed_on_site(self.ledger, job["id"]):
+            # Typed on his site: never without his tap, a fresh card after a refused write included.
+            decide = ("Do it", "Not now")
         if change and not asked:
             # 0.24.7: its field-by-field lines no longer go on the card; whether any field is Cain's still
             # makes it a card.
