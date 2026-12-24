@@ -160,7 +160,7 @@ def test_it_never_waits_or_raises_and_asks_once_at_a_time():
     def boom(job):
         raise RuntimeError("no threads")
     broken = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=boom)
-    assert broken.latest(NOW, TZ, 42) == (None, []) and broken._going is False
+    assert broken.latest(NOW, TZ, 42) == (None, []) and not broken._going
     assert WorkBusy(Google(), lambda: "not a key", lambda: SETTINGS, spawn=lambda j: j()).latest(NOW, TZ, 42) == (None, [])
 
 
@@ -233,4 +233,146 @@ def test_the_message_leaves_out_his_copies_and_keeps_works_own():
              (z(9, 5), z(10, 5)))            # a day he has an all-day event: all-day events are never the match
     body, _ = build([dentist, said_no, free, all_day], [drive], work=("2027-01-05T14:00:00Z", work))
     assert body["work"] == work[1:]
-    assert body["read"]["work"] == "2027-01-05T14:00:00Z"
+    assert body["read"]["work"] == "2027-01-05T14:00:00Z" and body["read"]["work_same"] == 1
+
+
+# --- After the first review: only what is both copied to work and shown on the page can be his copy. ---
+
+from harness import site_days, sync_engine                                  # noqa: E402
+from harness.sync_model import DRIVE_THERE, FAMILY                          # noqa: E402
+from test_site_days import ADDRESS, src, u, want                            # noqa: E402
+from test_sync_engine import TOMORROW, activate, at, store, tick            # noqa: E402
+from test_sync_engine import w as world                                     # noqa: E402,F401
+
+READ = "2027-01-05T14:00:00Z"
+
+
+def days(srcs, wants=(), work=(), **more):
+    return build(srcs, wants, work=(READ, w(*work)), **more)[0]
+
+
+def test_a_stretch_with_the_hours_of_something_the_page_never_shows_stays():
+    probe = src("t", "Sync test", u(6, 15), u(6, 16))
+    visit = src("v", "Visit", u(7, 15), u(7, 16))
+    drive = want(DRIVE_THERE, visit, u(7, 14, 30), u(7, 15))
+    work = [(z(6, 15), z(6, 16)),            # the hours of the sync's own test event, which the page never shows
+            (z(7, 14, 30), z(7, 16))]        # a drive that is only planned, then the visit: the drive isn't shown
+    body = days([probe, visit], [drive], work, test=lambda key: key == probe.key, on=lambda key: False)
+    assert body["work"] == w(*work) and "work_same" not in body["read"]
+    assert days([probe, visit], [drive], work)["work"] == []                  # shown, and the same stretches are his
+
+
+def test_a_stretch_with_the_hours_of_an_event_cut_for_size_stays():
+    crowd = [src(f"c{i:04}", "Standup", u(5, 15) + timedelta(seconds=i), u(5, 16) + timedelta(minutes=i)) for i in range(900)]
+    first, last = (z(5, 15), z(5, 16)), (z(5, 15, 15), z(5, 16) + timedelta(minutes=899))
+    body = days(crowd, work=[first, last])
+    assert body["from"] == body["to"] == "2027-01-05" and len(body["events"]) < 900
+    assert body["work"] == w(last) and body["read"]["work_same"] == 1
+    assert len(json.dumps(body)) <= site_days.BYTES_MAX
+
+
+def test_only_what_the_script_copies_can_be_the_match():
+    both = src("b", "Review", u(6, 15), u(6, 16), attendees=(ADDRESS, WORK.lower()), organizer="lee@example.com")
+    family = src("f", "Recital", u(7, 18), u(7, 19), cal=FAMILY)             # on Family only: nothing copies it to work
+    game = src("g", "Game", u(8, 18), u(8, 19), cal=FAMILY)
+    block = src("gb", "Busy", u(8, 18), u(8, 19))                             # the App's block for it, which the script copies
+    work = [(z(6, 15), z(6, 16)), (z(7, 18), z(7, 19)), (z(8, 18), z(8, 19))]
+    body = days([both, family, game, block], work=work, guest=WORK.lower(), mine=lambda s: s.uid == "gb")
+    assert body["work"] == w(*work[:2]) and body["read"]["work_same"] == 1
+    assert [e["t"] for e in body["events"]] == ["Review", "Recital", "Game"]
+
+
+def test_work_is_cut_to_the_days_sent_at_both_ends_by_the_day_at_home():
+    work = [(z(4, 22), z(5, 4)),             # ended at 11 PM yesterday at home: out
+            (z(5, 3), z(5, 6)),              # began at 10 PM yesterday, ran to 1 AM today: in
+            (z(12, 3), z(12, 4)),            # 10 PM on the last day at home, the day after by the UTC date: in
+            (z(12, 6), z(12, 7))]            # 1 AM on the day after the last: out
+    body = days([], work=work, days=7)
+    assert (body["from"], body["to"]) == ("2027-01-05", "2027-01-11") and body["work"] == w(*work[1:3])
+
+
+def test_a_stretch_that_cant_be_read_and_work_isnt_said_to_be_read():
+    body, _ = build([], work=(READ, [["soon", "later"]]))
+    assert body["read"]["work"] is None and body["work"] == []
+
+
+def test_a_failure_or_refusal_that_lasts_is_named_and_a_whole_answer_ends_it():
+    g = Google()
+    r = reader(g)
+    r.latest(NOW, TZ, 42)
+    assert r.trouble(NOW) is None
+    g.down, t = True, NOW
+    while t < NOW + timedelta(hours=1, minutes=50):
+        t += timedelta(minutes=16)
+        r.latest(t, TZ, 42)
+    assert r.trouble(t) is None                                               # under two hours of it: not yet
+    assert r.trouble(NOW + timedelta(hours=2, minutes=20)) == "failed"
+    g.down = False
+    r.latest(NOW + timedelta(hours=2, minutes=30), TZ, 42)
+    assert r.trouble(NOW + timedelta(hours=9)) is None
+    g.answer, t = {"errors": [{"domain": "global", "reason": "notFound"}]}, NOW + timedelta(hours=3)
+    r.latest(t, TZ, 42)
+    assert r.trouble(t + timedelta(hours=23)) is None and r.trouble(t + timedelta(hours=25)) == "refused"
+    for quiet in ({"busy": []}, None):                                        # empty, and no address: no fault of the App's
+        r = reader(Google(answer=quiet), SETTINGS if quiet is not None else "hours: 08:00-18:00")
+        r.latest(NOW, TZ, 42)
+        assert r.trouble(NOW + timedelta(days=3)) is None
+
+
+def test_an_ask_that_never_came_back_is_given_up_and_its_late_answer_is_dropped():
+    jobs, g = [], Google()
+    r = WorkBusy(g, lambda: KEY, lambda: SETTINGS, spawn=jobs.append)
+    r.latest(NOW, TZ, 42)
+    r.latest(NOW + timedelta(seconds=30), TZ, 42)
+    assert len(jobs) == 1                                                     # one at a time while it may still answer
+    later = NOW + work_busy.DEAD
+    r.latest(later, TZ, 42)
+    assert len(jobs) == 2                                                     # given up on: asked again
+    jobs[1]()
+    held = r.latest(later + timedelta(seconds=1), TZ, 42)
+    assert held[0] and held[1]
+    g.answer = {"errors": [{"reason": "notFound"}]}
+    jobs[0]()                                                                 # the old one answers at last: not heard
+    assert r.latest(later + timedelta(seconds=2), TZ, 42) == held and len(jobs) == 2
+
+
+def test_a_401_drops_the_token_so_the_next_ask_signs_in_again():
+    g = Google()
+    r = reader(g)
+    r.latest(NOW, TZ, 42)
+    g.status = 401
+    r.latest(NOW + timedelta(minutes=16), TZ, 42)
+    g.status = 200
+    r.latest(NOW + timedelta(minutes=32), TZ, 42)
+    assert len([c for c in g.calls if c[1] == google_cal.TOKEN_URL]) == 2
+    assert r.latest(NOW + timedelta(minutes=33), TZ, 42)[1]
+
+
+def moment(t):
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_in_the_sync_a_change_in_work_alone_sends_and_times_too_old_go_and_a_long_failure_is_a_health_item(world, monkeypatch):
+    world.sent = []
+    world.e.site = site_days.SiteDays(world.e, lambda body: world.sent.append(json.loads(json.dumps(body))), spawn=lambda job: job())
+    monkeypatch.setattr(site_days, "EVERY", timedelta(hours=9))               # only a change sends here
+    g = Google(answer={"busy": [{"start": moment(at(TOMORROW, 10)), "end": moment(at(TOMORROW, 11))}]})
+    world.e.site.work = reader(g)
+    activate(world)
+    tick(world, 20, 6)
+    assert world.sent[-1]["read"]["work"] and world.sent[-1]["work"] == [[moment(at(TOMORROW, 10)), moment(at(TOMORROW, 11))]]
+    n = len(world.sent)
+    g.answer = {"busy": [{"start": moment(at(TOMORROW, 13)), "end": moment(at(TOMORROW, 14))}]}
+    tick(world, 20, 16 * 3)
+    assert len(world.sent) == n + 1 and world.sent[-1]["work"] == [[moment(at(TOMORROW, 13)), moment(at(TOMORROW, 14))]]
+    g.down = True
+    tick(world, 20, 100 * 3)
+    assert len(world.sent) == n + 1 and store(world).health(site_days.WORK_HEALTH) is None    # the last times still stand
+    tick(world, 20, 45 * 3)
+    assert len(world.sent) == n + 2 and world.sent[-1]["read"]["work"] is None and world.sent[-1]["work"] == []
+    item = store(world).health(site_days.WORK_HEALTH)
+    assert item is not None and not item.cleared_at and item.kind == "site" and WORK.lower() not in item.detail.lower()
+    g.down = False
+    tick(world, 20, 16 * 3)
+    after = store(world).health(site_days.WORK_HEALTH)
+    assert world.sent[-1]["read"]["work"] and (after is None or after.cleared_at)
