@@ -10,10 +10,10 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .ledger import iso
+from . import render
 
 SLACK = timedelta(seconds=5)               # Discord's clock beside this one
-RIPPLE = timedelta(hours=1)                # how long after a change the sync's writes for its event still belong to it
+RUN_OFF_WORDS = "I left one school run off your calendar"      # how the sync's line starts (sync_plan.py, run_off)
 UNDER_WAY = ("undoing", "That undo is already under way.")
 NONE_LEFT = "There's no change of his left to undo there, so nothing was undone."
 SPENT = ("refused", "stale", "changed", "absent", "fence_refused")     # ended with nothing written, when no undo is kept
@@ -48,7 +48,7 @@ def _root(ledger, job: str) -> str:
     return ledger.get_meta(f"job_parent:{job}") or job
 
 
-def _changes(ledger, rows: list, until: datetime, ttl: timedelta) -> list[Change]:
+def _changes(ledger, rows: list, until: datetime) -> list[Change]:
     """Every live change he may mean, newest first."""
     db, when = ledger.db, datetime.fromisoformat
     out = [Change(when(r["created_at"]), r, "" if r["undo_state"] != "none" else
@@ -72,14 +72,12 @@ def _changes(ledger, rows: list, until: datetime, ttl: timedelta) -> list[Change
         "SELECT key FROM mail_dates WHERE state IN ('to_family','fam_add') UNION ALL SELECT p.id FROM proposals p"
         " LEFT JOIN calendar_changes x ON x.proposal_id=p.id WHERE p.effect_type='calendar_change' AND"
         " p.state IN ('approved','auto_approved') AND x.proposal_id IS NULL").fetchall()]
-    # The sync's own writes, but not those for an event one of his changes has just touched: they are that change.
-    for j in db.execute("SELECT key, at FROM sync_journal WHERE state IN ('sent','unknown','confirmed','readback')"
-                        " AND at>=?", (iso(ledger.now() - ttl),)).fetchall():
-        uid = j["key"].split("|")[2].split("@")[0] if j["key"].count("|") > 1 else ""
-        if not any(uid and uid in r["undo_json"] + (r["settle_json"] or "") and r["created_at"] <= j["at"]
-                   and when(j["at"]) <= when(r["updated_at"]) + RIPPLE for r in rows):
-            out.append(Change(when(j["at"]), None, "a copy or Busy block of Harness's own changed since, and it "
-                                                   "follows the event it is for"))
+    # A copy or block the sync writes is no change of his, and he is never told of one: it follows its event.
+    # The one line it sends about a block of its own is a school run left off, and "undo that" may answer that line.
+    out += [Change(when(x["sent_at"]), None, f"Harness told him since: \u201c{' '.join(render.plain(x['text']).split())}"
+                                             "\u201d Its school runs follow the calendar, so that has no undo") for x in
+            db.execute("SELECT text, sent_at FROM outbox WHERE kind='notice' AND state='sent' AND text LIKE ?||'%'",
+                       (RUN_OFF_WORDS,)).fetchall() if when(x["sent_at"]) <= until]
     return sorted(out, key=lambda c: (c.at, c.row is None), reverse=True)
 
 
@@ -92,7 +90,7 @@ def find(cc, ref: str, asked: Asked, chat_id: int | None, ttl: timedelta):
     ledger, now = cc.ledger, cc.ledger.now()
     rows = ledger.db.execute("SELECT * FROM calendar_changes ORDER BY created_at DESC, rowid DESC").fetchall()
     until = (asked.at or now) + SLACK
-    every = _changes(ledger, rows, until, ttl)
+    every = _changes(ledger, rows, until)
     opens = [c for c in every if c.row is not None and c.row["undo_state"] == "open"]
     is_number = ref.isdigit() and len(ref) <= 10
 

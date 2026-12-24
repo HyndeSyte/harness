@@ -3,7 +3,7 @@
 ## 0.29.6
 
 - **"Undo that" now works for a change you made by tapping a card.** Before, it could answer that nothing was undone, and asking again gave the same answer. If you reply to a message with "undo that", the change that message is about is the one undone.
-- **It undoes only what you can have meant.** When anything else could be it (a second change, a date from your mail, an invitation update, a copy or Busy block that changed for another event), when your last request changed nothing, or when the newest change is over a week old, nothing is undone and Cain asks which one you mean.
+- **It undoes only what you can have meant.** When anything else could be it (a second change, a date from your mail, an invitation update, a message about a school run left off), when your last request changed nothing, or when the newest change is over a week old, nothing is undone and Cain asks which one you mean.
 - **You're told which change was undone,** with the time it was made.
 - **Dates that go on from your mail by themselves** still come off with the Undo button on their own message.
 

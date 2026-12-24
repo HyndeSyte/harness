@@ -8,7 +8,6 @@ import pytest
 
 from harness import choices
 from harness.handover import Handover
-from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_mail_card_known_events import card_out, found, m  # noqa: F401
@@ -148,18 +147,12 @@ def mail_date(m, n, state="live"):
         choices.mint(m.ledger, kind="mail_dates_undo", target=f"b{n}", chat_id=int(OWNER), ttl_s=600, db=db)
 
 
-def sync_write(m, n, uid="hers"):
-    with m.ledger.tx() as db:
-        db.execute("INSERT INTO sync_journal(key, cal, op, ext_id, state, at, fence) VALUES(?,'family','create',?,"
-                   "'readback',?,1)", (f"copy|gmail|{uid}{n}@google.com||", f"x{n}", iso(m.ledger.now())))
-
-
 def invitation(m, n):
     m.ledger.event("imip_done", {"method": "REQUEST"})
 
 
 KINDS = {"words": by_words, "card": lambda m, n: by_card(m, f"Visit {n}"), "mail": mail_date,
-         "school": lambda m, n: mail_date(m, n, "fam_live"), "sync": sync_write, "invitation": invitation}
+         "school": lambda m, n: mail_date(m, n, "fam_live"), "invitation": invitation}
 REACHED = ("words", "card")
 
 
@@ -183,13 +176,6 @@ def test_after_the_message_named_one_change_is_undone_and_two_always_ask(m, firs
     if second:                                       # "last" is the newest of every kind, or nothing
         out = undo(m, "last", mid)
         assert (out["status"], undone(m)) == (("undone", 1) if second in REACHED else ("nothing", 0)), out
-
-
-def test_the_syncs_own_write_for_a_change_is_part_of_it(m):
-    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
-    later(m, minutes=1)
-    sync_write(m, "", PT_ID)
-    assert undo(m)["status"] == "undone" and m.gmail_times(PT_ID) == BACK
 
 
 def test_a_mail_card_never_applied_stands_for_no_change(m):
