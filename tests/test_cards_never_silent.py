@@ -18,11 +18,11 @@ import pytest
 from harness.cain_relay import LinkError
 from harness.outbox import Outbox
 from test_cards_round2 import BOB, _quotes, _shown
-from test_one_card_per_ask import FRIDAYS, _approve_cards, _handed_over_late, _lab, _moves, _starts, m  # noqa: F401
+from test_one_card_per_ask import SUNDAYS, _approve_cards, _handed_over_late, _weekly, _moves, _starts, m  # noqa: F401
 from test_plain_commands import plain_prompt  # noqa: F401  (autouse)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
-LONG = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 30).strip()
+LONG = (f"move the pottery workshop to 5:25 on every sunday through january ({BOB}) " * 30).strip()
 
 
 def _unshown(m):
@@ -56,13 +56,13 @@ def _told_and_kept(m, ids):
     mark = json.loads(m.ledger.get_meta(f"calendar_change_unshown:{p['id']}"))
     assert mark["outbox"] and mark["at"]
     assert m.c.status_box["unshown"] == 1 and m.c.handovers.health()["unshown"] == 1   # Cain can see it
-    assert _starts(m, ids) == ["13:00"] * 12                       # nothing changed
+    assert _starts(m, ids) == ["16:10"] * 12                       # nothing changed
 
 
 # -- 1. a request whose card can't go is said, never silent ---------------------------------------------------------
 
 def test_a_part_of_his_words_refused_for_good_tells_him_in_one_plain_line_and_keeps_it_for_cain(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     real = m.link.card
 
     def words_refused(text, rows, kind, *a, **kw):
@@ -70,13 +70,13 @@ def test_a_part_of_his_words_refused_for_good_tells_him_in_one_plain_line_and_ke
             raise LinkError(400, "Discord refused it")
         return real(text, rows, kind, *a, **kw)
     monkeypatch.setattr(m.link, "card", words_refused)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _later(m)
     _told_and_kept(m, ids)
 
 
 def test_a_card_refused_for_good_after_his_words_went_tells_him_too(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     real = m.link.card
 
     def card_refused(text, rows, kind, *a, **kw):
@@ -84,7 +84,7 @@ def test_a_card_refused_for_good_after_his_words_went_tells_him_too(m, monkeypat
             raise LinkError(400, "Discord refused it")
         return real(text, rows, kind, *a, **kw)
     monkeypatch.setattr(m.link, "card", card_refused)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _later(m)
     assert _quotes(m)                                              # his words went; the card didn't
     _told_and_kept(m, ids)
@@ -127,11 +127,11 @@ def _restart(m):
 
 @pytest.mark.parametrize("lose", [False, True], ids=["link-remembers", "link-lost-its-record"])
 def test_a_restart_after_some_parts_went_out_never_posts_them_again_and_the_card_still_goes(m, monkeypatch, lose):
-    ids = _lab(m, FRIDAYS)
-    words = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 60).strip()
+    ids = _weekly(m, SUNDAYS)
+    words = (f"move the pottery workshop to 5:25 on every sunday through january ({BOB}) " * 60).strip()
     link = _link_with_memory(m, monkeypatch)
     link["lose"] = lose
-    _handed_over_late(m, words, _moves(FRIDAYS))                   # queued while the link is down
+    _handed_over_late(m, words, _moves(SUNDAYS))                   # queued while the link is down
     parts = m.ledger.db.execute("SELECT id FROM outbox WHERE kind='quote' ORDER BY id").fetchall()
     assert len(parts) >= 3 and not _quotes(m)
     link["down"], link["crash"] = False, 2
@@ -153,4 +153,4 @@ def test_a_restart_after_some_parts_went_out_never_posts_them_again_and_the_card
     assert m.link.cards[cards[0]]["after"] == last                 # a reply to the last part of his words
     assert not _unshown(m)
     m.tap("Approve")
-    assert _starts(m, ids) == ["13:15"] * 12
+    assert _starts(m, ids) == ["17:25"] * 12

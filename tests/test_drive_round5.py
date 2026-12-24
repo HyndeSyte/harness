@@ -48,30 +48,30 @@ def digest_sent(rig, sent=True):
 # -- 1. the address's parts decide; points only confirm ------------------------------------------------
 
 def test_the_parts_decide_before_the_points():
-    near = ("-78.45,38.45", "-78.45,38.4509")                       # about 100 m apart
-    assert not drive.same_place("Lyric Theatre\n231 N Lewis St, Lexington, VA 24450", SCHOOL, near)
-    assert not drive.same_place("227 N Lewis Ave, Lexington, VA 24450", SCHOOL, ("-78.45,38.45",) * 2)
+    near = ("-100.45,40.45", "-100.45,40.4509")                       # about 100 m apart
+    assert not drive.same_place("Lyric Theatre\n1618 W Tamarack St, Millbrook, VA 20000", SCHOOL, near)
+    assert not drive.same_place("1602 W Tamarack Ave, Millbrook, VA 20000", SCHOOL, ("-100.45,40.45",) * 2)
     # Neither the town nor the postcode on both sides: only kept points that agree make it one place.
     assert not drive.same_place("12 Main St", "12 Main St, Othertown")
-    assert drive.same_place("12 Main St", "12 Main St, Othertown", ("-78.45,38.45", "-78.45,38.4502"))
+    assert drive.same_place("12 Main St", "12 Main St, Othertown", ("-100.45,40.45", "-100.45,40.4502"))
     assert not drive.same_place("12 Main St", "12 Main St, Othertown", near)
     # Differing towns with an agreeing postcode are still one place.
-    assert drive.same_place("227 N Lewis St, Lexington City, VA 24450", SCHOOL)
+    assert drive.same_place("1602 W Tamarack St, Millbrook City, VA 20000", SCHOOL)
     # The cases from earlier rounds.
-    for same in ("227 N Lewis Street, Lexington, VA 24450", "227 N Lewis St, 24450",
-                 "227 N Lewis St, Unit 2, Lexington, VA 24450", "227 North Lewis St., Lexington, VA"):
+    for same in ("1602 W Tamarack Street, Millbrook, VA 20000", "1602 W Tamarack St, 20000",
+                 "1602 W Tamarack St, Unit 2, Millbrook, VA 20000", "1602 West Tamarack St., Millbrook, VA"):
         assert drive.same_place(same, SCHOOL), same
     # With no street address on a side, the points decide, within about 40 m.
-    assert drive.same_place("Pine Hill Community School", SCHOOL, ("-78.45,38.45", "-78.45,38.4502"))
+    assert drive.same_place("Pine Hill Community School", SCHOOL, ("-100.45,40.45", "-100.45,40.4502"))
     assert not drive.same_place("Pine Hill Community School", SCHOOL, near)
 
 
-THEATRE = "231 N Lewis St, Lexington, VA 24450"
+THEATRE = "1618 W Tamarack St, Millbrook, VA 20000"
 
 
 def test_a_theatre_across_the_road_keeps_its_drives_and_its_earlier_block(drives, monkeypatch):
     school_on(drives)
-    monkeypatch.setitem(POINTS, THEATRE, "-78.45,38.4509")         # about 100 m from the school
+    monkeypatch.setitem(POINTS, THEATRE, "-100.45,40.4509")         # about 100 m from the school
     drives.maps.minutes[frozenset({"home", THEATRE})] = 18
     start = when(drives, days=2, hour=13, minute=50)                 # ends ten minutes before the pickup
     at_school(drives, "Spring concert", start, location="Lyric Theatre\\n" + THEATRE)

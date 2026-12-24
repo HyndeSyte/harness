@@ -269,7 +269,7 @@ describe("row edits", () => {
     const lines = w.files[P].split("\n");
     const done = lines.indexOf("| Item | Date |");
     expect(lines[done + 2]).toBe("| P11 Calendar: each add-on watches the other: both alert, drilled Nov 11 | Nov 11 |");
-    expect(lines[done + 3]).toBe("| P06 Turkey harvest block on Gmail: made by the specialist 7:26 AM | Nov 10 |");
+    expect(lines[done + 3]).toBe("| P06 Kite festival block on Gmail: made by the specialist 7:26 AM | Nov 10 |");
     w.run(A, [take("P33", "x")]);
     expect(w.run("cain", [{ op: "row-close", item: "P33", evidence: "x" }])).toEqual({ state: "refused", reason: `P33 is held by ${A}` });
     // A list with no Done table yet gets one.

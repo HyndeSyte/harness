@@ -49,7 +49,7 @@ describe("record-send", () => {
     expect(name).toMatch(new RegExp(`^inbox/\\d{8}T\\d{6}Z-${SA}-[0-9a-f]{6}\\.json$`));
     const sent = JSON.parse(sh(["git", "show", `main:${name}`], l.remote));
     expect(sent.from).toBe(A);                       // stamped by the tool, whatever the file said
-    expect(sent.id).toMatch(/^laptop-\d{8}T\d{6}Z-0ee803c1-[0-9a-f]{6}$/);
+    expect(sent.id).toMatch(/^laptop-\d{8}T\d{6}Z-1a2b3c4d-[0-9a-f]{6}$/);
     expect(cycle(l.cfg).ok).toBe(true);
     expect(await p.exited).toBe(0);
     const out = await new Response(p.stdout).text();

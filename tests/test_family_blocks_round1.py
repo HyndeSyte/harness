@@ -203,7 +203,7 @@ def test_old_receipt_rows_still_in_the_database_give_no_digest_line_and_nothing_
         old_receipt(live, f"{'k' * 24}.{n}", "k" * 32, state)
     sent = len(live.bot.sent)
     d = live.c._compose_digest(paused=False)
-    for words in ("from what Family events mean", "Added to your Gmail", "not confirmed", "Turkey harvest",
+    for words in ("from what Family events mean", "Added to your Gmail", "not confirmed", "Kite festival",
                   "watching kids", "each on its own card"):
         assert words not in repr(d), words
     live.c.config = dataclasses.replace(live.c.config, digest_time="00:00")
@@ -213,7 +213,7 @@ def test_old_receipt_rows_still_in_the_database_give_no_digest_line_and_nothing_
     assert live.ledger.get_meta("digest_date")                               # the digest went out
     assert live.ledger.db.execute("SELECT COUNT(*) FROM meaning_receipts").fetchone()[0] == 4   # still there
     out = [s for s in live.bot.sent[sent:]]
-    assert not [s for s in out if "Turkey harvest" in s[1] or "from what Family events mean" in s[1]]
+    assert not [s for s in out if "Kite festival" in s[1] or "from what Family events mean" in s[1]]
     assert not [s for s in out if s[2] and any(t in ("Not mine", "Wrong time", "Not this time")
                                                for r in s[2] for t, _ in r)]
     assert not [r for r in live.ledger.db.execute("SELECT kind FROM choices WHERE kind='meaning_undo'")]

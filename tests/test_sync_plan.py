@@ -118,7 +118,7 @@ FLIGHT = mine("fl", "Flight to Denver (UA 123)", at(14, 7), at(14, 9))
 def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     doctor = mine("doc", "Doctor", at(15, 10), at(15, 11), CLINIC)
     school = fam("sch", "School", at(15, 8), at(15, 15))
-    kids = fam("kid", "Alyssa haircut", at(15, 13), at(15, 14))
+    kids = fam("kid", "Morgan haircut", at(15, 13), at(15, 14))
     after = mine("pt2", "PT", at(17, 10), at(17, 11), CLINIC)   # the day after the trip: local again
     p = run([STAY, FLIGHT, doctor, after], [school, kids], {school.key: "school", kids.key: "kids"}, now=DEC_14)
     trip = p.wants[k(TRIP, STAY)]
@@ -158,7 +158,7 @@ def test_a_copy_inside_a_trip_already_on_family_is_followed_and_one_not_there_is
     (date(2026, 12, 14), date(2026, 12, 15), None),              # all-day
 ])
 def test_kids_block_only_over_work_hours(start, end, want):
-    src = fam("k", "Alyssa dentist", start, end)
+    src = fam("k", "Morgan dentist", start, end)
     p = run(family=[src], classes={src.key: "kids"})
     got = p.wants.get(k(KIDS, src))
     assert (got and (got.start, got.end)) == (want if want else None)
@@ -168,7 +168,7 @@ def test_kids_block_only_over_work_hours(start, end, want):
 
 @pytest.mark.parametrize("flag", ["transparent", "cancelled", "ours"])
 def test_family_events_not_busy_give_nothing(flag):
-    src = fam("k", "Alyssa dentist", at(14, 10), at(14, 11), **{flag: True})
+    src = fam("k", "Morgan dentist", at(14, 10), at(14, 11), **{flag: True})
     assert run(family=[src], classes={src.key: "kids"}).wants == {}
 
 
@@ -568,7 +568,7 @@ def test_a_family_event_is_never_left_out_for_looking_like_one_of_his(his):
 # -- rule 8: exceptions ------------------------------------------------------------------------------
 
 def test_exceptions_drop_personal_blocks_but_never_copies():
-    kids = fam("k", "Alyssa dentist", at(14, 13), at(14, 14))
+    kids = fam("k", "Morgan dentist", at(14, 13), at(14, 14))
     day = "2026-12-14"
     p = run([PT], [kids], {kids.key: "kids"},
             exceptions={(DRIVE_THERE, day, PT.key), (COPY, day, PT.key), (KIDS, day, kids.key),
@@ -582,8 +582,8 @@ def test_exceptions_drop_personal_blocks_but_never_copies():
 # -- times across the change from summer time (Nov 1 2026) -------------------------------------------
 
 def test_dst_week_times():
-    fri = fam("k1", "Alyssa dentist", at(30, 16, month=10), at(30, 18, month=10))
-    mon = fam("k2", "Alyssa dentist", at(2, 16, month=11), at(2, 18, month=11))
+    fri = fam("k1", "Morgan dentist", at(30, 16, month=10), at(30, 18, month=10))
+    mon = fam("k2", "Morgan dentist", at(2, 16, month=11), at(2, 18, month=11))
     late = mine("late", "Gym", at(1, 1, 30, month=11, fold=1), at(1, 2, 30, month=11), GYM)  # 1:30 AM, the second one
     p = run([late], [fri, mon], {fri.key: "kids", mon.key: "kids"})
     assert span(p, k(KIDS, fri)) == (datetime(2026, 10, 30, 20, tzinfo=UTC), datetime(2026, 10, 30, 21, tzinfo=UTC))
@@ -600,7 +600,7 @@ def test_dst_week_times():
 def _busy_world():
     school = fam("s", "School", at(16, 8), at(16, 15))
     recital = fam("r", "Recital", at(15, 18), at(15, 19), GYM)
-    kids = fam("k", "Alyssa haircut", at(14, 13), at(14, 14))
+    kids = fam("k", "Morgan haircut", at(14, 13), at(14, 14))
     unk = fam("u", "Lunch thing", at(17, 12), at(17, 13))
     stay = mine("stay", "Stay at Inn", date(2026, 12, 21), date(2026, 12, 23))
     personal = [PT, mine("g", "Gym", at(14, 11, 10), at(14, 12), GYM), stay, mine("x", "Doctor", at(22, 9), at(22, 10)),
@@ -1056,9 +1056,9 @@ SUNDAY_NIGHT = Cfg(name="Dane", tz=TZ, home=HOME, work_days=frozenset({6}), work
 def test_an_event_from_1_to_2_am_on_the_fall_back_night_is_compared_in_utc():
     # 1 to 2 AM after the change (1:00 EST is 6:00 UTC): wholly after work ends at 1:30 EDT (5:30 UTC).
     # By wall clock 1:00 is before 1:30, so a block from 6:00 to 5:30 UTC would be planned.
-    second = fam("k2", "Alyssa sleepover", at(1, 1, month=11, fold=1), at(1, 2, month=11))
+    second = fam("k2", "Morgan sleepover", at(1, 1, month=11, fold=1), at(1, 2, month=11))
     # 1 to 2 AM read from the first 1:00 (EDT, 5:00 UTC): its first half hour is in work hours.
-    first = fam("k1", "Alyssa sleepover", at(1, 1, month=11), at(1, 2, month=11))
+    first = fam("k1", "Morgan sleepover", at(1, 1, month=11), at(1, 2, month=11))
     p = run(family=[second, first], classes={second.key: "kids", first.key: "kids"}, cfg=SUNDAY_NIGHT)
     assert k(KIDS, second) not in p.wants
     assert span(p, k(KIDS, first)) == (datetime(2026, 11, 1, 5, tzinfo=UTC), datetime(2026, 11, 1, 5, 30, tzinfo=UTC))
@@ -1075,7 +1075,7 @@ def test_an_event_ending_in_the_repeated_hour_counts_as_after_its_start():
 
 
 def test_unreadable_sources_are_held_with_no_want():
-    kids = fam("k", "Alyssa haircut", at(14, 13), at(14, 14))
+    kids = fam("k", "Morgan haircut", at(14, 13), at(14, 14))
     world = World([PT], [kids], {kids.key: "kids"}, frozenset(), CFG, NOW, frozenset(),
                   held=frozenset({"family|k", "personal|pt"}))
     p = plan(world, drive=lambda a, b: DRIVES.get(frozenset({a, b})), place=PLACES.get)

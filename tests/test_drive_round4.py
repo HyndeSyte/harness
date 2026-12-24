@@ -28,15 +28,15 @@ def said(rig, title):
 # -- 1. an address that resolves decides, before the label ---------------------------------------------
 
 def test_the_address_parts():
-    for same in ("227 N Lewis Street, Lexington, VA 24450", "227 North Lewis St., Lexington, VA",
-                 "227 N Lewis St, 24450", "Pine Hill School\n227 N Lewis St, Suite 4, Lexington, VA 24450",
-                 "227 N Lewis St Lexington VA 24450"):
+    for same in ("1602 W Tamarack Street, Millbrook, VA 20000", "1602 West Tamarack St., Millbrook, VA",
+                 "1602 W Tamarack St, 20000", "Pine Hill School\n1602 W Tamarack St, Suite 4, Millbrook, VA 20000",
+                 "1602 W Tamarack St Millbrook VA 20000"):
         assert drive.same_place(same, SCHOOL), same
-    for other in ("12 Oak St, Lexington, VA 24450", "229 N Lewis St, Lexington, VA 24450",
-                  "227 N Lewis St, Staunton, VA 24401", "227 S Lewis St, Lexington, VA 24450", ""):
+    for other in ("12 Oak St, Millbrook, VA 20000", "1610 W Tamarack St, Millbrook, VA 20000",
+                  "1602 W Tamarack St, Northfield, VA 20001", "1602 E Tamarack St, Millbrook, VA 20000", ""):
         assert not drive.same_place(other, SCHOOL), other
-    assert drive.same_place("38.45, -78.45", "38.4502, -78.4501")                  # within the radius (40 m since round 5)
-    assert not drive.same_place("38.45, -78.45", "38.46, -78.45")
+    assert drive.same_place("40.45, -100.45", "40.4502, -100.4501")                  # within the radius (40 m since round 5)
+    assert not drive.same_place("40.45, -100.45", "40.46, -100.45")
     assert drive.same_place("Riverside Hall", "riverside  hall")                     # the last resort
 
 
@@ -74,9 +74,9 @@ def test_a_school_event_at_another_street_keeps_its_drives_beside_the_pickup(lab
 
 
 @pytest.mark.parametrize("location", [
-    "Pine Hill Community School\\n227 N Lewis Street, Lexington, VA 24450",      # Street, not St
-    "227 N Lewis St, Lexington, VA",                                               # no postcode on this side
-    "227 N Lewis St, Unit 2, Lexington, VA 24450",                                 # a unit
+    "Pine Hill Community School\\n1602 W Tamarack Street, Millbrook, VA 20000",      # Street, not St
+    "1602 W Tamarack St, Millbrook, VA",                                               # no postcode on this side
+    "1602 W Tamarack St, Unit 2, Millbrook, VA 20000",                                 # a unit
 ])
 def test_the_schools_address_said_another_way_is_still_school(drives, monkeypatch, location):
     school_on(drives)
@@ -134,7 +134,7 @@ def test_the_room_rule():
                  "Main Hall", "School Hall", "Mrs Lee's class"):
         assert meaning_live.room_like(room), room
     for place in ("Riverside Leisure Centre", "Lyric Theatre", "St Mark's Church Hall", "12 Oak Rd",
-                  "Lexington High School", "Lexington High School Gym", "Hall at 400 Main"):
+                  "Millbrook High School", "Millbrook High School Gym", "Hall at 400 Main"):
         assert not meaning_live.room_like(place), place
 
 
@@ -143,7 +143,7 @@ def test_the_room_rule():
 @pytest.mark.parametrize("title,location", [
     ("Online safety evening", "School Hall"),                       # the parents' evening, in the hall
     ("Parents evening", "Virtual Reality Lab, Room 4"),
-    ("Zoom club", "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States"),
+    ("Zoom club", "Pine Hill Community School\\n1602 W Tamarack St, Millbrook, VA  20000, United States"),
 ])
 def test_a_title_word_beside_a_room_or_street_keeps_the_drives(drives, title, location):
     school_on(drives)
@@ -242,7 +242,7 @@ def test_a_stuck_leg_beside_lookups_that_get_through_is_named_at_its_third_wait(
     one read and then gets through, so the waiting queue always moves: the eye doctor's count is still
     its own, and at its third wait it's named (with a restart between reads too)."""
     for n, pool in enumerate(POOLS):
-        monkeypatch.setitem(POINTS, pool, f"-78.2{n + 1},38.2{n + 1}")
+        monkeypatch.setitem(POINTS, pool, f"-100.2{n + 1},40.2{n + 1}")
         drives.maps.minutes[frozenset({"home", pool})] = 20
     start = when(drives, days=5, hour=10)
     goes(drives, "Eye doctor", start, CLINIC)

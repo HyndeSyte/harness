@@ -21,7 +21,7 @@ from harness import outbox as outbox_mod
 from harness.ledger import iso
 from harness.outbox import Outbox
 from test_cards_round2 import _shown
-from test_one_card_per_ask import FRIDAYS, _approve_cards, _handed_over_late, _lab, _moves, _starts, m  # noqa: F401
+from test_one_card_per_ask import SUNDAYS, _approve_cards, _handed_over_late, _weekly, _moves, _starts, m  # noqa: F401
 from test_cards_never_silent import LONG, _proposal, _told_and_kept, _unshown
 from test_cards_never_silent_round1 import WORDS, Link, _flush, _restart, _rows
 from test_cards_never_silent_round2 import _dms_refused, _he_writes, _mark
@@ -51,13 +51,13 @@ def _unreachable(m):
 
 @pytest.mark.parametrize("how", ["refused_for_good", "down"])
 def test_dms_refused_past_the_proposals_expiry_then_working_again_delivers_that_line_exactly_once(m, monkeypatch, how):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
     if how == "down":                                              # an outage: the line waits, owed
         link.script = lambda op, kind, text: "down" if op.startswith("unshown-") else refused(op, kind, text)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     pid = _proposal(m)["id"]
     assert not _unshown(m) and _mark(m, pid)["notice"] == ("failed" if how == "refused_for_good" else "owed")
@@ -90,7 +90,7 @@ def test_dms_refused_past_the_proposals_expiry_then_working_again_delivers_that_
     assert _shown(line) in _shown(note["text"])                    # naming the change as the line always did
     assert "kept for Cain" not in _shown(note["text"])
     assert _mark(m, pid)["notice"] == "delivered" and not _unreachable(m)
-    assert not _approve_cards(m) and _starts(m, ids) == ["13:00"] * 12
+    assert not _approve_cards(m) and _starts(m, ids) == ["16:10"] * 12
     _he_writes(m)
     with m.ledger.tx() as db:
         m.ledger.enqueue(chat_id=note and _rows(m, "card")[0]["chat_id"], kind="reply", text="And another.", db=db)
@@ -99,11 +99,11 @@ def test_dms_refused_past_the_proposals_expiry_then_working_again_delivers_that_
 
 
 def test_a_card_found_dead_only_after_its_proposal_ran_out_still_tells_him(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     monkeypatch.setattr(Outbox, "tell_unshown", lambda self: 0)    # the card's death not seen yet
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 2)
     m.clock.t += timedelta(hours=13)
     _flush(m, 1)
@@ -119,12 +119,12 @@ def test_a_card_found_dead_only_after_its_proposal_ran_out_still_tells_him(m, mo
 def test_only_his_own_act_or_a_newer_request_drops_the_line(m, monkeypatch, how):
     """The other side of fix 1, as before: approved, replaced or declined, no line, even once it is also past its time."""
     from harness import approvals
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     words = link.script
     link.script = lambda op, kind, text: "down" if op.startswith("unshown-") else words(op, kind, text)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 2)
     pid = _proposal(m)["id"]
     with m.ledger.tx() as db:
@@ -146,7 +146,7 @@ def test_only_his_own_act_or_a_newer_request_drops_the_line(m, monkeypatch, how)
 def _until_the_crash(m):
     """His request handed over and flushed until the App dies just after the line's in-flight mark."""
     with pytest.raises(RuntimeError):
-        _handed_over_late(m, LONG, _moves(FRIDAYS))
+        _handed_over_late(m, LONG, _moves(SUNDAYS))
         for _ in range(4):
             m.clock.t += timedelta(minutes=5)
             m.c.outbox.flush()
@@ -156,7 +156,7 @@ def _until_the_crash(m):
 
 @pytest.mark.parametrize("step", ["crash_before", "crash_after"])
 def test_a_crash_between_the_mark_and_the_send_then_a_restart_delivers_the_line_once(m, monkeypatch, step):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
@@ -185,7 +185,7 @@ def test_a_crash_between_the_mark_and_the_send_then_a_restart_delivers_the_line_
 
 
 def test_a_mark_older_than_its_lease_goes_back_to_owed_without_a_restart(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
@@ -211,10 +211,10 @@ def test_a_mark_older_than_its_lease_goes_back_to_owed_without_a_restart(m, monk
 
 def test_several_unknown_parts_in_one_quote_stay_within_the_cap(m, monkeypatch):
     """Round 1 of its review: the cap is on rounds of sending again (a part and every part after it), 3 per quote."""
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
-    _handed_over_late(m, WORDS, _moves(FRIDAYS))
+    _handed_over_late(m, WORDS, _moves(SUNDAYS))
     parts = _rows(m)
     assert len(parts) >= 3
     heads = tuple(f"outbox-{p['id']}-" for p in parts)
@@ -229,4 +229,4 @@ def test_several_unknown_parts_in_one_quote_stay_within_the_cap(m, monkeypatch):
     assert not _approve_cards(m)                                   # past the cap: no card,
     told = [c for c in sorted(m.link.cards) if "Your message above is incomplete" in _shown(m.link.cards[c]["text"])]
     assert len(told) == 1 and not _unshown(m)                      # the plain line, saying the parts are incomplete
-    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["13:00"] * 12
+    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["16:10"] * 12

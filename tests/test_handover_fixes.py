@@ -1,10 +1,9 @@
-"""0.24.0: handovers from Cain act on what he asked (Nov 15).
+"""0.24.0: handovers from Cain act on what he asked.
 
-That evening he sent Cain three messages within a minute: a therapy cancellation, a Wednesday
-drop-off change, then a question about the Family calendar. Cain's handover for the drop-off ran
-after the third, so the specialist read the question as his newest message, took Cain's spelled-out
-suggestion for Cain's own idea, said "not a change", and gave the same cached answer to the next
-handover. These replay it through Cain's handover, with the message Cain names, and check each fix
+Three messages within a minute (a lesson cancelled, a drop-off change, then a question about the
+Family calendar) used to cross: Cain's handover for the drop-off ran after the third, so the
+specialist read the question as his newest message, took Cain's spelled-out suggestion for Cain's
+own idea, said "not a change", and gave the same cached answer to the next handover. These run it through Cain's handover, with the message Cain names, and check each fix
 on its own: the freshness window, no clarification card when Cain's words answer it, one card per
 change, a reply-shape failure repaired or retried with what went wrong, a meaning question answered
 from the specialist's own cards, and dates from the kids' mail on Family, never his Gmail. All
@@ -30,7 +29,7 @@ def m(ledger, tmp_path, clock):
     return Morning(ledger, tmp_path, clock)
 
 
-THERAPY = "Therapy is cancelled today"
+LESSON = "Piano is cancelled today"
 WEDNESDAY = "I'm not doing the Wednesday drop-off today"
 QUESTION = "What's on the Family calendar this week?"
 NO_DROP = change("gmail", "remove", "drop-off")
@@ -38,7 +37,7 @@ NO_DROP = change("gmail", "remove", "drop-off")
 
 def three_messages(m):
     """The three, within a minute, oldest first: Discord lists the newest first."""
-    return m.he_says(THERAPY, ago=50), m.he_says(WEDNESDAY, ago=35), m.he_says(QUESTION, ago=20)
+    return m.he_says(LESSON, ago=50), m.he_says(WEDNESDAY, ago=35), m.he_says(QUESTION, ago=20)
 
 
 def job_for(m, message_id):
@@ -47,14 +46,14 @@ def job_for(m, message_id):
 
 # -- e. the three crossed messages, replayed --------------------------------------------------------
 
-def test_the_three_crossed_messages_of_nov_15_replayed(m):
+def test_the_three_crossed_messages_replayed(m):
     _, wednesday, question = three_messages(m)
     # Cain's handover for the drop-off names that message, and spells it out.
     m.claude.script = [ask(NO_DROP)]
     out = m.handover(paired=OWNER, message=wednesday,
                      suggestion="He's not doing the Wednesday drop-off today.")
     user = m.claude.calls[0]["user"]
-    assert WEDNESDAY in user and QUESTION not in user and THERAPY not in user
+    assert WEDNESDAY in user and QUESTION not in user and LESSON not in user
     # Cain's words pass on his: they're fenced as Cain's reading, not as Cain's own idea.
     assert "passing on what he asks in this message" in user and "These are not his words" not in user
     assert job_for(m, wednesday) is not None and job_for(m, question) is None

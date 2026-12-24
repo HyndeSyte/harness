@@ -920,7 +920,7 @@ describe("one request, one card", () => {
 // The specialist posts his words first, as a notice that goes straight out, then the card naming it (`after`): the
 // card is posted as a Discord reply to his words, and never before they are out.
 describe("a card that goes under his words", () => {
-  const WORDS = "You said: “move the lab elective to 1:15 on every friday through january”";
+  const WORDS = "You said: “move the pottery workshop to 5:25 on every sunday through january”";
   test("is posted as a reply to the message of his words, by Cain's show or by itself", async () => {
     for (const how of ["show", "itself"] as const) {
       const r = evening({ holds: null });

@@ -23,10 +23,10 @@ SERIES = "\r\n".join([
     "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500",
     "END:STANDARD", "END:VTIMEZONE",
     "BEGIN:VEVENT", f"UID:{UID}", "DTSTAMP:20260801T120000Z", "SEQUENCE:2",
-    "DTSTART;TZID=America/New_York:20261102T083000", "DTEND;TZID=America/New_York:20261102T150000",
+    "DTSTART;TZID=America/New_York:20261102T091000", "DTEND;TZID=America/New_York:20261102T144000",
     "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20270528T035959Z",
-    "EXDATE;TZID=America/New_York:20261104T083000",
-    "SUMMARY:\U0001f3eb School Day", "X-APPLE-KEEP:yes",
+    "EXDATE;TZID=America/New_York:20261104T091000",
+    "SUMMARY:\U0001f392 School Day", "X-APPLE-KEEP:yes",
     "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "END:VALARM",
     "END:VEVENT", "END:VCALENDAR", ""])
 ONE = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:one-off",
@@ -231,10 +231,10 @@ NOW = datetime(2026, 11, 5, 15, 0, tzinfo=timezone.utc)
 
 
 def test_a_day_comes_off_and_everything_else_stays():
-    key = "20261123T133000Z"
+    key = "20261123T141000Z"
     new = ics_edit.remove_days(SERIES, [key], TZ, NOW)
-    assert "EXDATE;TZID=America/New_York:20261123T083000" in new
-    assert "EXDATE;TZID=America/New_York:20261104T083000" in new      # the one before stays off
+    assert "EXDATE;TZID=America/New_York:20261123T091000" in new
+    assert "EXDATE;TZID=America/New_York:20261104T091000" in new      # the one before stays off
     for kept in ("X-APPLE-KEEP:yes", "BEGIN:VALARM", "BEGIN:VTIMEZONE", "SEQUENCE:3"):
         assert kept in new
     days = days_of(new)
@@ -243,7 +243,7 @@ def test_a_day_comes_off_and_everything_else_stays():
 
 def test_ending_a_series_keeps_days_already_off():
     """The Nov 5 lesson: an app's rewrite dropped them. Ours doesn't touch them."""
-    off = ics_edit.remove_days(SERIES, ["20261123T133000Z"], TZ, NOW)
+    off = ics_edit.remove_days(SERIES, ["20261123T141000Z"], TZ, NOW)
     new = ics_edit.end_from(off, date(2027, 3, 8), TZ, NOW)
     days = days_of(new)
     assert "2027-03-03" in days and "2027-03-08" not in days and "2027-05-26" not in days
@@ -266,7 +266,7 @@ def test_a_count_gives_way_to_the_end_date():
 
 
 def test_one_day_moves_and_the_series_stays():
-    key = "20261123T133000Z"
+    key = "20261123T141000Z"
     start = datetime(2026, 11, 23, 10, 0, tzinfo=NY)
     new = ics_edit.move_day(SERIES, key, start, start + timedelta(hours=4), TZ, NOW)
     moved = [o for o in occs(new) if o.instance == key]
@@ -278,7 +278,7 @@ def test_one_day_moves_and_the_series_stays():
 
 
 def test_a_moved_day_taken_off_is_off():
-    key = "20261123T133000Z"
+    key = "20261123T141000Z"
     start = datetime(2026, 11, 23, 10, 0, tzinfo=NY)
     moved = ics_edit.move_day(SERIES, key, start, start + timedelta(hours=1), TZ, NOW)
     gone = ics_edit.remove_days(moved, [key], TZ, NOW)
@@ -286,9 +286,9 @@ def test_a_moved_day_taken_off_is_off():
 
 
 def test_an_all_day_series_keeps_its_form():
-    text = (SERIES.replace("DTSTART;TZID=America/New_York:20261102T083000", "DTSTART;VALUE=DATE:20261102")
-            .replace("DTEND;TZID=America/New_York:20261102T150000", "DTEND;VALUE=DATE:20261103")
-            .replace("EXDATE;TZID=America/New_York:20261104T083000", "EXDATE;VALUE=DATE:20261104"))
+    text = (SERIES.replace("DTSTART;TZID=America/New_York:20261102T091000", "DTSTART;VALUE=DATE:20261102")
+            .replace("DTEND;TZID=America/New_York:20261102T144000", "DTEND;VALUE=DATE:20261103")
+            .replace("EXDATE;TZID=America/New_York:20261104T091000", "EXDATE;VALUE=DATE:20261104"))
     new = ics_edit.remove_days(text, ["20261123"], TZ, NOW)
     assert "EXDATE;VALUE=DATE:20261123" in new and "2026-11-23" not in days_of(new)
     assert "UNTIL=20261130" in ics_edit.end_from(text, date(2026, 12, 1), TZ, NOW)
@@ -300,17 +300,17 @@ def test_an_event_with_people_is_refused():
 
 
 def test_a_new_series_reads_back_across_a_clock_change():
-    start = datetime(2026, 10, 26, 8, 30, tzinfo=NY)
+    start = datetime(2026, 10, 26, 9, 10, tzinfo=NY)
     text = ics_edit.build("hm-1", "Art Class", start, start + timedelta(hours=6), "",
                           "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270528T035959Z", TZ, NOW)
     assert "BEGIN:VTIMEZONE" in text and "BYDAY=2SU" in text and "BYDAY=1SU" in text
     hours = {o.start.astimezone(NY).hour for o in occs(text, first="2026-10-20")}
-    assert hours == {8}
+    assert hours == {9}
     assert "X-HARNESS" not in text
 
 
 def test_words_match_whole_words_and_ignore_emoji():
-    assert matches("school day", "\U0001f3eb School Day")
+    assert matches("school day", "\U0001f392 School Day")
     assert matches("Coop", "Coop Day")
     assert not matches("school", "Homeschool co-op")
     assert not matches("school day", "School")
@@ -344,7 +344,7 @@ def test_anything_off_is_refused_whole(bad):
     change(dates="soon"),
     change(dates=""),
     change(op="end_series", dates="2026-11-23,2026-11-25"),
-    change(op="add_series", start="2027-03-16T08:30:00-04:00", end="2027-03-16T15:00:00-04:00",
+    change(op="add_series", start="2027-03-16T09:10:00-04:00", end="2027-03-16T14:40:00-04:00",
            days="MO,WE", until="2027-05-25"),
     change(op="move", dates="2026-11-23", start="2026-11-23T10:00:00", end="2026-11-23T11:00:00"),
     change(op="add", start="2026-11-23T10:00:00-05:00", end="2026-11-23T09:00:00-05:00"),
@@ -512,8 +512,8 @@ def test_several_changes_that_need_a_tap_come_one_card_each(r):
 
 
 def test_an_added_series_is_an_ordinary_event_and_undo_takes_it_off(r):
-    r.tell(change(op="add_series", title="Art Class", start="2027-03-16T08:30:00-04:00",
-                  end="2027-03-16T15:00:00-04:00", days="TU", until="2027-05-25"))
+    r.tell(change(op="add_series", title="Art Class", start="2027-03-16T09:10:00-04:00",
+                  end="2027-03-16T14:40:00-04:00", days="TU", until="2027-05-25"))
     added = [p for p in r.icloud.events if "/hm-" in p]
     assert len(added) == 1 and days_of(r.body(added[0]), first="2027-03-01") >= {"2027-03-16", "2027-05-25"}
     r.press(r.with_button("Undo"), "Undo")
@@ -751,8 +751,8 @@ def test_end_series_finds_the_next_day_it_happens(r):
 
 def test_a_title_under_two_series_ends_both_or_only_the_day_named(r):
     wed = SERIES.replace(UID, "WED").replace("BYDAY=MO,WE", "BYDAY=WE").replace("20261102T", "20261104T") \
-        .replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", "")
-    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", "")
+        .replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", "")
+    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", "")
     r.icloud.seed(PATH, mon)
     r.icloud.seed(FAMILY_PATH + "WED.ics", wed)
     r.tell(change(op="end_series", dates="2027-03-08", days="MO"))
@@ -772,7 +772,7 @@ def test_a_series_with_more_days_than_named_is_refused(r):
 
 def test_a_moved_day_stands_or_goes_by_when_it_happens():
     late = datetime(2026, 12, 10, 9, 0, tzinfo=NY)
-    moved = ics_edit.move_day(SERIES, "20261123T133000Z", late, late + timedelta(hours=1), TZ, NOW)
+    moved = ics_edit.move_day(SERIES, "20261123T141000Z", late, late + timedelta(hours=1), TZ, NOW)
     assert "RECURRENCE-ID" not in ics_edit.end_from(moved, date(2026, 12, 1), TZ, NOW)
     early = datetime(2026, 11, 24, 9, 0, tzinfo=NY)
     moved = ics_edit.move_day(SERIES, "20261207T143000Z", early, early + timedelta(hours=1), TZ, NOW)
@@ -883,9 +883,9 @@ def event_on(uid, title, start, end):
 
 
 NIGHTS = (SERIES.replace(UID, "NIGHTS").replace("School Day", "Night Shift").replace("BYDAY=MO,WE", "BYDAY=MO,TU,WE,TH")
-          .replace("DTSTART;TZID=America/New_York:20261102T083000", "DTSTART;TZID=America/New_York:20261102T220000")
-          .replace("DTEND;TZID=America/New_York:20261102T150000", "DTEND;TZID=America/New_York:20261103T060000")
-          .replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", ""))
+          .replace("DTSTART;TZID=America/New_York:20261102T091000", "DTSTART;TZID=America/New_York:20261102T220000")
+          .replace("DTEND;TZID=America/New_York:20261102T144000", "DTEND;TZID=America/New_York:20261103T060000")
+          .replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", ""))
 
 
 def test_a_night_shift_moves_on_the_day_it_starts(r):
@@ -912,7 +912,7 @@ def test_an_overnight_one_off_comes_off_on_its_day(r):
 
 def later_series(start="20270112"):
     return (SERIES.replace(UID, "LATER").replace("BYDAY=MO,WE", "BYDAY=TU")
-            .replace("20261102T", start + "T").replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", ""))
+            .replace("20261102T", start + "T").replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", ""))
 
 
 def test_ending_doesnt_delete_a_series_that_hasnt_started(r):
@@ -926,7 +926,7 @@ def test_ending_doesnt_delete_a_series_that_hasnt_started(r):
 
 def test_the_days_filter_goes_by_the_rule_not_the_weeks_around(r):
     """Wednesdays are off for weeks, and it's still a Monday and Wednesday series."""
-    off = ics_edit.remove_days(SERIES, [f"202703{d:02d}T123000Z" for d in (17, 24, 31)], TZ, NOW)
+    off = ics_edit.remove_days(SERIES, [f"202703{d:02d}T131000Z" for d in (17, 24, 31)], TZ, NOW)
     r.icloud.seed(PATH, off)
     r.tell(change(op="end_series", dates="2027-03-15", days="MO"))
     r.approve()                                # ending a series is tapped
@@ -934,9 +934,9 @@ def test_the_days_filter_goes_by_the_rule_not_the_weeks_around(r):
 
 
 def test_one_day_moved_doesnt_make_a_monday_series_more_than_mondays(r):
-    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", "")
+    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", "")
     start = datetime(2027, 3, 16, 9, 0, tzinfo=NY)
-    r.icloud.seed(PATH, ics_edit.move_day(mon, "20270315T123000Z", start, start + timedelta(hours=1), TZ, NOW))
+    r.icloud.seed(PATH, ics_edit.move_day(mon, "20270315T131000Z", start, start + timedelta(hours=1), TZ, NOW))
     r.tell(change(op="end_series", dates="2027-03-08", days="MO"))
     r.approve()                                # ending a series is tapped
     assert "Done" in r.texts()[-1]
@@ -963,7 +963,7 @@ def test_a_one_off_on_part_of_its_name_is_asked_when_the_series_isnt_that_day(r)
 
 def test_a_series_months_off_can_still_be_ended(r):
     r.icloud.seed(PATH, SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("FREQ=WEEKLY", "FREQ=MONTHLY;INTERVAL=3")
-                  .replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", "").replace("20261102T", "20261012T")
+                  .replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", "").replace("20261102T", "20261012T")
                   .replace("BYDAY=MO;", ""))
     r.tell(change(op="end_series", dates="2026-11-20"))
     r.approve()                                # ending a series is tapped
@@ -1333,7 +1333,7 @@ def test_a_read_that_cant_tell_says_so_once_after_an_hour_then_the_answer_once(r
     still = [t for t in r.texts() if "I couldn't confirm yet whether" in t]
     assert len(still) == 1 and still[0].endswith("School Day changed; I'm still checking.")
     line = r.cc.digest_line()
-    assert "Not confirmed yet, still checking: Take off the 8:30" in line and "School Day on Mon Nov 23 (Family)." in line
+    assert "Not confirmed yet, still checking: Take off the 9:10" in line and "School Day on Mon Nov 23 (Family)." in line
     r.icloud.down = False
     r.advance(minutes=15)                      # past the first hour: read every 15 minutes
     r.tick()
@@ -1510,7 +1510,7 @@ def test_a_second_try_refused_for_its_version_is_read_before_anything_is_said(r,
     if whose == "a phone":
         r.icloud.before_write = lambda: r.icloud.human_edit(PATH, "X-APPLE-KEEP:yes", "X-APPLE-KEEP:no")
     else:
-        late = ics_edit.remove_days(SERIES, ["20261123T133000Z"], TZ, NOW)
+        late = ics_edit.remove_days(SERIES, ["20261123T141000Z"], TZ, NOW)
         r.icloud.before_write = lambda: r.icloud.seed(PATH, late)
     r.advance(minutes=1)
     r.tick()                                   # the second try's write is refused for its version (412)
@@ -1583,8 +1583,8 @@ def test_undo_tries_start_over_at_each_tap(r):
 def two_series(r):
     """School Day as two series, Mondays and Wednesdays, each its own event, both ended."""
     wed = (SERIES.replace(UID, "WED").replace("BYDAY=MO,WE", "BYDAY=WE").replace("20261102T", "20261104T")
-           .replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", ""))
-    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T083000\r\n", "")
+           .replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", ""))
+    mon = SERIES.replace("BYDAY=MO,WE", "BYDAY=MO").replace("EXDATE;TZID=America/New_York:20261104T091000\r\n", "")
     r.icloud.seed(PATH, mon)
     r.icloud.seed(FAMILY_PATH + "WED.ics", wed)
     r.claude.script = [ask(change(op="end_series", dates="2027-03-08"))]
@@ -1736,7 +1736,7 @@ def test_a_gmail_move_that_comes_back_cancelled_or_with_its_old_end_isnt_done():
 
 
 def test_a_family_move_is_read_back_by_the_day_it_moved_not_another_at_that_time(r):
-    """Monday the 23rd moved to Wednesday the 25th at 8:30, when that Wednesday's own day starts
+    """Monday the 23rd moved to Wednesday the 25th at 9:10, when that Wednesday's own day starts
     then too: a server that drops the move isn't read as it having landed."""
     real = r.icloud.request
 
@@ -1745,9 +1745,9 @@ def test_a_family_move_is_read_back_by_the_day_it_moved_not_another_at_that_time
             kw["body"] = SERIES.encode()       # the server keeps its old text
         return real(method, url, **kw)
     r.icloud.request = drops_it
-    r.tell(change(op="move", dates="2026-11-23", start="2026-11-25T08:30:00-05:00",
-                  end="2026-11-25T15:00:00-05:00"), words="move monday's school to nov 25")
-    assert receipts(r) == []                   # Wednesday's own 8:30 isn't the day it moved
+    r.tell(change(op="move", dates="2026-11-23", start="2026-11-25T09:10:00-05:00",
+                  end="2026-11-25T14:40:00-05:00"), words="move monday's school to nov 25")
+    assert receipts(r) == []                   # Wednesday's own 9:10 isn't the day it moved
     r.advance(minutes=1)
     r.tick()
     assert receipts(r)[-1].startswith("<b>Nothing changed.</b>") and "it didn't go through" in receipts(r)[-1]
@@ -1762,9 +1762,9 @@ def test_a_series_end_is_read_by_its_own_rule_not_only_the_next_400_days():
     counted = SERIES.replace("UNTIL=20270528T035959Z", "COUNT=400")
     assert not ics_edit.ends_by(counted, date(2027, 3, 8), TZ)                  # runs into 2030
     assert ics_edit.ends_by(SERIES.replace("UNTIL=20270528T035959Z", "COUNT=3"), date(2026, 11, 20), TZ)
-    later = ended.replace("SUMMARY:", "RDATE;TZID=America/New_York:20290305T083000\r\nSUMMARY:", 1)
+    later = ended.replace("SUMMARY:", "RDATE;TZID=America/New_York:20290305T091000\r\nSUMMARY:", 1)
     assert not ics_edit.ends_by(later, date(2027, 3, 8), TZ)                    # an extra day in 2029
-    moved = ics_edit.move_day(SERIES, "20261123T133000Z", datetime(2028, 6, 1, 9, 0, tzinfo=NY),
+    moved = ics_edit.move_day(SERIES, "20261123T141000Z", datetime(2028, 6, 1, 9, 0, tzinfo=NY),
                               datetime(2028, 6, 1, 10, 0, tzinfo=NY), TZ, NOW)
     cut = moved.replace("UNTIL=20270528T035959Z", "UNTIL=20270307T045959Z")
     assert not ics_edit.ends_by(cut, date(2027, 3, 8), TZ)                      # a day moved two years on
@@ -1809,7 +1809,7 @@ def test_an_undo_tapped_while_stopped_comes_back_as_its_own_card(r):
     assert "2026-11-23" not in days_of(r.body())
     r.say("/resume")
     card = next(s for s in reversed(r.bot.sent) if s[2] and "you asked to undo" in s[1])
-    assert card[1].startswith("While I was stopped, you asked to undo \u201cTook off the 8:30")
+    assert card[1].startswith("While I was stopped, you asked to undo \u201cTook off the 9:10")
     assert [t for t, _ in card[2][0]] == ["Do it now", "Drop it"]
     r.press(card, "Do it now")
     assert "Undone" in r.texts()[-1] and "2026-11-23" in days_of(r.body())
@@ -1947,7 +1947,7 @@ def test_a_read_as_written_holds_on_servers_that_rewrite_and_not_after_an_edit()
              lambda k: k.replace(OWN_ALERT, "", 1),                       # his alert, taken away
              lambda k: k.replace("TRIGGER:-PT15M", "TRIGGER:-PT1H", 1),   # or an hour before instead
              lambda k: k.replace("SUMMARY:", "X-APPLE-TRAVEL-DURATION;VALUE=DURATION:PT30M\r\nSUMMARY:", 1)]
-    key, ten = "20261123T133000Z", datetime(2026, 11, 23, 10, 0, tzinfo=NY)
+    key, ten = "20261123T141000Z", datetime(2026, 11, 23, 10, 0, tzinfo=NY)
     off = ics_edit.remove_days(SERIES, [key], TZ, NOW)
     moved = ics_edit.move_day(SERIES, key, ten, ten + timedelta(hours=4), TZ, NOW)
     for sent in (off, moved):
@@ -1963,7 +1963,7 @@ def test_a_read_as_written_holds_on_servers_that_rewrite_and_not_after_an_edit()
     own_alarm_with_its_id = icloud_keeps(off).replace("BEGIN:VALARM\r\nX-WR-ALARMUID",
                                                       "BEGIN:VALARM\r\nUID:ALARM-1\r\nX-WR-ALARMUID", 1)
     assert caldav._uids(own_alarm_with_its_id) == {UID} and caldav._as_sent(own_alarm_with_its_id, off)
-    title = "SUMMARY:\U0001f3eb School Day"
+    title = "SUMMARY:\U0001f392 School Day"
     head, tail = moved.rsplit(title, 1)
     sent_two = head + title + " moved" + tail                    # the series, and its moved day by its own name
     swapped = moved.replace(title, title + " moved", 1)          # the two names swapped: each event counts alone
@@ -1976,7 +1976,7 @@ def test_a_sent_default_alert_and_travel_time_count_as_his():
     its own, one that wasn't sent, does."""
     travel = "X-APPLE-TRAVEL-DURATION;VALUE=DURATION:PT30M\r\n"
     series = SERIES.replace(OWN_ALERT, DEFAULT_15).replace("SUMMARY:", travel + "SUMMARY:", 1)
-    sent = ics_edit.remove_days(series, ["20261123T133000Z"], TZ, NOW)
+    sent = ics_edit.remove_days(series, ["20261123T141000Z"], TZ, NOW)
     assert DEFAULT_15 in sent and travel in sent
     assert caldav._as_sent(icloud_keeps(sent), sent)
     for edit in (lambda s: s.replace(DEFAULT_15, NO_ALERT), lambda s: s.replace(DEFAULT_15, ""),
@@ -1985,13 +1985,13 @@ def test_a_sent_default_alert_and_travel_time_count_as_his():
 
 
 def test_a_repeating_events_time_keeps_its_form_and_a_one_offs_is_its_moment():
-    """A weekly 8:30 in New York kept as 13:30 UTC starts at the same moment, but its later days move
+    """A weekly 9:10 in New York kept as 14:10 UTC starts at the same moment, but its later days move
     an hour at the next clock change: a repeating event's times keep their form (zone, UTC or
     floating). A one-off's time is only its moment."""
-    off = ics_edit.remove_days(SERIES, ["20261123T133000Z"], TZ, NOW)
-    start = "DTSTART;TZID=America/New_York:20261102T083000"
-    assert not caldav._as_sent(off.replace(start, "DTSTART:20261102T133000Z"), off)
-    assert not caldav._as_sent(off.replace(start, "DTSTART:20261102T083000"), off)
+    off = ics_edit.remove_days(SERIES, ["20261123T141000Z"], TZ, NOW)
+    start = "DTSTART;TZID=America/New_York:20261102T091000"
+    assert not caldav._as_sent(off.replace(start, "DTSTART:20261102T141000Z"), off)
+    assert not caldav._as_sent(off.replace(start, "DTSTART:20261102T091000"), off)
     zoned = (ONE.replace("DTSTART:20261201T150000Z", "DTSTART;TZID=America/New_York:20261201T100000")
              .replace("DTEND:20261201T160000Z", "DTEND;TZID=America/New_York:20261201T110000"))
     assert caldav._as_sent(zoned, ONE) and caldav._as_sent(ONE, zoned)

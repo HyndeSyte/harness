@@ -523,17 +523,17 @@ def answer_ex(rig, title, types):
 
 
 def test_live_on_takes_the_judgments_not_the_title_rules(live):
-    sitting, harvest = when(live, days=3), when(live, days=4, hour=7)
+    sitting, festival = when(live, days=3), when(live, days=4, hour=7)
     seed(live, "Kid sitting", sitting)                       # the old rule: watching kids
-    seed(live, "Turkey harvest", harvest, hours=4)
-    eid = answer_ex(live, "Turkey harvest", ["supervision"])
+    seed(live, "Kite festival", festival, hours=4)
+    eid = answer_ex(live, "Kite festival", ["supervision"])
     live.judge.script = [judged(),                            # kid sitting: nothing
-                         judged(ob("supervision", harvest, harvest + timedelta(hours=4)), cites=[eid])]
+                         judged(ob("supervision", festival, festival + timedelta(hours=4)), cites=[eid])]
     go(live)                                                  # judged
     go(live)                                                  # Gmail follows
     assert live.google.titles() == ["Busy (watching kids)"]
     [e] = live.google.live().values()
-    assert datetime.fromisoformat(e["start"]["dateTime"]) == harvest
+    assert datetime.fromisoformat(e["start"]["dateTime"]) == festival
     assert e["transparency"] == "opaque"
     assert len(live.judge.calls) == 2
 
@@ -635,7 +635,7 @@ def test_live_off_writes_exactly_what_it_wrote_before(tmp_path):
 
 # -- 6. no receipts (Harness 0.24.6) ----------------------------------------------------------------------------
 
-def confirmed(live, title="Turkey harvest", days=3):
+def confirmed(live, title="Kite festival", days=3):
     start = when(live, days=days)
     seed(live, title, start)
     eid = answer_ex(live, title, ["supervision"])
@@ -674,8 +674,8 @@ def test_a_block_google_never_had_is_written_once_more_with_no_receipt(live):
     """D1's open edge: a block Google answered "ok" but never had (404 by its id) isn't his
     removal. It's written once more, and no receipt is made for it either time."""
     start = when(live, days=3)
-    seed(live, "Turkey harvest", start)
-    eid = answer_ex(live, "Turkey harvest", ["supervision"])
+    seed(live, "Kite festival", start)
+    eid = answer_ex(live, "Kite festival", ["supervision"])
     live.judge.script = [judged(ob("supervision", start, start + timedelta(hours=1)), cites=[eid])]
     go(live)
     go(live)                                                  # written: Google said ok
@@ -694,9 +694,9 @@ def old_receipt(rig, rid, key, state, action="", start=None):
     with rig.ledger.tx() as db:
         db.execute("INSERT INTO meaning_receipts(id, gmail_key, title, said, start, end, features, state, action,"
                    " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                   (rid, key, "Busy (watching kids)", "Turkey harvest", start.isoformat(),
+                   (rid, key, "Busy (watching kids)", "Kite festival", start.isoformat(),
                     (start + timedelta(hours=1)).isoformat(),
-                    json.dumps({"said": "Turkey harvest", "words": ["harvest", "turkey"], "type": "supervision"}),
+                    json.dumps({"said": "Kite festival", "words": ["festival", "kite"], "type": "supervision"}),
                     state, action, now, now))
 
 
@@ -778,9 +778,9 @@ def test_removing_it_by_hand_on_google_teaches_nothing(live):
 
 def test_a_cancelled_family_event_still_takes_two_reads_in_live_mode(live):
     start = when(live, days=3)
-    path = seed(live, "Turkey harvest", start)
+    path = seed(live, "Kite festival", start)
     seed(live, "Book club", when(live, days=9))               # Family isn't otherwise empty
-    eid = answer_ex(live, "Turkey harvest", ["supervision"])
+    eid = answer_ex(live, "Kite festival", ["supervision"])
     live.judge.script = [judged(ob("supervision", start, start + timedelta(hours=1)), cites=[eid]),
                          judged()]
     go(live)
@@ -851,10 +851,10 @@ def test_a_judgment_from_before_features_were_kept_is_made_again_for_his_answer(
 
 # -- 7. drive blocks around an event he goes to (0.19.6) --------------------------------------------------
 
-HOME = "38.5, -78.5"                                          # map points: never looked up
+HOME = "40.5, -100.5"                                          # map points: never looked up
 CLINIC = "2 Clinic Rd, Town, VA"
 PARK = "9 Park Ave, Town, VA"
-POINTS = {"home": "-78.5,38.5", CLINIC: "-78.4,38.4", PARK: "-78.3,38.3"}
+POINTS = {"home": "-100.5,40.5", CLINIC: "-100.4,40.4", PARK: "-100.3,40.3"}
 
 
 class Maps:
@@ -1171,14 +1171,14 @@ def test_a_maybe_events_drives_are_maybe_too():
 
 def test_home_is_read_from_the_options(tmp_path):
     assert home_from_options(str(tmp_path)) == ""
-    (tmp_path / "options.json").write_text('{"home_location": " 38.5, -78.5 "}')
-    assert home_from_options(str(tmp_path)) == "38.5, -78.5"
+    (tmp_path / "options.json").write_text('{"home_location": " 40.5, -100.5 "}')
+    assert home_from_options(str(tmp_path)) == "40.5, -100.5"
 
 
 def test_home_and_places_as_the_drive_service_takes_them():
-    assert drive.coordinates("38.5, -78.5") == "-78.5,38.5"
-    assert drive.coordinates("38.5,-78.5") == "-78.5,38.5"
-    assert drive.coordinates("138.5, -78.5") == "" and drive.coordinates("5 Farm Ln") == ""
+    assert drive.coordinates("40.5, -100.5") == "-100.5,40.5"
+    assert drive.coordinates("40.5,-100.5") == "-100.5,40.5"
+    assert drive.coordinates("138.5, -100.5") == "" and drive.coordinates("5 Farm Ln") == ""
 
 
 def test_an_event_already_on_gmail_still_gets_its_drives(drives):
@@ -1234,18 +1234,18 @@ def test_drive_time_rounds_up_to_the_quarter_hour(drives):
 
 
 def test_an_event_with_no_block_says_why_once(live, caplog):
-    # Nov 10: the turkey harvest had his answer yet no block, and nothing said why.
-    harvest = when(live, days=4, hour=9)
-    seed(live, "Turkey harvest", harvest, hours=7)
-    answer_ex(live, "Turkey harvest", ["presence"])
-    live.judge.script = [judged(ob("presence", harvest, harvest + timedelta(hours=7), certainty="medium"))]
+    # The kite festival had his answer yet no block, and nothing said why.
+    festival = when(live, days=4, hour=9)
+    seed(live, "Kite festival", festival, hours=7)
+    answer_ex(live, "Kite festival", ["presence"])
+    live.judge.script = [judged(ob("presence", festival, festival + timedelta(hours=7), certainty="medium"))]
     caplog.set_level("INFO", logger="harness.meaning_live")
     go(live)
     go(live)
     assert live.google.titles() == []
     said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("no block for")]
     assert len(said) == 1, said                                # once, not every read
-    assert "Turkey harvest" in said[0] and "not backed by one of his answers" in said[0]
+    assert "Kite festival" in said[0] and "not backed by one of his answers" in said[0]
     assert "presence medium" in said[0]
     go(live)
     assert sum(r.getMessage().startswith("no block for") for r in caplog.records) == 1
@@ -1264,12 +1264,12 @@ def test_why_names_each_gate():
 
 
 def test_the_why_counts_his_answers_for_the_words(live, caplog):
-    harvest = when(live, days=4, hour=9)
-    seed(live, "Turkey harvest", harvest, hours=7)
-    old = answer_ex(live, "Turkey harvest", ["supervision"])
-    meaning.add_example(live.ledger, source="answer", said="turkey harvest", words=family_rules.words("Turkey harvest"),
+    festival = when(live, days=4, hour=9)
+    seed(live, "Kite festival", festival, hours=7)
+    old = answer_ex(live, "Kite festival", ["supervision"])
+    meaning.add_example(live.ledger, source="answer", said="kite festival", words=family_rules.words("Kite festival"),
                         types=["presence"])                   # newer: overrules the first
-    live.judge.script = [judged(ob("presence", harvest, harvest + timedelta(hours=7), certainty="medium"))]
+    live.judge.script = [judged(ob("presence", festival, festival + timedelta(hours=7), certainty="medium"))]
     caplog.set_level("INFO", logger="harness.meaning_live")
     go(live)
     go(live)
@@ -1303,19 +1303,19 @@ def test_a_judgment_that_never_saw_his_answer_is_made_again_on_its_own(drives):
 
 
 def test_his_dated_answer_decides_that_event_whatever_the_judge_says(drives):
-    # Nov 10: the judge had his "ties me up" for the turkey harvest in front of it and stayed
+    # The judge had his "ties me up" for the kite festival in front of it and stayed
     # unsure. An answer about that very event (a dated row) now decides it, like a card answer.
-    harvest = when(drives, days=4, hour=9)
-    goes(drives, "Turkey harvest", harvest, CLINIC, hours=7)
-    drives.judge.by["Turkey harvest"] = judged(
-        ob("presence", harvest, harvest + timedelta(hours=7), certainty="medium"), unsure=True)
+    festival = when(drives, days=4, hour=9)
+    goes(drives, "Kite festival", festival, CLINIC, hours=7)
+    drives.judge.by["Kite festival"] = judged(
+        ob("presence", festival, festival + timedelta(hours=7), certainty="medium"), unsure=True)
     go(drives)
     go(drives)
     assert blocks(drives) == []
 
     def send(meaning_, day):
         rows, why = meaning_live.validate_rows({"rows": [
-            {"kind": "Turkey harvest", "meaning": meaning_, "said_on": date.today().isoformat(),
+            {"kind": "Kite festival", "meaning": meaning_, "said_on": date.today().isoformat(),
              "for": day.date().isoformat()}]})
         assert why == ""
         drives.live.import_rows(rows)
@@ -1323,11 +1323,11 @@ def test_his_dated_answer_decides_that_event_whatever_the_judge_says(drives):
             go(drives)
         return [b[0] for b in blocks(drives)]
 
-    assert send("me", harvest + timedelta(days=7)) == []      # another day: still the judge's
-    assert "Busy (family)" in send("me", harvest)
+    assert send("me", festival + timedelta(days=7)) == []      # another day: still the judge's
+    assert "Busy (family)" in send("me", festival)
     assert [b for b in blocks(drives) if b[0] == "Busy (family)"][0][1:3] == (
-        harvest, harvest + timedelta(hours=7))
-    assert send("none", harvest) == []                        # his newer word wins
+        festival, festival + timedelta(hours=7))
+    assert send("none", festival) == []                        # his newer word wins
 
 
 def test_a_dated_row_must_be_a_real_date():
@@ -2204,7 +2204,7 @@ def test_a_phone_number_location_in_any_shape_gets_no_drive_and_no_card(drives, 
 def test_is_call_reads_numbers_not_addresses():
     assert drive.is_call("540-555-1212") and drive.is_call("Phone: Dr Patel's office")
     assert not drive.is_call(CLINIC) and not drive.is_call("Callahan's Pub, " + PARK)
-    assert not drive.is_call("38.5, -78.5") and not drive.is_call("Suite 1200, 9 Park Ave, Town, VA 22901")
+    assert not drive.is_call("40.5, -100.5") and not drive.is_call("Suite 1200, 9 Park Ave, Town, VA 20001")
     assert not drive.is_call("Room 101")
 
 

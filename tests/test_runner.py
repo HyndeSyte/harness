@@ -256,7 +256,7 @@ def test_a_reply_carries_the_exchange_it_answers(ledger, config):
     assert user.index("Earlier in this conversation") < user.index("<message>\nshorter")
 
 
-# -- Nov 8: "Turkey harvest ties me up" crashed the receipt card and hung for 10 minutes ----
+# -- "Kite festival ties me up": its receipt card renders, and nothing hangs ---------------
 
 def test_a_rule_change_renders_on_the_card():
     from datetime import datetime, timezone
@@ -280,7 +280,7 @@ def _cain_runner(ledger, config, script):
 
 def test_a_bug_after_the_answer_ends_the_job_at_once_and_retries_it_once(ledger, config, monkeypatch):
     r, _ = _cain_runner(ledger, config, [result(text="a"), result(text="b")])
-    job = send(ledger, "Turkey harvest ties me up")
+    job = send(ledger, "Kite festival ties me up")
     calls = []
 
     def boom(*a, **k):
@@ -303,7 +303,7 @@ def test_a_bug_after_the_answer_ends_the_job_at_once_and_retries_it_once(ledger,
 
 def test_after_a_restart_a_recent_failure_runs_once_more(ledger, config, clock):
     r, _ = _cain_runner(ledger, config, [result(text="done now")])
-    job = send(ledger, "Turkey harvest ties me up")
+    job = send(ledger, "Kite festival ties me up")
     r.start_pending(paused=False)
     r._futures.clear()                                  # the old process is gone
     r._fail(ledger.job(job), "deadline", "claude")      # Cain's run already used its retry? no:
@@ -318,7 +318,7 @@ def test_after_a_restart_a_recent_failure_runs_once_more(ledger, config, clock):
 
 def test_restart_retry_picks_up_an_old_unretried_failure(ledger, config):
     r, _ = make(ledger, config, [result(text="ok")])
-    job = send(ledger, "Turkey harvest ties me up")
+    job = send(ledger, "Kite festival ties me up")
     r.start_pending(paused=False)
     r._futures.clear()
     with ledger.tx() as db:                             # failed under a version that didn't retry
@@ -332,7 +332,7 @@ def test_without_cain_a_failure_is_retried_once_by_itself_never_handed_back(ledg
     """Nov 13: "Send it again to retry" was the one resend ask left (org rule R-004)."""
     r, _ = make(ledger, config, [result(text="a"), result(text="b")])
     assert not r.answers_to_cain
-    job = send(ledger, "Turkey harvest ties me up")
+    job = send(ledger, "Kite festival ties me up")
 
     def boom(*a, **k):
         raise KeyError("rule")
@@ -379,6 +379,6 @@ def test_reading_his_calendar_counts_against_the_jobs_deadline(ledger, config, m
         seen["budget"] = kw["budget_s"]
         return real(engine, **kw)
     monkeypatch.setattr(runner_mod, "call_with_retries", spy)
-    send(ledger, "Turkey harvest ties me up")
+    send(ledger, "Kite festival ties me up")
     run(eng_r)
     assert seen["budget"] == policy.JOB_DEADLINE_S - 30 - 100

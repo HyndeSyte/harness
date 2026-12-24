@@ -414,7 +414,7 @@ def test_the_meanings_route_needs_the_key_and_good_rows():
 
 # -- his place book (places.py) -------------------------------------------------------------
 
-PLACE_ROW = {"place": "HMLC", "address": "Front desk, 12 Rink Rd, Leesburg, VA 20175", "said_on": "2026-10-01"}
+PLACE_ROW = {"place": "QVNB", "address": "Front desk, 12 Elm Rd, Leesburg, VA 20175", "said_on": "2026-10-01"}
 
 
 def test_the_places_route_needs_the_key_and_a_real_address():
@@ -432,7 +432,7 @@ def test_the_places_route_needs_the_key_and_a_real_address():
 
         def answer():
             h = inbox.queue.get(timeout=3)
-            assert h.kind == "places" and h.rows == [{"key": "hmlc", "address": "12 Rink Rd, Leesburg, VA 20175",
+            assert h.kind == "places" and h.rows == [{"key": "qvnb", "address": "12 Elm Rd, Leesburg, VA 20175",
                                                       "skip": False, "said_on": "2026-10-01"}]
             h.finish("ok", "Stored 1 place; 0 skipped.")
         threading.Thread(target=answer, daemon=True).start()

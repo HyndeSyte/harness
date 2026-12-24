@@ -102,9 +102,9 @@ def test_meaning_undo_then_the_real_gmail_sync_lifts_exactly_that_block(live):
     from harness import meaning_live
     from test_meaning_live import answer_ex, go, judged, ob, old_receipt, seed, when
     first, second = when(live, days=3, hour=9), when(live, days=4, hour=14)
-    seed(live, "Turkey harvest", first)
+    seed(live, "Kite festival", first)
     seed(live, "Hay ride", second)
-    eid = answer_ex(live, "Turkey harvest", ["supervision"])
+    eid = answer_ex(live, "Kite festival", ["supervision"])
     eid2 = answer_ex(live, "Hay ride", ["supervision"])
     live.judge.script = [judged(ob("supervision", first, first + timedelta(hours=1)), cites=[eid]),
                          judged(ob("supervision", second, second + timedelta(hours=1)), cites=[eid2])]

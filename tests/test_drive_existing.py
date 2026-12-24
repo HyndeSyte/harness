@@ -1,7 +1,7 @@
 """A block made before its address could be read gets the address and its drives on the next pass.
 
-The case from Nov 17: a school event on Family whose location is the school's name on one line and
-its street address on the next ("..., VA  24450, United States"). Its block was written before
+A school event on Family whose location is the school's name on one line and
+its street address on the next ("..., VA  20000, United States"). Its block was written before
 Harness read that shape, with no address and no drives. All names are invented; no network.
 """
 import hashlib
@@ -13,21 +13,19 @@ import pytest
 
 from harness import drive
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
+from samples import SCHOOL, SCHOOL_LOCATION as LOCATION
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import occ, when
 from test_family_gmail import g  # noqa: F401
 from test_meaning_live import (POINTS, _ics, answer_ex, blocks, drives, go, judged, live, ob,  # noqa: F401
                                M)
 
-SCHOOL = "227 N Lewis St, Lexington, VA 24450"
-LOCATION = "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States"
-
 
 @pytest.fixture
 def school(drives, monkeypatch):
     """The school event, judged as he goes, at school; its block written while its two-line location
     still read as no address (as before 0.24.0)."""
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     drives.maps.minutes[frozenset({"home", SCHOOL})] = 20
     start = when(drives, days=1, hour=14)
     title = "Harvest share at school"
@@ -36,10 +34,10 @@ def school(drives, monkeypatch):
     eid = answer_ex(drives, title, ["presence"])
     drives.judge.by[title] = judged(ob("presence", start, start + timedelta(hours=1), place="school"), cites=[eid])
     real = drive.street_address
-    monkeypatch.setattr(drive, "street_address", lambda p: "" if "Lewis" in (p or "") else real(p))
+    monkeypatch.setattr(drive, "street_address", lambda p: "" if "Tamarack" in (p or "") else real(p))
     go(drives)
     go(drives)
-    assert blocks(drives) == [("Busy (family)", start, start + 60 * M, "")]     # as it was on Nov 17
+    assert blocks(drives) == [("Busy (family)", start, start + 60 * M, "")]     # as it was then
     monkeypatch.setattr(drive, "street_address", real)
     drives.start = start
     return drives
@@ -125,7 +123,7 @@ def test_at_school_with_no_street_address_asks_nothing_and_looks_nothing_up(driv
 
 def test_at_home_still_gets_no_drive(drives):
     start = when(drives, days=2, hour=10)
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     title = "Piano lesson"
     uid = "piano-" + hashlib.sha256(title.encode()).hexdigest()[:12]
     drives.icloud.seed(f"{FAMILY_PATH}{uid}.ics", _ics(uid, title, start, 1, SCHOOL))
@@ -137,15 +135,15 @@ def test_at_home_still_gets_no_drive(drives):
 
 
 @pytest.mark.parametrize("place", [
-    "Pine Hill Community School\n227 N Lewis St, Lexington, VA  24450, United States",
-    "Pine Hill Community School\r\n227 N Lewis St, Lexington, VA  24450, United States",
-    "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States",
-    "Pine Hill Community School\n227  N  Lewis  St,  Lexington,  VA  24450,  United States",
-    "Pine Hill Community School, 227 N Lewis St, Lexington, VA  24450, United States",
-    "227 N Lewis St, Lexington, VA  24450, United States",
-    "227 N Lewis St, Lexington, VA  24450, United States",
-    "227 N Lewis St, Lexington, VA  24450-1234, United States",
-    "227 N Lewis St, Lexington, VA  24450, USA",
+    "Pine Hill Community School\n1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "Pine Hill Community School\r\n1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "Pine Hill Community School\\n1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "Pine Hill Community School\n1602  W  Tamarack  St,  Millbrook,  VA  20000,  United States",
+    "Pine Hill Community School, 1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "1602 W Tamarack St, Millbrook, VA  20000, United States",
+    "1602 W Tamarack St, Millbrook, VA  20000-1234, United States",
+    "1602 W Tamarack St, Millbrook, VA  20000, USA",
 ])
 def test_doubled_spaces_and_a_trailing_country_still_read_as_the_address(place):
     assert drive.street_address(place) == SCHOOL

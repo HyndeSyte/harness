@@ -25,12 +25,12 @@ from harness import approvals, render
 from harness.cain_relay import LinkError
 from harness.outbox import Outbox
 from test_cards_round2 import BOB, _shown
-from test_one_card_per_ask import FRIDAYS, _approve_cards, _handed_over_late, _lab, _moves, _starts, m  # noqa: F401
+from test_one_card_per_ask import SUNDAYS, _approve_cards, _handed_over_late, _weekly, _moves, _starts, m  # noqa: F401
 from test_cards_never_silent import LONG, _proposal, _told_and_kept, _unshown
 from test_plain_commands import plain_prompt  # noqa: F401  (autouse)
 from fake_caldav import no_network  # noqa: F401  (autouse)
 
-WORDS = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 60).strip()
+WORDS = (f"move the pottery workshop to 5:25 on every sunday through january ({BOB}) " * 60).strip()
 
 
 def _parts(m):
@@ -117,11 +117,11 @@ def _confirmed_above(m, after):
 
 @pytest.mark.parametrize("which", [0, 1], ids=["first-part", "middle-part"])
 def test_a_part_the_link_answers_unknown_that_never_went_out_is_sent_again_before_any_approve(m, monkeypatch, which):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     link.check = lambda after: _confirmed_above(m, after)
     m.link.up = False
-    _handed_over_late(m, WORDS, _moves(FRIDAYS))                   # queued while the link is down
+    _handed_over_late(m, WORDS, _moves(SUNDAYS))                   # queued while the link is down
     parts = _rows(m)
     assert len(parts) >= 3
     gone = _op(parts[which])
@@ -142,14 +142,14 @@ def test_a_part_the_link_answers_unknown_that_never_went_out_is_sent_again_befor
     assert m.link.cards[cards[0]]["after"] == m.ledger.outbox_row(parts[-1]["id"])["message_id"]
     assert not _unshown(m)
     m.tap("Approve")
-    assert _starts(m, ids) == ["13:15"] * 12
+    assert _starts(m, ids) == ["17:25"] * 12
 
 
 def test_a_part_resent_after_unknown_and_then_refused_for_good_tells_him_and_keeps_it(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     part = _rows(m)[0]
     link.script = lambda op, kind, text: ("lose_before" if op == _op(part) else
                                           "refuse" if op.startswith(_op(part) + "-again") else None)
@@ -197,12 +197,12 @@ def test_no_approve_card_is_ever_posted_unless_every_part_above_it_is_confirmed(
     after the link posted), an Approve card posts only with every part of his words confirmed above it; and the
     request is never silent: the card went, or he was told (or, the line refused too, the supervisor sees it)."""
     rng = random.Random(seed)
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     posted = []
     link.check = lambda after: (_confirmed_above(m, after), posted.append(after))
     m.link.up = False
-    _handed_over_late(m, WORDS if seed % 2 else LONG, _moves(FRIDAYS))
+    _handed_over_late(m, WORDS if seed % 2 else LONG, _moves(SUNDAYS))
     m.link.up = True
     link.script = lambda op, kind, text: (lambda s: None if s == "ok" else s)(rng.choice(STEPS))
     for _ in range(80):
@@ -248,9 +248,9 @@ def test_a_card_built_right_at_the_limit_still_gets_its_delayed_line_after_a_lon
 
 
 def test_a_real_card_under_his_words_keeps_its_delayed_line_after_a_long_outage(m):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     m.link.up = False
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     m.clock.t += timedelta(hours=3)
     m.link.up = True
     _flush(m, 3)
@@ -260,7 +260,7 @@ def test_a_real_card_under_his_words_keeps_its_delayed_line_after_a_long_outage(
     assert "Delayed: written" in text.split("\n")[0] and render.units(text) <= render.DISCORD_LIMIT
     assert all("Delayed: written" in m.link.cards[c]["text"] for c in _parts(m))
     m.tap("Approve")
-    assert _starts(m, ids) == ["13:15"] * 12
+    assert _starts(m, ids) == ["17:25"] * 12
 
 
 # -- 3. the plain line, once, and only while it's current --------------------------------------------------------------
@@ -275,7 +275,7 @@ def _lines(m):
 
 @pytest.mark.parametrize("step", ["before_the_mark", "before_the_send", "after_the_link_posted"])
 def test_a_crash_at_any_step_of_the_plain_line_tells_him_exactly_once(m, monkeypatch, step):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(m, link)
     if step == "before_the_mark":
@@ -299,7 +299,7 @@ def test_a_crash_at_any_step_of_the_plain_line_tells_him_exactly_once(m, monkeyp
             return words(op, kind, text)
         link.script = script
     try:
-        _handed_over_late(m, LONG, _moves(FRIDAYS))
+        _handed_over_late(m, LONG, _moves(SUNDAYS))
     except RuntimeError:
         _restart(m)
     for _ in range(6):
@@ -316,12 +316,12 @@ def test_a_crash_at_any_step_of_the_plain_line_tells_him_exactly_once(m, monkeyp
 
 @pytest.mark.parametrize("how", ["replaced", "declined"])    # one that ran out is still told (#117's successor)
 def test_a_proposal_no_longer_waiting_when_its_line_would_go_gets_no_line(m, monkeypatch, how):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(m, link)
     words = link.script
     link.script = lambda op, kind, text: "down" if op.startswith("unshown-") else words(op, kind, text)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 2)
     pid = _proposal(m)["id"]
     assert json.loads(m.ledger.get_meta(f"calendar_change_unshown:{pid}"))["notice"] == "owed"
@@ -339,11 +339,11 @@ def test_a_proposal_no_longer_waiting_when_its_line_would_go_gets_no_line(m, mon
 
 
 def test_a_replace_before_the_mark_gives_no_line_either(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(m, link)
     monkeypatch.setattr(Outbox, "tell_unshown", lambda self: 0)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 2)
     pid = _proposal(m)["id"]
     with m.ledger.tx() as db:
@@ -363,12 +363,12 @@ def _page(m):
 
 @pytest.mark.parametrize("why", ["refused", "aged_out"])
 def test_the_card_and_its_line_both_failing_shows_owner_unreachable(m, monkeypatch, why):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     link.script = lambda op, kind, text: (
         ("refuse" if why == "refused" else "down") if op.startswith("unshown-")
         else "refuse" if "Change your calendar" in _shown(text) else None)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     pid = _proposal(m)["id"]
     if why == "aged_out":
@@ -383,14 +383,14 @@ def test_the_card_and_its_line_both_failing_shows_owner_unreachable(m, monkeypat
     assert health["unshown"] == 1 and health["owner_unreachable"] == 1
     assert m.c.status_box["owner_unreachable"] == 1
     assert "owner_unreachable: 1" in _page(m)
-    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["13:00"] * 12
+    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["16:10"] * 12
 
 
 def test_a_delivered_line_is_not_owner_unreachable(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(m, link)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     assert len(_lines(m)) == 1
     health = m.c.handovers.health()

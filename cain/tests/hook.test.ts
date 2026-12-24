@@ -47,7 +47,7 @@ describe("the RemoteTrigger hook", () => {
   });
 
   test("a Build run names its branch, and only branches Cain holds for the job", () => {
-    expect(decide(run(BUILD, "Fix the turkey card."), holds, RUN)).toContain("names its branch");
+    expect(decide(run(BUILD, "Fix the kite card."), holds, RUN)).toContain("names its branch");
     expect(decide(call({ action: "run", trigger_id: BUILD }), holds, RUN)).toContain("names its branch");
     expect(decide(run(BUILD, "Base branch: main. Fix it."), holds, RUN)).toContain("names its branch");   // not a Branch: line
     expect(decide(run(BUILD, "Branch: main\nFix it."), holds, RUN)).toContain("isn't a Build branch");

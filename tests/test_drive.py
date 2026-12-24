@@ -62,16 +62,16 @@ def drives(tmp_path, maps):
     ("Suite 4", ""),
     ("1 Long Rd, " + "x" * 300, "1 Long Rd"),
     # A venue's name on the first line, its street address on the second (a Family event, Nov 19).
-    ("Blue Ridge Music Hall\n1234 Main St, Charlottesville, VA 22901", "1234 Main St, Charlottesville, VA 22901"),
+    ("Blue Ridge Music Hall\n1234 Main St, Charlottesville, VA 20001", "1234 Main St, Charlottesville, VA 20001"),
     # The same, on one line with the name before a comma.
-    ("Blue Ridge Music Hall, 1234 Main St, Charlottesville, VA 22901", "1234 Main St, Charlottesville, VA 22901"),
-    ("Blue Ridge Music Hall\r\n1234 Main St, Charlottesville, VA 22901", "1234 Main St, Charlottesville, VA 22901"),
-    ("Blue Ridge Music Hall\\n1234 Main St, Charlottesville, VA 22901", "1234 Main St, Charlottesville, VA 22901"),
-    ("Clinic\n1234 Main St Suite 200, Charlottesville, VA 22901", "1234 Main St, Charlottesville, VA 22901"),
-    ("Clinic\n1234 Main St Charlottesville VA 22901", "1234 Main St, Charlottesville, VA 22901"),
+    ("Blue Ridge Music Hall, 1234 Main St, Charlottesville, VA 20001", "1234 Main St, Charlottesville, VA 20001"),
+    ("Blue Ridge Music Hall\r\n1234 Main St, Charlottesville, VA 20001", "1234 Main St, Charlottesville, VA 20001"),
+    ("Blue Ridge Music Hall\\n1234 Main St, Charlottesville, VA 20001", "1234 Main St, Charlottesville, VA 20001"),
+    ("Clinic\n1234 Main St Suite 200, Charlottesville, VA 20001", "1234 Main St, Charlottesville, VA 20001"),
+    ("Clinic\n1234 Main St Charlottesville VA 20001", "1234 Main St, Charlottesville, VA 20001"),
     ("Clinic\n12 Elm St NW, Town, VA", "12 Elm St NW, Town, VA"),
-    ("Office\n500 Rte. 29 N, Town, VA 22901", "500 Rte. 29 N, Town, VA 22901"),
-    ("The Barn\n40 Old Mill Crossing, Crozet, VA 22932", "40 Old Mill Crossing, Crozet, VA 22932"),
+    ("Office\n500 Rte. 29 N, Town, VA 20001", "500 Rte. 29 N, Town, VA 20001"),
+    ("The Barn\n40 Old Mill Crossing, Crozet, VA 20000", "40 Old Mill Crossing, Crozet, VA 20000"),
 ])
 def test_only_the_street_address_is_kept(place, want):
     assert street_address(place) == want
