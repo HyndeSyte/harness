@@ -1075,8 +1075,10 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
-- 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
-  comes for this device again; the copy is wiped once the signed device list no longer has it.
+- 404 (none yet) keeps what is held. 410 (not a device) takes the days off the screen and the copy out of storage at once, and
+  nothing shows until a newer parcel comes for this device. The signed device list without it does the same. It hears either
+  from the next answer: the page asks every 5 minutes while it is open and each time he comes back to it. With no signal it
+  hears nothing, and the 3 days below are the limit.
 - A device just added, while the parcel up there is sealed only for the others, says it was just added and the calendar is coming,
   asks every 5 seconds for two minutes, then every 30. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
@@ -1547,8 +1549,7 @@ The routes:
   out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
-  key yet), and the page then hides its copy at once, and wipes it when the signed device list no longer has the
-  device; 400 without the header.
+  key yet), and the page then wipes its copy at once; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held

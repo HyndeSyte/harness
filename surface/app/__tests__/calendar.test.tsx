@@ -629,7 +629,7 @@ describe("this device's copy", () => {
     await waitFor(() => expect([shows("Zebra walk"), shows("Fresh thing")]).toEqual([false, true]), { timeout: 10_000 });
   });
 
-  test("not a device: nothing is shown from then on, signal or not, until one comes for it; off his list wipes it", async () => {
+  test("not a device: nothing is shown from then on, signal or not, until one comes for it; the copy is wiped, and off his list it says it was removed", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
     for (const a of [{ status: 410 }, { status: 500 }, { status: 404 }, await x.s.seal("Old thing", 4, 30)]) {
       await x.again(a);
@@ -639,8 +639,9 @@ describe("this device's copy", () => {
     }
     await x.again(await x.s.seal("Zebra run", 6));
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+    // The copy goes with that answer, before the list says so too.
     await x.again({ status: 410 });
-    expect(x.kept()).toContain("heycain-calendar");
+    expect([shows("Zebra run"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
     await x.setListed(false);
     expect(text("why")).toBe("This device was removed, so your calendar isn't kept on it.");
     expect(x.kept()).not.toContain("heycain-calendar");

@@ -58,9 +58,10 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
     { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
   );
   if (!got.ok) throw new LoadError(got.reason);
-  const notFor = () => {
+  // Not for this device: what it held goes at once, and is never taken again.
+  const notFor = (): Kept => {
     if (held) floor.raise(held.n + 1);
-    return same(true);
+    return { parcel: null, stopped: true };
   };
   if (got.kept.stopped) return notFor();
   const next = got.kept.parcel;

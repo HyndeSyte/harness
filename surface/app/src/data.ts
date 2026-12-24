@@ -52,7 +52,8 @@ export function makeQueryClient() {
         staleTime: 60_000,
         refetchInterval: 5 * 60_000,
         refetchOnMount: again,
-        refetchOnWindowFocus: again,
+        // Always, however lately it answered: a device he has taken off his list hears it from the next answer.
+        refetchOnWindowFocus: "always",
         refetchOnReconnect: true,
         // Always run the fetch, so an offline device gets the offline line rather than a paused query.
         networkMode: "always",

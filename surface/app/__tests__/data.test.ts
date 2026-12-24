@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
-import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { dehydrate, focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { BOARD_KEY, LoadError, makePersister, makeQueryClient, persistOptions, useBoard, useNow, wireDevice } from "../src/data";
@@ -46,11 +46,11 @@ test("once this device's clock is set back, a read made ahead of it is asked aga
   const save = (p: ReturnType<typeof makePersister>, buster: string) => void p.persistClient({ timestamp: from, buster, clientState: { mutations: [], queries: [] } });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
-    const { refetchOnMount, refetchOnWindowFocus } = makeQueryClient().getDefaultOptions().queries! as Record<string, (q: unknown) => unknown>;
+    const { refetchOnMount } = makeQueryClient().getDefaultOptions().queries! as Record<string, (q: unknown) => unknown>;
     const read = { state: { dataUpdatedAt: from + 4 * 86_400_000 } };
-    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual(["always", "always"]);
+    expect(refetchOnMount(read)).toBe("always");
     at(5);
-    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual([true, true]);
+    expect(refetchOnMount(read)).toBe(true);
     const p = makePersister();
     save(p, "first");
     await wait(50);
@@ -63,6 +63,24 @@ test("once this device's clock is set back, a read made ahead of it is asked aga
     Date.now = real;
     await AsyncStorage.clear();
   }
+});
+
+// A device he has taken off his list hears it from the next answer, so coming back to the page always asks for one.
+test("coming back to the page asks the site, however lately it answered", async () => {
+  const read = (globalThis.fetch = jest.fn(() => new Promise<Response>(() => {})));
+  const c = makeQueryClient();
+  c.setQueryData(BOARD_KEY, toBoard(makeFixture()));
+  const { unmount } = renderHook(() => useBoard(), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: c }, children) });
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(read).toHaveBeenCalledTimes(1);
+  unmount();
+  c.clear();
+  focusManager.setFocused(undefined);
 });
 
 // An iPhone's Home Screen app can go on saying there is no signal after it is back.

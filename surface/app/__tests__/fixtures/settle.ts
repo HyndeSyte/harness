@@ -3,7 +3,8 @@ import { act } from "@testing-library/react";
 
 // Waits until the page has finished what it started, however slow the machine is, never a guessed number of
 // milliseconds: no fetch under way and no WebCrypto call without its answer, inside act and again after it, since the
-// effects that open a parcel only start once act has drawn what came.
+// effects that open a parcel only start once act has drawn what came. A page that never finishes is said as that, with
+// act closed again, so the tests after it still tell the truth. Its clock is not Date, which some tests move.
 let unanswered = 0;
 export function countCrypto(): void {
   const s = globalThis.crypto.subtle as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
@@ -16,7 +17,12 @@ export function countCrypto(): void {
   }
 }
 export async function settle(client: QueryClient): Promise<void> {
-  const busy = () => unanswered > 0 || client.isFetching() > 0;
+  const end = performance.now() + 30_000;
+  const busy = () => {
+    if (!unanswered && !client.isFetching()) return false;
+    if (performance.now() > end) throw new Error(`The page never finished: ${client.isFetching()} fetches and ${unanswered} WebCrypto calls still going`);
+    return true;
+  };
   const turn = () => new Promise((r) => setTimeout(r, 0));
   do
     await act(async () => {
