@@ -94,7 +94,7 @@ case "${1:-}" in
     f="$outcomes/$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"
     # A status file is kept 30 days (record/main.ts OUTCOME_KEEP_DAYS); an older request's outcome is
     # in the record's log/requests.
-    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)"' "$f"
+    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)\(if .owed then ". Still owed: a line on his site for \(.owed.items | join(", ")) (\(.owed.count))\(if .owed.why then ": " + .owed.why else "" end)" else "" end)"' "$f"
     elif ls "$queue" 2>/dev/null | grep -qF -- "-$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"; then echo waiting
     else echo "waiting (or settled over 30 days ago: log/requests in the record has it)"; fi ;;
   overdue|migrate-dry-run)
