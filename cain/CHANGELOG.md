@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.11
+
+- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
+- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
+- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
+- A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
+- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
 ## 0.35.10
 
 - If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
