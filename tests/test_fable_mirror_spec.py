@@ -207,7 +207,7 @@ def test_case_20_family_rule_match():
 
 
 def test_cases_21_22_family_without_a_whole_title_match():
-    p = plan([f("a", t(0, 8, 30), t(0, 15, 15), "Kids school day"),
+    p = plan([f("a", t(0, 9, 10), t(0, 14, 40), "Kids school day"),
               f("b", t(1, 10), t(1, 11), "Not Pat - Gym")], cfg(), NOW)
     assert p.copies == () and p.skipped == ()
 

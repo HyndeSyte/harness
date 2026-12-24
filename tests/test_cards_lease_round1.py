@@ -20,7 +20,7 @@ import pytest
 from harness import outbox as outbox_mod, render
 from harness.outbox import Outbox
 from test_cards_round2 import BOB, _shown
-from test_one_card_per_ask import FRIDAYS, _approve_cards, _handed_over_late, _lab, _moves, _starts, m  # noqa: F401
+from test_one_card_per_ask import SUNDAYS, _approve_cards, _handed_over_late, _weekly, _moves, _starts, m  # noqa: F401
 from test_cards_never_silent import LONG, _proposal
 from test_cards_never_silent_round1 import Link, _flush, _restart, _rows
 from test_cards_never_silent_round2 import _dms_refused, _he_writes, _mark
@@ -31,7 +31,7 @@ UNSHOWN = "The change you asked for couldn't be shown with your words, so nothin
 RAN_OUT = "The change you asked for ran out before it could be shown with your words, so nothing was changed: "
 INCOMPLETE = "Your message above is incomplete"
 OFFER_EXPIRED = "That offer expired"
-FOUR = (f"move the lab elective to 1:15 on every friday through january ({BOB}) " * 80).strip()
+FOUR = (f"move my pottery class to 5:25 on every sunday through january ({BOB}) " * 80).strip()
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +54,7 @@ def _unreachable(m):
 # -- 1. never rewritten under a key already tried ----------------------------------------------------------------------
 
 def test_the_link_posted_the_original_then_a_crash_expiry_and_restart_settle_it_under_its_key(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
@@ -67,7 +67,7 @@ def test_the_link_posted_the_original_then_a_crash_expiry_and_restart_settle_it_
         return refused(op, kind, text)
     link.script = script
     with pytest.raises(RuntimeError):
-        _handed_over_late(m, LONG, _moves(FRIDAYS))
+        _handed_over_late(m, LONG, _moves(SUNDAYS))
         for _ in range(4):
             m.clock.t += timedelta(minutes=5)
             m.c.outbox.flush()
@@ -88,13 +88,13 @@ def test_the_link_posted_the_original_then_a_crash_expiry_and_restart_settle_it_
     assert after["text"] == first and after["state"] == "sent"     # its words as they were posted: defined
     assert m.link.cards[after["message_id"]]["text"] == m.link.cards[sorted(m.link.cards)[0]]["text"]
     assert _mark(m, pid)["notice"] == "delivered" and not _unreachable(m)
-    assert _starts(m, ids) == ["13:00"] * 12
+    assert _starts(m, ids) == ["16:10"] * 12
 
 
 # -- 2. the lease is fenced --------------------------------------------------------------------------------------------
 
 def test_a_send_that_outlives_its_lease_and_then_fails_leaves_the_line_delivered(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
@@ -114,7 +114,7 @@ def test_a_send_that_outlives_its_lease_and_then_fails_leaves_the_line_delivered
             return "down"
         return None
     link.script = script
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 4)
     pid = _proposal(m)["id"]
     assert seen == [f"unshown-{pid}"] * 2
@@ -127,12 +127,12 @@ def test_a_send_that_outlives_its_lease_and_then_fails_leaves_the_line_delivered
     assert any(e["kind"] == "unshown_notice" and json.loads(e["detail"]).get("stale")
                for e in m.ledger.db.execute("SELECT kind, detail FROM events").fetchall())
     _flush(m, 3)
-    assert sum(UNSHOWN in p for p in _posted(m)) == 1 and _starts(m, ids) == ["13:00"] * 12
+    assert sum(UNSHOWN in p for p in _posted(m)) == 1 and _starts(m, ids) == ["16:10"] * 12
 
 
 def test_a_late_success_counts_as_delivery(m, monkeypatch):
     """A stale answer is ignored except as evidence of delivery: a late success marks the line delivered."""
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
@@ -151,7 +151,7 @@ def test_a_late_success_counts_as_delivery(m, monkeypatch):
             return None                                            # then the first send's answer: posted
         return None
     link.script = script
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 1)
     pid = _proposal(m)["id"]
     assert _mark(m, pid)["notice"] == "delivered" and not _unreachable(m)
@@ -162,10 +162,10 @@ def test_a_late_success_counts_as_delivery(m, monkeypatch):
 # -- 3. one message for a request he never saw -------------------------------------------------------------------------
 
 def test_dms_refused_across_expiry_then_working_send_exactly_one_message(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     pid = _proposal(m)["id"]
     assert _mark(m, pid)["notice"] == "failed" and _posted(m) == []
@@ -180,14 +180,14 @@ def test_dms_refused_across_expiry_then_working_send_exactly_one_message(m, monk
     assert len(posted) == 1 and posted[0].startswith(RAN_OUT)      # exactly one message, the ran-out line
     line = json.loads(m.ledger.get_meta(f"calendar_change_summary:{pid}"))[0]
     assert _shown(line) in posted[0]
-    assert not _approve_cards(m) and _starts(m, ids) == ["13:00"] * 12
+    assert not _approve_cards(m) and _starts(m, ids) == ["16:10"] * 12
     assert not _unreachable(m)
 
 
 def test_a_card_he_saw_still_says_that_offer_expired(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     Link(m, monkeypatch)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     assert len(_approve_cards(m)) == 1
     m.clock.t += timedelta(hours=13)
@@ -199,10 +199,10 @@ def test_a_card_he_saw_still_says_that_offer_expired(m, monkeypatch):
 
 @pytest.mark.parametrize("how", ["unknown_alone", "after_every_part_posted"])
 def test_a_four_part_quote_with_part_one_failing_twice_gets_its_card_on_the_third_round(m, monkeypatch, how):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
-    _handed_over_late(m, FOUR, _moves(FRIDAYS))
+    _handed_over_late(m, FOUR, _moves(SUNDAYS))
     parts = _rows(m)
     assert len(parts) == 4
     first = f"outbox-{parts[0]['id']}-{parts[0]['created_at']}"
@@ -235,14 +235,14 @@ def test_a_four_part_quote_with_part_one_failing_twice_gets_its_card_on_the_thir
     rows = _rows(m)
     assert all(r["state"] == "sent" and r["message_id"] for r in rows)
     assert m.link.cards[cards[0]]["after"] == rows[-1]["message_id"]
-    assert _starts(m, ids) == ["13:00"] * 12
+    assert _starts(m, ids) == ["16:10"] * 12
 
 
 def test_past_three_rounds_the_plain_line_says_the_parts_above_are_incomplete(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
-    _handed_over_late(m, FOUR, _moves(FRIDAYS))
+    _handed_over_late(m, FOUR, _moves(SUNDAYS))
     parts = _rows(m)
     second = f"outbox-{parts[1]['id']}-{parts[1]['created_at']}"
     link.script = lambda op, kind, text: "lose_after" if op.startswith(second) else None   # part 2 never confirmed
@@ -257,25 +257,25 @@ def test_past_three_rounds_the_plain_line_says_the_parts_above_are_incomplete(m,
     assert _posted(m)[-1] == told[0]                               # below the parts he has
     line = json.loads(m.ledger.get_meta(f"calendar_change_summary:{_proposal(m)['id']}"))[0]
     assert _shown(line) in told[0]
-    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["13:00"] * 12
+    assert _proposal(m)["state"] == "proposed" and _starts(m, ids) == ["16:10"] * 12
 
 
 def test_the_plain_lines_name_no_button_the_link_refuses():
     for words in (Outbox.UNSHOWN, Outbox.EXPIRED, Outbox.PARTIAL, Outbox.PARTIAL_EXPIRED):
-        text = render.fit(words.format(line="Move the lab elective to 1:15 PM, Fri Dec 4"))
+        text = render.fit(words.format(line="Move the pottery workshop to 5:25 PM, Sun Dec 6"))
         assert outbox_mod.refused_spans(text, ()) == [] and "—" not in text
 
 
 # -- 5. owner_unreachable counts each line once --------------------------------------------------------------------------
 
 def test_owner_unreachable_stays_one_through_past_lease_owed_and_sent_again_then_clears(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
     refused = link.script
     link.script = lambda op, kind, text: "crash_before" if op.startswith("unshown-") else refused(op, kind, text)
     with pytest.raises(RuntimeError):
-        _handed_over_late(m, LONG, _moves(FRIDAYS))
+        _handed_over_late(m, LONG, _moves(SUNDAYS))
         for _ in range(4):
             m.clock.t += timedelta(minutes=5)
             m.c.outbox.flush()
@@ -309,10 +309,10 @@ def test_owner_unreachable_stays_one_through_past_lease_owed_and_sent_again_then
 def test_owner_unreachable_holds_when_a_refused_line_is_owed_again_until_it_is_delivered(m, monkeypatch):
     """Counted by line, not by state: a line refused for good and brought back as owed (never in flight past a lease)
     still hasn't reached him."""
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     pid = _proposal(m)["id"]
     assert _mark(m, pid)["notice"] == "failed" and _unreachable(m) == 1

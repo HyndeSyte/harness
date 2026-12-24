@@ -646,7 +646,7 @@ ICLOUD = "\r\n".join([
     "DTSTART;TZID=America/New_York:20261027T150000", "DTEND;TZID=America/New_York:20261027T160000",
     "SUMMARY:Swim\\, then  lunch at the",
     "  pool", "LOCATION:1 Pool Rd\\nSpringfield", "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC",
-    "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE=1 Pool Rd:geo:38.1,-78.1",
+    "X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE=1 Pool Rd:geo:40.1,-100.1",
     "X-HARNESS-OWNED:1", "END:VEVENT", "END:VCALENDAR"]) + "\r\n"
 
 

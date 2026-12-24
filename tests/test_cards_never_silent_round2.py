@@ -27,7 +27,7 @@ from harness.cain_relay import LinkError
 from harness.discord_chat import to_markdown
 from harness.ledger import iso
 from test_cards_round2 import _shown
-from test_one_card_per_ask import FRIDAYS, _approve_cards, _handed_over_late, _lab, _moves, _starts, m  # noqa: F401
+from test_one_card_per_ask import SUNDAYS, _approve_cards, _handed_over_late, _weekly, _moves, _starts, m  # noqa: F401
 from test_cards_never_silent import LONG, _proposal, _told_and_kept, _unshown
 from test_cards_never_silent_round1 import WORDS, Link, _confirmed_above, _flush, _op, _parts, _restart, _rows
 from test_plain_commands import plain_prompt  # noqa: F401  (autouse)
@@ -64,11 +64,11 @@ def _mark(m, pid=None):
 
 @pytest.mark.parametrize("how", ["lose_after", "lose_before"])
 def test_a_middle_part_answered_unknown_ends_with_the_parts_in_order_above_the_card(m, monkeypatch, how):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     link.check = lambda after: _confirmed_above(m, after)
     m.link.up = False
-    _handed_over_late(m, WORDS, _moves(FRIDAYS))
+    _handed_over_late(m, WORDS, _moves(SUNDAYS))
     parts = _rows(m)
     n = len(parts)
     assert n >= 3
@@ -87,7 +87,7 @@ def test_a_middle_part_answered_unknown_ends_with_the_parts_in_order_above_the_c
     last = m.ledger.outbox_row(parts[-1]["id"])["message_id"]
     assert m.link.cards[cards[0]]["after"] == last == max(_parts(m))
     m.tap("Approve")
-    assert _starts(m, ids) == ["13:15"] * 12
+    assert _starts(m, ids) == ["17:25"] * 12
 
 
 def _quote_and_card(m, parts, *, hold_card=False):
@@ -204,10 +204,10 @@ def test_a_part_split_at_exactly_the_limit_then_resent_goes_through(m, monkeypat
 # -- 3. bounded resends ------------------------------------------------------------------------------------------------
 
 def test_a_part_never_confirmed_is_sent_again_three_times_with_a_backoff_then_refused_for_good(m, monkeypatch):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     m.link.up = False
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     part = _rows(m)[0]
     link.script = lambda op, kind, text: "lose_before" if op.startswith(_op(part)) else None
     m.link.up = True
@@ -233,12 +233,12 @@ def test_every_random_sequence_ends_in_a_final_state(m, monkeypatch, seed):
     """Property: across random sends, refusals, unknowns and restarts, then a calm spell, every request ends final:
     the card posted with every part confirmed above it, or the plain line owed, delivered or failed (and kept)."""
     rng = random.Random(seed)
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = SizedLink(m, monkeypatch)
     posted = []
     link.check = lambda after: (_confirmed_above(m, after), posted.append(after))
     m.link.up = False
-    _handed_over_late(m, WORDS if seed % 2 else LONG, _moves(FRIDAYS))
+    _handed_over_late(m, WORDS if seed % 2 else LONG, _moves(SUNDAYS))
     m.link.up = True
     link.script = lambda op, kind, text: (lambda s: None if s == "ok" else s)(rng.choice(STEPS))
     for _ in range(60):
@@ -278,12 +278,12 @@ def _words_refused(link):
 
 @pytest.mark.parametrize("how", ["approved", "replaced", "declined"])   # ran out: still told (#117's successor)
 def test_a_line_whose_proposal_moved_on_just_before_it_goes_is_dropped(m, monkeypatch, how):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(link)
     words = link.script
     link.script = lambda op, kind, text: "down" if op.startswith("unshown-") else words(op, kind, text)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 2)
     pid = _proposal(m)["id"]
     assert _mark(m, pid)["notice"] == "owed"
@@ -306,7 +306,7 @@ def test_a_line_whose_proposal_moved_on_just_before_it_goes_is_dropped(m, monkey
 
 def test_the_check_and_the_in_flight_mark_are_one_transaction_so_a_replace_at_that_moment_sees_it_in_flight(
         m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(link)
     words = link.script
@@ -328,7 +328,7 @@ def test_the_check_and_the_in_flight_mark_are_one_transaction_so_a_replace_at_th
         claims.append(db is not None and db.in_transaction)       # read inside the claim's own transaction
         return real(self, pid, db)
     monkeypatch.setattr(type(m.c.outbox), "_still_current", still)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     assert seen == ["sending"] and claims and all(claims)
     assert len(_unshown(m)) == 1                                   # it was in flight: it went, once
@@ -354,10 +354,10 @@ def _he_writes(m):
 
 @pytest.mark.parametrize("then", ["a_send_works", "he_writes", "nothing"])
 def test_dms_refused_then_working_again_delivers_the_line_exactly_once(m, monkeypatch, then):
-    ids = _lab(m, FRIDAYS)
+    ids = _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     pid = _proposal(m)["id"]
     assert not _unshown(m) and _mark(m, pid)["notice"] == "failed"
@@ -387,12 +387,12 @@ def test_dms_refused_then_working_again_delivers_the_line_exactly_once(m, monkey
 
 
 def test_an_owed_line_waiting_out_a_backoff_goes_as_soon_as_a_send_to_him_works(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _words_refused(link)
     words = link.script
     link.script = lambda op, kind, text: "down" if op.startswith("unshown-") else words(op, kind, text)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     for _ in range(8):                                             # the backoff grows past the next flush
         m.clock.t += timedelta(seconds=30)
         m.c.outbox.flush()
@@ -431,10 +431,10 @@ def _twin(m, pid):
 
 
 def test_several_failed_lines_go_oldest_first_each_once(m, monkeypatch):
-    _lab(m, FRIDAYS)
+    _weekly(m, SUNDAYS)
     link = Link(m, monkeypatch)
     _dms_refused(m, link)
-    _handed_over_late(m, LONG, _moves(FRIDAYS))
+    _handed_over_late(m, LONG, _moves(SUNDAYS))
     _flush(m, 3)
     first = _proposal(m)["id"]
     assert _mark(m, first)["notice"] == "failed"

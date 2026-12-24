@@ -24,7 +24,7 @@ MEET = "https://meet.google.com/abc-defg-hij"
 
 def school_on(rig):
     """The school's address set, and its drive from home known: 18 minutes, so a 30-minute block."""
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     rig.maps.minutes[frozenset({"home", SCHOOL})] = 18
     rig.gm.drives.school_fn = lambda: SCHOOL
 

@@ -325,7 +325,7 @@ def test_family_ours_is_what_the_app_derived_never_what_he_asked_for():
                                                            "end": e.isoformat()}, now),      # family_add.py
         "bare-copy": one("hs-" + "6" * 32, "Sam - PT", "20261215T100000", "20261215T110000"),   # its mark lost
         "asked": ics_edit.build(asked, "Book fair", s, e, "", "", TZ, now),
-        "asked-series": ics_edit.build(series, "School day", s, e, "", "FREQ=WEEKLY;BYDAY=TU,TH,FR", TZ, now),
+        "asked-series": ics_edit.build(series, "School day", s, e, "", "FREQ=WEEKLY;BYDAY=TU,WE", TZ, now),
         "test": ics_edit.build(smoke, "Smoke test: Lunch", s, e, "", "", TZ, now).replace(
             "END:VEVENT", "X-HARNESS-SMOKE:ab12\r\nEND:VEVENT", 1),
         "typed": one("typed-1", "Swim", "20261215T160000", "20261215T170000"),
@@ -334,7 +334,7 @@ def test_family_ours_is_what_the_app_derived_never_what_he_asked_for():
     assert {s.ext_id for s in srcs if s.ours} == {"old-copy", "sync-copy", "old-add", "bare-copy", "test"}
     assert {s.ext_id for s in srcs if not s.ours} == {"asked", "asked-series", "typed"}
     assert [(s.start.month, s.start.day) for s in srcs if s.ext_id == "asked-series"][:4] == [
-        (12, 15), (12, 17), (12, 18), (12, 22)]
+        (12, 15), (12, 16), (12, 22), (12, 23)]
     assert "X-HARNESS-OWNED" not in view["asked"] and "X-HARNESS-OWNED" in view["old-copy"]
 
 

@@ -232,15 +232,15 @@ describe("the sweep takes buttons off cards that stopped mattering", () => {
 
   test("replaced: a newer card for the same item and question", async () => {
     const r = rig();
-    const card = await r.link.addCard({ text: "Tie you up for the turkey harvest?", rows: undoRows });
+    const card = await r.link.addCard({ text: "Tie you up for the kite festival?", rows: undoRows });
     const old = await r.link.show(card, { item: "P06", question: "Q1" });
     r.failing.add("PATCH");                                            // the immediate take-off fails...
-    const fresh = await ask(r, "P06", "Q1", "Does the turkey harvest (Fri Nov 21) tie you up?", ["Ties me up", "Doesn't"]);
+    const fresh = await ask(r, "P06", "Q1", "Does the kite festival (Sat Dec 12) tie you up?", ["Ties me up", "Doesn't"]);
     expect(r.buttons(old)).toEqual(["Undo", "Stop"]);
     r.failing.clear();
     await r.link.sweep();                                              // ...and the sweep finishes it
     expect(r.buttons(old)).toEqual([]);
-    expect(r.msg(old).content).toBe("Tie you up for the turkey harvest?\n\nReplaced by a newer card");
+    expect(r.msg(old).content).toBe("Tie you up for the kite festival?\n\nReplaced by a newer card");
     expect(r.buttons(fresh)).toEqual(["Ties me up", "Doesn't"]);
   });
 
@@ -398,8 +398,8 @@ describe("cards replace each other only for the same item and question", () => {
 
   test("a card with no buttons replaces nothing", async () => {
     const r = rig();
-    const a = await ask(r, "P06", "Q1", "Does the harvest tie you up?", ["Ties me up", "Doesn't"]);
-    const c = await r.link.addCard({ text: "Turkey harvest is on Fri Nov 21.", rows: [] });
+    const a = await ask(r, "P06", "Q1", "Does the festival tie you up?", ["Ties me up", "Doesn't"]);
+    const c = await r.link.addCard({ text: "Kite festival is on Sat Dec 12.", rows: [] });
     await r.link.show(c, { item: "P06", question: "Q1" });
     await r.link.sweep();
     expect(r.buttons(a)).toEqual(["Ties me up", "Doesn't"]);

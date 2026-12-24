@@ -2216,7 +2216,7 @@ def test_checkin_lists_new_notes_on_cains_items_once_newest_first(tmp_path):
         body = "".join(f"| {w} | {by} | {t} |{nl}" for w, by, t in rows)
         f.write_text((f.read_text() if f.exists() else head) + body, newline=nl)
 
-    notes("P41", [("2026-11-09T14:02:11.000Z", "laptop:9f2c", "dane: the turkey card should say Friday"),
+    notes("P41", [("2026-11-09T14:02:11.000Z", "laptop:9f2c", "dane: the kite card should say Friday"),
                   ("2026-11-10T09:15:40.000Z", "laptop:9f2c", "dane: hold off on the farm packet"),
                   ("2026-11-11T16:40:02.000Z", "laptop:9f2c", "dane: STOP, do not ship P41 until he looks at the "
                    "new panel lock")])
@@ -3579,7 +3579,7 @@ def test_cains_addon_sends_calendar_meanings_when_the_file_changes(tmp_path):
     for _ in range(2):          # unchanged file: sent once
         subprocess.run([bash, script], env=env, timeout=20)
     assert len(calls.read_text().splitlines()) == 1
-    f.write_text(f.read_text() + "| 2026-11-09 | harvest | me |\n")
+    f.write_text(f.read_text() + "| 2026-11-09 | festival | me |\n")
     subprocess.run([bash, script], env=env, timeout=20)
     assert len(calls.read_text().splitlines()) == 2
 
@@ -3591,7 +3591,7 @@ def test_cains_addon_sends_the_place_book_when_it_changes(tmp_path):
         import pytest
         pytest.skip("no bash")
     f = tmp_path / "places.md"
-    f.write_text("| Place | Address | Said on |\n|---|---|---|\n| HMLC | 12 Rink Rd, Leesburg, VA | 2026-11-08 |\n")
+    f.write_text("| Place | Address | Said on |\n|---|---|---|\n| QVNB | 12 Elm Rd, Leesburg, VA | 2026-11-08 |\n")
     calls = tmp_path / "calls"
     keeper = tmp_path / "keeper.sh"
     keeper.write_text(f"#!/bin/bash\necho \"$@\" >> {calls.as_posix()}\n")
@@ -3690,7 +3690,7 @@ def test_open_cloud_jobs_get_a_nudge_every_15_minutes(tmp_path):
     os.environ.update(JOBS_DIR=str(jobs), JOBS_NUDGED=str(tmp_path / "nudged"))
     try:
         assert _checkin(tmp_path, "0300", IDLE) == ""                 # no open job: quiet
-        (jobs / "cse_01ABC").write_text("build | Fix the turkey card\n")
+        (jobs / "cse_01ABC").write_text("build | Fix the kite card\n")
         out = _checkin(tmp_path, "0300", IDLE)
         assert "cloud job check" in out and "Not a message from Dane" in out
         assert _checkin(tmp_path, "0301", IDLE) == out                 # not again within 15 min

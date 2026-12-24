@@ -8,7 +8,7 @@ import type { Config } from "../rootfs/opt/cain/record/main.ts";
 
 export const T0 = new Date("2026-11-11T13:00:00Z");
 export const hrs = (n: number) => new Date(T0.getTime() + n * 3_600_000);
-export const SA = "0ee803c1-4bb1-4945-8ec3-b7ca82c30c1e", SB = "9a1b2c3d-0000-4000-8000-000000000002";
+export const SA = "1a2b3c4d-0000-4000-8000-000000000001", SB = "9a1b2c3d-0000-4000-8000-000000000002";
 export const A = `laptop:${SA}`, B = `laptop:${SB}`;
 
 // The open list's real shape (state/PENDING.md in the record), cut down.
@@ -29,7 +29,7 @@ export const PENDING = [
   "",
   "| Item | Date |",
   "|---|---|",
-  "| P06 Turkey harvest block on Gmail: made by the specialist 7:26 AM | Nov 10 |",
+  "| P06 Kite festival block on Gmail: made by the specialist 7:26 AM | Nov 10 |",
   "",
 ].join("\n");
 

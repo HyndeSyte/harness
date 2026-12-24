@@ -1,11 +1,9 @@
-"""0.21.0: his plain calendar commands just work (Nov 11).
+"""0.21.0: his plain calendar commands just work.
 
-That morning he told Cain his PT moved 30 minutes earlier and that he wasn't doing the school
-drop-off. It failed three times: "PT" didn't match the PT on his calendar, a note from Cain
-couldn't reach the question it answered, his dictated message got a paste tap, the drop-off
-(a block Harness made on his Gmail calendar) was looked for on Family, and the cards were ISO
-stamps and a job id. These replay it, through Cain's handover, against a fake calendar, then
-check each fix on its own. All names and places are invented.
+A short word ("PT") finds the event by its longer title, a note from Cain reaches the question it
+answers, a dictated message gets no paste tap, a block Harness made on his Gmail calendar is found
+there whatever calendar was named, and cards are plain words. Whole requests run through Cain's
+handover against a fake calendar, then each rule on its own. All names and places are invented.
 """
 import json
 import queue
@@ -63,7 +61,7 @@ def ask(*changes):
 
 
 MOVE_PT = change("gmail", "move", "PT", start="2026-11-11T11:30:00-05:00", end="2026-11-11T12:30:00-05:00")
-DROP_OFF = change("family", "remove", "school drop-off")          # as the model put it that morning
+DROP_OFF = change("family", "remove", "school drop-off")          # as a model may put it
 
 
 class Gmail(FakeGmail):
@@ -126,7 +124,7 @@ class Morning:
             self.ledger.set_meta("canary_date", today, db)
             self.ledger.set_meta("digest_date", today, db)
 
-    # -- the calendars as they were at 7:10 that morning ------------------------------------
+    # -- the calendars ----------------------------------------------------------------------
     def seed(self):
         now = self.clock()
         self.gmail.events[PT_ID] = {
@@ -260,9 +258,9 @@ def nothing_he_shouldnt_see(m, *answers):
         assert "Offer ends" not in text and "—" not in text, text
 
 
-# -- the morning, replayed ----------------------------------------------------------------------
+# -- two changes in one request -------------------------------------------------------------------
 
-def test_this_morning_replayed_does_it_with_one_receipt_and_undo_puts_it_all_back(m):
+def test_two_changes_go_with_one_receipt_and_undo_puts_it_all_back(m):
     # 1. Dictated, two lines. "School run" is honestly unclear, so the model asks: once, plainly.
     first = m.tells("PT today moved 30 minutes earlier, 11:30\nI'm not doing the school run today",
                     result({"type": "clarify", "question": "Drop-off, pickup or both?"}))
@@ -270,7 +268,7 @@ def test_this_morning_replayed_does_it_with_one_receipt_and_undo_puts_it_all_bac
     user = m.claude.calls[0]["user"]
     # What he named is in front of the model: no "I can't see that appointment on your calendar".
     assert "PT - Example Clinic" in user and "Busy (school drop-off) (a block Harness made)" in user
-    # 2. His answer. The model asks for the drop-off on Family, as it did that morning.
+    # 2. His answer. The model asks for the drop-off on Family.
     out = m.tells("drop-off only, duration unchanged", ask(MOVE_PT, DROP_OFF))
     assert out["status"] == "executed"
     assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.copy_times() == ("11:30", "12:30")
@@ -302,9 +300,8 @@ def test_said_in_one_dictated_message_it_goes_straight_through(m):
     assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.block_state("drop") == "cancelled"
 
 
-def test_the_third_try_from_that_morning_now_lands_whole(m):
-    """The card that morning named the copy on Family as its own line and the block by its full
-    title. Approved, it said "the closest I found is PT". Now it's one change, done."""
+def test_a_block_named_by_its_full_title_and_a_copy_named_on_its_own_land_whole(m):
+    """The copy on Family as its own change and the block by its full title are one change, done."""
     out = m.tells("move PT to 11:30 and take off the drop-off", ask(
         MOVE_PT,
         change("family", "move", COPY_TITLE, start="2026-11-11T11:30:00-05:00", end="2026-11-11T12:30:00-05:00"),
@@ -354,7 +351,7 @@ def test_a_crash_in_the_worker_is_said_as_ours_not_claudes(m, monkeypatch):
 
 # -- b. his words, either way round, on both calendars ---------------------------------------------
 
-@pytest.mark.parametrize("words", ["PT", "physical therapy", "my physical therapy appointment", "Alex - PT",
+@pytest.mark.parametrize("words", ["PT", "physiotherapy", "my physiotherapy appointment", "Alex - PT",
                                    "the 12:00 PT", "PT — Example Clinic", "physio"])
 def test_his_words_for_pt_find_the_one_pt(m, words):
     out = m.tells("PT moved to 11:30", ask(change("gmail", "move", words, start="2026-11-11T11:30:00-05:00",
@@ -364,7 +361,7 @@ def test_his_words_for_pt_find_the_one_pt(m, words):
 
 
 @pytest.mark.parametrize("asked, title, expected", [
-    ("PT", PT_TITLE, HEAD), ("physical therapy", PT_TITLE, HEAD), ("physical therapy", "PT", EXACT),
+    ("PT", PT_TITLE, HEAD), ("physiotherapy", PT_TITLE, HEAD), ("physio", "PT", EXACT),
     ("PT", "Physical Therapy", EXACT), ("Appt: PT", "PT", EXACT), ("PT", "Appt: PT", EXACT),
     ("PT", "PT insurance call", PART), ("drop-off", DROP_TITLE, PART), ("drop off", DROP_TITLE, PART),
     ("the 8:00 drop-off", DROP_TITLE, PART), ("school drop-off", DROP_TITLE, PART), ("pickup", PICK_TITLE, PART),

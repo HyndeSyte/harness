@@ -16,6 +16,7 @@ import pytest
 from harness import drive, family_gmail, places
 from harness.family_gmail import COMPUTED, COVERED, LEG_FAILED, SKIPPED, leg_key
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
+from samples import SCHOOL, SCHOOL_LOCATION as LOCATION
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import occ, when
 from test_family_gmail import Feeds, g  # noqa: F401
@@ -23,8 +24,6 @@ from test_meaning_live import (CLINIC, NY, POINTS, PARK, _ics, answer_ex, blocks
                                live, ob, M)
 from test_meaning_live import go as go_
 
-SCHOOL = "227 N Lewis St, Lexington, VA 24450"
-LOCATION = "Pine Hill Community School\\n227 N Lewis St, Lexington, VA  24450, United States"
 CM_ID = "cm" + hashlib.sha256(b"calendar_change:drive there").hexdigest()[:32]
 
 
@@ -88,7 +87,7 @@ def at_school(rig, title, start, location=LOCATION, hours=1, extra=()):
 def tomorrow(drives, monkeypatch):
     """Before the upgrade: the family block written with no address (its two-line location not read
     yet), the pickup written, the drive there on Gmail by his go, his 11:30 appointment."""
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     drives.maps.minutes[frozenset({"home", SCHOOL})] = 18              # rounded up: 30 minutes
     drives.gm.own_dry_fn = lambda: True                                # his appointments: log only
     start = when(drives, days=1, hour=14)
@@ -99,7 +98,7 @@ def tomorrow(drives, monkeypatch):
         occ("Dentist", when(drives, days=1, hour=11, minute=30), location="The Clinic, " + CLINIC),
         occ("Busy (drive there)", start - 30 * M, hours=0.5, uid=CM_ID + "@google.com")]
     real = drive.street_address
-    monkeypatch.setattr(drive, "street_address", lambda p: "" if "Lewis" in (p or "") else real(p))
+    monkeypatch.setattr(drive, "street_address", lambda p: "" if "Tamarack" in (p or "") else real(p))
     go(drives)
     go(drives)
     assert ("Busy (family)", start, start + 60 * M, "") in blocks(drives)          # as written before
@@ -159,7 +158,7 @@ def test_a_drive_block_he_deleted_stays_deleted_after_the_upgrade(tomorrow):
 
 
 def test_a_drop_off_ending_as_an_event_starts_is_its_drive_there(drives):
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     drives.maps.minutes[frozenset({"home", SCHOOL})] = 18
     school_day(drives, 2)                                              # drop-off 7:45 to 8:30
     start = when(drives, days=2, hour=8, minute=30)
@@ -333,7 +332,7 @@ def test_another_event_this_system_added_isnt_a_drive(drives):
 # -- at school ------------------------------------------------------------------------------------
 
 def test_at_school_with_only_a_name_takes_the_place_book_and_no_map(drives):
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     drives.maps.minutes[frozenset({"home", SCHOOL})] = 18
     checked, why = places.validate_rows({"rows": [{"place": "Pine Hill Community School", "address": SCHOOL,
                                                    "said_on": "2026-11-01"}]})
@@ -381,7 +380,7 @@ def test_at_school_online_gets_no_drive(drives, title, extra):
 
 
 def test_meet_the_teacher_at_school_still_gets_its_drives(drives):
-    POINTS[SCHOOL] = "-78.45,38.45"
+    POINTS[SCHOOL] = "-100.45,40.45"
     drives.maps.minutes[frozenset({"home", SCHOOL})] = 18
     start = when(drives, days=2, hour=14)
     at_school(drives, "Meet the teacher", start)

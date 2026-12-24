@@ -1,11 +1,8 @@
 """0.28.10: a Family card from his mail never proposes what's already on his calendars, and never guesses whose.
 
-The case: the mail reader found "Appt: Session with Dr. X (telehealth)", Thu 8:00 to 9:00, and its card asked
-whether it went on Family, guessing the sender "may be the kids' school or a coach". Two days later he put the
-appointment on his Gmail calendar himself, with his own Family copy ("Dane - X session"). The card stayed live,
-and four days after that he replied to it in words, "It's for me": a second Family event titled from the mail was
-added, with its "Busy (family)" block. These replay it through Cain's handover against fake calendars. All names
-are invented. Review round 1: "it's for me" is his Leave it (nothing is written anywhere), the check has three
+A card that asks whether a date from his mail goes on Family goes when he has put that appointment on his
+calendars himself, and "It's for me" in words adds nothing. These run it through Cain's handover against fake
+calendars. All names are invented. Review round 1: "it's for me" is his Leave it (nothing is written anywhere), the check has three
 answers (present, absent, unknown: only absent sends a card or adds), the match needs most of the date's name words,
 and one decision wins. Review round 2: the match is the same name words exactly; nothing to compare with for good
 sends the card with CANT_COMPARE, and a read that keeps failing holds a card at most an hour; a word decision counts
@@ -27,7 +24,7 @@ from fakes import SyncExecutor
 from test_discord_keeper import OWNER
 from test_plain_commands import GMAIL, NY, TZ, Morning, plain_prompt  # noqa: F401  (autouse)
 
-WHAT = "Session with Dr. Patel (telehealth)"
+WHAT = "Session with Mr. Patel (online)"
 DAY = date(2026, 11, 19)                       # a Thursday, a week after the rig's morning
 
 
@@ -50,7 +47,7 @@ def m(ledger, tmp_path, clock):
     return m
 
 
-def found(m, what=WHAT, day=DAY, hour="08:00", cal=mail_dates.UNCLEAR, key="k" * 32):
+def found(m, what=WHAT, day=DAY, hour="14:00", cal=mail_dates.UNCLEAR, key="k" * 32):
     """A date the reader found in a mail, waiting for its card."""
     with m.ledger.tx() as db:
         db.execute("INSERT INTO mail_dates(key, message_id, what, day, kind, state, event_id, created_at, at, cal)"
@@ -65,7 +62,7 @@ def state(m, key="k" * 32):
 
 
 def his_gmail_event(m, title=WHAT, start=None, uid="his-session", **extra):
-    start = start or at(8)
+    start = start or at(14)
     m.gmail.events[uid] = {"id": uid, "iCalUID": f"{uid}@google.com", "etag": '"7"', "status": "confirmed",
                            "summary": title, "organizer": {"email": GMAIL, "self": True},
                            "start": {"dateTime": start.isoformat(), "timeZone": TZ},
@@ -78,8 +75,8 @@ def his_all_day(m, title, day=DAY, uid="his-all-day"):
                            "start": {"date": day.isoformat()}, "end": {"date": (day + timedelta(days=1)).isoformat()}}
 
 
-def his_family_copy(m, title="Dane - Patel session", start=None, uid="dane-copy"):
-    start = (start or at(8)).astimezone(timezone.utc)
+def his_family_copy(m, title="Robin - Patel session", start=None, uid="own-copy"):
+    start = (start or at(14)).astimezone(timezone.utc)
     stamp = "%Y%m%dT%H%M%SZ"
     m.icloud.seed(FAMILY_PATH + uid + ".ics", "\r\n".join([
         "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20261101T120000Z",
@@ -135,8 +132,8 @@ def live(m, cid):
 
 
 # A change Cain might build from his words on the card: a Family event titled from the mail.
-FROM_THE_MAIL = {"changes": [{"calendar": "family", "op": "add", "title": "Appt: Session with Dr. Patel",
-                              "start": at(8).isoformat(), "end": at(9).isoformat(), "dates": "", "days": "",
+FROM_THE_MAIL = {"changes": [{"calendar": "family", "op": "add", "title": "Appt: Session with Mr. Patel",
+                              "start": at(14).isoformat(), "end": at(15).isoformat(), "dates": "", "days": "",
                               "until": "", "location": "", "kind": "", "every": ""}]}
 
 
@@ -152,13 +149,13 @@ def test_the_case_already_on_gmail_and_on_family_as_his_copy_sends_no_card(m):
     assert m.ledger.db.execute("SELECT COUNT(*) FROM events WHERE kind='mail_date_known'").fetchone()[0] == 1
 
 
-def his_name(tmp_path, name="Dane"):
+def his_name(tmp_path, name="Robin"):
     (tmp_path / "options.json").write_text(json.dumps({"family_copy_name": name}))
 
 
 def test_his_family_copy_alone_within_fifteen_minutes_is_enough_when_it_names_it(m, tmp_path):
     his_name(tmp_path)
-    his_family_copy(m, title="Dane - Patel telehealth", start=at(8, 15))
+    his_family_copy(m, title="Robin - Patel online", start=at(14, 15))
     found(m)
     m.c.tick()
     m.c.outbox.flush()
@@ -166,8 +163,8 @@ def test_his_family_copy_alone_within_fifteen_minutes_is_enough_when_it_names_it
 
 
 def test_a_near_miss_on_another_day_still_sends_its_card(m):
-    his_gmail_event(m, start=at(8, day=DAY + timedelta(days=1)))
-    his_family_copy(m, start=at(8, day=DAY + timedelta(days=1)))
+    his_gmail_event(m, start=at(14, day=DAY + timedelta(days=1)))
+    his_family_copy(m, start=at(14, day=DAY + timedelta(days=1)))
     key = found(m)
     cid = card_out(m)
     assert labels_on(m, cid)[:2] == ["Apply", "Leave it"] and state(m, key) == "ask"
@@ -180,7 +177,7 @@ def test_the_same_time_with_no_name_in_common_still_sends_its_card(m):
 
 
 def test_more_than_fifteen_minutes_away_still_sends_its_card(m):
-    his_gmail_event(m, start=at(8, 30))
+    his_gmail_event(m, start=at(14, 30))
     found(m)
     assert card_out(m)
 
@@ -189,7 +186,7 @@ def test_more_than_fifteen_minutes_away_still_sends_its_card(m):
 
 def test_one_shared_word_of_three_is_not_the_same_event(m):
     his_gmail_event(m, title="Patel piano lesson")
-    found(m, what="Patel dental consultation")
+    found(m, what="Patel garden consultation")
     assert card_out(m)
 
 
@@ -206,7 +203,7 @@ def test_a_one_word_title_inside_a_longer_one_is_not_the_same(m):
 
 
 def test_the_original_case_with_its_appt_lead_still_sends_no_card(m):
-    his_gmail_event(m)                                  # "Session with Dr. Patel (telehealth)", 8:00
+    his_gmail_event(m)                                  # "Session with Mr. Patel (online)", 2:00
     key = found(m, what="Appt: " + WHAT)
     m.c.tick()
     m.c.outbox.flush()
@@ -260,16 +257,16 @@ def test_a_name_before_a_dash_is_kept_unless_it_is_his(m):
     m.c.tick()
     m.c.outbox.flush()
     assert mail_cards(m) == [] and state(m, key) == "known"     # "Patel" counts: not stripped to nothing
-    assert mail_dates._slot_names("Patel - appointment", "Dane") == {"patel"}
-    assert mail_dates._slot_names("Dane - Patel session", "Dane") == {"patel"}
-    assert mail_dates._slot_names("dane \u2013 Patel session", "Dane") == {"patel"}
-    assert mail_dates._slot_names("Pat Lee - dentist", "Dane") >= {"pat", "lee"}
+    assert mail_dates._slot_names("Patel - appointment", "Robin") == {"patel"}
+    assert mail_dates._slot_names("Robin - Patel session", "Robin") == {"patel"}
+    assert mail_dates._slot_names("robin \u2013 Patel session", "Robin") == {"patel"}
+    assert mail_dates._slot_names("Pat Lee - dentist", "Robin") >= {"pat", "lee"}
 
 
 def test_his_own_prefix_is_taken_from_his_setting(m, tmp_path):
     his_name(tmp_path)
-    assert m.md._name_option() == "Dane"
-    his_family_copy(m, title="Dane - Telehealth with Patel")
+    assert m.md._name_option() == "Robin"
+    his_family_copy(m, title="Robin - Online with Patel")
     found(m)
     m.c.tick()
     m.c.outbox.flush()
@@ -286,7 +283,7 @@ def test_the_dates_own_note_never_counts(m):
 
 def test_a_busy_block_never_counts(m):
     his_gmail_event(m, uid=google_cal.event_id("blk"), extendedProperties={"private": dict(google_cal.MARK)})
-    his_gmail_event(m, uid="hs" + "0" * 32, start=at(8, 5))       # the sync's mirror of a Family event
+    his_gmail_event(m, uid="hs" + "0" * 32, start=at(14, 5))       # the sync's mirror of a Family event
     found(m)
     assert card_out(m)
 
@@ -441,7 +438,7 @@ def test_add_it_on_a_card_whose_event_is_now_on_his_calendars_adds_nothing(m):
     before = everything(m)
     out = he_replies(m, cid, "add it")
     assert out["status"] == "not a change"
-    assert out["said"] == f"Already on your calendar: {WHAT} on your Gmail calendar, Thu Nov 19 at 8:00 AM. " \
+    assert out["said"] == f"Already on your calendar: {WHAT} on your Gmail calendar, Thu Nov 19 at 2:00 PM. " \
                           "Nothing was added."
     assert everything(m) == before
     m.c.outbox.flush()
@@ -453,13 +450,13 @@ def test_a_tap_on_apply_after_he_added_it_himself_adds_nothing(m, tmp_path):
     his_name(tmp_path)
     key = found(m)
     card_out(m)
-    his_family_copy(m, title="Dane - Patel telehealth")
+    his_family_copy(m, title="Robin - Patel online")
     family = family_titles(m)
     m.tap("Apply")
     m.c.tick()
     m.c.outbox.flush()
     assert family_titles(m) == family
-    assert any(t.startswith("Already on your calendar: Dane - Patel telehealth on Family, Thu Nov 19 at 8:00 AM.")
+    assert any(t.startswith("Already on your calendar: Robin - Patel online on Family, Thu Nov 19 at 2:00 PM.")
                for t in m.seen())
     assert state(m, key) == "known"
 
@@ -549,7 +546,7 @@ def test_its_mine_on_a_card_whose_event_is_already_there_is_still_only_left_off(
     assert everything(m) == before and state(m, key) == "skipped"
 
 
-@pytest.mark.parametrize("said", ["Is this for me?", "It's my daughter's appointment", "that's my son's recital",
+@pytest.mark.parametrize("said", ["Is this for me?", "It's my cousin's appointment", "that's my aunt's recital",
                                   "Don't add this for me", "can you add this to Family for me", "not mine",
                                   "what is this?", "yes?", "no", "don't apply"])
 def test_any_other_reply_changes_nothing(m, said):
@@ -575,7 +572,7 @@ def test_the_words_for_his_own_and_for_yes():
                 "my own", "this is for me!"):
         assert says_mine(yes) and not says_apply(yes), yes
     for no in ("Apply", "add it to family", "It's not for me", "that isn't mine", "it's for the kids", "for me",
-               "This is my appointment?", "it's my daughter's appointment", "not mine", "mine?"):
+               "This is my appointment?", "it's my cousin's appointment", "not mine", "mine?"):
         assert not says_mine(no), no
     for yes in ("Apply", "add it", "Yes", "yes, add it", "Put it on Family!", "add it to the family calendar please"):
         assert says_apply(yes), yes
@@ -706,8 +703,8 @@ def test_the_ask_scan_lets_its_own_couldnt_check_stand(words):
 # -- the Busy (family) block still follows a Family event added any other way -----------------------------
 
 def test_a_family_event_added_another_way_still_gets_its_busy_block():
-    start = datetime(2026, 11, 19, 8, tzinfo=NY)
-    occ = ical.Occurrence(start, start + timedelta(hours=1), False, "Appt: Session with Dr. Patel",
+    start = datetime(2026, 11, 19, 14, tzinfo=NY)
+    occ = ical.Occurrence(start, start + timedelta(hours=1), False, "Appt: Session with Mr. Patel",
                           "Family", False, "added-another-way", "", (), "", "")
     wants = family_gmail.plan([caldav.Item(occ, "h", "e")], (), (family_rules.Rule("Patel", "me"),))
     assert [w.title for w in wants.values()] == ["Busy (family)"]

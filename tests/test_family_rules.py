@@ -24,7 +24,7 @@ def said(rig, *pairs):
 
 def test_a_rule_goes_by_its_words_and_the_most_words_win():
     rules = (Rule("School Day", "school"), Rule("School Day Pictures", "none"), Rule("dentist", "kids"))
-    assert pick("Sam & Ivy School Day \U0001f4da", rules).kind == "school"
+    assert pick("Robin & Wren School Day \U0001f4da", rules).kind == "school"
     assert pick("School Day Pictures", rules).kind == "none"
     assert pick("Homeschool day", rules) is None
     assert pick("Pat dentist", rules).kind == "kids"
@@ -72,7 +72,7 @@ def test_a_rule_he_said_beats_the_setting(g):
 def test_a_school_rule_gives_both_runs(g):
     rules_rig(g)
     said(g, ("School Day", "school"))
-    seed(g, "Sam & Ivy School Day", when(g, hour=8, minute=30), hours=6)
+    seed(g, "Robin & Wren School Day", when(g, hour=9, minute=10), hours=5)
     g.feeds.window.occurrences.append(occ("Far away", start=when(g, days=20)))   # Gmail was read
     go(g)
     assert g.google.titles() == sorted([DROP_TITLE, PICK_TITLE])

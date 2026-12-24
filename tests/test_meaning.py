@@ -198,7 +198,7 @@ def ex(id, words, types=("supervision",), who="", series="", month=None, confirm
 
 def test_candidates_are_picked_by_features_deterministically():
     exs = [ex("a1", "Pat dentist"), ex("b2", "dentist"), ex("c3", "soccer practice", who="sam"),
-           ex("d4", "piano", series="uid-9"), ex("e5", "turkey harvest", month=11)]
+           ex("d4", "piano", series="uid-9"), ex("e5", "kite festival", month=11)]
     f = meaning.Features("uid-9", family_rules.words("Pat dentist piano"), "pat", 11)
     picked = [e.id for e in meaning.candidates(exs, f)]
     assert picked[0] == "d4"                          # same series first
@@ -208,7 +208,7 @@ def test_candidates_are_picked_by_features_deterministically():
 
 def test_season_alone_does_not_make_a_candidate():
     f = meaning.Features("", family_rules.words("Book club"), "", 11)
-    assert meaning.candidates([ex("e5", "turkey harvest", month=11)], f) == []
+    assert meaning.candidates([ex("e5", "kite festival", month=11)], f) == []
 
 
 def test_seeded_examples_come_from_his_rules_and_both_options():
@@ -485,7 +485,7 @@ def test_a_batch_that_fails_to_start_is_tried_again_at_the_next_read_not_every_p
 def test_a_missed_kids_block_is_the_critical_count_and_the_line_has_its_format(m):
     start = when(m, days=3)
     seed(m, "Kid sitting", start)                      # the old setting gives watching kids
-    seed(m, "Turkey harvest", when(m, days=1, hour=7), hours=4)
+    seed(m, "Kite festival", when(m, days=1, hour=7), hours=4)
     m.judge.script = [judged(ob("livestock_coverage", at(when(m, days=1, hour=7)),
                                 at(when(m, days=1, hour=11)), certainty="high"),
                              ob("supervision", at(when(m, days=1, hour=7)), at(when(m, days=1, hour=11)),
@@ -571,5 +571,5 @@ def test_a_difference_says_why_in_fixed_words_only():
                    " not backed by an example")
     s = Score()
     s.diffs.append((datetime(2026, 12, 15, 15, tzinfo=timezone.utc), "missing", "Busy (watching kids)",
-                    "Alyssa dentist", why))
-    assert f"({why}), for Alyssa dentist" in s.diff_lines("America/New_York")[0]
+                    "Morgan dentist", why))
+    assert f"({why}), for Morgan dentist" in s.diff_lines("America/New_York")[0]

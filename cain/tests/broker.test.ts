@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BrokerSession, checkArgs, fileOutbox, type GateVerdict, MAX_BAD, MAX_PENDING, REINIT_MS, RESTARTING, UNKNOWN } from "../rootfs/opt/cain/discord/broker";
 
-const DM = "1569045703332855809";
-const MSG = "1571141530771525664";
+const DM = "1500000000000000001";
+const MSG = "1500000000000000002";
 
 function rig(gate: (tool: "reply" | "edit", args: Record<string, unknown>) => Promise<GateVerdict> = async () => ({ kind: "pass", did: "passed" }),
              readsOk: (chat: string) => string = (chat) => (chat === DM ? "" : "not his DM")) {
@@ -98,17 +98,17 @@ describe("sends: the gate decides, and fails closed", () => {
     const t = rig();
     await t.call(5, "reply", { chat_id: DM, text: "Done.", reply_to: MSG });
     expect(t.toServer[0].params).toEqual({ name: "reply", arguments: { chat_id: DM, text: "Done.", reply_to: MSG } });
-    t.answer(5, "sent (id: 1571243873316114586)");
+    t.answer(5, "sent (id: 1500000000000000003)");
     expect(t.sent).toHaveLength(1);
-    expect(t.toClient[0].result.content[0].text).toBe("sent (id: 1571243873316114586)");
+    expect(t.toClient[0].result.content[0].text).toBe("sent (id: 1500000000000000003)");
   });
 
   test("a fix goes with the fixed words, and the answer says so", async () => {
     const t = rig(async () => ({ kind: "fix", text: "Restart the App.", note: "The message gate fixed its wording as it went: add-on to App." }));
     await t.call(6, "reply", { chat_id: DM, text: "Restart the add-on." });
     expect(t.toServer[0].params.arguments.text).toBe("Restart the App.");
-    t.answer(6, "sent (id: 1571243873316114586)");
-    expect(t.toClient[0].result.content[0].text).toBe("sent (id: 1571243873316114586). The message gate fixed its wording as it went: add-on to App.");
+    t.answer(6, "sent (id: 1500000000000000003)");
+    expect(t.toClient[0].result.content[0].text).toBe("sent (id: 1500000000000000003). The message gate fixed its wording as it went: add-on to App.");
   });
 
   test("a refusal never reaches the plugin, and says why", async () => {
@@ -151,7 +151,7 @@ describe("a reply's files", () => {
     expect(paths[0].endsWith("_.._chart.png") || paths[0].endsWith("chart.png")).toBe(true);
     expect(readFileSync(paths[0], "utf8")).toBe("PNG");
     expect(t.gated[0].args.files).toBe("attached");
-    t.answer(11, "sent (id: 1571243873316114586)");
+    t.answer(11, "sent (id: 1500000000000000003)");
     expect(existsSync(paths[0])).toBe(false);
     expect(readdirSync(t.box)).toEqual([]);
   });

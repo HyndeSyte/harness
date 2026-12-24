@@ -394,7 +394,7 @@ describe("section 8: the migration's dry run", () => {
     "| P44 | Plain commands | Cain | Hold until P33 lifts | after P33 | Found by Dec 12 | Nov 11 |",
     "| P50 | Fence quotes | Cain | Call the second fencer | | Quote in hand | Dec 1 |",
     "| P51 | Taxes | Cain | File by 2027-01-30 | | Filed | Dec 2 |",
-    "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Turkey block | Nov 10 |", "",
+    "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Kite block | Nov 10 |", "",
   ].join("\n");
 
   test("each open item gets a first commitment from its own date and next step; nothing is written", () => {
@@ -452,8 +452,8 @@ describe("the first review's fixes", () => {
     const renamed = PENDING.replace("| P33 |", "| P33X |");
     expect(run([put(renamed)], files(store([{}])))).toMatchObject({ state: "rejected", reason: expect.stringContaining("P33 still holds") });
     // A row reopened by a put and closed again in one request is checked too.
-    const reopened = PENDING.replace("| P06 Turkey harvest block on Gmail: made by the specialist 7:26 AM | Nov 10 |\n", "")
-      .replace("| P44 |", "| P06 | Turkey | Cain | x | | y | Nov 10 |\n| P44 |");
+    const reopened = PENDING.replace("| P06 Kite festival block on Gmail: made by the specialist 7:26 AM | Nov 10 |\n", "")
+      .replace("| P44 |", "| P06 | Kite | Cain | x | | y | Nov 10 |\n| P44 |");
     expect(run([put(reopened), commit({ item: "P06" }), { op: "row-close", item: "P06", evidence: "z" }], files()))
       .toMatchObject({ state: "rejected", reason: expect.stringContaining("P06 still holds") });
   });
@@ -598,7 +598,7 @@ describe("the first review's fixes", () => {
       "| P44 | Plain commands | Cain | Hold until P33 lifts | after P33 | Found by Dec 23 | Nov 11 |",
       "| P45 | Vet | Cain | Book it | after the vet visit, see P06 | Booked | Nov 12 |",
       "| P50 | Fence quotes | Cain | Call the second fencer | | Quote in hand | Dec 1 |",
-      "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Turkey block | Nov 10 |", "",
+      "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Kite block | Nov 10 |", "",
     ].join("\n");
     const r = rig({ [PENDING_PATH]: P });
     r.at(AT);
@@ -657,7 +657,7 @@ describe("the second review's fixes", () => {
     "| P21 | Sign the lease | Dane | Read it and sign it by Dec 22 | | Signed | Dec 1 |",
     "| P22 | Hang the gate | Cain | Hang it | after P20 | Hung by Dec 24 | Dec 1 |",
     "| P23 | Call the vet | Cain | Call the vet | | Called | Dec 1 |",
-    "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Turkey block | Nov 10 |", "",
+    "", "## Done", "", "| Item | Date |", "|---|---|", "| P06 Kite block | Nov 10 |", "",
   ].join("\n");
 
   test("1: the dry run's owner is the row's Who cell against the owner's role: open, owner, gate and no-date items", () => {

@@ -1062,9 +1062,9 @@ def test_pr185_r2_5_a_real_card_from_calendar_change_joins_each_line_to_its_own_
         assert b["start"].startswith(params["changes"][b["change"]]["dates"])        # each on its own change
     (item, line), = waiting.for_digest(ledger, CONFIG)
     assert item.proposal_id == pid and item.reason == waiting.CARD_UP
-    assert [p.when for p in item.parts] == ["Wed Nov 25 at 8:30 AM", "Mon Nov 23 at 8:30 AM"]
-    assert line.startswith("Remove “🏫 School Day” on Family, Wed Nov 25 at 8:30 AM; "
-                           "Remove “🏫 School Day” on Family, Mon Nov 23 at 8:30 AM, asked ")
+    assert [p.when for p in item.parts] == ["Wed Nov 25 at 9:10 AM", "Mon Nov 23 at 9:10 AM"]
+    assert line.startswith("Remove “🎒 School Day” on Family, Wed Nov 25 at 9:10 AM; "
+                           "Remove “🎒 School Day” on Family, Mon Nov 23 at 9:10 AM, asked ")
 
 
 @pytest.mark.parametrize("mid", [None, 1439000000000000903])

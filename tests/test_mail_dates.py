@@ -568,14 +568,14 @@ def test_one_thing_from_several_emails_is_one_entry(g):
     rig_mail(g, [msg(1, "Your service appointment"), msg(2, "Appointment confirmed"),
                  msg(3, "Your policy renewal"), msg(4, "Insurance notice"), msg(5, "Your session")],
              {"Your service appointment": [{"what": "Service appointment at Valley Motors",
-                                            "date": "2026-11-13", "kind": "appointment"}],
+                                            "date": "2026-11-17", "kind": "appointment"}],
               "Appointment confirmed": [{"what": "Service appointment: minivan at Valley Motors",
-                                         "date": "2026-11-13", "kind": "appointment"}],
+                                         "date": "2026-11-17", "kind": "appointment"}],
               "Your policy renewal": [{"what": "Home insurance policy renews", "date": "2026-11-29",
                                        "kind": "renewal"}],
               "Insurance notice": [{"what": "Hazard insurance expires; send renewal to lender",
                                     "date": "2026-11-29", "kind": "renewal"}],
-              "Your session": [{"what": "Fill out intake form before session", "date": "2026-11-13",
+              "Your session": [{"what": "Fill out intake form before session", "date": "2026-11-17",
                                 "kind": "deadline"}]}, writes=False)
     read(g)
     found = [r["what"] for r in g.ledger.db.execute("SELECT what FROM mail_dates WHERE state='found'")]
@@ -584,29 +584,29 @@ def test_one_thing_from_several_emails_is_one_entry(g):
 
 
 def test_a_day_something_doesnt_happen_isnt_carried(g):
-    rig_mail(g, [msg(1, "Learning Center Update")],
-             {"Learning Center Update": [
+    rig_mail(g, [msg(1, "Community Center Update")],
+             {"Community Center Update": [
                  {"what": "No class: fall break begins", "date": "2026-11-23", "kind": "event"},
-                 {"what": "Celebration of Learning, 2-3pm", "date": "2026-11-19", "kind": "event"}]})
+                 {"what": "Exhibition of Quilts, 11am-1pm", "date": "2026-11-24", "kind": "event"}]})
     read(g)
-    assert [e["summary"] for e in g.google.live().values()] == ["On: Celebration of Learning, 2-3pm"]
+    assert [e["summary"] for e in g.google.live().values()] == ["On: Exhibition of Quilts, 11am-1pm"]
 
 
 def test_what_is_on_his_calendar_already_isnt_added_again(g):
     rig_mail(g, [msg(1, "Your service appointment")],
              {"Your service appointment": [{"what": "Service appointment at Valley Motors",
-                                            "date": "2026-11-13", "kind": "appointment"}]})
+                                            "date": "2026-11-17", "kind": "appointment"}]})
     g.google.events["his1"] = {"id": "his1", "iCalUID": "his1@google.com", "status": "confirmed",
                                "etag": g.google._etag(), "eventType": "default",
                                "summary": "Valley Motors service",
-                               "start": {"dateTime": "2026-11-13T08:00:00-05:00"},
-                               "end": {"dateTime": "2026-11-13T09:00:00-05:00"}}
+                               "start": {"dateTime": "2026-11-17T11:20:00-05:00"},
+                               "end": {"dateTime": "2026-11-17T12:20:00-05:00"}}
     read(g)
     assert [e["summary"] for e in g.google.live().values()] == ["Valley Motors service"]
 
 
 def test_school_and_loan_mail_is_read():
-    assert picked("A parent <p@x.example>", "Learning Center Update - October 31")
+    assert picked("A parent <p@x.example>", "Community Center Update - October 31")
     assert picked("Bank <b@x.example>", "A servicing message from your bank")
 
 
@@ -650,7 +650,7 @@ def test_a_failure_email_from_anyone_else_is_ignored(g):
 
 # -- a date that moves ---------------------------------------------------------------------------
 
-APPT = [{"what": "Service appointment at Valley Motors", "date": "2026-11-13", "kind": "appointment"}]
+APPT = [{"what": "Service appointment at Valley Motors", "date": "2026-11-17", "kind": "appointment"}]
 
 
 def test_a_rescheduled_email_moves_the_note_instead_of_adding_one(g):
@@ -662,7 +662,7 @@ def test_a_rescheduled_email_moves_the_note_instead_of_adding_one(g):
                                                    "date": "2026-11-20", "kind": "appointment",
                                                    "rescheduled": True}]
     read(g)
-    assert [e["start"] for e in g.google.live().values()] == [{"date": "2026-11-13"}]   # nothing moved by itself
+    assert [e["start"] for e in g.google.live().values()] == [{"date": "2026-11-17"}]   # nothing moved by itself
     apply_move(g)
     [(uid2, ev2)] = g.google.live().items()
     assert uid2 == uid and ev2["start"] == {"date": "2026-11-20"} and ev2["end"] == {"date": "2026-11-21"}
@@ -677,7 +677,7 @@ def test_a_second_appointment_that_isnt_a_reschedule_is_its_own(g):
     g.engine.answers["Your next service appointment"] = [{"what": "Service appointment at Valley Motors",
                                                          "date": "2027-01-15", "kind": "appointment"}]
     read(g)
-    assert sorted(e["start"]["date"] for e in g.google.live().values()) == ["2026-11-13", "2027-01-15"]
+    assert sorted(e["start"]["date"] for e in g.google.live().values()) == ["2026-11-17", "2027-01-15"]
 
 
 def test_a_note_he_moved_himself_isnt_added_again_when_the_email_comes(g):
@@ -697,25 +697,25 @@ def test_a_note_he_moved_himself_isnt_added_again_when_the_email_comes(g):
 
 def test_a_booking_at_the_time_of_his_own_event_isnt_added(g):
     rig_mail(g, [msg(1, "Thanks for Booking")],
-             {"Thanks for Booking": [{"what": "Counseling session, 8:00am", "date": "2026-11-09",
-                                      "kind": "appointment", "time": "08:00"}]})
+             {"Thanks for Booking": [{"what": "Grooming session, 4:40pm", "date": "2026-11-10",
+                                      "kind": "appointment", "time": "16:40"}]})
     g.google.events["his1"] = {"id": "his1", "iCalUID": "his1@google.com", "status": "confirmed",
-                               "etag": g.google._etag(), "eventType": "default", "summary": "Therapy",
-                               "start": {"dateTime": "2026-11-09T08:00:00-05:00"},
-                               "end": {"dateTime": "2026-11-09T09:00:00-05:00"}}
+                               "etag": g.google._etag(), "eventType": "default", "summary": "Barber",
+                               "start": {"dateTime": "2026-11-10T16:40:00-05:00"},
+                               "end": {"dateTime": "2026-11-10T17:40:00-05:00"}}
     read(g)
-    assert [e["summary"] for e in g.google.live().values()] == ["Therapy"]
+    assert [e["summary"] for e in g.google.live().values()] == ["Barber"]
 
 
 def test_a_school_event_on_family_isnt_added(g):
     from fake_caldav import FAMILY_PATH
-    g.icloud.seed(FAMILY_PATH + "skate.ics", "\r\n".join([
-        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:skate", "DTSTAMP:20261101T120000Z",
-        "DTSTART:20261120T180000Z", "DTEND:20261120T200000Z", "SUMMARY:Skating trip",
+    g.icloud.seed(FAMILY_PATH + "climb.ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:climb", "DTSTAMP:20261101T120000Z",
+        "DTSTART:20261114T192000Z", "DTEND:20261114T205000Z", "SUMMARY:Climbing trip",
         "END:VEVENT", "END:VCALENDAR", ""]))
-    rig_mail(g, [msg(1, "Learning Center Update")],
-             {"Learning Center Update": [{"what": "Field trip: roller skating at the rink",
-                                          "date": "2026-11-20", "kind": "event", "time": ""}]})
+    rig_mail(g, [msg(1, "Community Center Update")],
+             {"Community Center Update": [{"what": "Field trip: rope climbing at the hall",
+                                          "date": "2026-11-14", "kind": "event", "time": ""}]})
     read(g)
     assert g.google.live() == {}
 
@@ -737,31 +737,31 @@ def test_a_ledger_from_before_gets_the_time_column(tmp_path):
 
 
 def test_a_word_in_another_form_is_the_same_name(g):
-    """The school's "Skate Center" trip is Family's "Skating" outing: one thing, not two."""
+    """The school's "Climb Barn" trip is Family's "Climbing" outing: one thing, not two."""
     from fake_caldav import FAMILY_PATH
-    g.icloud.seed(FAMILY_PATH + "skate2.ics", "\r\n".join([
-        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:skate2", "DTSTAMP:20261101T120000Z",
-        "DTSTART:20261120T180000Z", "DTEND:20261120T200000Z", "SUMMARY:Skating LC",
+    g.icloud.seed(FAMILY_PATH + "climb2.ics", "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:climb2", "DTSTAMP:20261101T120000Z",
+        "DTSTART:20261114T192000Z", "DTEND:20261114T205000Z", "SUMMARY:Climbing QV",
         "END:VEVENT", "END:VCALENDAR", ""]))
-    rig_mail(g, [msg(1, "Learning Center Update")],
-             {"Learning Center Update": [{"what": "Field trip: Sunny's Skate Center",
-                                          "date": "2026-11-20", "kind": "event", "time": ""}]})
+    rig_mail(g, [msg(1, "Community Center Update")],
+             {"Community Center Update": [{"what": "Field trip: Zeppo's Climb Barn",
+                                          "date": "2026-11-14", "kind": "event", "time": ""}]})
     read(g)
     assert g.google.live() == {}
 
 
 def test_word_forms_match_but_different_things_stay_apart():
     from harness.mail_dates import _names
-    assert _names("Skate Center") & _names("Skating")
-    assert _names("Celebrations") & _names("Celebration of Learning")
+    assert _names("Climb Barn") & _names("Climbing")
+    assert _names("Exhibitions") & _names("Exhibition of Quilts")
     assert not _names("Water bill") & _names("Electric bill")
     assert not _names("Class picture day") & _names("Glass recycling")
 
 
 # -- at its time ---------------------------------------------------------------------------------
 
-TIMED_APPT = [{"what": "Service appointment at Valley Motors", "date": "2026-11-13", "kind": "appointment",
-               "time": "08:00"}]
+TIMED_APPT = [{"what": "Service appointment at Valley Motors", "date": "2026-11-17", "kind": "appointment",
+               "time": "11:20"}]
 
 
 def test_an_appointment_with_a_time_lands_at_that_time_with_his_usual_reminder(g):
@@ -769,12 +769,12 @@ def test_an_appointment_with_a_time_lands_at_that_time_with_his_usual_reminder(g
     read(g)
     [(uid, ev)] = g.google.live().items()
     start = datetime.fromisoformat(ev["start"]["dateTime"])
-    assert start == datetime(2026, 11, 13, 8, tzinfo=ZoneInfo(TZ))
+    assert start == datetime(2026, 11, 17, 11, 20, tzinfo=ZoneInfo(TZ))
     assert datetime.fromisoformat(ev["end"]["dateTime"]) - start == timedelta(hours=1)
     # Nov 11: a timed appointment is a real one, so it's busy; this email gave no address.
     assert ev["transparency"] == "opaque" and "location" not in ev and ev["reminders"] == {"useDefault": True}
     g.c.outbox.flush()
-    assert "Fri Nov 13 at 8:00 AM: Appt: Service appointment at Valley Motors" in g.bot.sent[-1][1]
+    assert "Tue Nov 17 at 11:20 AM: Appt: Service appointment at Valley Motors" in g.bot.sent[-1][1]
     batch = g.ledger.db.execute("SELECT batch FROM mail_dates").fetchone()[0]
     g.md.on_choice("mail_dates_undo", batch)
     g.md.run(paused=False)
@@ -803,7 +803,7 @@ def test_an_appointment_written_all_day_before_moves_to_its_time_once(g):
     g.ledger.set_meta("mail_retimed", "")
     g.md.run(paused=False)
     ev = g.google.events[appt]
-    assert datetime.fromisoformat(ev["start"]["dateTime"]) == datetime(2026, 11, 13, 8, tzinfo=ZoneInfo(TZ))
+    assert datetime.fromisoformat(ev["start"]["dateTime"]) == datetime(2026, 11, 17, 11, 20, tzinfo=ZoneInfo(TZ))
     assert ev["reminders"] == {"useDefault": True}
     assert g.google.events[pottery]["start"] == {"date": "2026-11-14"}
     writes = len(g.google.writes())
@@ -826,14 +826,14 @@ def test_the_receipt_names_every_date_never_and_n_more(g):
     assert not any("more" in x for x in texts)
 
 
-# -- 0.21.0: a timed appointment from his mail is a real one (Nov 11) ---------------------------
-# His car's service appointment was made free with no address on Nov 7, so neither work nor
-# Family saw it, though the dealer's emails gave the address in a footer. Invented names.
+# -- 0.21.0: a timed appointment from his mail is a real one ------------------------------------
+# Made free with no address, one is seen by neither work nor Family, though the email gave its
+# address in a footer. Invented names.
 
 DEALER = "Example Motors Service <service@motors.example>"
-VAN = [{"what": "Service appointment: 2024 Example Van", "date": "2026-11-13", "kind": "appointment",
-        "time": "08:00", "address": "12 Example Hwy / Springfield, VA 24401"}]
-PLACE = "12 Example Hwy, Springfield, VA 24401"
+VAN = [{"what": "Service appointment: 2024 Example Van", "date": "2026-11-17", "kind": "appointment",
+        "time": "11:20", "address": "12 Example Hwy / Springfield, VA 20001"}]
+PLACE = "12 Example Hwy, Springfield, VA 20001"
 
 
 def appt_of(g):
@@ -847,12 +847,12 @@ def test_a_timed_appointment_is_busy_at_the_address_its_email_gave(g):
                  msg(3, "Your order of PC parts")],
              {"Your service appointment": VAN, "Your order of PC parts": RETURN,
               "Your class": [{"what": "Pottery class", "date": "2026-11-14", "kind": "event", "time": "10:00",
-                              "address": "1 Clay Ln, Springfield, VA 24401"}]})
+                              "address": "1 Clay Ln, Springfield, VA 20001"}]})
     read(g)
     uid, ev = appt_of(g)
     assert ev["summary"] == "Appt: Service appointment: 2024 Example Van"
     start = datetime.fromisoformat(ev["start"]["dateTime"])
-    assert start == datetime(2026, 11, 13, 8, tzinfo=ZoneInfo(TZ))
+    assert start == datetime(2026, 11, 17, 11, 20, tzinfo=ZoneInfo(TZ))
     assert datetime.fromisoformat(ev["end"]["dateTime"]) - start == timedelta(hours=1)
     assert ev["transparency"] == "opaque" and ev["location"] == PLACE and ev["reminders"] == {"useDefault": True}
     rest = {e["summary"]: e for e in g.google.live().values() if not e["summary"].startswith("Appt:")}
@@ -860,7 +860,7 @@ def test_a_timed_appointment_is_busy_at_the_address_its_email_gave(g):
     assert rest["Last day: Amazon return: PC parts"]["start"] == {"date": "2026-11-26"}
     g.c.outbox.flush()
     told = g.bot.sent[-1][1]
-    assert f"Fri Nov 13 at 8:00 AM: Appt: Service appointment: 2024 Example Van, at {PLACE}" in told
+    assert f"Tue Nov 17 at 11:20 AM: Appt: Service appointment: 2024 Example Van, at {PLACE}" in told
     assert "busy, so work and Family see it" in told and "The rest are free" in told
 
 
@@ -931,7 +931,7 @@ def test_undo_still_finds_a_busy_appointment_at_its_address(g):
 def test_a_busy_appointment_from_mail_is_his_real_event_for_school_runs():
     from harness import ical
     from harness.family_gmail import _is_real
-    start = datetime(2026, 11, 13, 8, tzinfo=ZoneInfo(TZ))
+    start = datetime(2026, 11, 17, 11, 20, tzinfo=ZoneInfo(TZ))
     uid = google_cal.event_id("mail:x") + "@google.com"
 
     def occ(summary, transparent):
@@ -944,8 +944,8 @@ def test_a_busy_appointment_from_mail_is_his_real_event_for_school_runs():
 
 def test_only_a_street_address_is_kept():
     from harness.mail_dates import street
-    assert street("12 Example Hwy / Springfield, VA 24401") == PLACE
-    assert street("Example Motors, 12 Example Hwy, Springfield, VA 24401") == PLACE
+    assert street("12 Example Hwy / Springfield, VA 20001") == PLACE
+    assert street("Example Motors, 12 Example Hwy, Springfield, VA 20001") == PLACE
     assert street("see https://motors.example/map") == "" and street("call 540-555-0100") == ""
 
 
@@ -958,7 +958,7 @@ def test_an_email_read_again_for_its_address_never_lands_a_second_entry(g):
     uid, _ = appt_of(g)
     g.google.events[uid]["transparency"] = "transparent"
     g.ledger.db.execute("UPDATE mail_dates SET busy=0, shown='', sender='', place=''")
-    g.engine.answers["Your service appointment"] = [{**VAN[0], "what": "Example Van service", "time": "08:45"}]
+    g.engine.answers["Your service appointment"] = [{**VAN[0], "what": "Example Van service", "time": "11:45"}]
     again(g)
     assert len(g.google.live()) == 1
     uid, ev = appt_of(g)
@@ -1011,14 +1011,14 @@ def test_the_next_digest_names_the_ones_made_busy(g):
     g.ledger.db.execute("UPDATE mail_dates SET busy=0, shown=''")
     g.md.run(paused=False)
     line = g.md.digest_line()
-    assert ("From your mail, now busy so work and Family see them: Fri Nov 13 at 8:00 AM: "
+    assert ("From your mail, now busy so work and Family see them: Tue Nov 17 at 11:20 AM: "
             f"Appt: Service appointment: 2024 Example Van, at {PLACE}.") in line
 
 
 def test_a_timed_class_or_event_stays_free(g):
     rig_mail(g, [msg(1, "Your class", sender="Studio <hi@studio.example>")],
              {"Your class": [{"what": "Pottery class", "date": "2026-11-14", "kind": "event", "time": "10:00",
-                              "address": "1 Clay Ln, Springfield, VA 24401"}]})
+                              "address": "1 Clay Ln, Springfield, VA 20001"}]})
     read(g)
     [(uid, ev)] = g.google.live().items()
     assert ev["transparency"] == "transparent" and "location" not in ev
@@ -1031,12 +1031,12 @@ def test_a_rescheduled_appointment_takes_the_new_emails_place(g):
     g.box.messages.append(msg(2, "Appointment rescheduled", sender=DEALER))
     g.engine.answers["Appointment rescheduled"] = [{**VAN[0], "date": "2026-11-20", "time": "09:00",
                                                      "rescheduled": True,
-                                                     "address": "40 New Rd, Springfield, VA 24401"}]
+                                                     "address": "40 New Rd, Springfield, VA 20001"}]
     read(g)
     apply_move(g)
     uid, ev = appt_of(g)
     assert datetime.fromisoformat(ev["start"]["dateTime"]) == datetime(2026, 11, 20, 9, tzinfo=ZoneInfo(TZ))
-    assert ev["location"] == "40 New Rd, Springfield, VA 24401" and ev["transparency"] == "opaque"
+    assert ev["location"] == "40 New Rd, Springfield, VA 20001" and ev["transparency"] == "opaque"
     assert len(g.google.live()) == 1
 
 
@@ -1150,7 +1150,7 @@ def test_skip_puts_it_on_no_calendar(g):
 
 # -- review fix (one calendar sync, part 6): Apply moves only the note its card named, as the card showed it ---------
 
-TWO_SERVICES = [{"what": "Service appointment at Valley Motors", "date": "2026-11-13", "kind": "appointment"},
+TWO_SERVICES = [{"what": "Service appointment at Valley Motors", "date": "2026-11-17", "kind": "appointment"},
                 {"what": "Service appointment at Valley Motors", "date": "2026-12-11", "kind": "appointment"}]
 
 
@@ -1159,7 +1159,7 @@ def _asked_move(g, monkeypatch):
     rig_mail(g, [msg(1, "Your service appointment")], {"Your service appointment": TWO_SERVICES})
     read(g)
     notes = {e["start"]["date"]: uid for uid, e in g.google.live().items()}
-    assert sorted(notes) == ["2026-11-13", "2026-12-11"]
+    assert sorted(notes) == ["2026-11-17", "2026-12-11"]
     g.box.messages.append(msg(2, "Appointment rescheduled"))
     g.engine.answers["Appointment rescheduled"] = [{"what": "Service appointment at Valley Motors",
                                                    "date": "2026-11-20", "kind": "appointment",
@@ -1170,7 +1170,7 @@ def _asked_move(g, monkeypatch):
     row = g.ledger.db.execute("SELECT * FROM mail_dates WHERE state='found'").fetchone()
     day = date.fromisoformat(row["day"])
     old, _ = g.md._movable(GMAIL, row, day)
-    assert old["day"] == "2026-11-13"
+    assert old["day"] == "2026-11-17"
     g.md._ask_move(row, old, day)
     g.c.outbox.flush()
     data = next(d for r in g.bot.sent[-1][2] for lab, d in r if lab == "Apply")
@@ -1187,13 +1187,13 @@ def _move_now(g, key, day):
 def test_apply_moves_the_note_its_card_named(g, monkeypatch):
     notes, key, day = _asked_move(g, monkeypatch)
     assert _move_now(g, key, day) is True
-    assert g.google.events[notes["2026-11-13"]]["start"] == {"date": "2026-11-20"}
+    assert g.google.events[notes["2026-11-17"]]["start"] == {"date": "2026-11-20"}
     assert g.google.events[notes["2026-12-11"]]["start"] == {"date": "2026-12-11"}
 
 
 def test_apply_after_the_note_changed_moves_nothing_picks_no_other_and_says_so(g, monkeypatch):
     notes, key, day = _asked_move(g, monkeypatch)
-    first, second = notes["2026-11-13"], notes["2026-12-11"]
+    first, second = notes["2026-11-17"], notes["2026-12-11"]
     g.google.hand_edit(first, summary="Car service, moved by me")       # changed since the card
     before = {uid: dict(e) for uid, e in g.google.events.items()}
     g.c.outbox.flush()
