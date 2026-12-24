@@ -85,6 +85,7 @@ class SyncEngine:
         self.notify = notify or (lambda text: None)
         self.build_fn = build_fn
         self.proof = None                   # sync_proof.Proof, set by the caller
+        self.held = lambda: False           # the input watch holds Family's refusal back now, set by the caller
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -243,8 +244,12 @@ class SyncEngine:
         key = f"read|{cal}"
         if not got.complete:
             name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
-            self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
-                                                f"{got.why or 'no answer'}.", now + READ_DUE[cal]))
+            detail = f"Calendar sync couldn't read {name}: {got.why or 'no answer'}."
+            was = self.store.health(key)
+            if was is not None and not was.told_at and "iCloud refused" in was.detail \
+                    and "iCloud refused" not in detail:
+                self.store.clear_health(key)        # another problem now, and this one is told here
+            self._raise_once(Issue(key, "read", detail, now + READ_DUE[cal]))
             self._failed.add(cal)
             self._read_clean.discard(cal)
             return False
@@ -572,6 +577,8 @@ class SyncEngine:
         for h in self.store.due_untold(now):
             if h.kind == RUN_OFF:
                 continue
+            if h.kind == "read" and "iCloud refused" in h.detail and self.held():
+                continue                       # untold here while it's held, it clears unsaid
             if h.kind in ("read", "write"):
                 self.notify(h.detail)
             self.store.told(h.key)

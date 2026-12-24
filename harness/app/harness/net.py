@@ -301,7 +301,8 @@ class CalDavTransport(UrllibTransport):
 
 
 class MapTransport(UrllibTransport):
-    """Https GET to the two map hosts (drive.py), no redirects and no proxy. It carries no
+    """Https GET to the two map hosts (drive.py) or Apple's status page (inputs.py), no redirects
+    and no proxy. It carries no
     sign-in of any kind. Anything else never leaves."""
 
     def __init__(self, hosts: frozenset[str], *, cafile: str | None = None):

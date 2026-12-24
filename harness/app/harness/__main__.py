@@ -149,7 +149,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # Judges Family events (meaning.py): in shadow it only scores; with meaning_live on, its
     # judgments decide the Gmail blocks (meaning_live.py) and the old title rules stand aside.
     judging = meaning.MeaningShadow(
-        ledger, client, calendar, ThreadPoolExecutor(max_workers=1, thread_name_prefix="meaning"),
+        ledger, client, calendar, ThreadPoolExecutor(max_workers=3, thread_name_prefix="meaning"),
         engine_fn=lambda: judge_engine,
         on_fn=lambda: meaning.option_on(data_dir) or meaning_live.live_on(data_dir),
         tz=base.timezone, rules_fn=lambda: rules_from_options(data_dir),
@@ -221,7 +221,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),
         inputs.MAIL_JUDGE: lambda: mail_judge_on(data_dir),      # the mail trial, while he has it on
-    }, feeds=calendar.inputs, account=google.account)
+    }, feeds=calendar.inputs, account=google.account,
+        trouble={inputs.FAMILY: inputs.AppleStatus(MapTransport(inputs.APPLE_HOSTS))})
+    sync.held = lambda: controller.inputs.holds(inputs.FAMILY)
     google.mine = family_gmail._address         # what Google says about his calendar, not another's
     store = KeeperStore(os.path.join(data_dir, "discord.json"))
     keeper = DiscordKeeper(DiscordAPI(discord_token, DiscordTransport()), store.get, store.set)
