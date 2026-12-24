@@ -7,7 +7,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, homeRow, isStreet, leaveLine, mark, missing, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
+import { awayLine, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
 import { CALENDAR_KEY } from "../src/calendar-keep";
 import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
@@ -502,7 +502,9 @@ describe("the page", () => {
     // The band is not a dot too, and more than four events are a few dots and a number.
     expect(["2027-01-06", "2027-01-07", "2027-01-09", "2027-01-10"].map(dots)).toEqual([1, 3, 0, 1]);
     expect(text("cell-2027-01-07")).toContain("+2");
-    expect(screen.getAllByText("Lake trip")).toHaveLength(2);
+    // Its name is said once, in the piece with the most room, and the other piece is a plain band.
+    expect(screen.getAllByTestId("band").map((b) => b.textContent)).toEqual(["", "Lake trip"]);
+    expect(label("cell-2027-01-09")).toBe("Saturday, January 9. One thing. Lake trip, Day 1 of 3");
     expect(["2027-01-05", "2027-01-06", "2027-01-10"].map((c) => label(`cell-${c}`))).toEqual([
       "Today. Tuesday, January 5. Nothing",
       "Wednesday, January 6. One thing. Work from 1:00 PM to 2:00 PM",
@@ -513,6 +515,25 @@ describe("the page", () => {
     expect(text("heading")).toBe("Thursday, January 7");
     tap("all-week");
     expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-07"));
+  });
+
+  test("a trip's name goes where all of it fits first, else it wraps in the widest piece", () => {
+    expect([nameAt([42, 92], 60), nameAt([92, 340], 60), nameAt([42], 60), nameAt([42, 42], 60), nameAt([92, 142, 142], 200), nameAt([42, 92], undefined)]).toEqual([
+      { at: 1, wraps: false }, { at: 0, wraps: false }, { at: 0, wraps: true }, { at: 0, wraps: true }, { at: 1, wraps: true }, { at: 1, wraps: false },
+    ]);
+  });
+
+  test("five weeks start on this week's Sunday, over a month's end, a year's end and the clocks changing", () => {
+    const span = (today: string) => {
+      const d = daysOf([], { from: today, to: plusDays(today, 40) });
+      const rows = fiveWeeks(d, [], today, now);
+      const all = rows.flat();
+      return [rows.map((r) => r.length).join(""), all[0].date, all[34].date, new Set(all.map((c) => c.date)).size, all.findIndex((c) => c.day)];
+    };
+    expect(span("2027-01-05")).toEqual(["77777", "2027-01-03", "2027-02-06", 35, 2]);
+    expect(span("2026-12-27")).toEqual(["77777", "2026-12-27", "2027-01-30", 35, 0]);
+    expect(span("2027-02-28")).toEqual(["77777", "2027-02-28", "2027-04-03", 35, 0]);
+    expect(span("2027-10-30")).toEqual(["77777", "2027-10-24", "2027-11-27", 35, 6]);
   });
 
   test("five weeks speak only for what was read: here, an old copy, away from home, and nothing at all", () => {

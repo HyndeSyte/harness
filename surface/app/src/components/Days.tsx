@@ -1,7 +1,7 @@
 // The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
 import { useContext, useEffect, useRef, useState } from "react";
-import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import { bandsOf, cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, monthShort, opens, over, spoken, things, times, weekday, whole, workLine, type Cell, type Day, type Entry } from "../calendar";
+import { Platform, StyleSheet, View, type HostInstance, type LayoutChangeEvent } from "react-native";
+import { bandsOf, cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, monthShort, nameAt, opens, over, spoken, things, times, weekday, whole, workLine, type Band, type Cell, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -212,15 +212,38 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
 
 const DOTS = 4;
 // A row's own height before its bands, and a band's.
-const [CELL, BAND] = [62, 22];
+const [CELL, BAND, BAND_PAD] = [62, 22, 4];
 
 // Five weeks as a grid: each day its date and a dot for each event, counted and never told apart; a trip a band with its
-// name. Each day is one control that opens the day, and says in words what the dots only count.
+// name, said once and whole. Each day is one control that opens the day, and says in words what the dots only count.
 export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[][]; today: string | null; now: Date | null; from: string | null; work: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
+  // What only drawing tells: the grid's width, each trip's name on one line, and the height of one that wraps.
+  const [size, setSize] = useState<Record<string, number>>({});
+  const measure = (key: string, side: "width" | "height") => ({ nativeEvent: { layout } }: LayoutChangeEvent) =>
+    setSize((was) => (Math.abs((was[key] ?? -1) - layout[side]) < 0.5 ? was : { ...was, [key]: layout[side] }));
+  const banded = rows.map(bandsOf);
+  const trips = [...new Set(banded.flat().map((b) => b.e))];
+  const names = new Map(
+    trips.map((e) => {
+      const pieces = banded.flat().filter((b) => b.e === e);
+      const { at, wraps } = nameAt(pieces.map((b) => ((b.to - b.from + 1) * (size.grid ?? 7)) / 7 - 2 * BAND_PAD), size.grid ? size[e.k] : undefined);
+      return [pieces[at], wraps];
+    }),
+  );
+  const tall = (b: Band) => (names.get(b) ? Math.max(BAND * scale, (size[`${b.e.k} wrapped`] ?? 0) + 6) : BAND * scale);
   return (
-    <View testID="five" style={styles.five}>
+    <View testID="five" style={styles.five} onLayout={measure("grid", "width")}>
+      <View {...unread} style={styles.ruler}>
+        <View style={styles.rulerIn}>
+          {trips.map((e) => (
+            <T key={e.k} variant="footnote" onLayout={measure(e.k, "width")}>
+              {e.title}
+            </T>
+          ))}
+        </View>
+      </View>
       <View {...unread} style={styles.cells}>
         {rows[0].map((c) => (
           <T key={c.date} variant="caption" color={theme.muted} style={styles.cellName}>
@@ -228,22 +251,24 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
           </T>
         ))}
       </View>
-      {rows.map((row) => {
-        const bands = bandsOf(row);
-        const lanes = Math.max(0, ...bands.map((b) => b.lane + 1));
+      {rows.map((row, r) => {
+        const bands = banded[r];
+        const [one, two] = [0, 1].map((l) => Math.max(0, ...bands.filter((b) => b.lane === l).map(tall)));
         return (
           <View key={row[0].date} style={{ borderTopWidth: 1, borderColor: theme.line }}>
             <View style={styles.cells}>
               {row.map((c, i) => (
-                <DayCell key={c.date} cell={c} today={c.date === today} now={now} banded={bands.filter((b) => b.from <= i && b.to >= i).map((b) => b.e)} height={(CELL + BAND * lanes) * scale} focus={from === c.date} onDay={onDay} />
+                <DayCell key={c.date} cell={c} today={c.date === today} now={now} banded={bands.filter((b) => b.from <= i && b.to >= i).map((b) => b.e)} height={CELL * scale + one + two} focus={from === c.date} onDay={onDay} />
               ))}
             </View>
             <View {...unread} style={styles.bands}>
               {bands.map((b) => (
-                <View key={b.e.k} style={[styles.band, { backgroundColor: theme.soft2, top: (CELL - 4 + BAND * b.lane) * scale, height: (BAND - 3) * scale, left: `${(b.from * 100) / 7}%`, width: `${((b.to - b.from + 1) * 100) / 7}%` }]}>
-                  <T variant="footnote" numberOfLines={1}>
-                    {b.e.title}
-                  </T>
+                <View key={b.e.k} testID="band" style={[styles.band, { backgroundColor: theme.soft2, top: (CELL - 4) * scale + (b.lane ? one : 0), height: tall(b) - 3, left: `${(b.from * 100) / 7}%`, width: `${((b.to - b.from + 1) * 100) / 7}%` }]}>
+                  {names.has(b) ? (
+                    <T variant="footnote" onLayout={names.get(b) ? measure(`${b.e.k} wrapped`, "height") : undefined}>
+                      {b.e.title}
+                    </T>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -323,7 +348,9 @@ const styles = StyleSheet.create({
   dots: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },
   dot: { width: 5, height: 5, borderRadius: 3 },
   bands: { ...StyleSheet.absoluteFill, pointerEvents: "none" },
-  band: { position: "absolute", borderRadius: 6, paddingHorizontal: 4, justifyContent: "center" },
+  band: { position: "absolute", borderRadius: 6, paddingHorizontal: BAND_PAD, justifyContent: "center" },
+  ruler: { height: 0, overflow: "hidden", opacity: 0 },
+  rulerIn: { width: 4000, alignItems: "flex-start" },
   key: { marginTop: SPACE.md },
   pill: { borderWidth: 1, borderRadius: RADII.pill, paddingHorizontal: 9, minHeight: 24, justifyContent: "center" },
   row: { flexDirection: "row", gap: SPACE.md, minHeight: 60, paddingVertical: SPACE.md, borderBottomWidth: 1 },
