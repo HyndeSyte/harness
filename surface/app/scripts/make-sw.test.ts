@@ -143,7 +143,7 @@ describe("the service worker", () => {
     expect(await words(await w.get("/cdn-cgi/access/authorized"))).toBe("not handled");
     // What a post asks first while the browser says there is no signal (src/answers.ts): only the site itself can answer
     // it, never a kept copy, even with one there.
-    const ask = /ASK_PATH = "([^"]+)"/.exec(readFileSync(join(import.meta.dir, "..", "src", "answers.ts"), "utf8"))![1];
+    const ask = /const read = fetchImpl\("([^"]+)"/.exec(readFileSync(join(import.meta.dir, "..", "src", "answers.ts"), "utf8"))![1];
     const shell = [...store.values()][0];
     for (const p of [ask, "/manifest.webmanifest"]) shell.set(p, new Response("kept"));
     site.up = false;

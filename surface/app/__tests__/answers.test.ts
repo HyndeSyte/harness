@@ -18,7 +18,6 @@ import { fromBase64, hex, toBase64 } from "../../shared/canonical";
 import type { Offer } from "../../shared/v6";
 import {
   ASK_MS,
-  ASK_PATH,
   answerEnvelope,
   batchEnvelope,
   batchGroups,
@@ -326,7 +325,7 @@ describe("posting an envelope", () => {
     // What the service worker keeps still opens with no signal, so only a path it never answers can tell.
     const site = (get: () => Promise<unknown>, post: () => Promise<unknown>) => {
       const took: string[] = [];
-      return { took, fetch: like<Parameters<typeof postEnvelope>[2]>(jest.fn((u: string, i: RequestInit) => (i.method === "POST" ? (took.push(u), post()) : u === ASK_PATH && i.cache === "no-store" ? get() : yes()))) };
+      return { took, fetch: like<Parameters<typeof postEnvelope>[2]>(jest.fn((u: string, i: RequestInit) => (i.method === "POST" ? (took.push(u), post()) : u === "/snapshot/digest" && i.cache === "no-store" ? get() : yes()))) };
     };
     const [yes, no] = [async () => ({ ok: true, status: 202, type: "basic" }), async () => { throw new TypeError("Failed to fetch"); }];
     const said = async (s: ReturnType<typeof site>) => [await postEnvelope("/answers", env, s.fetch), s.took.length];
@@ -475,9 +474,11 @@ describe("set-up", () => {
     expect(err.failure).toBe("full");
     // No answer came back: home may hold it already, so its keys are kept and its card says where that stands.
     // The signed enrollment stays with them, to be sent again as it is; one that was taken leaves none.
-    let sent: Envelope | undefined;
-    const kept = await setUp({ ...base, credentials: ok, post: async (_, e) => ((sent = e), { ok: false, failure: "unconfirmed" }) });
-    expect([kept.code, kept.enroll]).toEqual([expect.stringMatching(/^\d{3} \d{3}$/), sent]);
+    for (const failure of ["unconfirmed", "offline"] as const) {
+      let sent: Envelope | undefined;
+      const kept = await setUp({ ...base, credentials: ok, post: async (_, e) => ((sent = e), { ok: false, failure }) });
+      expect([kept.code, kept.enroll]).toEqual([expect.stringMatching(/^\d{3} \d{3}$/), sent]);
+    }
     expect((await setUp({ ...base, credentials: ok, post: async () => ({ ok: true }) })).enroll).toBeUndefined();
   });
 });

@@ -496,7 +496,7 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
   Start over; and once this device's own enrollment has left `pending` without being added (his No), or
   home hasn't named it 12 minutes on (home takes none over 10 minutes old), "This set-up ended without your OK in
-  Discord. Start over to try again." When its post got no answer, the signed enrollment stays with the device and the
+  Discord. Start over to try again." When its post got no answer, or there was no signal, the signed enrollment stays with the device and the
   same one goes again every 30 seconds until the site has it or home names it (home takes an id once): "Not confirmed yet: this set-up may
   not have reached home. It's sent again by itself, so there's no need to start over.", and after those 12 minutes "No
   word from home about this set-up, so it may never have got there. Start over to try again." The buttons
@@ -1132,9 +1132,10 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. The mark comes
   off as the page starts (`app/entry.ts`, before the router reads the address), so a later reload waits 4 seconds
   again. With no kept page and no network, a plain page says there's no signal.
-- **Until the app draws, the page says "Opening…"**, from its own HTML (`app/public/index.html`) and then while the
-  fonts come (`app/src/app/_layout.tsx`): a first open on a slow line takes seconds, and was blank for all of them. After 20 seconds with
+- **Until the app draws, the page says "Opening…"**, from its own HTML (`app/public/index.html`), also while the
+  fonts come (`app/src/app/_layout.tsx` draws nothing before them): a first open on a slow line takes seconds, and was blank for all of them. After 20 seconds with
   nothing drawn it says "The page hasn't opened yet." with "Open again". Styles alone do that, so it holds when the app's code never comes or fails to start.
+  A fault later on says "The page stopped working." with "Open again" (`ErrorBoundary` there).
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it

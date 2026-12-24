@@ -483,7 +483,7 @@ describe("the real provider", () => {
     // Set up by a real tap, over a store that keeps what it is given. `again` is one turn of the page's own repeat.
     async function adding(first: () => Promise<unknown>) {
       let site = first;
-      fetchMock.mockImplementation(async (u: string) => (u === "/devices" ? site() : taken()));
+      fetchMock.mockImplementation(async (u: string) => (u === "/devices" ? site() : navigator.onLine ? taken() : no()));
       const every = new Map<unknown, () => void>();
       const [set0, clear0] = [globalThis.setInterval, globalThis.clearInterval];
       const spies = [
@@ -551,6 +551,21 @@ describe("the real provider", () => {
         expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 0]);
       } finally {
         x.done();
+      }
+    });
+
+    test("tapped with no signal at all: nothing is posted, the card says so, and it goes by itself once the line is back", async () => {
+      const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      const x = await adding(taken);
+      try {
+        await x.again(taken);
+        expect([await x.show({}), x.sent().length]).toEqual([expect.stringMatching(/^Not confirmed yet: this set-up may not have reached home/), 0]);
+        line.mockReturnValue(true);
+        await x.again(taken);
+        expect([await x.show({}, 1), x.sent().length, x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 1, 0]);
+      } finally {
+        x.done();
+        line.mockRestore();
       }
     });
 

@@ -71,8 +71,7 @@ export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEn
   const lost: Outcome = { ok: false, failure: "unconfirmed" };
   return new Promise((resolve) => {
     let t: ReturnType<typeof setTimeout>;
-    // Counted again from the post itself: the small read before it (answers.ts) takes none of its time.
-    const start = () => (clearTimeout(t), (t = setTimeout(() => resolve(lost), ms)));
+    const start = () => (clearTimeout(t), (t = setTimeout(() => resolve(lost), ms))); // again as the post itself goes
     start();
     post(ANSWERS_PATH, e, undefined, start).then(
       (p) => {

@@ -87,7 +87,7 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
-const SENT = "cain-answers-enroll-sent"; // the device id whose enrollment, first posted with no answer, is known to have gone
+const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
 const OLD_FLOOR = "cain-calendar-floor";
 const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
 
@@ -164,7 +164,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>(() => readPending(env.ls, new Date()));
-  const [flags, setFlags] = useState(() => ({ had: get(env.ls, HAD), seen: get(env.ls, SEEN), tip: get(env.ls, TIP), sent: get(env.ls, SENT) }));
+  const [flags, setFlags] = useState(() => ({ had: get(env.ls, HAD), seen: get(env.ls, SEEN), tip: get(env.ls, TIP) }));
   // The device id whose own enrollment the signed snapshot has shown as waiting, so its going (his No, or its
   // time running out) reads as ended, not as not sent yet.
   const [ownSeen, setOwnSeen] = useState<string | null>(null);
@@ -190,9 +190,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   useEffect(() => writePending(env.ls, pending), [env, pending]);
 
   const flag = useCallback(
-    (k: typeof HAD | typeof SEEN | typeof TIP | typeof SENT, v: string | null) => {
+    (k: typeof HAD | typeof SEEN | typeof TIP, v: string | null) => {
       put(env.ls, k, v);
-      setFlags((f) => ({ ...f, [k === HAD ? "had" : k === SEEN ? "seen" : k === TIP ? "tip" : "sent"]: v }));
+      setFlags((f) => ({ ...f, [k === HAD ? "had" : k === SEEN ? "seen" : "tip"]: v }));
     },
     [env],
   );
@@ -209,25 +209,25 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const removed = !!device && !enrolled && !!devices && flags.seen === device.id;
   const phase: Phase = !loaded ? "loading" : busy ? "busy" : !device || removed ? "none" : enrolled ? "ready" : "waiting";
   const note = phase !== "none" ? null : removed ? "removed" : flags.had ? "lost" : null;
-  const unsure = !!device?.enroll && flags.sent !== device.id;
+  const [sent, setSent] = useState(() => get(env.ls, SENT));
+  const unsure = !!device?.enroll && sent !== device.id;
   const enrollment = phase === "waiting" && device ? enrollmentOf(device, board?.enrolling, ownSeen === device.id, now, unsure) : null;
   useEffect(() => {
-    if (enrollment === "yours" && device && ownSeen !== device.id) setOwnSeen(device.id);
-    if (enrollment === "yours" && device && unsure) flag(SENT, device.id);
-  }, [enrollment, device, ownSeen, unsure, flag]);
-  // The same signed enrollment again until the site says it has it or home names it: home takes one id once, so it can't
-  // add a device twice, nor bring back one he said No to.
+    if (enrollment === "yours" && device) (setOwnSeen(device.id), setSent(device.id));
+  }, [enrollment, device]);
+  useEffect(() => put(env.ls, SENT, sent), [env, sent]);
+  // The same signed enrollment again until the site has it or home names it: home takes one id once.
   const resend = enrollment === "unsure" ? device : null;
   useEffect(() => {
     if (!resend?.enroll) return;
     let live = true;
-    const again = () => postEnvelope(DEVICES_PATH, resend.enroll!).then((p) => (live && p.ok ? flag(SENT, resend.id) : undefined));
-    const t = setInterval(() => void again(), ENROLL_AGAIN_MS);
+    const again = () => void postEnvelope(DEVICES_PATH, resend.enroll!).then((p) => live && p.ok && setSent(resend.id));
+    const t = setInterval(again, ENROLL_AGAIN_MS);
     return () => {
       live = false;
       clearInterval(t);
     };
-  }, [resend, flag]);
+  }, [resend]);
   const fast = hurry(pending, board?.answers, now) || (phase === "waiting" && !!device && now.getTime() - Date.parse(device.made) < FAST_FOR_MS);
   useEffect(() => {
     if (!fast) return;
