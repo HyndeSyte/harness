@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.35.22
+
+- **What you type to Cain on your site can now change your own calendar,** one event at a time and with undo. Until now only Discord could. Family, a whole repeating series and events with guests still go through Discord; on Family only Harness's own copy of the event follows.
+- **Needs Harness 0.29.9 installed first.** Without it nothing changes: Harness answers that the message isn't one of yours.
+- **Each device needs your thumbs up once.** The first time a device asks, Harness posts a message in Discord with a code. The same code is under the message box on your site. If they match, a thumbs up lets that device in. Take it off and the device is stopped.
+- **Harness tells you in Discord about every change made this way.** If one wasn't you, say "undo that" there.
+- **This is looser than before:** anyone who controls a device you added, or the Cloudflare account that serves your site, could now change your calendar and not only read it.
+- **What you had open is never taken for your words.** An invitation's title reaches Cain as a label beside what you typed, never inside it.
+
 ## 0.35.21
 
 - Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.

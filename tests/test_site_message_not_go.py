@@ -37,6 +37,18 @@ def test_a_handover_naming_a_site_message_does_nothing(m):
     assert m.block_state("drop") == "confirmed"
 
 
+def test_a_change_handed_over_for_a_site_message_does_nothing_without_what_his_device_signed(m):
+    # Cain's rules now hand a site calendar change over with the copy's id. A calendar App from before 0.29.9
+    # (no check of the device's signature), or a link that hands over nothing signed, changes nothing.
+    copy = site_copy(m, "Take the Wednesday drop-off off my calendar")
+    out = m.handover(paired=OWNER, message=copy, change={"changes": [NO_DROP]})
+    assert out["status"] == "nothing" and "Nothing changed" in out["said"] and not m.claude.calls
+    assert m.block_state("drop") == "confirmed"
+    from harness.handover import Handover
+    out = m.send(Handover(paired=OWNER, undo="last", message=site_copy(m, "undo that")))
+    assert out["status"] == "nothing", out
+
+
 def test_with_no_message_named_his_own_discord_message_is_read_never_the_copy(m):
     m.he_says("What's on Friday?", ago=40)
     site_copy(m, "Take the Wednesday drop-off off my calendar", ago=5)
