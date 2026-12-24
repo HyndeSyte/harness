@@ -25,10 +25,13 @@ export const START_MAX_MIN = 24 * 60;
 // A reminder still goes this long after its minute while its event hasn't begun: an event moved close, a site that was
 // away, a list replaced in the very minute. Then it is given up.
 export const LATE_MIN = 20;
-// One set for the event's own start has no such time before it begins, so it may go this long after.
-export const START_LATE_MIN = 5;
+// One set for the event's own start has no such time before it begins, so it may go this long after, which leaves room
+// for the Worker's second new try, 6 minutes on. Its push is held by the push service until then too, not until the
+// start, which would be no time at all.
+export const START_LATE_MIN = 7;
 // The link says what is true this often, off included, with nothing changed: a Worker whose store was emptied takes the
-// first list that comes, and an old signed one that came first is then good for an hour at most.
+// first list that comes, and an old signed one that came first is then good for an hour at most. That goes for an old
+// key's list too: a store that was emptied has forgotten which keys are past.
 export const AGAIN_MIN = 60;
 export const MOMENTS_PATH = "/calendar/moments";
 export const SHOWN_PATH = "/alerts/shown";
@@ -103,6 +106,8 @@ export const nextNumber = (last: number, now: number) => Math.min(Math.max(last 
 // The one way the link makes a list, for every try. It reads what is true, the switch and the reminders due, in the same
 // step that takes the number, and sends one at a time. So a newer number never says something older, and a list that was
 // refused, or not answered, is never sent again: another is made, of what is true by then.
+// With no answer, that is at once, and then again within seconds to minutes until one is read; it never waits for the
+// hourly one, off above all. And until a 200 is read, the link takes it that the site holds nothing.
 export const makeList = (state: Moments["state"], due: readonly { at: number; start: number }[], last: number, now: number): Moments =>
   ({ v: MOMENTS_V, n: nextNumber(last, now), state, moments: state === "off" ? [] : momentsOf(due, now) });
 
@@ -114,27 +119,37 @@ export interface Held {
   n: number;
   state: Moments["state"];
   fired: Moment[];
-  keys: string[]; // the signing keys lists were taken from: the first list of a new one starts clean, whatever its number
+  key: string; // the signing key in use: the first list of a new one starts clean, whatever its number
+  past: string[]; // the keys before it: they turn nothing on again, whatever their number
 }
 export const FIRED_MIN = 2 * 24 * 60;
 export interface Refusal {
-  status: 400 | 409; // 409: right by itself, and not newer than what is held
+  // 409: right by itself, and not newer than what is held; the only one the link answers with another list at once.
+  // 403: from a past key. For that and for any 400, asking again at once changes nothing: it is a health item at home,
+  // and the next list goes with the hourly one. At the top number (400) only off is taken, so reminders are dead until
+  // there is a new key.
+  status: 400 | 403 | 409;
   error: string;
   // With 409, the number held. The link makes a new list past it at once (makeList), of what is true by then. That is
   // also how a link that lost its number finds its place.
   n?: number;
 }
 // The one question asked of every list whose signature is good (held is null: nothing yet). Off wins a tie, since a lost
-// off is the worse fault. The key a new one replaces has to be retired (public-keys.txt), so it signs nothing after.
+// off is the worse fault. A past key's off is taken like any other while the key is still valid (public-keys.txt): a
+// house brought back from a backup can turn reminders off, and needs the key in use to turn them on.
 export function acceptable({ list, key_id }: { list: unknown; key_id: string }, now: number, held: Held | null): Refusal | null {
   const error = momentsProblem(list);
   if (error) return { status: 400, error };
   const { n, state, moments } = list as Moments;
   if (moments.length && moments[moments.length - 1][0] > minuteOf(now) + MOMENTS_AHEAD_MIN + 24 * 60) return { status: 400, error: "moments: more than 8 days ahead" };
-  return held?.keys.includes(key_id) && (n < held.n || (n === held.n && state !== "off")) ? { status: 409, error: "n: not after the last one taken", n: held.n } : null;
+  if (held?.past.includes(key_id) && state !== "off") return { status: 403, error: "key: a newer one has taken its place" };
+  return held && (held.key === key_id || held.past.includes(key_id)) && (n < held.n || (n === held.n && state !== "off")) ? { status: 409, error: "n: not after the last one taken", n: held.n } : null;
 }
-export const taken = ({ list: { n, state }, key_id }: Pick<SignedMoments, "list" | "key_id">, now: number, held: Held | null): Held =>
-  ({ n, state, fired: (held?.fired ?? []).filter((p) => p[0] >= minuteOf(now) - FIRED_MIN), keys: [...new Set([...(held?.keys ?? []), key_id])] });
+export function taken({ list: { n, state }, key_id }: Pick<SignedMoments, "list" | "key_id">, now: number, held: Held | null): Held {
+  const fired = (held?.fired ?? []).filter((p) => p[0] >= minuteOf(now) - FIRED_MIN), past = held?.past ?? [];
+  if (!held || held.key === key_id || past.includes(key_id)) return { n, state, fired, key: held?.key ?? key_id, past };
+  return { n, state, fired, key: key_id, past: [...past, held.key] };
+}
 // The pairs of a list the Worker keeps: all when it holds lists, else only what comes due within LATE_MIN, which is
 // what a link whose clock is ahead has sent early.
 export const toKeep = (moments: readonly Moment[], now: number, hold: boolean): Moment[] => moments.filter((p) => hold || p[0] <= minuteOf(now) + LATE_MIN);

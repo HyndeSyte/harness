@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { acceptable, AGAIN_MIN, dueNow, type Held, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, shownProblem, taken, toKeep } from "./moments";
+import { acceptable, AGAIN_MIN, begun, dueNow, type Held, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, shownProblem, taken, toKeep } from "./moments";
 
 const text = readFileSync(join(import.meta.dir, "__tests__", "moments-vectors.json"), "utf8");
 // "Jan 5 14:05" in the file is that minute of 2001, in UTC, as minutes since 1970.
@@ -15,7 +15,7 @@ const V = JSON.parse(text, (_, v) => {
   return t ? minuteOf(Date.UTC(2001, MONTHS.indexOf(t[1]), +t[2], +t[3], +t[4])) : v;
 }) as {
   year: number; good: { says: string; list: Moments }[]; bad: { says: string; list: unknown }[];
-  take: { says: string; key?: string; list: Partial<Moments>; held: { n: number; state: Moments["state"]; keys?: string[] } | null; status: number | null }[];
+  take: { says: string; key?: string; list: Partial<Moments>; held: { n: number; state: Moments["state"]; key?: string; past?: string[] } | null; status: number | null }[];
   due: { says: string; moments: Moment[]; now: number; fired: Moment[]; due: Moment[] }[];
   made: { says: string; now: number; due: Moment[]; moments: Moment[] }[]; fired: { says: string; now: number; fired: Moment[]; keeps: Moment[] }[];
   keep: { says: string; hold: boolean; now: number; moments: Moment[]; keeps: Moment[] }[];
@@ -26,7 +26,7 @@ const K = "first", signed = (list: unknown, key_id = K) => ({ list, key_id });
 const as = (list: Partial<Moments>): Moments => ({ v: 1, n: 1, state: "on", moments: [], ...list });
 
 test("the file is read: every kind has its vectors, and the outside check can show them (no long run of digits, no dashed date)", () => {
-  expect([V.good, V.bad, V.take, V.due, V.made, V.fired, V.keep].map((l) => l.length)).toEqual([6, 19, 20, 8, 5, 1, 2]);
+  expect([V.good, V.bad, V.take, V.due, V.made, V.fired, V.keep].map((l) => l.length)).toEqual([6, 19, 23, 8, 5, 1, 2]);
   expect(V.good[0].list.moments[0]).toEqual([m + 5, m + 35]);
   expect(text).not.toMatch(/\d{5}|\d{4}-\d/);
 });
@@ -39,7 +39,7 @@ test("each good list passes; each bad one is named by its field and place, and i
 });
 test("which list is newer is its number's to say, never a clock's; off wins a tie; a refusal says the number to go past", () => {
   for (const t of V.take) {
-    const held = t.held && { keys: [K], ...t.held, fired: [] }, no = acceptable(signed(as(t.list), t.key), NOW, held);
+    const held = t.held && { key: K, past: [], ...t.held, fired: [] }, no = acceptable(signed(as(t.list), t.key), NOW, held);
     expect([t.says, no?.status ?? null, no?.n]).toEqual([t.says, t.status, t.status === 409 ? t.held?.n : undefined]);
     // With no reminder in it, it is the same answer by any clock.
     if (!t.list.moments) for (const ms of [0, NOW - 9e9, NOW + 9e11]) expect([t.says, acceptable(signed(as(t.list), t.key), ms, held)?.status ?? null]).toEqual([t.says, t.status]);
@@ -56,14 +56,14 @@ test("a list as the link makes it: whole, in order, the late window along, and a
   }
 });
 test("what is kept: the number and the state after off too, the fired pairs for two days, and no more of a list than the site holds", () => {
-  for (const f of V.fired) expect([f.says, taken(signed(as({ n: 9, state: "off" }), "second"), f.now * MIN, { n: 8, state: "on", fired: f.fired, keys: [K] })]).toEqual([f.says, { n: 9, state: "off", fired: f.keeps, keys: [K, "second"] }]);
-  expect(taken(signed(as({})), NOW, null)).toEqual({ n: 1, state: "on", fired: [], keys: [K] });
-  expect(taken(signed(as({ n: 2 })), NOW, { n: 1, state: "on", fired: [], keys: [K] }).keys).toEqual([K]);
+  for (const f of V.fired) expect([f.says, taken(signed(as({ n: 9, state: "off" }), "second"), f.now * MIN, { n: 8, state: "on", fired: f.fired, key: K, past: [] })]).toEqual([f.says, { n: 9, state: "off", fired: f.keeps, key: "second", past: [K] }]);
+  expect(taken(signed(as({})), NOW, null)).toEqual({ n: 1, state: "on", fired: [], key: K, past: [] });
+  expect(taken(signed(as({ n: 2 })), NOW, { n: 1, state: "on", fired: [], key: K, past: [] })).toEqual({ n: 2, state: "on", fired: [], key: K, past: [] });
   for (const k of V.keep) expect([k.says, toKeep(k.moments, k.now * MIN, k.hold)]).toEqual([k.says, k.keeps]);
 });
 test("the next number is past the last and never below the link's own clock; the very top is for off alone, and off always gets through", () => {
   expect([makeList("on", [], 0, NOW).n, makeList("on", [], NOW + 5, NOW).n, makeList("off", [], TOP - 1, NOW).n, makeList("off", [], TOP, NOW).n]).toEqual([NOW, NOW + 6, TOP, TOP]);
-  const held: Held = { n: TOP - 1, state: "on", fired: [], keys: [K] };
+  const held: Held = { n: TOP - 1, state: "on", fired: [], key: K, past: [] };
   for (const state of ["on", "dry"] as const) expect(acceptable(signed(as({ n: TOP, state })), NOW, held)).toEqual({ status: 400, error: "n: the last number there is, kept for off" });
   for (const h of [held, { ...held, n: TOP }]) expect(acceptable(signed(as({ n: TOP, state: "off" })), NOW, h)).toBeNull();
   expect(acceptable(signed(as({})), NOW, { ...held, n: TOP })?.status).toBe(409);
@@ -127,8 +127,7 @@ test("3: a list replaced after a reminder's minute and before the alarm rang bri
   const { w, send, ring } = halves(true), C: Moment = [m + 1, m + 6];
   send("on", [B, C, A]); w.now += 6 * MIN; send("on", [B, C, A]); send("on", [B, C, A]); ring(); send("on", [B, C, A]); ring();
   expect(w.went).toEqual([[m + 6, B], [m + 6, A]]);                           // C's event has begun
-  const late = halves(true); late.send("on", [B]); late.w.now += 7 * MIN; late.ring();
-  expect(late.w.went).toEqual([]);
+  for (const [after, comes] of [[7, 1], [8, 0]]) { const late = halves(true); late.send("on", [B]); late.w.now = (B[1] + after) * MIN; late.ring(); expect([after, late.w.went.length]).toEqual([after, comes]); }
 });
 test("4: a list from a clock gone wrong holds up none after it, off least of all; one far ahead changes nothing", () => {
   const { w, home, put, make, send, ring } = halves(true), wrong = halves(true, 30 * 24 * 60 * MIN);
@@ -163,4 +162,19 @@ test("7: the site's store emptied: an old signed on lives until the link next sa
   Object.assign(home, { state: "off", due: [] }); w.held = null; put(old);
   for (let i = 1; i <= 130; i++) { w.now += MIN; if (i % AGAIN_MIN === 0) put(make()); ring(); }
   expect([w.went.map(([t]) => t), w.held?.state]).toEqual([[m + 30], "off"]);
+});
+test("8: a new key takes over: the key before it, driven to the top, turns nothing on again, and can still turn them off", () => {
+  let held: Held | null = null;
+  const put = (key: string, list: Partial<Moments>) => { const x = signed(as(list), key), no = acceptable(x, NOW, held); if (!no) held = taken(x, NOW, held); return no?.status ?? null; };
+  expect([put("old", { n: TOP - 2 }), put("new", { n: 5, state: "off" })]).toEqual([null, null]);
+  for (const state of ["on", "dry"] as const) for (const n of [6, TOP - 1]) expect([state, n, put("old", { n, state })]).toEqual([state, n, 403]);
+  expect(held).toEqual({ n: 5, state: "off", fired: [], key: "new", past: ["old"] });
+  expect([put("new", { n: 6 }), put("old", { n: 7, state: "off" }), put("new", { n: 6 }), put("new", { n: 8 })]).toEqual([null, null, 409, null]);
+  // A third key: both before it are past, and the second is no newcomer.
+  expect([put("third", { n: 1 }), put("new", { n: 9 }), put("old", { n: 9 }), put("new", { n: 9, state: "off" })]).toEqual([null, 403, 403, null]);
+  expect(held).toEqual({ n: 9, state: "off", fired: [], key: "third", past: ["old", "new"] });
+});
+test("9: a push that fails twice, tried again 1 and then 5 minutes later, each time only if its event hasn't begun", () => {
+  const third = (p: Moment) => [p[0], p[0] + 1, p[0] + 6].map((at) => !begun(p, at));
+  expect([third(A), third(B), third([m + 1, m + 6])]).toEqual([[true, true, true], [true, true, true], [true, true, false]]);
 });
