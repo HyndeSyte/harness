@@ -15,11 +15,12 @@ template:
     state: "{{ not is_state('binary_sensor.app_three_running', 'on') }}"
     additional_options: {delay_on: {minutes: 30}, delay_off: {minutes: 10}}
 
-  # Once on, it goes off only below 82, so a disk that hovers at 85 is one message.
+  # Once on, it goes off only below 82, so a disk that hovers at 85 is one message. "this" is the
+  # helper itself, whatever its name.
   - name: Disk needs a look
     state: >-
       {{ not states('sensor.disk_use_percent') | float(100)
-         < (82 if is_state('binary_sensor.disk_needs_a_look', 'on') else 85) }}
+         < (82 if this.state == 'on' else 85) }}
     additional_options: {delay_on: {minutes: 10}, delay_off: {hours: 1}}
 
   # A time that can't be read counts as never, and one still to come is no backup either. 90

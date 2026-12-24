@@ -3,7 +3,8 @@ blueprint:
   description: >-
     One push when a trouble starts and one when it is over, and nothing else. It looks every 5
     minutes. A toggle of its own says whether the start was told; it is changed only after a send
-    that did not fail, so a push that can't go is late, never lost.
+    that Home Assistant did not report as failed, so a send reported as failed is tried again until
+    it goes. A push dropped further on without an error is not seen, and not sent again.
   domain: automation
   source_url: https://github.com/HyndeSyte/harness/blob/main/home-assistant/alerts/alert.yaml
   homeassistant:
@@ -31,8 +32,9 @@ blueprint:
       name: What to say when it is over
       selector: {text: {multiline: true}}
 
+# A run that hangs on a send holds the next looks off; each one is a warning in the log.
 mode: single
-max_exceeded: silent
+max_exceeded: warning
 triggers:
   - trigger: time_pattern
     minutes: "/5"
@@ -40,13 +42,24 @@ variables:
   phone: !input phone
   trouble: !input trouble
   waited: !input waited
-conditions:
-  # Home Assistant drops a push to an entity that is missing or unavailable and gives no error, so
-  # it would count as sent.
-  - "{{ states[phone] is not none and not is_state(phone, 'unavailable') }}"
 actions:
-  # A failed send is an error, which ends the run before the toggle is changed. The next look then
-  # tries again, for as long as it is still true.
+  # Home Assistant drops a push to an entity that is missing or unavailable and gives no error, so
+  # it would count as sent. Then it sends nothing and says so in the log, at the look on the hour.
+  - if: "{{ states[phone] is none or is_state(phone, 'unavailable') }}"
+    then:
+      - if: "{{ now().minute < 5 }}"
+        then:
+          - action: system_log.write
+            data:
+              level: error
+              logger: home_alerts
+              message: >-
+                {{ this.attributes.friendly_name }}: the phone's entity {{ phone }} is missing or
+                unavailable, so nothing is sent
+      - stop: The phone's entity is missing or unavailable
+  # A send that Home Assistant reports as failed is an error, which ends the run before the toggle
+  # is changed. The next look then tries again, for as long as it is still true. A push dropped
+  # further on without an error counts as sent.
   - choose:
       - conditions:
           - {condition: state, entity_id: !input trouble, state: "on"}

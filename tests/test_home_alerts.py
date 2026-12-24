@@ -59,11 +59,12 @@ def walk(x):
 def test_it_only_tells_only_his_phone_and_nothing_can_hold_it():
     alert = load("alert")
     steps = [s for s in walk(alert["actions"]) if "action" in s]
-    assert [(s["action"], s["target"]["entity_id"]) for s in steps] == [
+    assert [(s["action"], s.get("target", {}).get("entity_id")) for s in steps] == [
+        ("system_log.write", None),
         ("notify.send_message", "!input phone"), ("input_boolean.turn_on", "!input told"),
         ("notify.send_message", "!input phone"), ("input_boolean.turn_off", "!input told")]
     assert not [s for s in walk(alert) if "continue_on_error" in s or "delay" in s]
-    assert len(alert["conditions"]) == 1 and "phone" in alert["conditions"][0]
+    assert "conditions" not in alert and (alert["mode"], alert["max_exceeded"]) == ("single", "warning")
     assert not re.search("ping|packet|persistent", (DIR / "alert.yaml").read_text("utf-8"), re.I)
 
 
@@ -120,9 +121,10 @@ class House:
     """A Home Assistant with the alerts in it and a fake phone. A story is a list of steps: a
     number is minutes to let pass, anything else a method here and its arguments."""
 
-    def __init__(self, selector):
-        self.selector, self.hass = selector, None
+    def __init__(self, selector, rename):
+        self.selector, self.hass, self.rename = selector, None, rename
         self.told, self.tries, self.line = [], 0, "ok"
+        self.unhung = asyncio.Event()
 
     async def play(self, *steps):
         for step in steps:
@@ -144,9 +146,13 @@ class House:
         self.set(GOOD, when.isoformat("T", "seconds"))
 
     def push(self, line):
-        """What becomes of a push from now on: "ok", "fails", or "late" (it arrives, but Home
-        Assistant is told that it failed)."""
+        """What becomes of a push from now on: "ok", "fails" (Home Assistant reports it failed),
+        "late" (it arrives, but Home Assistant reports it failed), "dropped" (lost further on,
+        with no error) or "hangs" (the send waits until the next change of line)."""
         self.line = line
+        if line != "hangs":
+            self.unhung.set()
+            self.unhung = asyncio.Event()
 
     def save(self):
         return self.calmly(restore_state.RestoreStateData.async_save_persistent_states(self.hass))
@@ -197,26 +203,36 @@ async def make(house, tmp, states):
             return
         assert call.data["entity_id"] in (PHONE, [PHONE])
         house.tries += 1
+        if house.line == "hangs":
+            await house.unhung.wait()
         phone = hass.states.get(PHONE)
         if not phone or phone.state == "unavailable":
             return  # Home Assistant drops it with no error
+        if house.line == "dropped":
+            return  # the phone's service loses it and says nothing
         if house.line != "fails":
             house.told.append((dt_util.utcnow(), call.data["message"].strip()))
         if house.line != "ok":
             raise HomeAssistantError("push service: no")
 
     hass.services.async_register("notify", "send_message", send)
+    assert await async_setup_component(hass, "system_log", {})
     hass.set_state(core.CoreState.running)
     for entity_id, state in states.items():
         house.set(entity_id, state)
     toggles = {slug(t["name"]): {} for t in HELPERS["input_boolean"]}
     assert await async_setup_component(hass, "input_boolean", {"input_boolean": toggles})
-    sensors = [{"name": h["name"], "state": h["state"], **h["additional_options"]} for h in HELPERS["template"]]
+    names = {h["name"]: house.rename.get(h["name"], h["name"]) for h in HELPERS["template"]}
+    sensors = [{"name": names[h["name"]], "state": h["state"], **h["additional_options"]} for h in HELPERS["template"]]
     assert await async_setup_component(hass, "template", {"template": [{"binary_sensor": sensors}]})
     folder = Path(tmp) / "blueprints" / "automation" / "HyndeSyte"
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy(DIR / "alert.yaml", folder)
     alerts = [x | {"id": str(i)} for i, x in enumerate(load("alerts"))]
+    for old, new in names.items():
+        for x in alerts:
+            if x["use_blueprint"]["input"]["trouble"] == f"binary_sensor.{slug(old)}":
+                x["use_blueprint"]["input"]["trouble"] = f"binary_sensor.{slug(new)}"
     assert await async_setup_component(hass, "automation", {"automation": alerts})
     assert [s.state for s in hass.states.async_all("automation")] == ["on"] * 5, "a file was refused"
     await hass.async_block_till_done()
@@ -225,15 +241,16 @@ async def make(house, tmp, states):
 @pytest.fixture
 def play(tmp_path, caplog):
     """play(start, *steps): runs a story in a new, quiet house whose clock starts there. After an
-    hour of quiet, its first step comes at `start`. Returns the messages as (minutes, text)."""
+    hour of quiet, its first step comes at `start`. Returns the messages as (minutes, text).
+    `rename` gives helpers other names, as a house may."""
 
-    def run(start, *steps, log_ok=False):
+    def run(start, *steps, log_ok=False, rename=None):
         at = datetime.strptime(start, "%Y-%m-%d %H:%M").replace(tzinfo=ZONE).astimezone(UTC)
         selector = Jump()
         loop = asyncio.SelectorEventLoop(selector)
 
         async def main(clock):
-            house = House(selector)
+            house = House(selector, rename or {})
             good = (at - timedelta(hours=5)).isoformat()
             await make(house, tempfile.mkdtemp(dir=tmp_path),
                        dict.fromkeys(APPS, "on") | {DISK: "21.7", PHONE: "unknown", GOOD: good})
@@ -317,11 +334,26 @@ def test_a_backup_is_told_90_minutes_after_its_26_hours(play):
 
 
 @engine
-def test_a_push_that_fails_is_tried_again_until_it_goes(play):
+def test_a_send_home_assistant_reports_as_failed_is_tried_again_until_it_goes(play):
     told = play(DAY, ("push", "fails"), ("set", CAIN, "off"), 13 * 60, ("backup",), 13 * 60, ("push", "ok"), 60,
                 ("push", "fails"), ("set", CAIN, "on"), 300, ("push", "ok"), 60)
     assert texts(told) == [CAIN_AT_2, CAIN_OVER]
     assert 0 <= told[0][0] - 26 * 60 <= 5 and 0 <= told[1][0] - 32 * 60 <= 5
+
+
+@engine
+def test_a_push_that_dropped_further_on_with_no_error_is_not_seen_or_sent_again(play):
+    """Only a failure Home Assistant reports is tried again. One lost after that counts as sent."""
+    told = play(DAY, ("push", "dropped"), ("set", CAIN, "off"), 45, ("push", "ok"), 120, ("set", CAIN, "on"), 60)
+    assert texts(told) == [CAIN_OVER]
+
+
+@engine
+def test_a_send_that_hangs_holds_the_next_looks_off_and_each_is_a_warning(play, caplog):
+    told = play(DAY, ("push", "hangs"), ("set", CAIN, "off"), 60, ("push", "ok"), 60, log_ok=True)
+    assert texts(told) == [CAIN_AT_2] and 60 <= told[0][0] <= 61
+    held = [r for r in caplog.records if r.levelname == "WARNING" and "Already running" in r.getMessage()]
+    assert 4 <= len(held) <= 6 and {r.name for r in held} == {"homeassistant.components.automation.alert_cain"}
 
 
 @engine
@@ -340,10 +372,15 @@ def test_what_is_over_before_the_line_is_back_is_not_told_and_what_is_not_is(pla
 
 @engine
 @pytest.mark.parametrize("phone", ["unavailable", None])
-def test_a_phone_that_is_away_for_a_day_is_told_when_it_is_back(play, phone):
+def test_a_phone_that_is_away_for_a_day_is_told_when_it_is_back_and_logged_once_an_hour(play, caplog, phone):
     away = ("gone", PHONE) if phone is None else ("set", PHONE, phone)
     told = play(DAY, away, ("set", CAIN, "off"), 12 * 60, ("backup",), 12 * 60, ("set", PHONE, "unknown"), 60)
     assert texts(told) == [CAIN_AT_2] and told[0][0] >= 24 * 60
+    lines = [r for r in caplog.records if r.name == "home_alerts"]
+    assert {r.levelname for r in lines} == {"ERROR"}
+    cain = [r.getMessage() for r in lines if r.getMessage().startswith("Alert: Cain:")]
+    assert len(cain) == 24 and len(lines) == 5 * 24  # each alert, once an hour, for its 24 hours
+    assert cain[0] == f"Alert: Cain: the phone's entity {PHONE} is missing or unavailable, so nothing is sent"
 
 
 @engine
@@ -364,9 +401,11 @@ def test_what_comes_and_goes_is_one_message_and_one_end(play, title, entity, goo
 
 
 @engine
-def test_a_disk_that_hovers_at_85_is_one_message_until_it_is_below_82(play):
+@pytest.mark.parametrize("rename", [{}, {"Disk needs a look": "Disk wants room"}], ids=["as named", "renamed"])
+def test_a_disk_that_hovers_at_85_is_one_message_until_it_is_below_82(play, rename):
     hover = [("set", DISK, "84"), 90, ("set", DISK, "82"), 90, ("restart", 3), 90, ("set", DISK, "86"), 90]
-    told = play(DAY, ("set", DISK, "85"), 60, *hover, ("set", DISK, "84"), 90, ("set", DISK, "81.9"), 90)
+    told = play(DAY, ("set", DISK, "85"), 60, *hover, ("set", DISK, "84"), 90, ("set", DISK, "81.9"), 90,
+                rename=rename)
     disk = list(OVER)[3]
     assert texts(told) == [start(disk, "Wednesday, 2:00 PM"), OVER[disk]]
 

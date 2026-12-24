@@ -27,9 +27,17 @@ never earlier.
 
 Every 5 minutes each automation compares its helper with its toggle. Helper on, toggle off: it
 sends the start. Helper off, toggle on: it sends the end. The toggle changes only after a send
-that did not fail, so a push that can't go is tried again at every look until it goes, or until
-it is no longer true. Each failed try is an error in Home Assistant's log. The only other
-condition is that the phone's entity is there.
+that Home Assistant did not report as failed, so a send it reports as failed is tried again at
+every look until it goes, or until it is no longer true. Each failed try is an error in Home
+Assistant's log. A push that is dropped further on without an error (by the phone's push service,
+or on the way to the phone) counts as sent: it is not seen, and not sent again.
+
+If the phone's entity is missing or unavailable, nothing is sent and the toggle stays as it is.
+Each automation then writes one error line to Home Assistant's log, at its look on the hour, so at
+most once an hour, starting "Alert: <name>: the phone's entity".
+
+A send that hangs holds that automation's next looks off until it ends. Each held look is a warning
+in Home Assistant's log, "Already running", under the automation's name.
 
 What to know:
 
@@ -41,9 +49,10 @@ What to know:
 - A restart of Home Assistant starts the waiting times again. A power cut within 15 minutes of a
   push can repeat it once.
 - After a new phone or a reinstalled phone app, pick the phone's entity again in all five
-  automations and repeat step 7 below. Until then nothing is sent, and nothing says so.
-- If the phone's own entity, a helper or a toggle is deleted or renamed, nobody is told; for a
-  helper or a toggle Home Assistant's log says so.
+  automations and repeat step 7 below. Until then nothing is sent; only Home Assistant's log says
+  so, once an hour.
+- If the phone's own entity, a helper or a toggle is deleted or renamed, nobody is told; Home
+  Assistant's log says so. A renamed disk helper keeps its 82 and 85, since it reads itself.
 - With the internet or Home Assistant itself down nothing can be sent. That is for a check from
   outside.
 - A phone that uses Home Assistant's local push channel may have a failure that is not reported.
@@ -62,9 +71,12 @@ A separate step, with the owner's yes. It needs Home Assistant 2026.10 or newer.
    successful automatic backup".
 4. Make the five toggles, with no first value. Leave them off.
 5. Make the five automations in `alerts.yaml`, with the phone's own notify entity. That name
-   matters most: a wrong one is silent.
-6. Read every helper, toggle and automation back. The helpers go from unknown to off within 10
-   minutes, the disk's within an hour.
+   matters most: a wrong one sends nothing, and only the log says so. Each automation's "Minutes
+   that helper waits" must equal its own helper's Delay on (30, 30, 30, 10 and 90), or "since at
+   least" tells the wrong time.
+6. Read every helper, toggle and automation back, and in each automation check that its minutes
+   waited equal its helper's Delay on. The helpers go from unknown to off within 10 minutes, the
+   disk's within an hour.
 7. Prove each alert: with its helper off, turn its toggle on by hand. Within 5 minutes the phone
    gets "It is over" and the toggle is off again.
 8. Prove a start: stop Harness on purpose. The push comes after 30 to 35 minutes. Start it: the
