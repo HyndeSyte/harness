@@ -268,10 +268,9 @@ jobs:
   # A secret scan (gitleaks, pinned and checked by hash): any finding fails. A pull request's own
   # commits (base..head, whole history fetched); a push to another branch, its commits not in main;
   # a push to main, the weekly run and a manual run, main's whole history. No step is skipped, so
-  # it always reports (the pr check refuses one with an `if`). The baseline, .gitleaksignore at the
-  # repository's root, lists findings triaged as not secrets (one fingerprint a line, each under a
-  # "#" line giving its reason); it starts empty, and the first full-history run after merge is
-  # triaged into it (RELEASING.md).
+  # it always reports (the pr check refuses one with an `if`). gitleaks takes .gitleaks.toml from the
+  # repository's root by itself: its own rules, and the made-up test values allowed, each one whole
+  # value, for one rule, in one file (RELEASING.md).
   secrets:
     runs-on: ubuntu-latest
     permissions:
@@ -303,6 +302,10 @@ jobs:
             *) range=""; what="main's whole history" ;;
           esac
           echo "Scanning $what."
+          # An empty or half-written .gitleaks.toml has no rules, and gitleaks passes everything with it.
+          if [ -e .gitleaks.toml ] && [ "$(grep -Ev '^[[:space:]]*(#|$)' .gitleaks.toml | head -n 2 | tr -d '\r' | tr '\n' ' ')" != "[extend] useDefault = true " ]; then
+            echo "::error::.gitleaks.toml doesn't start with [extend] and useDefault = true, so nothing would be scanned."; exit 1
+          fi
           # The full-history path walks main alone (Nov 29), not gitleaks' default --all: a value on an
           # unmerged branch must not fail main's scan, and tests.yml scans each pull request's own commits.
           if [ -n "$range" ]; then

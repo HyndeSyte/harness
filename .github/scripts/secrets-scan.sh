@@ -4,7 +4,7 @@
 # to the harness repository; a cloud Build, whose clone has no such hook, runs it by hand.
 #   .github/scripts/secrets-scan.sh [--installed-only] [commit]      (default HEAD)
 # Scans the commit's history that isn't in origin/main (all of it when there is no origin/main here), with
-# the flags of the secrets job in .github/workflows/tests.yml (a test checks they agree) and the baseline
+# the flags of the secrets job in .github/workflows/tests.yml (a test checks they agree) and .gitleaks.toml
 # as the commit itself has it: an edit not committed counts for nothing, as in the check.
 # Uses gitleaks from PATH. If that isn't the pinned version, Linux x64 fetches the pinned, hash-checked
 # release the check uses; --installed-only never fetches, and another version is used and named.
@@ -45,6 +45,10 @@ mkdir "$tmp/at"
 for f in .gitleaksignore .gitleaks.toml .gitattributes; do
   if git cat-file -e "$commit:$f" 2>/dev/null; then git show "$commit:$f" > "$tmp/at/$f" || fail "$f couldn't be read"; fi
 done
+# An empty or half-written .gitleaks.toml has no rules, and gitleaks passes everything with it.
+if [ -e "$tmp/at/.gitleaks.toml" ] && [ "$(grep -Ev '^[[:space:]]*(#|$)' "$tmp/at/.gitleaks.toml" | head -n 2 | tr -d '\r' | tr '\n' ' ')" != "[extend] useDefault = true " ]; then
+  fail ".gitleaks.toml doesn't start with [extend] and useDefault = true, so nothing would be scanned"
+fi
 printf '%s' '{{ range . }}{{ .File }}:{{ .StartLine }} ({{ .RuleID }}, commit {{ printf "%.10s" .Commit }}){{ "\n" }}{{ end }}' > "$tmp/at/report.tmpl"
 unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 export GIT_DIR="$gitdir"

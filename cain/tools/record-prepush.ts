@@ -86,7 +86,7 @@ for (const sha of new Set(records.map((r) => r.localSha).filter((id) => !/^0+$/.
     break;
   }
   if (code === 1 && out)
-    refuse(`the secret scan found a key-like string (the value isn't shown):\n${out.split(/\r?\n/).map((l) => `  ${l}`).join("\n")}\nMade up for a test: take it from cain/tests/fake-secrets.ts or tests/fake_secrets.py and rewrite the commit that added it, since a later fix leaves it in the history; don't list it in .gitleaksignore. Real: take it out the same way, and replace it wherever it is used.`);
+    refuse(`the secret scan found a key-like string (the value isn't shown):\n${out.split(/\r?\n/).map((l) => `  ${l}`).join("\n")}\nMade up for a test: take it from cain/tests/fake-secrets.ts or tests/fake_secrets.py and rewrite the commit that added it, since a later fix leaves it in the history; don't list it in .gitleaks.toml. Real: take it out the same way, and replace it wherever it is used.`);
   if (code !== 0) refuse(`the secret scan couldn't finish, so it isn't a pass: ${err || `it stopped (exit ${code})`}`);
   if (err) console.error(err);
 }

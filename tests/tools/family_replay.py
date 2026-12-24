@@ -12,20 +12,28 @@ The installed release's package can't be imported in the CI test run (the checko
 the pull request's commit), so the test (tests/test_family_replay.py) compares this head with a
 fixture of the release's recorded writes, family_replay_main.json, made by this script:
 
-    python tests/tools/family_replay.py --record     # the release's writes into the fixture
-    python tests/tools/family_replay.py --compare    # the release and this head, both run now, compared
+    python tests/tools/family_replay.py --record  [--release-tree <folder>]   # the release's writes into the fixture
+    python tests/tools/family_replay.py --compare [--release-tree <folder>]   # the release and this head, both run now
 
-Both modes take the installed release's harness package and tests (git archive of RELEASE_TAG when
-that tag exists in the checkout, else of RELEASE_COMMIT; never of main) into a temporary folder, put
-this file beside them and run it there with pytest, so the release's code runs with its own test
-doubles. The fixture's header names the release, the tag and the commit it was recorded from.
-Nothing here touches the network: Google, the map and Family are the tests' fakes.
+Both modes take the installed release's harness folder and tests (never main's): from an unpacked copy
+of that release named with --release-tree, else from git where the checkout happens to have
+RELEASE_COMMIT. The version in its config.yaml must be RELEASE's. They are copied into a temporary
+folder with this file beside them and run there with pytest, so the release's code runs with its own
+test doubles. The fixture's header names the release, its tag and its commit, as labels: no test needs
+them. Nothing here touches the network: Google, the map and Family are the tests' fakes.
+
+--record also stores the release's drive planner for tests/test_sync_plan_fuzz.py, as
+tests/fixtures/sync_plan_<version>.py: its code alone, comments and docstrings left out, with the file's
+SHA-256 in the header. Delete the fixture of the release before it.
 
 Only the Family path is compared: writes of blocks marked as his own appointments' drives, and the
 map lookups made for his own appointments (drive.Drives.lookups, per path), are reported apart.
 """
 from __future__ import annotations
 
+import argparse
+import ast
+import hashlib
 import json
 import os
 import shutil
@@ -38,11 +46,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FIXTURE = HERE / "family_replay_main.json"
-# The installed release. The repository has no release tags yet, so its commit is hard-coded: the last
-# commit on main that changed harness/ (its config.yaml says 0.29.3). Once the tag exists it's used.
+# The installed release, and the tag and commit it goes by: the last commit on main that changed harness/.
 RELEASE = "Harness 0.29.3"
 RELEASE_TAG = "harness-0.29.3"
 RELEASE_COMMIT = "07561454a6976b54014239affc03f8dd9291333c"
+PLANNER = ROOT / "tests" / "fixtures" / f"sync_plan_{RELEASE.removeprefix('Harness ').replace('.', '_')}.py"
 OUT_ENV = "FAMILY_REPLAY_OUT"
 FEED_URL = "https://calendar.google.com/calendar/ical/parent%40gmail.com/private-0123456789abcdef/basic.ics"
 
@@ -175,35 +183,59 @@ def _run_in(tree: Path, out: Path) -> dict:
     return json.loads(out.read_text())
 
 
-def release_ref() -> str:
-    """RELEASE_TAG when the checkout has it (and it is RELEASE_COMMIT), else RELEASE_COMMIT."""
-    found = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{RELEASE_TAG}^{{commit}}"], cwd=ROOT,
-                           capture_output=True, text=True)
-    if found.returncode == 0:
-        if found.stdout.strip() != RELEASE_COMMIT:
-            raise SystemExit(f"{RELEASE_TAG} points at {found.stdout.strip()}, not {RELEASE_COMMIT}")
-        return RELEASE_TAG
-    return RELEASE_COMMIT
+def release_planner() -> str:
+    """The release's planner from its fixture. One that is missing, or isn't the file recorded, raises."""
+    text = PLANNER.read_bytes().replace(b"\r\n", b"\n")
+    recorded = json.loads(FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["planner_sha256"]
+    if hashlib.sha256(text).hexdigest() != recorded:
+        raise ValueError(f"{PLANNER.name} isn't the planner recorded from {RELEASE}")
+    return text.decode("utf-8")
 
 
-def _release_tree(into: Path) -> Path:
+def code_alone(source: str) -> str:
+    """A module's code without its comments and docstrings: it runs the same."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and ast.get_docstring(node, clean=False) is not None:
+            node.body = node.body[1:] or [ast.Pass()]
+    return ast.unparse(tree) + "\n"
+
+
+def _release_tree(into: Path, given: Path | None) -> Path:
+    """The release's harness folder and tests, from `given` or else from git, its version checked."""
     tree = into / "release"
-    tree.mkdir()
-    archive = subprocess.run(["git", "archive", release_ref(), "harness/app", "tests"], cwd=ROOT,
-                             capture_output=True, check=True).stdout
-    subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+    if given:
+        for part in ("harness", "tests"):
+            shutil.copytree(given / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
+    else:
+        tree.mkdir()
+        got = subprocess.run(["git", "archive", RELEASE_COMMIT, "harness", "tests"], cwd=ROOT, capture_output=True)
+        if got.returncode:
+            raise SystemExit(f"this checkout doesn't have {RELEASE}: name an unpacked copy of it with --release-tree")
+        subprocess.run(["tar", "-x", "-C", str(tree)], input=got.stdout, check=True)
+    config = (tree / "harness" / "config.yaml").read_text(encoding="utf-8")
+    if f'\nversion: "{RELEASE.removeprefix("Harness ")}"\n' not in config:
+        raise SystemExit(f"that copy isn't {RELEASE}: its harness/config.yaml has another version")
     return tree
 
 
 def main(argv: list[str]) -> int:
-    mode = argv[1] if len(argv) > 1 else "--compare"
+    args = argparse.ArgumentParser(description="Family writes against the installed release.")
+    args.add_argument("--record", action="store_true")
+    args.add_argument("--compare", action="store_true", help="the default")
+    args.add_argument("--release-tree", type=Path, help="an unpacked copy of the release")
+    args = args.parse_args(argv[1:])
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        installed = _run_in(_release_tree(tmp), tmp / "main.json")
-        if mode == "--record":
+        release = _release_tree(tmp, args.release_tree)
+        installed = _run_in(release, tmp / "main.json")
+        if args.record:
+            planner = (release / "harness" / "app" / "harness" / "sync_plan.py").read_text(encoding="utf-8")
+            PLANNER.write_text(code_alone(planner), encoding="utf-8", newline="\n")
             header = {"release": RELEASE, "tag": RELEASE_TAG, "commit": RELEASE_COMMIT,
-                      "archived_from": release_ref()}
-            FIXTURE.write_text(json.dumps({"recorded_from": header, **installed}, indent=1) + "\n")
+                      "planner_sha256": hashlib.sha256(PLANNER.read_bytes()).hexdigest()}
+            FIXTURE.write_text(json.dumps({"recorded_from": header, **installed}, indent=1) + "\n", newline="\n")
             print(f"recorded {RELEASE}'s writes into {FIXTURE.relative_to(ROOT)}")
             return 0
         head_tree = tmp / "head"
