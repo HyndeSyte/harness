@@ -212,11 +212,11 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
 
 const DOTS = 4;
 // A row's own height before its bands, and a band's.
-const [CELL, BAND] = [58, 21];
+const [CELL, BAND] = [62, 22];
 
 // Five weeks as a grid: each day its date and a dot for each event, counted and never told apart; a trip a band with its
 // name. Each day is one control that opens the day, and says in words what the dots only count.
-export function FiveWeeks({ rows, today, now, from, onDay }: { rows: Cell[][]; today: string | null; now: Date | null; from: string | null; onDay: (day: string) => void }) {
+export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[][]; today: string | null; now: Date | null; from: string | null; work: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   return (
@@ -241,7 +241,7 @@ export function FiveWeeks({ rows, today, now, from, onDay }: { rows: Cell[][]; t
             <View {...unread} style={styles.bands}>
               {bands.map((b) => (
                 <View key={b.e.k} style={[styles.band, { backgroundColor: theme.soft2, top: (CELL - 4 + BAND * b.lane) * scale, height: (BAND - 3) * scale, left: `${(b.from * 100) / 7}%`, width: `${((b.to - b.from + 1) * 100) / 7}%` }]}>
-                  <T variant="caption" numberOfLines={1}>
+                  <T variant="footnote" numberOfLines={1}>
                     {b.e.title}
                   </T>
                 </View>
@@ -251,7 +251,7 @@ export function FiveWeeks({ rows, today, now, from, onDay }: { rows: Cell[][]; t
         );
       })}
       <T variant="footnote" color={theme.muted} style={styles.key}>
-        Each dot is an event. Work times aren't counted here.
+        {`Each dot is an event.${work ? " Work times aren't counted." : ""}`}
       </T>
     </View>
   );
@@ -269,7 +269,7 @@ function DayCell({ cell: { date, day }, today, now, banded, height, focus, onDay
       </T>
     </View>
   );
-  if (!day) return <View style={[styles.cell, { height }]}>{number}</View>;
+  if (!day) return <View style={[styles.cellBox, styles.cell, { height }]}>{number}</View>;
   const list = eventsOf(day).filter((e) => !banded.includes(e));
   const all = eventsOf(day).length;
   const said = [today && "Today", longDay(date), all ? cap(things(all)) : !workLine(day) && emptyDay(day, now), ...banded.map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day)];
@@ -317,12 +317,12 @@ const styles = StyleSheet.create({
   cells: { flexDirection: "row" },
   cellName: { flex: 1, textAlign: "center", paddingVertical: 6 },
   cellBox: { flex: 1, minWidth: 0 },
-  cell: { flex: 1, alignItems: "center", paddingTop: 5, gap: 3, borderRadius: 0 },
+  cell: { alignItems: "center", justifyContent: "flex-start", paddingTop: 6, gap: 4, borderRadius: 0, paddingHorizontal: 0 },
   date: { alignItems: "center", justifyContent: "center", borderRadius: RADII.pill, paddingHorizontal: 4 },
   dots: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },
   dot: { width: 5, height: 5, borderRadius: 3 },
   bands: { ...StyleSheet.absoluteFill, pointerEvents: "none" },
-  band: { position: "absolute", borderRadius: 6, paddingHorizontal: 6, justifyContent: "center", borderWidth: 0 },
+  band: { position: "absolute", borderRadius: 6, paddingHorizontal: 4, justifyContent: "center" },
   key: { marginTop: SPACE.md },
   pill: { borderWidth: 1, borderRadius: RADII.pill, paddingHorizontal: 9, minHeight: 24, justifyContent: "center" },
   row: { flexDirection: "row", gap: SPACE.md, minHeight: 60, paddingVertical: SPACE.md, borderBottomWidth: 1 },

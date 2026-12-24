@@ -144,7 +144,7 @@ export default function Days() {
           ) : view === "week" ? (
             <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
           ) : view === "five" ? (
-            <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} onDay={setPicked} />
+            <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} work={held.some((d) => d.read.work)} onDay={setPicked} />
           ) : (
             <View style={twoUp ? styles.split : null}>
               {section(today, "Today")}
