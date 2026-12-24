@@ -958,6 +958,10 @@ describe("the Supervisor calls", () => {
     expect(await f.sup.makeBackup(CAIN, "Keeper x")).toEqual({ slug: "kb9" });
     expect(f.calls[0].body).toEqual({ name: "Keeper x", addons: [CAIN], homeassistant: false, folders: [], background: false });
     expect("why" in (await fake({}).sup.makeBackup(CAIN, "x"))).toBe(true);
+    // (0.4.0) a 4xx says nothing was made; a 5xx or no answer doesn't
+    expect(await fake({}).sup.makeBackup(CAIN, "x")).toEqual({ why: "400 no", none: true });
+    expect(await fake({ "POST /backups/new/partial": { status: 500 } }).sup.makeBackup(CAIN, "x")).toEqual({ why: "500" });
+    expect(await fake({ "POST /backups/new/partial": new Error("x") }).sup.makeBackup(CAIN, "x")).toEqual({ why: "Error" });
   });
   test("its own options are only read", async () => {
     const options = { watch: [CAIN] };

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Keeper, parseOptions } from "../rootfs/opt/keeper/core.ts";
-import { parseReport, parseReportEntry, readReport, REPORT_LOOKUP_FRESH_MS, REPORT_LOOKUP_RETRY_MS, REPORT_MAX_BYTES, REPORT_READ_MS, REPORT_RISE_MS, reportUrl, ReportWatch,
+import { NOT_200, parseReport, parseReportEntry, readReport, REPORT_LOOKUP_FRESH_MS, REPORT_LOOKUP_RETRY_MS, REPORT_MAX_BYTES, REPORT_READ_MS, REPORT_RISE_MS, reportUrl, ReportWatch,
   UNREADABLE } from "../rootfs/opt/keeper/report.ts";
 
 const HARNESS = "0fcc2575_harness";
@@ -35,7 +35,7 @@ describe("0.2.0: an App's report is parsed whole or not at all", () => {
     const answer = (status: number, body: string) => { globalThis.fetch = (async () => new Response(body, { status })) as any; };
     try {
       answer(200, JSON.stringify(rep())); expect(parseReport(await readReport("http://h/report"))?.version).toBe("0.30.0");
-      answer(403, JSON.stringify(rep())); expect(await readReport("http://h/report")).toBeNull();
+      answer(403, JSON.stringify(rep())); expect(await readReport("http://h/report")).toBeNull(); expect(await readReport("http://h/report", undefined, undefined, true)).toBe(NOT_200);
       answer(200, "not json"); expect(await readReport("http://h/report")).toBe(UNREADABLE);
       answer(200, JSON.stringify({ pad: "x".repeat(REPORT_MAX_BYTES) })); expect(await readReport("http://h/report")).toBe(UNREADABLE);
       globalThis.fetch = (async () => { throw new Error("down"); }) as any; expect(await readReport("http://h/report")).toBeNull();
