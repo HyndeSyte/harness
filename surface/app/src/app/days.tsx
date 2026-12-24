@@ -1,30 +1,23 @@
-import { AGAIN, FAILED, awayLine, calendarNotice, dayHeading, dayOf, entries, late, longDay, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
-import { useCalendar, type Calendar } from "../calendar-live";
+import { StyleSheet, View } from "react-native";
+import { useAnswering } from "../answering";
+import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
+import { useCalendar } from "../calendar-live";
+import { SetupCard, settable } from "../components/Answer";
 import { DayList } from "../components/Days";
 import { Empty, Section } from "../components/Parts";
+import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
+import { T } from "../components/Text";
 import { useBoard } from "../data";
+import { SPACE } from "../theme";
 import { asOf } from "../time";
-
-// Why there is no calendar on this device, in one line each. Its own title says the rest.
-const WHY: Record<Calendar["state"], string | null> = {
-  off: "This browser can't open it. It shows on devices you've added.",
-  open: null,
-  add: "It shows on devices you've added.",
-  removed: "This device was removed, so your calendar isn't kept on it.",
-  nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
-  nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
-  opening: "Opening your calendar…",
-  none: "It shows here as soon as it comes.",
-  waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
-  stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
-};
 
 // His calendar: today and tomorrow. It only shows: nothing here changes an event. It needs the board, whose signed list
 // says this is one of his devices: with none, the screen says what is wrong with the board.
 export default function Days() {
   const board = useBoard();
   const calendar = useCalendar();
+  const answering = useAnswering();
   const { days, reason, offline, busy } = calendar;
   const { now } = board;
   const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
@@ -32,11 +25,18 @@ export default function Days() {
 
   if (!days) {
     const { state: why } = calendar;
-    const failed = offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet.";
-    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: `${failed} ${AGAIN}`, action: "retry" as const } : undefined;
+    const unadded = why === "add" || why === "removed";
+    const card = unadded && settable(answering);
+    const line = WHY[why] ?? (unadded && !card ? (answering.phase === "ready" ? ADDED : CHECKING) : null);
+    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
-        {() => (WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null)}
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+        {() => (
+          <View style={styles.why}>
+            {line ? <Empty testID="why">{line}</Empty> : null}
+            {card ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" to="see your calendar here" /> : null}
+          </View>
+        )}
       </Screen>
     );
   }
@@ -51,7 +51,7 @@ export default function Days() {
   const next = today && live ? nextOf(today, live) : null;
   // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
   const away = awayLine(days, now);
-  const name = (d: string) => (away ? `${longDay(d)}, home time` : longDay(d));
+  const name = (d: string) => dayName(d, !!away);
   const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
     d && (d.list.length || !live || d !== today) ? (
@@ -80,8 +80,17 @@ export default function Days() {
           )}
           {section(today, "Today")}
           {section(tomorrow, "Tomorrow")}
+          {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}
+          <Press onPress={refresh} disabled={state.refreshing} label="Update now" testID="update" style={styles.update}>
+            <T variant="subheadStrong">Update now</T>
+          </Press>
         </>
       )}
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  why: { marginTop: SPACE.lg, gap: SPACE.lg },
+  update: { alignSelf: "flex-start", justifyContent: "center", marginTop: SPACE.lg, paddingRight: SPACE.lg },
+});
