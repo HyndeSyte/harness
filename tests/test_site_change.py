@@ -289,8 +289,9 @@ def test_a_field_his_site_cant_show_means_no_offer_there_and_the_card_in_discord
     newest = cards[max(cards)]
     assert "site" not in newest and not any("site" in c for c in cards.values())
     said = str(newest["text"]).replace("\\", "")
-    assert ("On your site this card can't be answered: it has a detail your site can't show yet (colour). Its buttons "
+    assert ("On your site this card can't be answered: it has a detail your site can't show yet. Its buttons "
             "here in Discord work as ever.") in said, said
+    assert "colour" not in said                                  # nothing of the change itself in that line
     nonce = db.execute("SELECT nonce FROM approvals WHERE proposal_id=?", (pid,)).fetchone()[0]
     assert s.m.c.site_taps.kinds["change"].find(nonce) is None   # and no tap on it is ever taken
     assert s.hands(s.tap(kind="change", id=nonce, answer="do", strings=["x"]))["status"] == "nothing"
@@ -355,3 +356,25 @@ def test_found_waits_while_the_taps_own_act_is_still_running(s):
     kind.press = meanwhile
     assert kind.act(tap, lambda: "") == site_taps.Word("sending") and seen[0] is not None     # still held meanwhile
     assert kind.found(tap) == site_taps.Word("sending")
+
+
+def test_the_cards_line_is_only_the_apps_own_words_whatever_the_exception_carries(s, monkeypatch):
+    """What an exception says never reaches a card: the line is picked from a fixed set by a key, and anything else
+    it carries (a token, a path, his words) gets the plainest of them."""
+    odd = "token=made-up-0123456789 C:/somewhere/else <@123456789012345678>"
+    fixed = {site_change.unshown_line(k) for k in site_change.WHY}
+    assert len(fixed) == len(site_change.WHY)
+    for carried in [(odd,), (), (None,), (["time"],), (ValueError(odd),), ("time", odd)]:
+        line = site_change.unshown_line(site_change._why(site_change.Unshown(*carried)))
+        assert line in fixed and "made-up" not in line and "somewhere" not in line, line
+
+    def refuses(*_a, **_k):
+        raise site_change.Unshown(odd)
+    monkeypatch.setattr(site_change, "_exact", refuses)
+    out = s.types("add the dentist 3 to 4 today", DENTIST)
+    assert out["status"] == "waiting for his tap", out
+    cards = s.m.link.cards
+    newest = cards[max(cards)]
+    said = str(newest["text"]).replace("\\", "")
+    assert "site" not in newest and "On your site this card can't be answered" in said
+    assert not any(part in said for part in ("made-up", "0123456789", "somewhere", "123456789012345678")), said

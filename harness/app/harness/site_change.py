@@ -49,7 +49,29 @@ def _live(a, now: datetime) -> bool:
 
 
 class Unshown(Exception):
-    """A change has something his site can't show him whole: no offer there, and the card in Discord says so."""
+    """A change has something his site can't show him whole: no offer there, and the card in Discord says so.
+    It carries one of WHY's keys, never words of its own: nothing of a change or an error is written into a card."""
+
+
+WHY = {
+    "time": "a time that can't be read",
+    "zone": "a time with no zone",
+    "date": "a date that can't be read",
+    "detail": "a detail your site can't show yet",
+    "event": "the event it is for, which can't be read",
+}
+
+
+def unshown_line(key=None) -> str:
+    """The card's line for it: the App's own fixed words, picked by one of WHY's keys (anything else: the plainest)."""
+    return (f"On your site this card can't be answered: it has {WHY.get(key if isinstance(key, str) else None, WHY['detail'])}. "
+            "Its buttons here in Discord work as ever.")
+
+
+def _why(e: Unshown) -> str:
+    """Which of WHY's keys it carries; whatever else it holds is never read out."""
+    key = e.args[0] if e.args else None
+    return key if isinstance(key, str) and key in WHY else "detail"
 
 
 # Every field of a change the writer may read (effects._CHANGE_KEYS and "kind", "every"). One not here: Unshown.
@@ -65,9 +87,9 @@ def _clock(text, tz) -> str:
     try:
         at = datetime.fromisoformat(text)
     except ValueError:
-        raise Unshown("a time that can't be read") from None
+        raise Unshown("time") from None
     if at.utcoffset() is None:
-        raise Unshown("a time with no zone")
+        raise Unshown("zone")
     home = at.astimezone(tz)
     said = f"{home:%Y-%m-%d %H:%M}" + (f":{home:%S}" if home.second else "")
     return said if home.utcoffset() == at.utcoffset() else f"{said} your time (written as {at:%H:%M} UTC{at:%z})"
@@ -77,7 +99,7 @@ def _day(text) -> str:
     try:
         d = datetime.fromisoformat(str(text))
     except ValueError:
-        raise Unshown("a date that can't be read") from None
+        raise Unshown("date") from None
     return f"{d:%b} {d.day}, {d.year}"
 
 
@@ -85,7 +107,7 @@ def _one(c: dict, tz) -> str:
     """One change, every field of it, in words."""
     odd = sorted(str(k) for k in c if k not in FIELDS) + sorted(k for k in FIELDS if not isinstance(c.get(k, ""), str))
     if odd:
-        raise Unshown("a detail your site can't show yet (" + ", ".join(odd)[:60] + ")")
+        raise Unshown("detail")
     parts = [f'{c.get("op")} "{c.get("title")}" on {str(c.get("calendar")).capitalize()}']
     if c.get("dates"):
         parts.append(f'on {c["dates"]}')
@@ -109,16 +131,16 @@ def _exact(ledger, a, tz) -> list[str]:
     try:
         bound = (json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}").get("bound")) or []
     except ValueError:
-        raise Unshown("the event it is for, which can't be read") from None
+        raise Unshown("event") from None
     out += [f'The event as it is now: "{b.get("title")}", {_clock(b.get("start"), tz)}, '
             f'{str(b.get("calendar")).capitalize()}' for b in bound]
     return out
 
 
-def offer(ledger, text: str, buttons, tz) -> dict | None:
+def offer(ledger, text: str, buttons, tz) -> dict | str | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
     card's lines as sent, all the write rests on (_exact), and the answers as worded. Kept, for the tap's check.
-    Unshown: a card of such a change that his site can't show whole."""
+    A card of such a change that his site can't show whole: the line that says so on the card (unshown_line)."""
     for row in buttons or []:
         for b in row:
             got = approvals.parse_callback_data(str(b[1])) if len(b) > 1 else None
@@ -127,7 +149,11 @@ def offer(ledger, text: str, buttons, tz) -> dict | None:
             a = _open(ledger.db, got[1], ledger.now())
             if a is None or not typed_on_site(ledger, a["job_id"]):
                 return None
-            strings = [line.strip() for line in render.plain(text).splitlines() if line.strip()] + _exact(ledger, a, tz) \
+            try:
+                exact = _exact(ledger, a, tz)
+            except Unshown as e:
+                return unshown_line(_why(e))
+            strings = [line.strip() for line in render.plain(text).splitlines() if line.strip()] + exact \
                 + ["Answers: " + " / ".join(str(x[0]) for x in row)]
             ledger.set_meta(f"site_change:{got[1]}", json.dumps(strings))
             return {"kind": KIND, "id": got[1], "strings": strings, "answers": sorted(ANSWERS)}
