@@ -151,6 +151,8 @@ class Controller:
                  mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None):
         self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
+        if calendar_change is not None:
+            calendar_change.follow = self._sync_now
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
@@ -3309,7 +3311,7 @@ class Controller:
                                     "option in Harness's settings.")
                 return
             try:
-                params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(h.change)
+                params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(effects.from_cain(h.change))
             except effects.ParamError as e:
                 h.finish("refused", f"That change doesn't fit: {scrub.scrub(e)[:200]}. Nothing changed.")
                 return
@@ -3923,6 +3925,13 @@ class Controller:
         hit = ingress_filter.check(text, work_domains=cfg.work_domains,
                                    markers=cfg.work_markers)
         return f"work content ({hit.kind})" if hit else None
+
+    def _sync_now(self) -> None:
+        """The one sync, run at once after a change he asked for, while it is on: what it writes on the other calendar
+        is then in the answer (CalendarChange._reach), and doesn't wait for its next read."""
+        if self.sync is not None and self.sync.holds_old() and not commands.is_paused(self.ledger):
+            self.sync.poke()
+            self.sync.tick()
 
     def _proactive_ok(self) -> bool:
         local = self.ledger.now().astimezone(ZoneInfo(self.config.timezone)).date()

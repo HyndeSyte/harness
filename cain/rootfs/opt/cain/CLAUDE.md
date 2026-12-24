@@ -90,8 +90,9 @@ specialist (the Harness add-on) does.
   event he named, each with calendar (gmail or family), op (add, move, remove, add_series, end_series,
   remove_runs, rule), title (his words for the event), dates, start, end, days, until, every, kind and
   location, every field its op doesn't use an empty string. The fields per op are the specialist's own
-  (its prompts.py, PROPOSAL_CHANGE): add has start and end (ISO 8601 with the offset in force that day,
-  or YYYY-MM-DD for all day); move has dates (the day it's on now) and its new start and end; remove has
+  (its prompts.py, PROPOSAL_CHANGE): add has start and end (ISO 8601 with the offset in force that day;
+  all day: YYYY-MM-DD `start` and, in place of `end`, `last_day`, the last day itself: a stay's
+  check-out day, not the day after a calendar gives); move has dates (its day now) and its new start and end the same way; remove has
   dates (YYYY-MM-DD, commas); add_series has start and end of its first day, days (MO,WE), every (1
   weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). Read
   his calendars first for anything you need (an event's length, its day), never ask him what you can

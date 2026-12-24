@@ -310,6 +310,28 @@ def _one_change(c: Any) -> None:
             raise ChangeRefusal("one day of a series can't run longer than 24 hours")
 
 
+def from_cain(params: dict) -> dict:
+    """A change Cain built, as the rest reads it, where an all-day `end` is his last day. Cain reads calendars, which
+    give the day after instead, so an `end` past the first day could be either: he names `last_day`, and an `end`
+    alone is turned back before anything is read or kept, so the same message can be handed over again."""
+    if not isinstance(params.get("changes"), list):
+        return params
+    out = []
+    for c in params["changes"]:
+        c = dict(c) if isinstance(c, dict) else c
+        if isinstance(c, dict) and c.get("last_day") == "":
+            del c["last_day"]
+        if isinstance(c, dict) and c.get("op") in ("add", "move"):
+            start, end = str(c.get("start")), str(c.get("end"))
+            if "last_day" in c:
+                c["end"] = c.pop("last_day")
+            elif _change_date(start) and _change_date(end) and start != end:
+                raise ChangeRefusal("an all-day event over more than one day needs last_day, the last day itself (a "
+                                    "stay's check-out day), not end, which calendars give as the day after")
+        out.append(c)
+    return {**params, "changes": out}
+
+
 def _runs_change(c: dict, days: list[str]) -> None:
     """Harness 0.25.0: Harness's own school-run blocks on his Gmail calendar taken off by a rule, not by dates: every
     one on a day after `dates` (one date), up to `until` when given, but those `days` keeps (KEEP_RUNS). It counts as

@@ -82,6 +82,19 @@ class Window:
     bounded: set = field(default_factory=set)
 
 
+# -- the end of an all-day event --------------------------------------------------
+# One rule, here alone: he says the last day itself, and a calendar keeps the day after it.
+
+def day_after(last: date) -> date:
+    """The end a calendar keeps for an all-day event whose last day is `last`."""
+    return last + timedelta(days=1)
+
+
+def last_day(end: date) -> date:
+    """The last day of an all-day event whose end a calendar keeps as `end`."""
+    return end - timedelta(days=1)
+
+
 # -- lines and properties -------------------------------------------------------
 
 def unfold(text: str) -> list[str]:

@@ -1556,6 +1556,8 @@ class Part:
     found: Any = None
     # 0.25.0: a removal of school-run blocks by a rule (remove_runs): how many blocks in its days the rule keeps.
     kept: int = 0
+    # Another calendar the one sync wrote for this very event because of it, and read back (_reach).
+    reached: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1590,6 +1592,7 @@ class CalendarChange:
                  address: Callable[[], str | None], tz: str, sleep: Callable[[float], None] = time.sleep):
         self.ledger = ledger
         self.sleep = sleep                 # the pause before a read back is read once more
+        self.follow: Callable[[], None] | None = None      # runs the one sync now (controller._sync_now)
         self.client = client               # caldav.FamilyCalDav
         self.google = google               # google_cal.GoogleCalendar, or None
         self.enabled = enabled             # the add-on's option: True, False, or None if unread
@@ -1870,6 +1873,8 @@ class CalendarChange:
             for cal in (m.group(1).split(" and ") if m else []):
                 if cal not in cals:
                     cals.append(cal)
+        if past and all(part.reached for part in parts):         # every date of the set reached it
+            cals = ["Gmail", "Family"]
         where = f", {' and '.join(cals)}" if cals else ""
         name = first.name or _safe(str(c.get("title", "")))
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
@@ -5904,6 +5909,7 @@ class CalendarChange:
         changed" when something did (Nov 11). Only known outcomes come here: one a read hasn't
         settled waits for it (_settle)."""
         results, notes = self._read_back(results, list(notes))
+        self._reach(results)
         newer = self._newer_after_write(p)
         asked, quiet = self.asked(p["job_id"]), self.taps_off    # 0.28.0: no buttons on a receipt with Cain in front
         failed = [(part, landed, s, at) for part, landed, s, at in results if s is not None]
@@ -6457,6 +6463,37 @@ class CalendarChange:
         except (ValueError, KeyError, TypeError, AttributeError):
             return []
 
+    def _reach(self, results: list) -> None:
+        """What a change did on the other calendar through the one sync (a Family event's block on Gmail, a Gmail
+        event's copy on Family): the sync runs now, and the line names that calendar only when the sync's journal has
+        a write there for this very event, made since and read back. Otherwise it names what the change itself wrote."""
+        done = [part for part, landed, s, _ in results if s is None and landed]
+        if not done or self.follow is None:
+            return
+        try:
+            since = self.ledger.db.execute("SELECT COALESCE(MAX(id), 0) FROM sync_journal").fetchone()[0]
+            self.follow()
+            wrote = [(r["cal"], json.loads(r["after"] or r["before"] or "{}").get("source", ""))
+                     for r in self.ledger.db.execute("SELECT cal, before, after FROM sync_journal WHERE id>? AND"
+                                                     " state='readback'", (since,)).fetchall()]
+        except Exception as e:  # noqa: BLE001  (never at the cost of the answer to a change that is in)
+            log.warning("what followed a change couldn't be read: %s", type(e).__name__)
+            return
+        for part in done:
+            for e in part.expect:
+                here, there, name = ("personal", "family", "Family") if e["calendar"] == "gmail" else \
+                    ("family", "personal", "Gmail")
+                uid, day = e.get("series") or e.get("id") or "", e.get("instance") or ""
+                if here == "personal":                      # the sync knows a Google event by its iCalUID
+                    day = day.removeprefix(uid).removeprefix("_")
+                    uid += "@google.com"
+                source = f"{here}|{uid}|"
+                series = e["kind"] == "ended" or e.get("repeats")       # any day of it; else that day alone
+                if uid and any(cal == there and (src.startswith(source) if series else src == source + day)
+                               for cal, src in wrote):
+                    part.reached = [name]
+                    part.done = re.sub(r" \((?:Gmail|Family)[^()]*\)$", " (Gmail and Family)", part.done)
+
     def _read_back(self, results: list, notes: list[str]) -> tuple[list, list[str]]:
         """Before any change is called done, the days it touched are read again, the way he'd see
         them (0.24.0, third round): an add must be there on its calendar with its title and time, a
@@ -6585,7 +6622,8 @@ class CalendarChange:
         start, end = _when(e["start"]), _when(e["end"]) if e.get("end") else None
         if kind == "there":
             mine = [f for f in found if e["id"] in (f.series, f.instance)]
-            if any(_same_start(f.start, start) and exact_title(f.title) == exact_title(e["title"]) for f in mine):
+            if any(_same_start(f.start, start) and exact_title(f.title) == exact_title(e["title"])
+                   and (end is None or f.end is None or _same_start(f.end, end)) for f in mine):
                 return ""
             if mine:
                 f = mine[0]
@@ -6636,7 +6674,7 @@ class CalendarChange:
         """The days it covers. An all-day end isn't on that day, and a night out or a shift
         that runs past midnight belongs to the day it starts."""
         if not isinstance(start, datetime):
-            return start, max(start, end - timedelta(days=1))
+            return start, max(start, ical.last_day(end))
         zone = ZoneInfo(self.tz)
         first = start.astimezone(zone).date()
         if end - start <= timedelta(hours=24):
@@ -7179,7 +7217,7 @@ class CalendarChange:
         """11:30 to 12:30 today; 9:00 to 10:00 on Fri Nov 20; an all-day stretch by its days."""
         today = self._today()
         if not isinstance(start, datetime):
-            last = end - timedelta(days=1)
+            last = ical.last_day(end)
             return (render.day_words(start, today) if last == start
                     else f"{render.date_words(start, today)} through {render.date_words(last, today)}")
         zone = ZoneInfo(self.tz)
@@ -7888,11 +7926,11 @@ class CalendarChange:
         return prefix + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
 
     def _new_times(self, c: dict) -> tuple:
-        """Times to write. He says the last day of an all-day event; the calendars want the day after."""
+        """Times to write. He says the last day of an all-day event; the calendars want the day after (ical.py)."""
         start, end = _when(c["start"]), _when(c["end"])
         if not isinstance(start, datetime):
             self._check_days([start, end])
-            return start, end + timedelta(days=1), ""
+            return start, ical.day_after(end), ""
         self._check_days([start.astimezone(ZoneInfo(self.tz)).date()])
         day, why = clock_trouble(c, self.tz)
         if why:
@@ -7911,7 +7949,7 @@ class CalendarChange:
     def _when_words(self, start, end) -> str:
         """Friday, 9:00 to 10:00; Fri Nov 20, 9:00 to 10:00; Dec 1 to Dec 5. Never an ISO stamp."""
         if not isinstance(start, datetime):
-            last = end - timedelta(days=1)
+            last = ical.last_day(end)
             return _day_words(start) if last == start else f"{_day_words(start)} to {_day_words(last)}"
         zone = ZoneInfo(self.tz)
         s, e = start.astimezone(zone), end.astimezone(zone)

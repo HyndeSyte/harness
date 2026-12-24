@@ -237,7 +237,7 @@ NOTE_HOURS = timedelta(hours=1)
 def note_span(day: date, start: datetime | None = None) -> dict:
     """All day, or at the time the email gives, for an hour."""
     if start is None:
-        return {"start": {"date": day.isoformat()}, "end": {"date": (day + timedelta(days=1)).isoformat()}}
+        return {"start": {"date": day.isoformat()}, "end": {"date": ical.day_after(day).isoformat()}}
     span = {"start": {"dateTime": start.isoformat()}, "end": {"dateTime": (start + NOTE_HOURS).isoformat()}}
     zone = getattr(start.tzinfo, "key", None)
     if zone:
