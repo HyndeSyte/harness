@@ -179,6 +179,10 @@ class CainLink:
         self._call("POST", "/buttons", {"card": card, "rows": rows, **({"role": role} if role else {}),
                                         **({"ordinary": list(ordinary)} if ordinary is not None else {})})
 
+    def calendar(self, days: dict) -> None:
+        """His days ahead (site_days.py), for the link to seal for his devices. A link from before that refuses it."""
+        self._call("POST", "/calendar", days, deadline=SEND_DEADLINE_S)
+
     def answer(self, callback: str, text: str, press: str | None = None) -> None:
         """`press` (Cain 0.28.0 review round 2): a site press's own result, for an answer whose reply went first."""
         self._call("POST", "/answer", {"callback": callback, "text": text, **({"press": press} if press else {})})
