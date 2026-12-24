@@ -176,6 +176,19 @@ describe("round 1: a quiet alarm falls back to Home Assistant when his bot misse
   });
 });
 
+// Cain 0.35.20 (link/calendar.ts raises it).
+test("his site's calendar: said once with its cause and nothing asked of him, tried again when missed, and its end said once", () => {
+  const w = world({ bot: "none" });
+  const cause = "an update hasn't gone through for 10 minutes";
+  expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  w.run("tick"); w.run("tick"); w.run("tell", "site-calendar", cause);
+  expect(w.lines("bot")).toEqual([`push|**Your site's calendar isn't updating** The calendar on your site isn't updating (${cause}). The App keeps trying, Cain is on it, and you hear once it works again.`]);
+  expect(w.run("clear", "sitecalendar").exitCode).toBe(0); w.run("clear", "sitecalendar");
+  expect(w.lines("bot").slice(1)).toEqual(["quiet|The calendar on your site is up to date again, and only the devices you added can open it."]);
+  expect(w.lines("ha")).toEqual(["on site-calendar", "clear site-calendar"]);
+}, 30_000);
+
 describe("round 1: one sign-in alarm, told once", () => {
   const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
   // The run script's own handling of the mark, as it stands, with /data moved to the test's folder.
