@@ -1610,7 +1610,8 @@ or `git show origin/main:state/holds.json` in a clone.
   item (what runs, e.g. `build cse_X`). Takes from anyone else wait until the hold
   ends (Cain releases or passes it, or it expires); one still waiting after a day is
   refused.
-- `taken`: when this holder got it. `renewed`: the holder's last word on it.
+- `taken`: when this holder first got it; a `release` and `take` by the same holder in one request keeps it.
+  `renewed`: the holder's last word on it, which never makes an item's line on his site old.
 - A hold ends after 24 hours without a word from its holder on that item. Time the
   keeper couldn't work doesn't count toward the 24 hours: the box off, or rounds that
   couldn't push (GitHub down, or refusing pushes).
@@ -1630,7 +1631,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
-| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. A `put` or an `append` of the file is held to the same words, for the lines it adds or changes: one bad line refuses the whole request, and the reason names each line, its column and the word (three, then how many more), so change those and send it again. A line that was already there as it is never blocks one. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1685,7 +1686,7 @@ and `remove`:
   old. A night's other lines are told once and never repeated on a later morning.
 - A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
   ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
-  two lines, or a line whose Written is empty. An item that goes to Done takes its line with it, so one opened
+  two lines, a line whose Written is empty, or one not written again since the row's Who or Waits for changed. An item that goes to Done takes its line with it, so one opened
   again owes a new line, and a whole-file put that brings back the line of an item in Done has it taken off. An item
   that can't be found in the open list, but isn't in Done, keeps its line. The line of an
   item opened again stays however damaged a put leaves the list, since its old row in Done isn't a new one. The outcome's

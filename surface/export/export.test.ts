@@ -186,7 +186,7 @@ describe("fields", () => {
     expect(byId.P40.waits_for).toBeNull();
   });
   test("last moved is the newest of Since, notes and the hold", () => {
-    expect(byId.P40.last_moved).toBe("2026-11-18T09:40:00.000Z"); // hold renewed
+    expect(byId.P40.last_moved).toBe("2026-11-18T08:05:00.000Z"); // its holder took it; the renewal after it is no move
     expect(byId.P41.last_moved).toBe("2026-11-17T18:22:00.000Z"); // newest note
     expect(byId.P44.last_moved).toBe("2026-11-14T00:00:00.000Z"); // Since only
   });

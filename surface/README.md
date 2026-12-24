@@ -243,8 +243,8 @@ entry, never the record's text), `who` (one fixed word: `you`,
 `the assistant`, `a build job`, `a laptop session`, `at his PC`, or `someone` for any other person;
 never the Who cell itself),
 `step` (the Next step's first sentence, at most 200 code points), `waits_for` (or null),
-`outcome` (Done when), `last_moved` (the newest of Since, the item's notes and its hold, as an
-ISO time), `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
+`outcome` (Done when), `last_moved` (the newest of Since, the item's notes and when its
+holder took it, as an ISO time), `state` (`running` while a job holds it, `waiting on you` when Who is the owner or
 Waits for names the owner, `at his PC`, else `moving`) and (version 3) `phase` (`in motion`,
 `next` or `later`: The roadmap, below). Cuts count whole characters: grapheme
 clusters where `Intl.Segmenter` exists (Bun has it), so a joiner sequence like a family emoji, a
@@ -270,10 +270,22 @@ revision, above: it is one of the files read from the commit's tree).
   fresh`. `move` is the line's while the line is fresh: it is the judged answer, and a
   word match on the open row ("Dane, only if he wants") is not. Once the line is stale, `move` is forced
   to `you` when the open row waits on the owner (Who is the owner, or Waits for names him). `since` is the row's Since (a yearless day is placed by
-  made_at), `last_moved` the newest of Since, the notes, the hold and the last change the exporter saw to
-  the row's Who or Waits for, `asked` the Asked day, and `fresh` is whether Written is at or after
+  made_at), `last_moved` the newest of Since, the notes, when its holder took it (a renewal by the
+  same holder is no move) and the row's last edit, `asked` the Asked day, and `fresh` is whether Written is at or after
   `last_moved` (an unreadable Written is not fresh).
-- **An edit to Who or Waits for makes the line stale**, however it was made: with `--key`, the exporter
+- **An edit to any cell makes the line stale**, unless the same commit or a later one also wrote the line anew (a
+  later Written). The order is that of the record's commits, one a request, never a clock's: `rowEdits` in `lib.ts`
+  reads them back to the oldest Written, or 14 days if that is longer, and only times leave it. The lines check asks
+  the same function, so it gives the site's answer. The same text again, a sort, or a renewed hold is no edit.
+  If the row's last edit came with, or before, a new Written, the edit counts as no later than that Written; else as after it.
+- **A run reads only the commits since the last one.** With `--key`, `surface.row-seen.json` keeps the commit last read
+  and, per row, the time of its last edit and whether its line came with it or later. So a dry run and the upload after it read
+  the commits once. All of them are read again when that commit isn't in the history, a line's Written is older than
+  that read went back to, or the state is lost.
+- **A Written more than 5 minutes ahead** says nothing: the line isn't fresh, and it doesn't make its row look moved.
+- **Where git can't give the commits** (a dry run with no revision, a cut-off history, a read past 2 minutes; the last
+  two leave a `note:` on stderr, which Cain's feed logs), Who and Waits for alone count, by what the
+  exporter saw: with `--key`, the exporter
   keeps its own state beside the key, with its other state (`surface.row-seen.json`, mode 0600, beside
   `surface.last-upload.json` and `surface.push-failures.json`). Per open row it holds a digest of the
   Who and of the Waits for it last saw (never the text) and when it first saw them. When either differs,
@@ -897,7 +909,7 @@ form is one module, `shared/canonical.ts`, imported by the exporter, the Worker 
 
 ### Moving needs proof (Dec 18)
 
-The app counts an item as **moving** only when it has a recorded step (its `last_moved`: a note, a hold,
+The app counts an item as **moving** only when it has a recorded step (its `last_moved`: a note, a new holder,
 a change to its row) no more than three days before the snapshot's `made_at`. Its Move (`cain`, `queued`,
 `parked`) or who has it is not proof: before this, every item that didn't need the owner was drawn as
 moving, and most had sat for weeks. The rule lives in one place, `isMoving(board, item)` in `model.ts`,

@@ -497,7 +497,7 @@ owed=$(jq -r '.owed | objects | if .why then "unread" elif ((.count | numbers) /
 case "$owed" in
   "") ;;
   unread) lead="${lead}The lines for his site can't be read as one table (state/surface.md), so no new item reaches it: repair that file. " ;;
-  *) lead="${lead}Open items with no line on his site: ${owed}. Write each with a line op (Your record); a line needs no hold, so those others hold too. " ;;
+  *) lead="${lead}Open items with no line on his site, or an old one: ${owed}. Write each with a line op (Your record); a line needs no hold, so those others hold too. " ;;
 esac
 # The asks still up on an item that has a later decisions row by him (record/core.ts asksUp), each with its line's Written.
 asks=$(jq -r '.asks | objects | to_entries | map("\(.key) (written \(.value))" | gsub("[^A-Za-z0-9._:() -]"; "")) | select(length > 0) | .[:20] | join(", ")' "$holds" 2>/dev/null)

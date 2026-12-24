@@ -2,7 +2,7 @@
 // on a local stand-in record, a stand-in exporter that logs each call (a put is the only network) and a
 // stand-in Worker. The real exporter's unattended mode is tested in surface/export/unattended.test.ts, and
 // the probes against the real Worker in surface/worker/workerd/suite.workerd.ts. Invented values only.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
 setDefaultTimeout(30_000);
@@ -287,6 +287,16 @@ describe("the feed's loop", () => {
     writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
     expect(await r.tick()).toBe("dry run sent");
     expect(r.puts().length).toBe(2);
+  });
+  test("the exporter's word that it couldn't read the record's commits is logged, and nothing else it says", async () => {
+    const r = await enabled(), said = spyOn(console, "log");
+    r.ctl({ putErr: "a row it read\nnote: the record's commits can't be read (ETIMEDOUT); the exporter's last look stands in\nanother" });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P7 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    const lines = said.mock.calls.map((c) => String(c[0]));
+    said.mockRestore();
+    expect(lines).toContain("[surface] note: the record's commits can't be read (ETIMEDOUT); the exporter's last look stands in");
+    expect(lines.join("\n")).not.toContain("a row it read");
   });
   test("a refused check is run again at the next record change, not a day later, and one refusal is told once", async () => {
     const r = await enabled();

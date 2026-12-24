@@ -31,9 +31,11 @@ import {
   noteTimes,
   openTable,
   readHolds,
+  rowEdits,
   stemPattern,
   SURFACE_FILE,
   surfaceLines,
+  writtenAt,
   toOpenRow,
   toTime,
   changedAt,
@@ -117,6 +119,7 @@ export function linesCheck(
   const lines = text === undefined ? [] : surfaceLines(text);
   if (lines === null) throw new Error(`${SURFACE_FILE} has no table with its columns`);
   const holds = readHolds(source);
+  const edits = rowEdits(record, "HEAD", lines, now, rowSeen);
   const out: Findings = { noLine: [], stale: [], rules: [], judged: [] };
   const seen = new Map<string, number>();
   for (const l of lines) seen.set(l.id.toUpperCase(), (seen.get(l.id.toUpperCase()) ?? 0) + 1);
@@ -133,10 +136,10 @@ export function linesCheck(
     for (const b of ruleBreaks(line, now, people)) out.rules.push(`${row.id}: ${b}`);
     const hold = holds[row.id];
     const notes = noteTimes(source, row.id);
-    const times = [row.since, ...notes, hold?.taken, hold?.renewed].map((t) => toTime(t, now)).filter((t): t is number => t !== null);
-    const written = line.written ? toTime(line.written, now) : null;
+    const times = [...[row.since, ...notes, hold?.taken].map((t) => toTime(t, now)), edits?.get(id) ?? null].filter((t): t is number => t !== null);
+    const written = toTime(line.written, now) === null ? null : writtenAt(line.written, now);
     if (times.length && written !== null && written < Math.max(...times)) out.stale.push(row.id);
-    else if (written !== null && line.move !== "you" && rowSeen) {
+    else if (written !== null && line.move !== "you" && rowSeen && !edits) {
       const changed = changedAt(seeRow(rowSeen[id], row, now));
       if (changed !== null && changed <= now && written < changed) out.judged.push(row.id);
     }

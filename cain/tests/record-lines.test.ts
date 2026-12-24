@@ -1,9 +1,9 @@
 // His site's lines (state/surface.md): the line op, and the lines a request leaves owed. All items are invented.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { check, clone, fetch } from "../tools/record-lib.ts";
-import { MAX_BYTES, OWED_MAX, openRow, owedLines, parseRequest, plan, rowHash, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
+import { MAX_BYTES, OWED_MAX, openRow, owedLines, parseRequest, plan, rowHash, stillOld, type Request, type Tree } from "../rootfs/opt/cain/record/core.ts";
 import { blobSha, cycle } from "../rootfs/opt/cain/record/main.ts";
 import { A, B, PENDING, SA, T0, cleanEnv, rig, sh } from "./rig.ts";
 
@@ -68,6 +68,91 @@ describe("a new item without its line", () => {
     }
     const closed = PENDING.replace(/\| P44 .*\n/, "");
     expect(run([{ op: "put", path: P, content: PENDING, base: blobSha(closed) }], { [P]: closed, [S]: HEAD + line("P11") + line("P33") }).owed.items).toEqual(["P44"]);
+  });
+});
+
+describe("a line older than its row's Who or Waits for", () => {
+  const row = (set: Record<string, string>) => ({ op: "row", item: "P33", base: base("P33"), set });
+  test("is owed when either changes, not when the line is written with it", () => {
+    for (const set of [{ Who: "Sam" }, { "Waits for": "the paint to dry" }]) {
+      expect(run([row(set)])).toMatchObject({ state: "ok", owed: { count: 1, items: ["P33"] } });
+      expect(run([row(set), { op: "line", item: "P33", base: base("P33"), set: {} }]).owed).toBeUndefined();
+    }
+  });
+  test("a note, another cell or a sort of either file makes none old", () => {
+    const sorted = (t: string) => t.replace(/(\| P33 .*\n)(\| P44 .*\n)/, "$2$1");
+    const sort = (path: string, t: string) => ({ op: "put", path, content: sorted(t), base: blobSha(t) });
+    expect(sorted(PENDING)).not.toBe(PENDING);
+    for (const ops of [[{ op: "note", item: "P33", text: "Sam rang" }], [row({ "Next step": "Paint it" })], [sort(P, PENDING), sort(S, LINES)]]) {
+      const out = run(ops);
+      expect([out.state, out.owed, out.old]).toEqual(["ok", undefined, {}]);
+    }
+  });
+  const FAR = "2099-01-01T00:00:00.000Z", at = (min: number) => new Date(T0.getTime() + min * 60_000).toISOString();
+  const wrote = (t: string, was = LINES) => was.replace(/(\| P33 .*\| )\S+ \|\n/, `$1${t} |\n`);
+  test("only a later Written that isn't past now counts as written again", () => {
+    const put = (t: string, was = LINES) => run([row({ Who: "Sam" }), { op: "put", path: S, content: wrote(t, was), base: blobSha(was) }], { [P]: PENDING, [S]: was }).owed?.items;
+    for (const t of ["2026-11-09T12:00:00.000Z", FAR, at(6), "soon"]) expect(put(t)).toEqual(["P33"]);
+    for (const t of [at(-1), at(0), at(4)]) expect(put(t)).toBeUndefined();
+    expect(put(at(0), wrote(FAR))).toBeUndefined();   // the time before was no time at all
+  });
+  test("an old time is let go once its line is written again or gone, and kept while the lines can't be read", () => {
+    const old = { P33: "2026-11-10T12:00:00.000Z" }, now = T0.getTime();
+    expect(stillOld(LINES, old, now)).toEqual(old);
+    for (const text of [wrote(at(0)), LINES.replace(line("P33"), "")]) expect(stillOld(text, old, now)).toEqual({});
+    for (const text of [null, LINES + "\n" + LINES]) expect(stillOld(text, old, now)).toEqual(old);
+  });
+  test("the check-in's list names it until the line is written again, over a restart too", () => {
+    const early = "2026-11-09T12:00:00.000Z";
+    const r = rig({ [P]: PENDING, [S]: LINES.replace(line("P33"), line("P33", "Being built now.", early)) });
+    const next = `${r.cfg.holds}.next`, clock = r.cfg.now!;
+    let pushed = "";   // the keeper's own note of a push, read before its save takes it away
+    r.cfg.now = () => { if (existsSync(next)) pushed = readFileSync(next, "utf8"); return clock(); };
+    const owed = (id: string, ops: unknown[]) => { r.cain({ id, ops }); cycle(r.cfg); expect(r.outcome(id).state).toBe("done"); return r.kept().owed; };
+    expect(owed("cain-who-1", [row({ Who: "Sam" })])).toEqual({ count: 1, items: ["P33"] });
+    expect(owed("cain-note-1", [{ op: "note", item: "P44", text: "x" }])).toEqual({ count: 1, items: ["P33"] });
+    // It stopped right after its push: the note of what it pushed is there, its save isn't.
+    expect(JSON.parse(pushed).state.old).toEqual({ P33: early });
+    const { old: _, ...before } = r.kept();
+    writeFileSync(next, pushed);
+    writeFileSync(r.cfg.holds!, JSON.stringify(before));
+    const text = r.upstream(S)!;
+    expect(owed("cain-put-1", [{ op: "put", path: S, content: wrote(FAR, text), base: blobSha(text) }])).toEqual({ count: 1, items: ["P33"] });
+    expect(r.kept().old).toEqual({ P33: early });
+    const now = rowHash(openRow(r.upstream(P), "P33")!);
+    expect(owed("cain-line-1", [{ op: "line", item: "P33", base: now, set: {} }])).toEqual({ count: 0, items: [] });
+    expect(r.kept().old).toEqual({});
+  }, 60_000);
+});
+
+describe("a put of the whole file is held to the same words", () => {
+  const put = (content: string, was = LINES, more: unknown[] = []) => run([{ op: "put", path: S, content, base: blobSha(was) }, ...more], { [P]: PENDING, [S]: was });
+  const refused = (r: any, why: string) => expect([r.state, r.reason, r.writes]).toEqual(["rejected", `${S} isn't in plain words: ${why}`, undefined]);
+  const OLD = LINES.replace(line("P44"), line("P44", "The pull request for P33 is open."));
+
+  test("one bad line refuses it whole, naming the line and the word", () => {
+    refused(put(LINES.replace(line("P33"), line("P33", "Waits on P11 now.")), LINES, [add("P50")]), 'P33 Status "P11"');
+    refused(put(LINES + line("P99", "It is in notes.md now.")), 'P99 Status "notes.md"');
+    refused(put(LINES.replace(line("P33"), line("P33", "After P50.")), LINES, [add("P50")]), 'P33 Status "P50"');   // added later in the same request
+    refused(run([{ op: "append", path: S, text: line("P99", "PR 12 is open.") }]), 'P99 Status "PR 12"');
+    refused(put(LINES + line("P99").replace("A thing of his", "Fix PR 12").replace("|  | It works.", "| After #345. | See P11.")), 'P99 Title "PR 12"; P99 Waits "#345"; P99 Done "P11"');
+    // A row kept outside the table was never on his site: joined to it, it is a new line.
+    for (const gap of ["\n", "\n| Id | Other |\n|---|---|\n"]) {
+      const bad = line("P99", "PR 12 is open."), aside = put(LINES + gap + bad);
+      expect(aside.writes.get(S)).toBe(LINES + gap + bad);
+      refused(put(LINES + bad, LINES + gap + bad), 'P99 Status "PR 12"');
+    }
+    const many = put(HEAD + ["P11", "P33", "P44"].map((id) => line(id, `The ${"n".repeat(40)}.json file and PR 12.`)).join(""));
+    refused(many, `P11 Status "${"n".repeat(20)}"; P11 Status "PR 12"; P33 Status "${"n".repeat(20)}" and 3 more`);
+    expect(many.reason.length).toBeLessThanOrEqual(160);
+  });
+
+  test("a line that was there never blocks one, however the rest changes; nor does a private one", () => {
+    const edit = OLD.replace(line("P33"), line("P33", "Nearly there."));
+    const [p11, p33, p44] = edit.split("\n").slice(-4);
+    for (const [now, was] of [[edit, OLD], [HEAD + [p44, p33, p11, ""].join("\n"), OLD], [edit.replace(/\n/g, " \r\n"), OLD], [OLD, OLD + "\n" + HEAD],
+      [LINES + line("P99", "#private see PR 12."), LINES]]) expect(put(now, was)).toMatchObject({ state: "ok" });
+    refused(put(OLD.replace("P33 is open", "P33 is shut"), OLD), 'P44 Status "pull request"; P44 Status "P33"');
   });
 });
 

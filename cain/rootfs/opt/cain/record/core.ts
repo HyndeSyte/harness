@@ -9,7 +9,7 @@
 // take, pass and release. Anyone may file a note on any item (state/notes/<item>.md,
 // also the keeper's own), so his words always reach its holder.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, type SurfaceLine } from "../surface/export/lib.ts";
+import { SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, toOpenRow, toTime, type SurfaceLine } from "../surface/export/lib.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -494,12 +494,25 @@ export const owedText = (o: Owed) => `a line on his site for ${o.items.join(", "
 const linesOf = (text: string | null): SurfaceLine[] | null => {
   try { return text === null ? null : surfaceLines(text); } catch { return null; }
 };
-// Each open item, once, with no line of its own (none, two, or one whose Written is empty); a row marked private owes
-// none. null: the lines can't be read, so nobody can say.
-export function owedLines(pending: string | null, surface: string | null): string[] | null {
+// Old lines: by item, the Written its line had when the row's Who or Waits for changed. Still old until it is written again:
+// a later Written, and not over 5 minutes past now. A time that isn't one, or is past that, counts for nothing.
+type Old = Record<string, string>;
+export function stillOld(surface: string | null, old: Old, now: number): Old {
+  const time = (w: string) => { const t = toTime(w, now); return t !== null && t <= now + 5 * 60_000 ? t : -Infinity; }, lines = linesOf(surface);
+  return lines ? Object.fromEntries(Object.entries(old).filter(([id, was]) => lines.some((l) => l.id.toUpperCase() === id && time(l.written) <= time(was)))) : old;
+}
+// The ones this change made.
+function oldLines(before: string | null, after: string | null, were: string | null, surface: string | null, now: number): Old {
+  const asks = (t: string | null) => { try { return new Map(openTable(t ?? "").rows.map(toOpenRow).map((r) => [r.id.toUpperCase(), `${r.who}\n${r.waits?.trim() ?? ""}`])); } catch { return new Map<string, string>(); } };
+  const a = asks(before), b = asks(after), had = new Map((linesOf(were) ?? []).map((l) => [l.id.toUpperCase(), l.written]));
+  return stillOld(surface, Object.fromEntries([...had].filter(([id]) => a.has(id) && b.has(id) && a.get(id) !== b.get(id))), now);
+}
+// Each open item, once, with no line of its own (none, two, or one whose Written is empty) or an old one; a row marked
+// private owes none. null: the lines can't be read, so nobody can say.
+export function owedLines(pending: string | null, surface: string | null, old: Old = {}): string[] | null {
   const lines = linesOf(surface), good = new Map<string, boolean>();
   if (!lines) return null;
-  for (const l of lines) good.set(l.id.toUpperCase(), !good.has(l.id.toUpperCase()) && l.written !== "");
+  for (const l of lines) good.set(l.id.toUpperCase(), !good.has(l.id.toUpperCase()) && l.written !== "" && !(l.id.toUpperCase() in old));
   let ids: string[] = [];
   try { ids = openTable(pending ?? "").rows.filter((r) => !markedPrivate(r.cells, r.raw)).map((r) => r.cells.id.trim().toUpperCase()); } catch { /* no open list */ }
   return [...new Set(ids)].filter((id) => id && !good.get(id));
@@ -537,14 +550,21 @@ function setLine(text: string, id: string, set: Record<string, string>): Edit {
 }
 
 // Why a written line can't go on his site: the site's own check, then words that aren't plain.
-const NOT_PLAIN = /\bpull requests?\b|\bPR ?#?\d+\b|\bclaude\/|\b[\w-]+\.(?:ts|sh|md|json|py|ya?ml)\b|#\d{3,}\b|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/i;
+const NOT_PLAIN = /\bpull requests?\b|\bPR ?#?\d+\b|\bclaude\/|\b[\w-]+\.(?:ts|sh|md|json|py|ya?ml)\b|#\d{3,}\b|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
+const notPlain = (l: SurfaceLine, pending: string | null): string[] =>
+  [["Title", l.title], ["Status", l.status], ["Waits", l.waits ?? ""], ["Done", l.done]].flatMap(([k, v]) =>
+    [...(v.match(NOT_PLAIN) ?? []), ...(v.match(/\b[A-Za-z]{1,3}\d+\b/g) ?? []).filter((w) => itemKnown(pending, w.toUpperCase()))].map((w) => `${k} "${w.slice(0, 20)}"`));
 function lineWhy(l: SurfaceLine, now: number, pending: string | null): string | null {
   const why = lineProblem(l, now) ?? (linePrivate(l) ? "it carries the private marker" : null);
-  if (why) return why;
-  for (const [k, v] of [["Title", l.title], ["Status", l.status], ["Waits", l.waits ?? ""], ["Done", l.done]])
-    if (NOT_PLAIN.test(v) || (v.match(/\b[A-Za-z]{1,3}\d+\b/g) ?? []).some((w) => itemKnown(pending, w.toUpperCase())))
-      return `${k} names an item id, a file, a pull request or a commit; use plain words`;
-  return null;
+  const bad = why ? [] : notPlain(l, pending);
+  return bad.length ? `${bad[0].split(" ")[0]} names an item id, a file, a pull request or a commit; use plain words` : why;
+}
+// The same words, in the lines a put or an append adds or changes. A line the table had as it is never counts (when that
+// file couldn't be read, any row in it), nor one marked private, which the site never shows. Each is named with its word, three at most: a reason is cut at 160 characters.
+function putWhy(were: string | null, now: string | null, pending: string | null): string | null {
+  const had = new Set((linesOf(were)?.map((l) => l.raw) ?? (were ?? "").split("\n")).map((l) => l.trim()));
+  const bad = (linesOf(now) ?? []).filter((l) => !had.has(l.raw.trim()) && !linePrivate(l)).flatMap((l) => notPlain(l, pending).map((w) => `${l.id} ${w}`));
+  return bad.length ? `${SURFACE_FILE} isn't in plain words: ${bad.slice(0, 3).join("; ")}${bad.length > 3 ? ` and ${bad.length - 3} more` : ""}` : null;
 }
 
 // The asks still up out of these (item: its line's Written when a row on the item was filed). One is let go once its line
@@ -1196,7 +1216,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; asks: Record<string, string>; note?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; old?: Old; asks: Record<string, string>; note?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1212,6 +1232,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const holds: Holds = {};
   for (const [k, h] of Object.entries(ctx.holds ?? {}))
     if (!expired(h, at, downtime)) holds[k] = { ...h, branches: [...h.branches] };
+  const atStart = { ...holds };       // who held what when the request came: a release and take in one is a renewal
   const writes = new Map<string, string | null>();   // null = delete
   const current = (p: string) => writes.has(p) ? writes.get(p)! : tree.read(p);
   const touched = new Set<string>();   // the sender's own held rows it changed: renewed
@@ -1289,7 +1310,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
         holds[id] = {
           holder: sender, for: h && h.holder === sender ? h.for : clean(o.for, 300), branches: union(carried, branches),
           ...(job ? { job } : {}),
-          taken: h && h.holder === sender ? h.taken : iso, renewed: iso,
+          taken: (h ?? atStart[id])?.holder === sender ? (h ?? atStart[id]).taken : iso, renewed: iso,
         };
       } else {
         if (!h) return rejected(`${id} isn't held; nothing to ${o.op}`);
@@ -1567,6 +1588,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (Buffer.byteLength(e.text) > MAX_BYTES) { aside = FULL; setAside.push(id); continue; }
     writes.set(SURFACE_FILE, e.text);
   }
+  const words = writes.has(SURFACE_FILE) ? putWhy(linesWere, safe(current, SURFACE_FILE), current(PENDING_PATH)) : null;
+  if (words) return rejected(words);
   // A row by him in a decisions.md takes no ask off: it doesn't say which question it answers. Where the ask was up before
   // the row and still is, the sender gets the op that would, and each check-in names it (asksUp).
   for (const [p, t] of writes) if (APPEND_ONLY.test(p) && t) {
@@ -1634,12 +1657,13 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
   // Owed: the lines set aside, and of the items whose row this request changed, or whose line it took away.
   let owed: Owed | undefined;
+  const old = oldLines(tree.read(PENDING_PATH), after, linesWere, safe(current, SURFACE_FILE), at.getTime());
   if (setAside.length || writes.has(PENDING_PATH) || writes.has(SURFACE_FILE)) {
     const was = owedLines(tree.read(PENDING_PATH), linesWere), row = new Set(changedBetween(origOpen, openNow).map((id) => id.toUpperCase()));
-    const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
+    const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE), old) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), asks: mayBe, ...(note ? { note } : {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), old, asks: mayBe, ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

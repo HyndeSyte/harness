@@ -14,7 +14,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
   openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, asksUp, KEEPER_KNOWS, NO_LINES,
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, asksUp, KEEPER_KNOWS, NO_LINES, stillOld,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Owed, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
@@ -322,9 +322,9 @@ function surfaceText(dir: string, path = SURFACE_FILE): string | null {
   const f = join(dir, path);
   try { return existsSync(f) && lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; }
 }
-// Every open item still without its line, for the check-in.
-function owedNow(dir: string): Owed {
-  const ids = owedLines(surfaceText(dir, PENDING_PATH), surfaceText(dir));
+// Every open item still without its line, or with an old one, for the check-in.
+function owedNow(dir: string, old?: State["old"]): Owed {
+  const ids = owedLines(surfaceText(dir, PENDING_PATH), surfaceText(dir), old);
   return ids ? owedOf(ids) : { ...owedOf([]), why: NO_LINES };
 }
 // What the keeper saw of the store, never less than before.
@@ -348,7 +348,7 @@ type Waiting = { req: Request; since: string; local: boolean };
 // stallIds: the stall check's request ids the keeper applied under their own id, with when, kept for
 // STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
 // marked file sent again with its own id inside its mark's window is still an id already used.
-type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus; owed?: Owed; asks?: Record<string, string>;
+type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus; owed?: Owed; old?: Record<string, string>; asks?: Record<string, string>;
   commitments?: StoreSeen; stallIds?: Record<string, string> };
 // A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
 export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
@@ -388,6 +388,7 @@ function revive(j: any): State | null {
   return { holds, waiting, alive: typeof j.alive === "string" ? j.alive : undefined, downtime,
     ...(Object.keys(stallIds).length ? { stallIds } : {}),
     ...(j.asks ? { asks: j.asks } : {}),
+    ...(j.old && typeof j.old === "object" ? { old: Object.fromEntries(Object.entries(j.old).filter(([, w]) => typeof w === "string")) as Record<string, string> } : {}),
     ...(typeof j.pushed === "string" && /^[0-9a-f]{40}$/.test(j.pushed) ? { pushed: j.pushed } : {}),
     ...(seen && Number.isSafeInteger(seen.next) && Number.isSafeInteger(seen.count) && seen.next >= 1 && seen.count >= 0
       ? { commitments: { next: seen.next, count: seen.count } } : {}) };
@@ -572,6 +573,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
         }
         if (p.holdsChanged) st.holds = p.holds;
         st.asks = { ...st.asks, ...p.asks };
+        st.old = { ...st.old, ...p.old };
         told.set(base.id, [...lentLines({ ...base, state: "done" }, p.lent), ...(p.note ? [`Request ${base.id}, from ${base.from}, is done, but ${p.note}.`] : [])]);
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
@@ -703,7 +705,8 @@ function markStale(cfg: Config, why: string) {
 // stopped before writing its status file gets that file from the log.
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
-  st.owed = owedNow(cfg.dir);
+  st.old = stillOld(surfaceText(cfg.dir), st.old ?? {}, (cfg.now?.() ?? new Date()).getTime());
+  st.owed = owedNow(cfg.dir, st.old);
   // The asks a row of his filed since may answer, for the check-in too.
   st.asks = asksUp(surfaceText(cfg.dir, PENDING_PATH), surfaceText(cfg.dir), st.asks ?? {});
   st.commitments = seenOf(storeText(cfg.dir), st.commitments);

@@ -62,7 +62,7 @@ def test_a_check_in_names_the_open_items_without_a_line_on_his_site(tmp_path):
             said[name] = " ".join(_said(tmp_path / name, l) for l in out.splitlines() if " -l " in l)
     finally:
         del os.environ["HOLDS_FILE"]
-    assert "Open items with no line on his site: 2 (P60, P61). Write each with a line op (Your record); a line needs no hold" in said["two"], said
+    assert "Open items with no line on his site, or an old one: 2 (P60, P61). Write each with a line op (Your record); a line needs no hold" in said["two"], said
     assert "can't be read as one table (state/surface.md)" in said["unread"], said
     for name in ("none", "older keeper"):
         assert "Scheduled check-in" in said[name] and "his site" not in said[name], said

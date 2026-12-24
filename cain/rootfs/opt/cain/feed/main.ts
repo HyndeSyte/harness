@@ -106,7 +106,7 @@ export function noticeEnv(from: Record<string, string | undefined> = process.env
 function side<T>(who: string[], cmd: string, input: unknown, e: Env): T | null {
   const p = spawnAs([...who, process.execPath, e.side, cmd], { stdin: Buffer.from(JSON.stringify(input ?? {})), timeout: C.STEP_MS,
     env: childEnv({ SURFACE_KEY_DIR: join(e.feed, "key"), SURFACE_HOME: join(e.feed, "uploader"), SURFACE_EXPORTER: e.exporter }) });
-  try { return JSON.parse(p.stdout.toString().trim().split("\n").pop() ?? "") as T; } catch { return null; }
+  try { const r = JSON.parse(p.stdout.toString().trim().split("\n").pop() ?? ""), n = /^note: the record's commits.*/m.exec(r?.err); if (n) log(n[0]); return r as T; } catch { return null; }
 }
 
 // The exporter's code as the image holds it (round 1, point 4): the bytes of every file under export/ and

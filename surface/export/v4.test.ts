@@ -105,7 +105,7 @@ describe("version 4 from the record", () => {
     const byId = Object.fromEntries(snap.items.map((t) => [t.id, t]));
     expect(byId.P205).toMatchObject({
       since: "2026-11-21T00:00:00.000Z",
-      last_moved: "2026-11-30T09:00:00.000Z", // the hold's renewal
+      last_moved: "2026-11-30T08:00:00.000Z", // its holder took it (the renewal an hour later is no move)
       asked: "2026-11-20T00:00:00.000Z", // "Nov 20", placed in the year of made_at
       fresh: true,
     });
@@ -602,6 +602,32 @@ describe("version 4: the command line", () => {
 describe("the lines check (export/tools/lines-check.ts)", () => {
   test("the fixture: one open row with no line, two stale lines, no rule broken, nothing judged without the state", () => {
     expect(linesCheck(PLAIN, NOW.getTime(), ["owner", "robin"])).toEqual({ noLine: ["P207"], stale: ["P204", "P206"], rules: [], judged: [] });
+  });
+
+  test("a hold's renewal is no change: a new holder, a new note or a changed row is, the same for the exporter", () => {
+    // A usual evening, made up. Every line was written Dec 1. `renewed` is after it on every hold.
+    const ids = ["P1", "P2", "P3", "P4", "P5", "P6"];
+    const rec = record(ids.map((id) => row(id)), ids.map((id) => line(id)));
+    const hold = (holder: string, taken: string) => ({ holder, for: "Tidying.", branches: [], taken, renewed: "2026-12-03T09:00:00.000Z" });
+    writeFileSync(join(rec, "state", "holds.json"), JSON.stringify({
+      P1: hold("laptop:made-up", "2026-11-25T08:00:00.000Z"), // renewed each day since
+      P2: hold("cain", "2026-11-30T08:00:00.000Z"),
+      P3: hold("laptop:made-up", "2026-12-02T08:00:00.000Z"), // a new holder since the line
+      P4: hold("laptop:made-up", "2026-11-25T08:00:00.000Z"), // a note since the line
+      P5: hold("cain", "2026-11-25T08:00:00.000Z"), // its Who changed since the line
+    }));
+    mkdirSync(join(rec, "state", "notes"), { recursive: true });
+    writeFileSync(join(rec, "state", "notes", "P4.md"), "| When | From | Note |\n|---|---|---|\n| 2026-12-02T09:00:00Z | cain | The shelves came. |\n");
+    const seen = buildSnapshot(rec, policy, new Date("2026-12-02T12:00:00Z"), null, diskSource(rec), {}).seen!;
+    writeFileSync(join(rec, "state", "PENDING.md"), "# Pending\n\n" + OPEN_HEAD + ids.map((id) => row(id, undefined, id === "P5" ? "Robin" : "Cain")).join("\n") + "\n");
+    const f = linesCheck(rec, NOW.getTime(), ["owner", "robin"], undefined, seen);
+    expect([f.stale, f.judged]).toEqual([["P3", "P4"], ["P5"]]);
+    const items = buildSnapshot(rec, policy, NOW, null, diskSource(rec), seen).snapshot.items;
+    expect(items.filter((t) => !t.fresh).map((t) => t.id).sort()).toEqual(["P3", "P4", "P5"]);
+    expect(Object.fromEntries(items.map((t) => [t.id, t.last_moved]))).toEqual({
+      P1: "2026-11-25T08:00:00.000Z", P2: "2026-11-30T08:00:00.000Z", P3: "2026-12-02T08:00:00.000Z",
+      P4: "2026-12-02T09:00:00.000Z", P5: NOW.toISOString(), P6: "2026-11-20T00:00:00.000Z",
+    });
   });
 
   test("judged, with the exporter's state: a fresh non-you line whose row's Who or Waits for changed after its Written, Ids only", () => {

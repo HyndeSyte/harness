@@ -113,9 +113,9 @@ describe("holds: take, pass, release", () => {
 
   test("Dane's word moves a hold, with its branches", () => {
     const w = world();
-    w.run(A, [take("P33", "chat: the collision fix", { branches: ["claude/record-holds"] })]);
+    w.run(A, [take("P33", "chat: the collision fix", { branches: ["claude/record-holds"] })], hrs(-1));
     expect(w.run(B, [take("P33", "dane: take P33 over from the other window (laptop chat, 9:12 AM)", { branches: ["claude/link-cards"] })]).state).toBe("ok");
-    expect(w.holds.P33).toMatchObject({ holder: B, branches: ["claude/record-holds", "claude/link-cards"] });
+    expect(w.holds.P33).toMatchObject({ holder: B, branches: ["claude/record-holds", "claude/link-cards"], taken: T0.toISOString() });
     expect(w.run(A, [{ op: "release", item: "P33" }])).toEqual({ state: "refused", reason: `P33 is held by ${B}` });
   });
 
@@ -125,6 +125,32 @@ describe("holds: take, pass, release", () => {
     expect(w.run(A, [take("P33", "renewed", { branches: ["claude/b"] })], hrs(5)).state).toBe("ok");
     expect(w.holds.P33).toEqual({ holder: A, for: "chat: the collision fix", branches: ["claude/a", "claude/b"],
       taken: T0.toISOString(), renewed: hrs(5).toISOString() });
+  });
+
+  test("a release and a take by the same holder in one request is a renewal: the time it first took it stays", () => {
+    const w = world();
+    w.run(A, [take("P33", "chat: x", { branches: ["claude/a"] })]);
+    expect(w.run(A, [{ op: "release", item: "P33" }, take("P33", "chat: y", { branches: ["claude/b"] })], hrs(5)).state).toBe("ok");
+    expect(w.holds.P33).toEqual({ holder: A, for: "chat: y", branches: ["claude/b"], taken: T0.toISOString(), renewed: hrs(5).toISOString() });
+  });
+
+  test("a new holder, a take after a release that left nobody, and a take after the hold ran out each start a new time", () => {
+    const w = world();
+    w.run(A, [take("P33", "chat: x")]);
+    w.run(A, [{ op: "pass", item: "P33", to: B }], hrs(1));
+    expect(w.holds.P33).toMatchObject({ holder: B, taken: hrs(1).toISOString() });
+    w.run(B, [take("P33", "chat: still mine")], hrs(2));   // from here on its own
+    expect(w.holds.P33).toMatchObject({ holder: B, taken: hrs(1).toISOString() });
+    w.run(B, [{ op: "release", item: "P33" }], hrs(3));
+    expect(w.holds).toEqual({});
+    w.run(B, [take("P33", "chat: again")], hrs(4));
+    expect(w.holds.P33).toMatchObject({ holder: B, taken: hrs(4).toISOString() });
+    w.run(B, [take("P33", "chat: next day")], hrs(30));
+    expect(w.holds.P33).toMatchObject({ holder: B, taken: hrs(30).toISOString() });
+    // Another's hold, ended and taken by a new holder.
+    w.run(B, [{ op: "release", item: "P33" }], hrs(31));
+    w.run(A, [take("P33", "chat: mine")], hrs(32));
+    expect(w.holds.P33).toMatchObject({ holder: A, taken: hrs(32).toISOString() });
   });
 
   test("a hold expires after a day idle; keeper downtime doesn't count toward the day", () => {
