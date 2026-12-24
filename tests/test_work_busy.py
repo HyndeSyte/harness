@@ -3,7 +3,7 @@ that Google didn't say was free. Every address here is invented. No network: a f
 import base64
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
 import pytest
@@ -450,6 +450,37 @@ def test_through_the_night_the_clocks_change_the_days_asked_are_whole_days_at_ho
     assert r2.latest(fall + timedelta(minutes=14), TZ, 3) == first and first[0]
 
 
+def test_the_days_an_answer_stands_for_are_days_at_home_through_the_23_hour_day():
+    # Asked at 11:50 PM on March 13 for three days and one more: March 13 to 16. Nothing here is old enough to be stale.
+    late, jobs = datetime(2027, 3, 14, 4, 50, tzinfo=timezone.utc), []
+    r = WorkBusy(Google(answer={"busy": [{"start": "2027-03-14T15:00:00Z", "end": "2027-03-14T16:00:00Z"}]}),
+                 lambda: KEY, lambda: SETTINGS, spawn=jobs.append)
+    r.latest(late, TZ, 3)
+    jobs.pop()()
+    held = r.latest(late + timedelta(seconds=1), TZ, 3)
+    assert held[0] and r._held[2] == (date(2027, 3, 13), date(2027, 3, 16))
+    for minutes in (10, 12):                              # 12:00 and 12:02 AM on the 14th: its three days are 14 to 16
+        assert r.latest(late + timedelta(minutes=minutes), TZ, 3) == held and jobs == []
+    # Four days from the 14th end on the 17th, a day it wasn't asked for: unread at once, and asked at once.
+    assert r.latest(late + timedelta(minutes=13), TZ, 4) == (None, []) and len(jobs) == 1
+    jobs.pop()()
+    assert r._held[2] == (date(2027, 3, 14), date(2027, 3, 18))
+    assert asked(r.transport)[-1] == ("2027-03-14T05:00:00Z", "2027-03-19T04:00:00Z")     # five days, one of 23 hours
+
+
+def test_a_clock_set_back_while_an_ask_is_out_never_gives_it_up():
+    jobs = []
+    r = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=jobs.append)
+    r.latest(NOW, TZ, 42)
+    back = NOW - timedelta(minutes=10)
+    r.latest(back, TZ, 42)
+    assert len(jobs) == 1 and r._kind != "failed"                             # still out: not a failure, not asked twice
+    r.latest(back + work_busy.DEAD - timedelta(seconds=1), TZ, 42)
+    assert len(jobs) == 1 and r._kind != "failed"
+    r.latest(back + work_busy.DEAD, TZ, 42)                                   # given up DEAD after the clock it has now
+    assert r._kind == "failed"
+
+
 def test_asks_that_never_come_back_are_failures_and_open_the_health_item():
     r = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=lambda job: None)     # every ask hangs
     t = NOW
@@ -478,6 +509,10 @@ def test_a_stretch_that_cant_be_read_is_logged_once_for_its_kind(caplog, monkeyp
             build([], work=(READ, [["soon", "later"]]))
     said = [r.message for r in caplog.records if "couldn't be read" in r.message]
     assert len(said) == 1 and "soon" not in said[0]
+    with caplog.at_level(logging.WARNING, logger="harness.work_busy"):
+        build([], work=(READ, [["2027-01-06T15:00:00Z", "2027-01-06T16:00:00Z"]]))     # read whole once
+        build([], work=(READ, [["soon", "later"]]))                                   # and it comes back: said again
+    assert len([r for r in caplog.records if "couldn't be read" in r.message]) == 2
 
 
 def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the_case_and_the_health_words_follow_the_kind(world):
@@ -498,7 +533,9 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     tick(world, 20, 16 * 3)
     world.clock.advance(hours=25)
     tick(world, 20, 3)
-    assert store(world).health(site_days.WORK_HEALTH).detail == site_days.WORK_SAID["refused"]
+    first = store(world).health(site_days.WORK_HEALTH)
+    assert first.detail == site_days.WORK_SAID["refused"]
+    store(world).told(site_days.WORK_HEALTH)
     g.down = True
     world.clock.advance(hours=24)
     tick(world, 20, 3)
@@ -506,3 +543,4 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     tick(world, 20, 3)
     item = store(world).health(site_days.WORK_HEALTH)
     assert not item.cleared_at and item.detail == site_days.WORK_SAID["failed"]
+    assert item.first_at == first.first_at and item.told_at          # the same item, its words changed in place

@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import scrub, sync_engine, work_busy
+from . import google_cal, scrub, sync_engine, work_busy
 from .cain_relay import LinkError
 from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
 from .sync_store import ACTIVE, SHADOW
@@ -61,6 +61,11 @@ def _line(text: str, most: int) -> str:
 
 def _name(key: str) -> str:
     return hashlib.sha256(f"site-days\n{key}".encode()).hexdigest()[:24]
+
+
+def change_id(key: str, calendar: str) -> str:
+    """The fixed id of an add he asked for (calendar_change._uid): a Google id, or a Family uid."""
+    return ("hm-" if calendar == "family" else "cm") + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
 
 
 def _moment(t: datetime) -> str:
@@ -191,6 +196,8 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         shown = {work_busy.hours(e["s"], e["e"]) for e in events if len(e["s"]) > 10}
         try:
             at, near = work[0], work_busy.in_days(work[1] if work[0] else [], first, last, zone)
+            if at:
+                work_busy.unreadable()           # read whole: a stretch that can't be read later is said again
         except (TypeError, ValueError, IndexError, KeyError, OverflowError) as e:
             at, near = None, []              # a stretch that can't be read: work's times weren't read whole
             work_busy.unreadable(type(e).__name__)
@@ -281,10 +288,11 @@ class SiteDays:
             sync._raise_once(Issue(HEALTH, "site", "His days ahead haven't reached his site for over half an hour.", now))
             self._ill = True
         trouble = self.work.trouble(now) if self.work and meant else None
+        if not trouble and self._work_ill and meant:
+            trouble = self.work.going() if self.work.going() in WORK_SAID else None    # open until a whole answer
         if trouble and trouble != self._work_ill:
-            if self._work_ill:
-                store.clear_health(WORK_HEALTH)      # its kind changed: the item says the new one
-            sync._raise_once(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
+            # One still open has its words changed in place: it keeps its first time and whether he was told.
+            store.raise_health(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
             self._work_ill = trouble
         elif not trouble and self._work_ill is not False:
             store.clear_health(WORK_HEALTH)
@@ -317,7 +325,7 @@ class SiteDays:
             log.info("his days ahead: %d drives or school runs are planned and not on his calendar, so not listed", off)
             self._off = off
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
-                          mine=self._mine(), me=self._me(), on=live.__contains__, days=days,
+                          mine=self._mine(sources), me=self._me(), on=live.__contains__, days=days,
                           work=work, guest=self.work.address() if self.work else "",
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
         same = json.dumps({**body, "made": "", "read": [v if type(v) is int else v is not None for v in body["read"].values()]})
@@ -361,13 +369,61 @@ class SiteDays:
         A read that fails changes nothing here: the events that can't be read are the ones the sync last found."""
         return {cal: None if cal in nowhere else at for cal, at in read.items()}
 
-    def _mine(self) -> Callable:
+    def _mine(self, sources: dict) -> Callable:
         """Whether an event is one the App made from another: the blocks this sync owns, the old copiers' own rows, a
-        copy he made by hand that they follow among them, or the App's mark on it."""
+        copy he made by hand that they follow among them, or the App's mark on it. A date or an appointment the App
+        wrote from his mail is his own and is shown: it has a block's kind of id, so it is known by the App's record
+        of it or by its own mark, never by the id. An event he asked for on both calendars in one ask is shown once,
+        as his: its Family half counts as made from the other while both are there with the same hours."""
         db = self.sync.ledger.db
+        notes = {r["event_id"] for r in db.execute("SELECT event_id FROM mail_dates WHERE event_id!=''")}
+        raws = self.sync.store.source(PERSONAL)
+
+        def note(s) -> bool:
+            if s.cal != PERSONAL or not s.ours:
+                return False
+            if s.ext_id in notes:
+                return True
+            try:
+                private = (json.loads(raws[s.ext_id].raw).get("extendedProperties") or {}).get("private") or {}
+                return private.get("harness") == google_cal.NOTE_MARK["harness"]
+            except (KeyError, ValueError, TypeError, AttributeError):
+                return False
+        twins = self._twins(sources)
         ids = {r.ext_id for c in CALENDARS for r in self.sync.store.owned_in(c, live_only=True).values()}
         ids |= {r["event_id"] for r in db.execute("SELECT event_id FROM family_gmail WHERE state='live'")}
         uids = {r["uid"] for r in db.execute("SELECT uid FROM family_copies WHERE state='live' AND uid!=''")}
         asked = {r["uid"] for r in db.execute("SELECT uid FROM family_adds")}
-        return lambda s: (s.ext_id in ids or (s.cal == FAMILY and s.uid in uids)
-                          or (s.ours and not (s.cal == FAMILY and s.uid in asked)))
+        return lambda s: (s.ext_id in ids or (s.cal == FAMILY and s.uid in uids) or s.key in twins
+                          or (s.ours and not note(s) and not (s.cal == FAMILY and s.uid in asked)))
+
+    def _twins(self, sources: dict) -> set[str]:
+        """The Family half of each event he asked for on both calendars: two adds of one ask (calendar_changes) with
+        the same start and end as asked, both on the calendars now and still at the same hours. Never by a title."""
+        his = {s.ext_id: s for s in sources.values() if s.cal == PERSONAL and not s.inst}
+        theirs = {s.uid: s for s in sources.values() if s.cal == FAMILY and not s.inst}
+        out: set[str] = set()
+        if not his or not theirs:
+            return out
+        db = self.sync.ledger.db
+        for r in db.execute("SELECT c.proposal_id AS pid, p.params_json AS params FROM calendar_changes c"
+                            " JOIN proposals p ON p.id=c.proposal_id"):
+            try:
+                changes = json.loads(r["params"])["changes"]
+                keys = json.loads(self.sync.ledger.get_meta(f"calendar_change_keys:{r['pid']}") or "[]")
+                adds = [(c, change_id(keys[i] if i < len(keys) else f"{r['pid']}:{i}", c["calendar"]))
+                        for i, c in enumerate(changes) if c.get("op") == "add" and c.get("calendar") in ("gmail", "family")]
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+            for a, mine in adds:
+                x = his.get(mine)
+                if a["calendar"] != "gmail" or x is None:
+                    continue
+                for b, fam in adds:
+                    y = theirs.get(fam)
+                    if b["calendar"] == "family" and y is not None and y.key not in out \
+                            and (a.get("start"), a.get("end")) == (b.get("start"), b.get("end")) \
+                            and (x.start, x.end) == (y.start, y.end):
+                        out.add(y.key)
+                        break
+        return out

@@ -140,9 +140,12 @@ def not_his(stretches: list, own) -> list:
     return out
 
 
-def unreadable(kind: str) -> None:
-    """One log line for each kind of stretch that couldn't be read: work then shows as unread, and this says why."""
-    if kind not in _unread:
+def unreadable(kind: str = "") -> None:
+    """One log line for each kind of stretch that couldn't be read: work then shows as unread, and this says why.
+    With no kind: an answer was read whole, so a kind that comes back is said again."""
+    if not kind:
+        _unread.clear()
+    elif kind not in _unread:
         _unread.add(kind)
         log.warning("work's busy times: a stretch couldn't be read (%s), so none are shown", kind)
 
@@ -176,7 +179,9 @@ class WorkBusy:
             covers = lambda span: span is not None and span[0] <= day and last <= span[1]    # noqa: E731
             said = False
             with self._lock:
-                out = self._going is not None and timedelta(0) <= now - self._going < DEAD
+                if self._going is not None and now < self._going:
+                    self._going = now            # the clock went back: the ask is counted from here, never given up for that
+                out = self._going is not None and now - self._going < DEAD
                 if self._going is not None and not out:
                     said, self._going = self._heard("failed", now), None     # given up on: a failure like any other
                 moved = not covers(self._held and self._held[2]) and not covers(self._asked)
@@ -229,6 +234,11 @@ class WorkBusy:
                     log.info("work's busy times are read: %d stretches", len(found))
                 else:
                     log.warning(SAID[kind])
+
+    def going(self) -> str:
+        """The kind of answer since the last whole one, or "". An item open for one kind says the next in its place."""
+        with self._lock:
+            return self._since[0] if self._since else ""
 
     def trouble(self, now: datetime) -> str | None:
         """"failed" or "refused" once that has gone on for its time in LASTS with no whole answer between; else None."""
