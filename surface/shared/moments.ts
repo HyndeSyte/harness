@@ -19,9 +19,10 @@
 // push service can still show after he turns reminders off. A site that holds the list goes on by it while the house
 // can't be reached, off included: so home never calls it off before the site has said so (switchSays). A store put back
 // from an older copy has its old id and state, and goes by them until the link's next list: whoever does that empties it.
-// A house put back from a backup has its old word of the switch (below), and goes by it until the site answers.
-// While a store's number is ahead of the site's clock (that clock was set back), an earlier run's second try of an on can
-// outnumber this run's off, and land after it: until the next list, an hour at most, the site is on and home says off.
+// A house put back from a backup has its old word of the switch (below), and goes by it until the site answers. So does a
+// new house set up over a site that is on: it has no word yet, and takes that for off.
+// While a store's number is ahead of the site's clock, for whatever reason, an off of an earlier run can still undo a newer
+// on (numberFor), until the link's next list.
 //
 // The site's Worker ships before the home link: an answer without the site's own state, as from an older site, is no
 // answer, and home then says that what he set hasn't reached it.
@@ -70,7 +71,7 @@ export const minuteOf = (ms: number) => Math.floor(ms / 60_000);
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 const order = (a: Moment, b: Moment) => a[0] - b[0] || a[1] - b[1];
 const has = (l: readonly Moment[], p: Moment) => l.some((x) => order(x, p) === 0);
-// Whether it is too late for a pair at minute `m`. Asked at every try of a push.
+// Whether it is too late for a pair at minute `m`.
 export const closed = ([at, start]: Moment, m: number) => m > at + LATE_MIN || m >= closes([at, start]);
 // The first minute that is too late for its event: a push service holds the push until then, and no longer.
 export const closes = ([at, start]: Moment) => (at === start ? start + START_LATE_MIN + 1 : start);
@@ -107,7 +108,13 @@ export interface Held {
   fired: Moment[]; // pushed
   counted: Moment[]; // counted in a dry run, and apart from `fired`: turned on inside a pair's window, it still goes
 }
-export const newStore = (id: string): Held => ({ store: id, n: 0, state: "off", fired: [], counted: [] });
+export function newStore(id: string): Held {
+  if (!id) throw new Error("a store has an id");                             // "" is what a list that only asks names
+  return { store: id, n: 0, state: "off", fired: [], counted: [] };
+}
+// Asked right before every try of a push, the first and each later one, with the store as it is then: a push that was
+// refused and waits for its next try doesn't go once he has turned reminders off.
+export const mayPush = ({ state }: Held, p: Moment, m: number) => state === "on" && !closed(p, m);
 // The site's answer to every list, taken (200) or not. 409: right by itself, but not for this store or not newer than
 // what it holds; the answer has what the next one needs. 400: wrong by itself, so sending another changes nothing.
 export interface Answer {
@@ -120,7 +127,7 @@ export interface Answer {
   error?: string;
 }
 // Anything else (a gate in front of the site, an older site) is no answer.
-export const isAnswer = (d: unknown): d is Answer => isPlainObject(d) && typeof d.store === "string" && STATES.some((s) => s === d.state) && isCount(d.now) && (d.n === 0 || isCount(d.n)) && typeof d.holds === "boolean" && Array.isArray(d.fired);
+export const isAnswer = (d: unknown): d is Answer => isPlainObject(d) && typeof d.store === "string" && d.store !== "" && STATES.some((s) => s === d.state) && isCount(d.now) && (d.n === 0 || isCount(d.n)) && typeof d.holds === "boolean" && Array.isArray(d.fired);
 export interface Taken {
   status: 200 | 400 | 409;
   answer: Answer;
@@ -136,7 +143,7 @@ export function take(list: unknown, now: number, holds: boolean, held: Held): Ta
   const wrong = momentsProblem(list);
   if (wrong) return no(400, wrong);
   const { store, n, state, moments } = list as Moments;
-  if (store !== held.store) return no(409, "store: not this one");
+  if (!store || store !== held.store) return no(409, "store: not this one");
   if (n < held.n || (n === held.n && state !== "off")) return no(409, "n: not after the last one taken");
   const recent = (l: Moment[]) => l.filter((p) => p[0] >= minuteOf(now) - FIRED_MIN);
   const { due, held: after } = fire(moments, now, { ...held, n, state, fired: recent(held.fired), counted: recent(held.counted) });
@@ -166,11 +173,22 @@ export const siteNow = (h: Heard, steady: number) => Math.floor(h.now + steady -
 // within seconds to minutes until there is one, off above all; until then the link takes it that the site holds nothing.
 // While a pair is due and not among those the site says fired, one goes each minute (waiting). A dry run at a site that
 // holds nothing is counted at home.
-export function makeList(state: State, due: readonly { at: number; start: number }[], heard: Heard | null, steady: number): Moments {
+export function makeList(state: State, due: readonly { at: number; start: number }[], heard: Heard | null, steady: number, last: Moments | null): Moments {
   if (!heard) return { v: MOMENTS_V, store: "", n: 1, state, moments: [] };
   const now = siteNow(heard, steady);
-  const n = (heard.n = Math.min(Math.max(heard.n + 1, now), TOP));
+  const n = (heard.n = numberFor(state, heard, steady, last));
   return { v: MOMENTS_V, store: heard.store, n, state, moments: state === "off" ? [] : momentsOf(due, now) };
+}
+// The number of the next list; `last` is the one before it in this run. The first that names this store goes well past what
+// was heard, since lists of the run before may still be on their way with the numbers that follow it: the further, the
+// less it lets go. So an off outnumbers an on that lands after it, whatever the store's number is. The other way round an
+// old off can still undo a newer on while the store's number is ahead of its clock, and that is the choice made: it costs
+// no reminder, since the link asks half a minute after each is due (waiting), where a push after "Off" is the worse fault.
+// Two limits. It holds for up to 999 tries of a run with no answer; and a restart takes over 3 seconds, by which the
+// site's clock is past the jump, else an old off can undo a newer on there too.
+export function numberFor(state: State, heard: Heard, steady: number, last: Moments | null): number {
+  const past = last?.store === heard.store ? 1 : { off: 3000, dry: 2000, on: 1000 }[state];
+  return Math.min(Math.max(heard.n + past, siteNow(heard, steady)), TOP);
 }
 // All that is due up to 7 days ahead and what is not yet too late, the nearest when there are too many.
 export function momentsOf(due: readonly { at: number; start: number }[], now: number): Moment[] {
@@ -178,15 +196,18 @@ export function momentsOf(due: readonly { at: number; start: number }[], now: nu
   for (const p of due.map((d): Moment => [d.at, Math.min(d.start, d.at + START_MAX_MIN)]).sort(order)) if (!closed(p, m) && p[0] <= m + MOMENTS_AHEAD_MIN && !has(out.slice(-1), p)) out.push(p);
   return out.slice(0, MOMENTS_MAX);
 }
-// Whether a pair waits to be said fired. A site that holds the list has a minute first, for its own alarm.
-export const waiting = (due: readonly { at: number; start: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 60_000 : 0), heard.fired).length > 0;
+// Whether a pair waits to be said fired. A site that holds the list has half a minute first, for its own alarm: no more,
+// since one set a minute before its event is of no use after that minute.
+export const waiting = (due: readonly { at: number; start: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 30_000 : 0), heard.fired).length > 0;
 
 // The switch. The site goes on by what it has, so home says of it only what the site has said. The link keeps one word of
 // that on disk, `word`, because a change of the switch starts it anew: a State the site's store is in, whatever list of
 // this house's lands yet, or "?", not known. The order is part of the contract:
-// - Before each list: onSend. Its word is written and synced to disk before the request leaves. If that fails, the list
-//   isn't sent; an off is all the same, since the word then on disk isn't "off", and a lost off is the worse fault.
-// - At each answer: onAnswer, and its word is written.
+// - Before each list: onSend. Its word is written (toWrite) and synced to disk before the request leaves. If that fails,
+//   the list isn't sent; an off is all the same, since the word then on disk isn't "off", and a lost off is the worse
+//   fault.
+// - At each answer: onAnswer, and its word is written. An answer to a list that another has followed is dropped whole
+//   (isLast): it settles no word, and nothing in it is heard.
 // - At each start: onStart, of what the disk has. Nothing else of an earlier run counts.
 export type Told = State | "?";
 export interface Known {
@@ -201,6 +222,9 @@ export const onSend = (known: Known, list: Moments): Known => (list.store && lis
 // Only a list that was taken settles the word: its number is over all that this house sent before, in this run or an
 // earlier one. After any other answer, a slow list of before the restart may still land.
 export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.error && a.state === list.state ? { word: a.state, sure: true } : a.state === known.word ? known : { word: "?", sure: false });
+// The word to write, or null for none. By what is on disk, not by what the link remembers: a write may have failed.
+export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === disk ? null : word);
+export const isLast = (list: Moments, last: Moments | null) => list === last;
 // The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started): a health
 // item, and for off he is told himself, until an answer settles it.
 export const unheard = (state: State, known: Known, since: number, steady: number) => state !== known.word && steady - since >= UNHEARD_MIN * 60_000;

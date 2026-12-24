@@ -5,50 +5,61 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, type Known, LATE_MIN, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, unheard, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, isLast, type Known, LATE_MIN, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, unheard, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
 const held = (more: Partial<Held> = {}): Held => ({ ...newStore("store1"), ...more });
 
 // The site: one store, its alarm, and what it pushed. `late`: the alarm doesn't ring. `down`: nothing comes in or out.
+// `refuses`: how many pushes the push service refuses; each is tried again 1 and 6 minutes on.
 function site(holds: boolean) {
-  const s = { now: NOW, stores: 1, held: newStore("store1"), kept: [] as Moment[], went: [] as [minute: number, ...Moment][], counted: 0, answers: [] as number[], late: false, down: false };
-  const go = (due: Moment[]) => { if (s.held.state === "on") s.went.push(...due.map((p): [number, ...Moment] => [minuteOf(s.now), ...p])); else s.counted += due.length; };
+  const s = { now: NOW, stores: 1, held: newStore("store1"), kept: [] as Moment[], went: [] as [minute: number, ...Moment][], counted: 0, answers: [] as number[], late: false, down: false, refuses: 0, again: [] as { at: number; tries: number; p: Moment }[] };
+  const push = (p: Moment, tries: number) => {
+    if (!mayPush(s.held, p, minuteOf(s.now))) return;
+    if (s.refuses > 0) { s.refuses--; if (tries < 2) s.again.push({ at: s.now + [1, 5][tries] * MIN, tries: tries + 1, p }); } else s.went.push([minuteOf(s.now), ...p]);
+  };
+  const go = (due: Moment[]) => { if (s.held.state === "on") for (const p of due) push(p, 0); else s.counted += due.length; };
   return Object.assign(s, {
     put(l: unknown): Answer {
       const t = take(l, s.now, holds, s.held);
       s.held = t.held; s.kept = t.keep ?? s.kept; s.answers.push(t.status); go(t.due);
       return t.answer;
     },
-    ring() { if (s.late || s.down) return; const f = fire(s.kept, s.now, s.held); s.held = f.held; go(f.due); },
-    empty() { s.held = newStore(`store${++s.stores}`); s.kept = []; },
+    ring() { if (s.late || s.down) return; for (const x of s.again.splice(0)) if (x.at <= s.now) push(x.p, x.tries); else s.again.push(x); const f = fire(s.kept, s.now, s.held); s.held = f.held; go(f.due); },
+    empty() { s.held = newStore(`store${++s.stores}`); s.kept = []; s.again = []; },
   });
 }
 // The house: its switch and its reminders, by a clock `off` from the site's, and a steady one that starts anywhere.
 // `gate`: nothing of the house's comes in, or what answers isn't the site; the site's own alarm still rings.
 // `disk` is all a restart finds; `full`: it takes no write. `dies`: the house stops at that point of its next list. `flight`
-// is each list that ever left, since any may land late, or again; `then` runs after each answer, before the next list.
+// is each list that ever left, since any may land late, or again; `given`, the answers that came after the house had given
+// up on their list; `then` runs after each answer, before the next list.
 const POINTS = ["before the write", "between write and send", "after the send, taken", "after the send, on its way", "after the answer, before its write", "after the answer's write"] as const;
 class Dead extends Error {}
 function house(holds: boolean, off = 0) {
-  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null, was: false }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), known: onStart(null, false) as Known, since: 0, unheard: [] as string[] };
+  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null, was: false }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), last: null as Moments | null, given: [] as [Moments, Answer][], known: onStart(null, false) as Known, since: 0, unheard: [] as string[] };
   const steady = () => s.now - NOW + 4321.5;
-  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady());
-  const save = (word: string) => { if (word === h.disk.word) return true; if (!h.full) h.disk = { word, was: true }; return !h.full; };
+  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady(), h.last);
+  const save = (known: Known) => { const word = toWrite(known, h.disk.word); if (word === null) return true; if (!h.full) h.disk = { word, was: true }; return !h.full; };
   const point = (p: (typeof POINTS)[number]) => { if (h.dies !== p) return; h.dies = ""; throw new Dead(); };
   // One try and what its answer asks for. `lost`: the site takes it, and the answer never comes.
   const hear = (l: Moments, tries = 1): boolean => {
     if (tries > 5) throw new Error("it goes round");
-    const next = onSend(h.known, l); point("before the write");
-    if (!save(next.word) && l.state !== "off") return (h.holds = false);
+    const next = onSend(h.known, l); h.last = l; point("before the write");
+    if (!save(next) && l.state !== "off") return (h.holds = false);
     h.known = next; point("between write and send");
     h.flight.push(l); point("after the send, on its way");
     if (s.down || h.gate) return (h.holds = false);
     const a = s.put(l); point("after the send, taken");
-    if (h.lost) return (h.holds = false);
+    if (h.lost) { h.given.push([l, a]); return (h.holds = false); }
+    return got(l, a, tries);
+  };
+  // An answer, whenever it comes: one to a list given up on, with another sent since, is dropped whole.
+  const got = (l: Moments, a: Answer, tries = 1): boolean => {
+    if (!isLast(l, h.last)) return false;
     const said = onAnswer(h.known, l, a); point("after the answer, before its write");
-    save(said.word); h.known = said; point("after the answer's write"); h.then?.();
+    save(said); h.known = said; point("after the answer's write"); h.then?.();
     h.heard = { ...a, read: steady() }; h.holds = a.holds;
     if (skewed(a, s.now + h.off) && !h.health.includes("clock")) h.health.push("clock");
     if (!a.error) return true;
@@ -65,8 +76,8 @@ function house(holds: boolean, off = 0) {
   // To minute `to`, in steps of ten seconds: the site's alarm, then the house.
   const run = (to: number, each?: () => void) => { for (; s.now < to * MIN; s.now += 10_000) { each?.(); s.ring(); turn(); } };
   // The link again, as after a change of the switch: all it knows is what the disk has.
-  const restart = (state: State) => { Object.assign(h, { heard: null, holds: false, sent: 0, since: steady(), state, fresh: true, dies: "", known: onStart(h.disk.word, h.disk.was) }); };
-  return { s, h, make, hear, send, turn, run, restart };
+  const restart = (state: State) => { Object.assign(h, { heard: null, holds: false, sent: 0, since: steady(), state, fresh: true, dies: "", last: null, given: [], known: onStart(h.disk.word, h.disk.was) }); };
+  return { s, h, make, hear, got, send, turn, run, restart };
 }
 const A: Moment = [m + 5, m + 35], B: Moment = [m + 5, m + 5];
 
@@ -310,19 +321,23 @@ describe("the kept word, over a restart that finds only the disk", () => {
     expect([cases, buzzing > 0]).toEqual([1440, true]);
   });
   test("review 5: any mix of changes, deaths, late lists, lost answers, a site out of reach and a disk that takes no write: the same", () => {
-    let seed = 7; const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let seed = 7; let dropped = 0; const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     for (let round = 0; round < 60; round++) {
-      const x = house(round % 2 === 0), { s, h, turn, restart } = x, done: string[] = []; h.due = Array.from({ length: 40 }, (_, i): Moment => [m + i * 7, m + i * 7 + 30]);
+      const x = house(round % 2 === 0), { s, h, got, turn, restart } = x, done: string[] = []; const alive = (f: () => unknown) => { try { f(); } catch (e) { if (!(e instanceof Dead)) throw e; restart(h.state); } };
+      h.due = Array.from({ length: 40 }, (_, i): Moment => [m + i * 7, m + i * 7 + 30]);
       for (let k = 0; k < 250; k++) {
-        const what = pick(12); done.push(`${what}`);
+        const what = pick(13); done.push(`${what}`);
         if (what < 3) restart(STATES[pick(3)]); else if (what === 3) h.dies = POINTS[pick(6)]; else if (what === 4) h.gate = !h.gate; else if (what === 5) h.lost = !h.lost;
         else if (what === 6) h.full = !h.full; else if (what === 7 && h.flight.length) s.put(h.flight[pick(h.flight.length)]); else if (what === 9) h.then = h.then ? null : () => { for (const l of h.flight.slice(-9)) { s.put(l); never(x, done.slice(-12)); } }; else if (what === 8) restart(h.state);
+        else if (what === 10 && h.given.length) { const [l, a] = h.given[pick(h.given.length)]; if (l !== h.last) dropped++; alive(() => got(l, a)); }
+        else if (what === 12) h.state = STATES[pick(3)];                    // in the same run, which the App never does
         never(x, done.slice(-12));
-        s.now += 1 + pick(40_000); s.ring(); try { turn(); } catch (e) { if (!(e instanceof Dead)) throw e; restart(h.state); }
+        s.now += 1 + pick(40_000); s.ring(); alive(turn);
         never(x, done.slice(-12));
       }
       Object.assign(h, { gate: false, lost: false, full: false, dies: "", then: null }); restart("off"); turn(); expect([s.held.state, switchSays("off", h.known), h.disk.word]).toEqual(["off", "Off", "off"]);
     }
+    expect(dropped).toBeGreaterThan(50);
   });
   test("review 5: a slow on from before the restart lands between the new run's question and its off: the answer to a question never makes it Off", () => {
     const { s, h, make, send, restart } = house(true); send("off"); h.state = "on"; h.due = [A]; const slow = make(); h.known = onSend(h.known, slow); h.disk.word = h.known.word;
@@ -346,12 +361,84 @@ describe("the kept word, over a restart that finds only the disk", () => {
   });
 });
 
+describe("cold read 3", () => {
+  test("a push the service refused isn't tried again once the site is off, or dry, or the pair is closed", () => {
+    for (const holds of [true, false]) for (const state of ["off", "dry", "on"] as const) {
+      const { s, h, send, run } = house(holds); send("on", [A]); s.refuses = 2; run(m + 7); expect([s.went, s.refuses, s.again.length]).toEqual([[], 0, 1]);
+      send(state); if (state === "off") expect([s.held.state, switchSays(h.state, h.known)]).toEqual(["off", "Off"]);
+      run(m + 40); expect([holds, state, s.went]).toEqual([holds, state, state === "on" ? [[m + 11, ...A]] : []]);
+    }
+    const close: Moment = [m + 5, m + 8], { s, send, run } = house(true); send("on", [close]); s.refuses = 2; run(m + 40); expect([s.went, s.refuses]).toEqual([[], 0]);
+    for (const state of STATES) for (const [k, may] of [[4, true], [5, true], [34, false]] as const) expect(mayPush(held({ state }), A, m + k)).toBe(state === "on" && may);
+  });
+  // Two runs, the first's lists still on their way when the second's is taken. "Ahead": the store's number is past its clock.
+  test("a restart outnumbers what the run before it still has on its way: of 24 orders, an off is never undone; an on is, in 6, and only while the store is ahead", () => {
+    const undone: Record<string, number> = {}; let orders = 0;
+    for (const ahead of [false, true]) for (const [first, second] of [["on", "off"], ["off", "on"]] as State[][]) for (const tries of [1, 2, 3]) for (const answered of [0, 1]) for (const restart of [3001, 10_000]) {
+      let now = NOW, h = held({ n: ahead ? NOW + 9e6 : NOW - MIN, state: second });
+      const begin = () => ({ heard: { ...take(list({ store: "" }), now, true, h).answer, read: now } as Heard, last: null as Moments | null });
+      const next = (run: ReturnType<typeof begin>, state: State) => (run.last = makeList(state, [], run.heard, now, run.last));
+      const one = begin(), late: Moments[] = [];
+      for (let i = 0; i < answered + tries; i++, now += 5) { const l = next(one, first); if (i < answered) h = take(l, now, true, h).held; else late.push(l); }
+      now += restart; const two = begin(), t = take(next(two, second), now, true, h); h = t.held; expect(t.status).toBe(200);
+      for (const l of late) h = take(l, now, true, h).held;
+      const k = `${ahead ? "ahead" : "normal"}, ${second} undone`; undone[k] = (undone[k] ?? 0) + (h.state === second ? 0 : 1); if (ahead) orders++;
+    }
+    expect([orders, undone]).toEqual([24, { "normal, off undone": 0, "normal, on undone": 0, "ahead, off undone": 0, "ahead, on undone": 6 }]);
+  });
+  test("what those 6 cost: a late off lands at any time after the on: no reminder is dropped, none comes twice, and each comes in its own minute", () => {
+    const all: Moment[] = [[m + 5, m + 35], [m + 12, m + 12], [m + 20, m + 21], [m + 31, m + 40]], lags = new Map<number, number>();
+    for (const holds of [true, false]) for (let one = 0; one <= 240; one += 5) for (const two of [one, one + 6, one + 60, 999]) {
+      const { s, h, send, run, restart } = house(holds); s.held = held({ n: NOW + 9e8, state: "on" }); h.disk = { word: "on", was: true }; h.due = all;
+      restart("off"); h.dies = ""; h.gate = true; const seen = h.flight.length; h.gate = false;
+      // The first run: it asks, and two of its offs leave and don't land.
+      h.heard = { ...s.put(list({ store: "" })), read: s.now - NOW + 4321.5 }; const make = () => (h.last = makeList("off", [], h.heard, 0, h.last)); const late = [make(), make()]; expect(seen).toBe(0);
+      s.now += 10_000; restart("on"); send("on", all); expect(s.held.state).toBe("on");
+      let k = 0; run(m + 60, () => { if (k === one) s.put(late[0]); if (k === two) s.put(late[1]); k++; });
+      expect([holds, one, two, s.went.map(([, ...p]) => p)]).toEqual([holds, one, two, all]);
+      for (const [at, p] of s.went) lags.set(at - p, (lags.get(at - p) ?? 0) + 1);
+    }
+    expect([...lags]).toEqual([[0, 1568]]);
+  });
+  test("numberFor: past what was heard by more the less it lets go, or the clock; after a run's first, one more", () => {
+    const h = (n: number) => ({ ...take(null, NOW, true, held({ n })).answer, read: 0 });
+    expect(STATES.map((s) => numberFor(s, h(NOW + 9e6), 0, null) - NOW - 9e6)).toEqual([3000, 2000, 1000]);
+    expect(STATES.map((s) => [numberFor(s, h(5), 0, null), numberFor(s, h(NOW + 7), 0, list()), numberFor(s, h(TOP - 9), 0, null)])).toEqual(STATES.map(() => [NOW, NOW + 8, TOP]));
+    expect(numberFor("off", h(NOW + 7), 0, list({ store: "" }))).toBe(NOW + 3007);
+  });
+  test("a list for no store is refused by any store, and no store or answer has an empty id", () => {
+    for (const state of STATES) expect(take(list({ store: "", n: 9, state }), NOW, true, { ...held(), store: "" })).toMatchObject({ status: 409, keep: null, due: [], answer: { error: "store: not this one" } });
+    expect(() => newStore("")).toThrow();
+    const { s, make } = house(true); expect(isAnswer({ ...s.put(make()), store: "" })).toBe(false);
+  });
+  test("the word is written when it isn't what the disk has, whatever the house remembers", () => {
+    for (const [word, disk, is] of [["off", "off", null], ["?", "?", null], ["?", "off", "?"], ["off", null, "off"], ["on", "?", "on"], ["off", "off\n", "off"]] as const) expect(toWrite({ word, sure: true }, disk)).toBe(is);
+    // Another house's on is heard and can't be written: it is remembered as "?", which the disk doesn't have. The next on has to write it, or not go.
+    const { s, h, send, turn, restart } = house(true); send("off"); s.put(list({ n: s.held.n + 9, state: "on" })); s.put = ((put) => (l: unknown) => { const a = put.call(s, l); return { ...a, error: a.error ?? "n: not after the last one taken" }; })(s.put); h.full = true;
+    try { turn(); h.fresh = true; turn(); } catch { /* it goes round: each is refused */ }
+    expect([h.known.word, h.disk.word]).toEqual(["?", "off"]); const sent = h.flight.length;
+    h.full = false; h.gate = true; send("on", [A]); expect([h.flight.length - sent, h.disk.word]).toEqual([1, "?"]);
+    restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
+  });
+  test("an answer to a list given up on is dropped whole, once another has gone: not the word, nor what was heard", () => {
+    const { s, h, got, send } = house(true); send("on", [A]); h.lost = true; send("off"); const [late] = h.given; h.lost = false; send("on");
+    const before = [structuredClone(h.known), h.heard!.n, h.disk.word]; expect([late[1].state, late[1].error, s.held.state]).toEqual(["off", undefined, "on"]);
+    expect(got(...late)).toBe(false); expect([h.known, h.heard!.n, h.disk.word]).toEqual([before[0], before[1], before[2]]);
+  });
+});
+
 describe("no answer, and a site that holds nothing", () => {
-  test("review 4: a site that holds the list is asked a minute after each pair too: its alarm failed, or its store was emptied, and the pair still goes, once", () => {
+  test("review 4: a site that holds the list is asked half a minute after each pair too: its alarm failed, or its store was emptied, and the pair still goes, once", () => {
     for (const how of ["fine", "late", "empty"]) {
       const { s, send, run } = house(true); send("on", [A]); run(m + 4); const sent = s.answers.length;
       if (how === "late") s.late = true; if (how === "empty") s.empty();
-      run(m + 40); expect([how, s.went, s.answers.length - sent]).toEqual([how, [[m + (how === "fine" ? 5 : 6), ...A]], how === "empty" ? 2 : 1]);
+      run(m + 40); expect([how, s.went, s.answers.length - sent]).toEqual([how, [[m + 5, ...A]], how === "empty" ? 2 : 1]);
+    }
+  });
+  test("a site that holds the list has half a minute for its own alarm before it is asked; one that doesn't is asked at once, and neither for one that fired", () => {
+    const h = (fired: Moment[]): Heard => ({ ...take(null, NOW, true, held()).answer, fired, read: 0 }), due = [{ at: m, start: m + 1 }];
+    for (const [holds, ms, asks] of [[true, 0, false], [true, 29_999, false], [true, 30_000, true], [true, 59_999, true], [false, 0, true], [false, -1, false]] as const) {
+      expect([holds, ms, waiting(due, h([]), holds, NOW + ms)]).toEqual([holds, ms, asks]); expect(waiting(due, h([[m, m + 1]]), holds, NOW + ms)).toBe(false);
     }
   });
   test("review 3: a site that holds nothing gets the list each minute until it says the pair fired; it keeps none of it", () => {
