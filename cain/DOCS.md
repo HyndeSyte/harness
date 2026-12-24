@@ -313,7 +313,7 @@ its time within 10 minutes, that it was never sent before, that the card is stil
 site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it (an answer's time
 is never taken as later than when it reached home, so a device clock running ahead changes nothing). Ship needs
 Face ID or Windows Hello as well as the device's own signature (your passkey alone, on a device you never added, is
-dropped; from a page out of date on one you added, it changes nothing and a quiet line under the card says why), and so do a calendar card's choices that reach past your calendar (settings, rules,
+dropped; from a page out of date on one you added, it changes nothing: that page says it didn't send, or a quiet line under the card says why), and so do a calendar card's choices that reach past your calendar (settings, rules,
 letting changes through without a card, opening a calendar without its check, and moving or restoring the
 specialist's records); its Approve, Decline and other choices don't. Then it goes the same way as your tap in
 Discord, under the same lock, so the first of the two wins; a tap in Discord that comes meanwhile waits its turn

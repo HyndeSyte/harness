@@ -278,7 +278,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
             (envelope) => {
               if (!envelope) return failed("cancelled");
               add([entry]);
-              return postEnvelope(ANSWERS_PATH, envelope).then((p) => settle([a.nonce], [a.card], p));
+              return postEnvelope(ANSWERS_PATH, envelope).then((p) => settle([a.nonce], [a.card], p)).catch(() => settle([a.nonce], [a.card], { ok: false, failure: "other" }));
             },
             () => failed("other"),
           );

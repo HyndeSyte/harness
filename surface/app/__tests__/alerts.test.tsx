@@ -205,12 +205,25 @@ test("while Turn off waits for the Worker, a check in another tab finds alerts n
   await AsyncStorage.setItem(WANTED, URL_HERE);
   const { ready } = await look();
   const real = globalThis.fetch;
-  const wanted: (string | null)[] = [];
+  const kept: (string | null)[] = [];
   globalThis.fetch = jest.fn(async (path, init) => {
-    if (String(init?.body).includes('"on":false')) wanted.push(await AsyncStorage.getItem(WANTED));
+    if (String(init?.body).includes('"on":false')) kept.push(await AsyncStorage.getItem(WANTED), await AsyncStorage.getItem("cain-alerts-unheard"));
     return real(path, init);
   });
-  expect([await turnOff(ready!), wanted]).toEqual(["off", [null]]);
+  // The address is written down before the ask, so a phone that sleeps during it still tells the Worker later.
+  expect([await turnOff(ready!), kept]).toEqual(["off", [null, URL_HERE]]);
+  expect(await AsyncStorage.getItem("cain-alerts-unheard")).toBeFalsy();
+});
+
+test("a storage fault once the browser has ended them doesn't turn alerts back on", async () => {
+  sub = subOf();
+  devices.add(URL_HERE);
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  const { ready } = await look();
+  const end = sub.unsubscribe;
+  sub.unsubscribe = async () => ((AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error("full")), end());
+  expect(await turnOff(ready!)).toBe("off");
+  expect([(await look()).state, sub, devices.size, await AsyncStorage.getItem(WANTED)]).toEqual(["off", null, 0, null]);
 });
 
 test("an address the browser gives out again after a Turn off the Worker didn't hear stays on", async () => {

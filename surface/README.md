@@ -506,7 +506,8 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   passkey's part holds for a device he added, the row says "Answer in Discord, or reload and tap again" and a quiet line goes
   under the card, else only the App's log says so. The card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
   a tab left open over a site update, or the minutes before the Worker follows the app) says at once "It
-  didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. When
+  didn't send. Reload the page, then try again, or answer in Discord." (a page from before Cain 0.35.18 says only "It didn't
+  send. Try again, or answer in Discord."); one the App drops says the lines below. When
   the passkey gives nothing it says "Not sent." and what to do if Face ID or Windows Hello never asked (its passkey is
   gone, which a browser doesn't tell apart from his cancel): answer in Discord, and ask Cain to remove the device, after
   which this page offers set-up again. Each goes to

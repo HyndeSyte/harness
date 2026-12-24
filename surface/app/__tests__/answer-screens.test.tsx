@@ -356,6 +356,26 @@ describe("the real provider", () => {
     }
   });
 
+  test("a strong tap whose post throws, or comes back as nothing, says it didn't send: its line never stays at Sent", async () => {
+    const d = await storedDevice();
+    const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+    const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
+    const ends: [() => unknown, string][] = [
+      [() => { throw new Error("no"); }, "You're offline, so it didn't send."],
+      [() => Promise.resolve(undefined), "It didn't send. Try again, or answer in Discord."],
+    ];
+    for (const [post, line] of ends) {
+      fetchMock.mockImplementation(post);
+      const { unmount } = live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+      await flush();
+      fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
+      await flush();
+      expect(text(`wait-${card(2)}-status`)).toBe(`Ship it · ${line}`);
+      expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
+      unmount();
+    }
+  });
+
   // A tapped alert about a Ship question seen by no test before; the Worker says which it was, and can't be told he saw it.
   const SHIP = [ROWS[0], row(9, "Ship Cain 0.29.0?", offer(9, [["Ship it", true], ["Not needed", false]]))];
   const tapped = async (env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, answers = 202) => {

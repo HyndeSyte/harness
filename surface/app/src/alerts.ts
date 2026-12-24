@@ -57,15 +57,15 @@ async function ask(body?: { url: string; on?: boolean; name?: string } | { opene
 const real = (a: Answer | string | null) => (typeof a === "string" ? null : a);
 
 // Addresses that ended here when he turned alerts off, but the Worker hasn't heard so: it is told at the next check, or
-// it would count a device that is off, and call it stopped once a push fails.
+// it would count a device that is off.
 const UNHEARD = "cain-alerts-unheard";
 const unheard = async () => ((await AsyncStorage.getItem(UNHEARD)) ?? "").split("\n").filter(Boolean);
 // Read again just before it is written, so another tab's stay.
 const keep = async (heard: string[], more: string[] = []) => AsyncStorage.setItem(UNHEARD, [...new Set([...(await unheard()), ...more])].filter((u) => !heard.includes(u)).join("\n"));
-// Tells the Worker that these and the ones before are off. The ones it heard of.
-async function letGo(urls: string[]): Promise<string[]> {
+// Tells the Worker they are off. The ones it heard of.
+async function letGo(): Promise<string[]> {
   const heard: string[] = [];
-  for (const url of new Set([...(await unheard()), ...urls])) if (real(await ask({ url, on: false, name: here() }))?.key) heard.push(url);
+  for (const url of await unheard()) if (real(await ask({ url, on: false, name: here() }))?.key) heard.push(url);
   return heard;
 }
 
@@ -94,7 +94,7 @@ export async function look(): Promise<Look> {
   const a = await ask();
   if (!a) return { state: "unknown" };
   if (typeof a === "string" || !a.key) return (await AsyncStorage.getItem(WANTED)) ? { state: "ended", elsewhere: {} } : { state: "notsetup" };
-  if ((await unheard()).length) await keep(await letGo([]));
+  if ((await unheard()).length) await keep(await letGo());
   return { ...(await lookHere(a.key, still)), elsewhere: Object.fromEntries(Object.entries(a.stopped).filter(([n]) => n !== here())) };
 }
 
@@ -180,7 +180,7 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
   try {
     stop.at = "push";
     let sub = await reg.pushManager.getSubscription();
-    // One the Worker no longer holds may be one its push service ended: turned on again, it would end the same way.
+    // One the Worker no longer holds may be one its push service ended.
     const old = sub && (anew || b64url(sub.options.applicationServerKey) !== key || !real(await ask({ url: sub.endpoint }))?.on) ? sub : null;
     if (old) sub = null;
     stop.at = "";
@@ -209,22 +209,24 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
   }
 }
 
-// Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker is told at the next
-// check). An address the browser lost before, which only WANTED still names, goes with it.
+// Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker forgets it at
+// the next check, told then). One the browser lost before, which only WANTED names, goes too.
 export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(async () => (await backOn, putOff(ready)));
 async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
   const wanted = await AsyncStorage.getItem(WANTED).catch(() => null);
+  let urls: string[] = [];
   // Back as it was when nothing changed.
-  const failed = async () => (wanted && (await AsyncStorage.setItem(WANTED, wanted).catch(() => {})), "failed" as const);
+  const failed = async () => (await keep(urls).catch(() => {}), wanted && (await AsyncStorage.setItem(WANTED, wanted).catch(() => {})), "failed" as const);
   try {
     // First, so a check in another tab doesn't turn them on again meanwhile.
     await AsyncStorage.removeItem(WANTED);
     const sub = await reg.pushManager.getSubscription();
-    const urls = [sub?.endpoint, wanted].filter((u) => !!u) as string[];
-    const heard = await letGo(urls);
+    urls = [sub?.endpoint, wanted].filter((u) => !!u) as string[];
+    await keep([], urls); // before the ask: a phone may sleep during it
+    const heard = await letGo();
     const ended = !sub || (await within(30_000, sub.unsubscribe().catch(() => false)));
     if (!ended && !heard.includes(sub!.endpoint)) return failed();
-    await keep(heard, urls);
+    await keep(heard).catch(() => {}); // off by now, whatever becomes of this
     return "off";
   } catch {
     return failed();

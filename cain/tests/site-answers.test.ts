@@ -589,6 +589,17 @@ describe("a strong answer is signed by the device as well", () => {
     expect(t.answers().slice(0, 2)).toEqual([{ nonce: whole.nonce, state: "applied", why: null }, { nonce: plain.nonce, state: "applied", why: null }]);
     expect(t.r.github.main).toEqual([SHA1]);
   });
+  test("the passkey alone, when its refusal must be tried again: the entry stays in the queue until it is settled", async () => {
+    const t = await setup();
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const site = t.site as any, one = site.one.bind(site), env = await older(t, d, t.ans(d, s, 0, "Ship"));
+    site.one = async () => "retry";
+    expect(await t.site.settle({ seq: 1, body: env } as any)).toBe("retry");
+    site.one = one;
+    expect(await t.site.settle({ seq: 1, body: env } as any)).toBe("done");
+    expect(t.answers()[0].state).toBe("refused");
+  });
   test("the passkey alone, over 10 minutes old or for a card that is closed: his site says so, and a closed card gets no line", async () => {
     const t = await setup();
     const s = await t.ship(), d = await device();

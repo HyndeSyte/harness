@@ -6,6 +6,7 @@
 - An area's page says nothing about saved ideas until Cain sends them.
 - Once the site itself is updated, an old page of it left open somewhere no longer takes the overdue promises and your saved ideas off the page you are using.
 - Once the site itself is updated, turning alerts on where they had stopped really brings them back, and a device you turn off with no signal isn't said to have stopped by itself.
+- After your site's update, a page of it left open from before says "It didn't send" when you tap Ship. Reload it, or answer in Discord.
 - If Cain's check of your list reports a problem in a form the App doesn't know, or the App can't read its own copy of the list, nothing goes up and you are told that updates stopped. Before, such a problem could pass without a word.
 - When your site holds an update for two reasons at once, the message names both. New rows that pass only by a word list still ask you at most once a day.
 - If you or Cain can't be told of a row that can't be read, the App tries again further and further apart, up to an hour, and logs it once.

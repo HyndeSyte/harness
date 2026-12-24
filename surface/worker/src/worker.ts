@@ -989,7 +989,7 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const current = await readStored(env, said > 0 ? reads : undefined);
   if (!current) return json(404, { error: "no snapshot yet" });
   // A page that can't read this version is sent it all the same, and says so: a 401 made it say his sign-in ran out.
-  // The store has noted what it says it reads, so the next upload is one it reads.
+  // The store has noted it, so the next upload is one it reads.
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of

@@ -115,7 +115,7 @@ export const isJump = (left: number, base: number) => left >= base + 5 && left >
 // Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
 // warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
 // a key to know it by; never its text. Null when the report has no such part, or one with a line of
-// any other shape: what isn't understood is never passed over, so the check then counts nothing and nothing is uploaded. The rows with no id are one thing between
+// any other shape: the check then counts nothing and nothing is uploaded. The rows with no id are one thing between
 // them (NO_ID): a line moves with every row added above it, so no row is known by its line. The lines are only what
 // the message shows; what tells a new row from the ones already told is the short digests of the rows' own text
 // (sigs: digests only, sorted, the first 20, with the rows past them known by their count).

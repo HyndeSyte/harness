@@ -371,7 +371,8 @@ export class SiteAnswers {
   async settle(entry: QueueEntry): Promise<"done" | "retry"> {
     const b = entry?.body as any;
     const problem = envelopeProblem(b);
-    if (problem && (await this.older(b))) return "done";
+    const old = problem && (await this.older(b));
+    if (old) return old;
     if (problem) { this.log(`entry ${entry?.seq} isn't a well-formed answer (${problem}); dropped`); return "done"; }
     if (b.kind === "enroll") return this.settleEnroll(b.enroll as Enroll, b.sig);
     // 0.29.0: a message or a box note, before the line below takes any other kind for an answer. Review round 1: one
@@ -439,13 +440,12 @@ export class SiteAnswers {
   // A strong answer with everything but the device's signature: a page from before 0.35.18 sends these. Never applied, but
   // he hears why, if an added device's passkey made it: else it is dropped with a log line, so nobody else can have Cain
   // write to him. A synced passkey can make one on any device, so it doesn't count as this device's use (no touch).
-  private async older(b: any): Promise<boolean> {
+  private async older(b: any): Promise<"done" | "retry" | false> {
     if (b?.kind !== "strong" || "sig" in b || envelopeProblem({ ...b, sig: "AAAA" })) return false;
     const dev = this.d.store.devices().find((x) => x.id === b.answer.device);
     if (!dev || !(await verifyAssertion(dev.passkey, b.answer, b.assertion, dev.count)).ok) return false;
     if (this.recheck(dev.id, { device_key: dev.device_key, passkey: dev.passkey.key }) !== "ok") return false;
-    await this.one(b.answer, true, OUTDATED);
-    return true;
+    return this.one(b.answer, true, OUTDATED);
   }
 
   // `no`: why it is refused whatever its card says, once its time and nonce are checked; the card isn't asked.
