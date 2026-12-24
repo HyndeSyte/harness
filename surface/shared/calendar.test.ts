@@ -69,7 +69,7 @@ describe("the parcel", () => {
     expect(await openCalendar(s.one.privateKey, s.inbox, DEV, await sealCalendar(other.privateKey, days(), s.boxes))).toBe("unreadable");
     const p = await sealCalendar(s.pi.privateKey, days(), s.boxes);
     const flip = fromBase64(p.ct); flip[9] ^= 1;
-    const wrong: Parcel[] = [{ ...p, ct: toBase64(flip) }, { ...p, at: "2027-01-05T14:00:01Z" }, { ...p, id: "ab".repeat(16) }, { ...p, keys: { [DEV]: p.keys[DEV2] } }];
+    const wrong: Parcel[] = [{ ...p, ct: toBase64(flip) }, { ...p, at: "2027-01-05T14:00:01Z" }, { ...p, n: p.n + 1 }, { ...p, id: "ab".repeat(16) }, { ...p, keys: { [DEV]: p.keys[DEV2] } }];
     for (const w of wrong) expect(await openCalendar(s.one.privateKey, s.inbox, DEV, w)).toBe("unreadable");
   });
   test("a talk entry's key never opens a calendar, nor a calendar's a talk entry", async () => {
@@ -87,7 +87,7 @@ describe("the parcel", () => {
     expect(a.ct.length).toBe(b.ct.length);
     expect(fromBase64(a.ct).length).toBe(PAD_STEP + 16);
     expect(JSON.stringify(a)).not.toMatch(/Zebra|Elm|haircut|New_York/);
-    expect(Object.keys(a).sort()).toEqual(["at", "ct", "id", "iv", "keys", "purpose", "v"]);
+    expect(Object.keys(a).sort()).toEqual(["at", "ct", "id", "iv", "keys", "n", "purpose", "v"]);
   });
   test("a body over the limit is refused before sealing; the largest one still fits the parcel's own limit", async () => {
     const s = await set();
@@ -98,12 +98,15 @@ describe("the parcel", () => {
   test("shapes that aren't a parcel are refused", async () => {
     const s = await set();
     const p = await sealCalendar(s.pi.privateKey, days(), s.boxes);
-    for (const w of [null, [], { ...p, more: 1 }, { ...p, purpose: "heycain-message" }, { ...p, at: "soon" }, { ...p, ct: "" }, { ...p, iv: "AA==" }, { ...p, keys: { nope: p.keys[DEV] } }, { ...p, keys: { [DEV]: { iv: p.iv } } }])
+    for (const w of [null, [], { ...p, more: 1 }, { ...p, purpose: "heycain-message" }, { ...p, at: "soon" }, { ...p, n: 0 }, { ...p, n: "1" }, { ...p, ct: "" }, { ...p, iv: "AA==" }, { ...p, keys: { nope: p.keys[DEV] } }, { ...p, keys: { [DEV]: { iv: p.iv } } }])
       expect(parcelProblem(w)).not.toBeNull();
   });
-  test("an older one never takes a newer one's place; the same one sealed again does", () => {
-    expect(replaces({ at: MADE }, null)).toBe(true);
-    expect(replaces({ at: MADE }, { at: MADE })).toBe(true);
-    expect(replaces({ at: "2027-01-05T13:59:59Z" }, { at: MADE })).toBe(false);
+  test("an older one never takes a newer one's place, nor the same one sent again; the same days sealed again do", () => {
+    const held = { at: MADE, n: 5 };
+    expect(replaces(held, null)).toBe(true);
+    expect(replaces({ at: MADE, n: 6 }, held)).toBe(true);
+    expect(replaces(held, held)).toBe(false);
+    expect(replaces({ at: "2027-01-05T14:00:01Z", n: 4 }, held)).toBe(false);
+    expect(replaces({ at: "2027-01-05T13:59:59Z", n: 6 }, held)).toBe(false);
   });
 });

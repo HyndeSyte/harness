@@ -124,19 +124,35 @@ export function onlyKnown(d: DaysAhead): DaysAhead {
 export interface Parcel {
   v: typeof CALENDAR_V;
   purpose: typeof PURPOSE_CALENDAR;
-  at: string; // the body's own `made`: the one thing about it said in the open, so an older one never replaces a newer
+  at: string; // the body's own `made`, said in the open: an older one never replaces a newer. Sealed with the body too, so
+  // a page left with an old parcel can always show its true age
+  n: number; // when it was sealed, in milliseconds, always past the one before: no parcel ever goes up twice
   id: string; // 16 random bytes, hex: new each parcel
   iv: string;
-  ct: string; // AES-GCM of the padded body under the content key; associated data {v, purpose, at, id}
+  ct: string; // AES-GCM of the padded body under the content key; associated data {v, purpose, at, n, id}
   keys: Record<string, { iv: string; wrapped: string }>; // device id -> the content key sealed for that device
 }
-export const PARCEL_FIELDS = ["v", "purpose", "at", "id", "iv", "ct", "keys"] as const;
+export const PARCEL_FIELDS = ["v", "purpose", "at", "n", "id", "iv", "ct", "keys"] as const;
+
+// What the link uploads: the parcel, signed with the key that signs the snapshot. The Worker takes no other, so the
+// push token alone can't put an old or a made-up parcel in its place and freeze his calendar.
+export interface SignedParcel {
+  parcel: Parcel;
+  key_id: string;
+  sig: string; // Ed25519 over parcelBytes, base64
+}
+export const parcelBytes = (parcel: Parcel, key_id: string): Uint8Array => enc.encode(canonical({ key_id, parcel }));
+// GET /calendar names the device that asks. One that isn't among the parcel's devices is told so (410, this error): it
+// was removed, or hasn't sent its box key yet, and the page wipes the copy it keeps.
+export const DEVICE_HEADER = "x-surface-device";
+export const NOT_A_DEVICE = "not a device";
 
 const CT_MAX = Math.ceil((DAYS_BYTES_MAX + 16) / 3) * 4;
 export function parcelProblem(p: unknown): string | null {
   if (!isPlainObject(p) || !exactly(p, PARCEL_FIELDS)) return "not exactly a calendar parcel's fields";
   if (p.v !== CALENDAR_V || p.purpose !== PURPOSE_CALENDAR) return "not a version 1 calendar parcel";
   if (!isMoment(p.at)) return "at: not a moment";
+  if (!Number.isSafeInteger(p.n) || (p.n as number) < 1) return "n: not a whole number from 1";
   if (!isNonce(p.id)) return "id: not 32 hex digits";
   if (!isIv(p.iv)) return "iv: not 12 bytes";
   if (!isB64(p.ct, CT_MAX)) return "ct: not sealed text of a calendar's size";
@@ -149,9 +165,10 @@ export function parcelProblem(p: unknown): string | null {
   return null;
 }
 
-const head = (p: Pick<Parcel, "at" | "id">) => ({ v: CALENDAR_V, purpose: PURPOSE_CALENDAR, at: p.at, id: p.id });
-const bodyAad = (p: Pick<Parcel, "at" | "id">) => enc.encode(canonical(head(p)));
-const keyAad = (p: Pick<Parcel, "at" | "id">, device: string) => enc.encode(canonical({ ...head(p), device }));
+type Head = Pick<Parcel, "at" | "n" | "id">;
+const head = (p: Head) => ({ v: CALENDAR_V, purpose: PURPOSE_CALENDAR, at: p.at, n: p.n, id: p.id });
+const bodyAad = (p: Head) => enc.encode(canonical(head(p)));
+const keyAad = (p: Head, device: string) => enc.encode(canonical({ ...head(p), device }));
 
 // The body's bytes with spaces after them up to the next whole step, which JSON reads past.
 export function padded(d: DaysAhead): Uint8Array {
@@ -163,9 +180,9 @@ export function padded(d: DaysAhead): Uint8Array {
 }
 
 // Seals a body daysProblem passed for exactly the devices in `boxes` (id -> raw box public key). A device not in it
-// can't open this parcel or any later one.
-export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>): Promise<Parcel> {
-  const h = { at: days.made, id: Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, "0")).join("") };
+// can't open this parcel or any later one. `n`: past every one sealed before.
+export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()): Promise<Parcel> {
+  const h = { at: days.made, n, id: Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, "0")).join("") };
   const raw = randomBytes(32);
   const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["encrypt"]);
   const { iv, ct } = await sealWith(ck, padded(onlyKnown(days)), bodyAad(h));
@@ -198,6 +215,8 @@ export async function openCalendar(boxPriv: CryptoKey, inbox: string, device: st
   }
 }
 
-// Whether `next` may take the place of `held`: never an older one, wherever it came from. The Worker and the device
-// both ask it.
-export const replaces = (next: Pick<Parcel, "at">, held: Pick<Parcel, "at"> | null | undefined): boolean => !held || next.at >= held.at;
+// Whether `next` may take the place of `held`; the Worker and the device both ask it. Its number must be higher, so one
+// sent again never does, and its days no older. The same days may be sealed again (`at` equal), on purpose: that is how
+// a device he removed drops out at once.
+export const replaces = (next: Pick<Parcel, "at" | "n">, held: Pick<Parcel, "at" | "n"> | null | undefined): boolean =>
+  !held || (next.n > held.n && next.at >= held.at);
