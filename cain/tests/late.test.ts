@@ -71,6 +71,13 @@ test("each job has its own time, and several owed at once are one line", () => {
   expect(r.owner[0]).toBe("1 build and 2 installs still aren't done, the oldest started at 9:05 AM, and Cain hasn't sorted them out. Reply OK to have him try again.");
 });
 
+test("jobs are named oldest first, then by name, whatever order the folder lists them in", () => {
+  const r = rig();
+  for (const [n, t] of [["cse_c", 5], ["cse_a", 5], ["cse_z", 0], ["cse_b", 5]] as const) r.job(n, T + t * MIN);
+  expect(r.run(T + 5 * H)).toEqual([1, 0]);
+  expect(r.cain[0].match(/cse_\w*/g)).toEqual(["cse_z", "cse_a", "cse_b", "cse_c"]);
+});
+
 test("nothing to the owner from 10 PM to 7 AM, then once in the morning if it is still there", () => {
   const r = rig();
   r.job("cse_b", at(1, 16, 5)); r.job("cse_gone", at(1, 16, 5));
@@ -223,7 +230,7 @@ test("odd files neither throw nor hide the others, and one that goes as it is lo
   r.job("cse_bad", T); chmodSync(join(r.dir, "cse_bad"), 0);   // can't be read, on Linux: a build
   r.job("cse_empty", T, ""); r.job("cse_ok", T); r.job("cse_future", T + 900 * H);
   expect(r.run(T + 5 * MIN, T + 4 * H)).toEqual([1, 0]);
-  expect(r.cain[0].match(/cse_\w*/g)!.sort()).toEqual(["cse_bad", "cse_empty", "cse_ok"]);
+  expect(r.cain[0].match(/cse_\w*/g)).toEqual(["cse_bad", "cse_empty", "cse_ok"]);
   r.job("cse_late", T + 10 * MIN);
   expect(r.run(T + 245 * MIN)).toEqual([1, 0]);   // counted from when it was first seen
   expect(r.cain[1]).toContain("cse_future");

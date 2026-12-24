@@ -53,7 +53,7 @@
 // keeps running through a Stop); the App's own stopped mode (the mode file says none) does.
 // Before every read or write under /data/probe or /run/cain/probe the folder is looked at
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
-import { appendFileSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
@@ -70,6 +70,7 @@ import type { SigninState } from "../c1/signin-facts";
 import { HEAL_PASS_S } from "./core";
 import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
+import { relay } from "../data-upkeep";
 import { lateJobs } from "./late";
 
 const env = process.env;
@@ -1211,7 +1212,7 @@ export function checkLate(p: Paths, now: number, tz: string, mode: string, notic
   checkFolder(p.dir);
   lateJobs({ now, tz, dir: p.jobs, stopped: mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined,
     file: p.late, write: writeWhole, mended: LATE_MENDED,
-    relay: (text) => appendFileSync(p.relay, JSON.stringify({ text }) + "\n"), say: (line) => notice("say", line), log });
+    relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
 }
 // The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.
 const faults = new Map<string, string>();

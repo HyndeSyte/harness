@@ -52,7 +52,7 @@ export function lateJobs(d: LateDeps): void {
   const { now, tz } = d;
   let names: string[];
   // No folder: nothing to judge, and nothing forgotten, as it may be back at the next pass.
-  try { names = readdirSync(d.dir); } catch (e: any) { if (e?.code === "ENOENT") return; throw e; }
+  try { names = readdirSync(d.dir).sort(); } catch (e: any) { if (e?.code === "ENOENT") return; throw e; }
   // Never tried again: a line that failed part way may be in, and the owner's line doesn't wait on it.
   let note = "";
   const tell = (text: string) => {
@@ -90,7 +90,7 @@ export function lateJobs(d: LateDeps): void {
   const when = (t: number) => `${day(t) === day(now) ? "" : `${day(t)} `}at ${fmt({ hour: "numeric", minute: "2-digit" }, t)}`;
   const hour = Number(fmt({ hour: "2-digit", hourCycle: "h23" }, now));
 
-  const all = Object.keys(jobs);
+  const all = Object.keys(jobs).sort((a, b) => jobs[a].start - jobs[b].start);   // the oldest first, then by name
   const k: Kept = { ...was, jobs }, open = hour >= DAY[0] && hour < DAY[1] && (!k.said || Math.abs(now - k.said) >= GAP_MS);
   const due = open ? all.filter((n) => jobs[n].cain && now - jobs[n].cain! >= OWNER_MS && (jobs[n].owner ?? 0) < 2) : [];
   const late = all.filter((n) => !jobs[n].cain && now - jobs[n].start >= (install.has(n) ? INSTALL_MS : BUILD_MS));
