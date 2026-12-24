@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.23
+## 0.35.24
 
 - **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
 - **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
