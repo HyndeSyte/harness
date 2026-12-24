@@ -3343,13 +3343,11 @@ class Controller:
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
             if not (h.change or h.undo) and (m is not None and m not in mine or self.site_taps.knows(h.message)):
-                # A copy the link posted of his signed tap on his site: checked and settled there, never as his words. One
-                # looked at before is known also when it isn't among the last 50 any more.
+                # A copy the link posted of his signed tap on his site: checked and settled there, never as his words.
                 link = getattr(self.discord_chat, "link", None)
                 got = self.site_taps.handle(h.message, link.site_proof) if hasattr(link, "site_proof") else None
                 if got is not None:
-                    h.finish(got.word, got.him or ("Not known yet." if got.word == "unread" else "That tap is settled."),
-                             **({"him": got.him} if got.him else {}))
+                    h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
                     return
             if m is None or m not in mine:
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "

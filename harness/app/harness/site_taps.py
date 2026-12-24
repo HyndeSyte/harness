@@ -156,15 +156,15 @@ class Taps:
         self._asked, self._sent = {}, set()                  # when `found` was last asked, by tap; the lines Discord took
 
     def handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:
-        """The tap behind the link's copy: what came of it. None: that copy is no tap, or no tap so far that could be read."""
+        """The tap behind the link's copy: what came of it. None: no tap that could be read."""
         try:
             return self._handle(copy, proof_of)
-        except Exception as e:                               # noqa: BLE001: a kind's fault, or the ledger's: never settled
+        except Exception as e:                               # noqa: BLE001: a kind's fault settles nothing
             log.error("a tap on his site couldn't be looked at: %s", type(e).__name__)
             return Word("unread")
 
     def knows(self, copy: str) -> bool:
-        """Whether this copy is one of a tap that was looked at, however far back in his DM it is by now."""
+        """Whether this copy is of a tap looked at before, however far back in his DM."""
         return self.ledger.get_meta(f"site_tap_copy:{copy}") is not None
 
     def _handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:

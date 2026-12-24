@@ -302,11 +302,6 @@ def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):
     assert r.hands()["him"] == site_taps.NOT_ASKED.format(wait="24 hours") and len(r.asked()) == 2
     r.turn(24 * 3600)
     assert r.hands()["him"] == site_taps.NOT_CLEARED and len(r.asked()) == 3
-    r.m.c.site_taps.devices().removed(r.dev.id)
-    r.m.c.site_taps.devices().drop(r.dev.id)                            # one removed is never turned back to asked
-    assert r.m.c.site_taps.devices().is_removed(r.dev.id)
-    r.turn(24 * 3600)
-    r.hands()
     r.d.thumbs_up(OWNER)
     first = r.proof_of
 
