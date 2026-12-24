@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, sync_engine, sync_proof
+from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, site_days, sync_engine, sync_proof
 from .calendar_change import CalendarChange, app_build, changes_from_options
 from .calendar_feed import CalendarFeeds
 from .config import Config
@@ -92,7 +92,8 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # Discord, through Cain: cards go to Cain's link, which shows them when Cain says;
     # taps come back to /press. The bot token reads his DM when Cain hands a request over.
     discord_token = lambda: vault.get("discord_bot_token")          # noqa: E731
-    chat = LinkChat(CainLink(discord_token), paused=lambda: commands.is_paused(ledger))
+    link = CainLink(discord_token)
+    chat = LinkChat(link, paused=lambda: commands.is_paused(ledger))
     engines = {
         "claude": AnthropicEngine(policy.MODELS["claude"],
                                   lambda: vault.get("anthropic_api_key"), transport,
@@ -183,6 +184,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
+    sync.site = site_days.SiteDays(sync, link.calendar)
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,

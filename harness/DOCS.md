@@ -1916,6 +1916,20 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## Your days ahead, for your site (0.29.6)
+
+After a calendar sync that changed something, and every 15 minutes, Harness hands Cain's link the next 42 days from your
+Gmail and Family calendars in one signed message on the Pi's own App network. Cain locks it for your added devices;
+Harness keeps no copy and logs only counts. Each event has its title, times and place, and whether it repeats or has
+other people on it; each drive and school run names its event. Left out: notes, who is on an event, links, mail addresses,
+events you declined, and everything Harness made itself, known by its own records and mark, never by a title. The message
+says when each calendar was last read whole, or that it never was. Work times aren't in it yet. Over 64 KB, the
+farthest days are dropped and it says where it ends.
+
+If the link doesn't take it (Cain is off, or older than this), that is one line in the log and a new try every 5
+minutes. It is put together after the sync's own turn and sent apart from it, so it can't hold up or stop the sync. While
+Harness is paused, or after the sync handed back to the old copiers, nothing is sent and the page shows how old its days are.
+
 ## What a new version must do before it is installed (0.29.5)
 
 The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up

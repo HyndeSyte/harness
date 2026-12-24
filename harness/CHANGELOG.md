@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.6
+
+- **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.
+- **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
+- **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
+- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly.
+
 ## 0.29.5
 
 - **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.

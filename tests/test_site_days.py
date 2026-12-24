@@ -1,0 +1,313 @@
+"""His days ahead for his site (site_days.py, 0.29.6): what goes in the message, what never does, and that sending it
+can't touch the sync. tests/fixtures/days-ahead.json is the example the site's side checks too (surface/shared/calendar.ts,
+daysProblem). All names, places and addresses are invented. No network but a local fake of Cain's link."""
+import json
+import logging
+import pathlib
+import re
+import threading
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from harness import caldav, site_days, sync_engine
+from harness.cain_relay import CainLink, LinkError
+from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, Src, Want,
+                                want_key)
+from fake_caldav import FAMILY_PATH
+from test_sync_engine import ADDRESS, TOMORROW, activate, at, fam_ics, settle, store, tick, timed, w  # noqa: F401
+
+FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "days-ahead.json"
+UTC = timezone.utc
+NOW = datetime(2027, 1, 5, 14, 0, 9, 250000, tzinfo=UTC)              # 9:00 AM at home
+TZ = "America/New_York"
+
+
+def canonical(body) -> str:
+    """canonical.ts: sorted keys, no spaces, UTF-8."""
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def u(day, hour, minute=0):
+    return datetime(2027, 1, day, hour, minute, tzinfo=UTC)
+
+
+def src(uid, title, start, end, cal=PERSONAL, inst="", **more):
+    return Src(cal=cal, uid=uid, inst=inst, start=start, end=end, all_day=not isinstance(start, datetime), title=title,
+               ext_id=uid, calendar_name=ADDRESS if cal == PERSONAL else "Family", **more)
+
+
+def want(role, s, start, end):
+    key = want_key(role, s.key, role)
+    return key, Want(PERSONAL, key, role, "Busy", start, end, False, s.key)
+
+
+def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False):
+    return site_days.build({s.key: s for s in srcs}, dict(wants), read or {}, tz=TZ, now=now, mine=mine, test=test)
+
+
+def example():
+    visit = src("v1", "Zebra haircut", u(5, 19, 30), u(5, 20, 15), location="12 Elm Street",
+                attendees=(ADDRESS, "sam@example.com"), organizer="sam@example.com")
+    school = src("s1", "School", u(6, 13), u(6, 20), cal=FAMILY, inst="20270106T130000Z")
+    return build([
+        visit, school,
+        src("t1", "Grandma’s visit 🎂", date(2027, 1, 3), date(2027, 1, 7), cal=FAMILY),
+        src("c1", "Call\nabout the roof https://meet.example.com/j/123", u(7, 15), u(7, 15, 30),
+            location="https://meet.example.com/j/123"),
+    ], [want(DRIVE_THERE, visit, u(5, 19, 5), u(5, 19, 30)), want(DRIVE_BACK, visit, u(5, 20, 15), u(5, 20, 45)),
+        want(SCHOOL_DROP, school, u(6, 12, 45), u(6, 13, 15)), want(ATTEND, school, u(6, 13), u(6, 20))],
+        read={PERSONAL: NOW, FAMILY: NOW - timedelta(minutes=1)})[0]
+
+
+def events(body):
+    return {e["t"]: e for e in body["events"]}
+
+
+# -- the shape ---------------------------------------------------------------------------------------------
+
+def test_the_shared_example_byte_for_byte():
+    assert canonical(example()) + "\n" == FIXTURE.read_text(encoding="utf-8")
+
+
+def test_the_example_says_what_it_should():
+    body = example()
+    assert (body["from"], body["to"], body["made"]) == ("2027-01-05", "2027-02-15", "2027-01-05T14:00:09Z")
+    assert body["read"] == {"me": "2027-01-05T14:00:09Z", "family": "2027-01-05T13:59:09Z", "work": None} and body["work"] == []
+    got = events(body)
+    visit, school = got["Zebra haircut"], got["School"]
+    assert visit["c"] == "me" and visit["p"] == "12 Elm Street" and visit["g"] is True and "r" not in visit
+    assert school["c"] == "family" and school["r"] is True and "g" not in school
+    assert got["Drive there"]["o"] == got["Drive back"]["o"] == visit["k"] and got["Drive there"]["c"] == "drive"
+    assert got["School drop-off"]["o"] == school["k"] and got["School drop-off"]["c"] == "school"
+    assert got["Grandma’s visit 🎂"]["s"] == "2027-01-03" and got["Grandma’s visit 🎂"]["e"] == "2027-01-07"
+    assert "p" not in got["Call about the roof"] and len(got) == 7
+    text = canonical(body)
+    assert not re.search(r"example\.com|sam@|v1|personal\|", text)
+    assert [(e["s"], e["k"]) for e in body["events"]] == sorted((e["s"], e["k"]) for e in body["events"])
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", e["k"]) for e in body["events"])
+
+
+def test_titles_are_kept_real_and_only_links_and_addresses_come_out():
+    for said, shown in (("Dinner@6.30", "Dinner@6.30"), ("Dr.Lee/Dr.Roe", "Dr.Lee/Dr.Roe"), ("Hotel: Marlow", "Hotel: Marlow"),
+                        ("Therapy (private)", "Therapy (private)"), ("Lunch with sam@example.com", "Lunch with"),
+                        ("Talk (zoom.example.us/j/9?p=x)", "Talk"), ("www.example.com", "(no title)"),
+                        ("\ufeff", "(no title)"), ("x\ud83d\u2028y", "x y"), ("é" * 300, "é" * 200)):
+        assert [e["t"] for e in build([src("a", said, u(6, 15), u(6, 16))])[0]["events"]] == [shown]
+
+
+def test_declined_cancelled_tests_and_the_past_stay_out_and_one_bad_event_costs_only_itself():
+    body, bad = build([
+        src("no", "Declined", u(6, 15), u(6, 16), partstat="DECLINED"), src("off", "Off", u(6, 15), u(6, 16), cancelled=True),
+        src("old", "Yesterday", u(4, 15), u(4, 16)), src("late", "Too far", date(2027, 2, 16), date(2027, 2, 17)),
+        src("bad", "Bad", u(6, 15), None), src("test", "Test", u(6, 15), u(6, 16)),
+        src("ok", "Fine", u(6, 15), u(6, 15)), src("odd", "Same day", date(2027, 1, 6), date(2027, 1, 6)),
+        src("room", "Room only", u(6, 15), u(6, 16), attendees=(ADDRESS, "x@resource.calendar.google.com")),
+    ], test=lambda k: "|test|" in k)
+    got = events(body)
+    assert set(got) == {"Fine", "Same day", "Room only"} and bad == 1
+    assert got["Same day"]["e"] == "2027-01-07" and "g" not in got["Room only"]
+
+
+def test_too_much_drops_the_farthest_days_and_says_where_it_ends():
+    many = [src(f"n{d}-{i}", "é" * 100, u(5, 15) + timedelta(days=d, minutes=i), u(5, 16) + timedelta(days=d, minutes=i))
+            for d in range(42) for i in range(5)]
+    body, _ = build(many)
+    assert "2027-01-05" < body["to"] < "2027-02-15"
+    assert len(json.dumps(body)) <= site_days.BYTES_MAX and len(canonical(body).encode()) <= site_days.BYTES_MAX
+    days = {e["s"][:10] for e in body["events"]}
+    assert max(days) == body["to"] and len(body["events"]) == 5 * len(days)
+    short = [src(f"m{i}", "x", u(5, 15) + timedelta(hours=i), u(5, 15) + timedelta(hours=i)) for i in range(900)]
+    assert len(build(short)[0]["events"]) <= 800
+
+
+# -- in the real sync --------------------------------------------------------------------------------------
+
+@pytest.fixture
+def site(w):
+    """The world with the sender on it, sending at once into `sent`; `answer` is raised when it isn't None."""
+    w.sent, w.answer = [], None
+
+    def send(body):
+        if w.answer is not None:
+            raise w.answer
+        w.sent.append(json.loads(json.dumps(body)))
+    w.e.site = site_days.SiteDays(w.e, send, spawn=lambda job: job())
+    return w
+
+
+def titles(w):
+    return sorted(e["t"] for e in w.sent[-1]["events"])
+
+
+def test_each_thing_once_with_the_sync_on(site, monkeypatch):
+    w = site
+    monkeypatch.setattr(sync_engine.sync_classes, "classes", lambda ledger, family, raw, tz, name="": {
+        s.key: "attend" if s.title == "Recital" else "none" for s in family})
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.g.put(timed("same1", "Recital", at(TOMORROW, 18), at(TOMORROW, 19)))
+    w.ic.seed(FAMILY_PATH + "rec1.ics", fam_ics("rec1", "Recital", at(TOMORROW, 18), at(TOMORROW, 19)))
+    activate(w)
+    roles = {r.role for c in (PERSONAL, FAMILY) for r in store(w).owned_in(c, live_only=True).values()}
+    assert {COPY, ATTEND} <= roles                                    # the App's own are really there
+    # Two events of one title, one on each calendar, are two: nothing goes by a title.
+    assert titles(w) == ["Dentist", "Recital", "Recital"]
+    assert {e["c"] for e in w.sent[-1]["events"] if e["t"] == "Recital"} == {"me", "family"}
+    assert w.sent[-1]["read"]["me"] and w.sent[-1]["read"]["family"]
+
+
+def test_the_old_copiers_copies_and_an_add_he_asked_for(site):
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.g.put(timed("block1", "Busy", at(TOMORROW, 9), at(TOMORROW, 10)))
+    # A copy he made by hand that the old copier follows: no mark of ours, only the ledger's row.
+    w.ic.seed(FAMILY_PATH + "hand1.ics", fam_ics("hand1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    asked = caldav.uid_for("made-up")
+    w.ic.seed(FAMILY_PATH + asked + ".ics", fam_ics(asked, "Book fair", at(TOMORROW, 11), at(TOMORROW, 12)))
+    stray = "hx-" + "7" * 32                                           # the App's mark, and no row and no ask
+    w.ic.seed(FAMILY_PATH + stray + ".ics", fam_ics(stray, "Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    now = w.clock().isoformat()
+
+    def row(table, **given):
+        cols = [r for r in w.ledger.db.execute(f"PRAGMA table_info({table})")]
+        vals = {r["name"]: given.get(r["name"], 0 if "INT" in r["type"] else now) for r in cols if r["notnull"] or r["name"] in given}
+        with w.ledger.tx() as db:
+            db.execute(f"INSERT INTO {table}({','.join(vals)}) VALUES({','.join('?' * len(vals))})", list(vals.values()))
+    w.ledger.db.execute("PRAGMA foreign_keys=OFF")
+    row("family_copies", key="k1", uid="hand1", href="", hand=1, state="live")
+    row("family_gmail", key="g1", event_id="block1", state="live")
+    row("family_adds", proposal_id="p1", job_id="j1", uid=asked, state="added")
+    tick(w)
+    assert titles(w) == ["Book fair", "Dentist"]
+
+
+def test_sent_on_a_change_and_every_fifteen_minutes_and_not_between(site):
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    tick(w, 20, 60)
+    del w.sent[:]
+    began = w.clock()
+    tick(w, 20, 3 * 60)                                                # an hour with no change
+    assert 3 <= len(w.sent) <= 5
+    made = [datetime.fromisoformat(b["made"].replace("Z", "+00:00")) for b in w.sent]
+    assert all(b - a >= timedelta(minutes=15) for a, b in zip(made, made[1:])) and made[0] >= began
+    w.g.edit("dentist1", summary="Dentist, moved")
+    n = len(w.sent)
+    tick(w, 20, 4)
+    assert len(w.sent) == n + 1 and titles(w) == ["Dentist, moved"]
+
+
+def test_a_calendar_never_read_says_so_and_a_failed_read_keeps_its_time(site):
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.ic.fail_reports = True
+    tick(w)
+    assert w.e.last_plan is None and titles(w) == ["Dentist"]
+    assert w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"]
+    w.ic.fail_reports = False
+    w.ic.seed(FAMILY_PATH + "f1.ics", fam_ics("f1", "Picnic", at(TOMORROW, 11), at(TOMORROW, 12)))
+    settle(w, 20)
+    assert titles(w) == ["Dentist", "Picnic"]
+    good = w.sent[-1]["read"]["family"]
+    w.ic.fail_reports = True
+    w.ic.seed(FAMILY_PATH + "f2.ics", fam_ics("f2", "Unseen", at(TOMORROW, 13), at(TOMORROW, 14)))
+    settle(w, 40)
+    kept = w.sent[-1]
+    assert good <= kept["read"]["family"] < kept["made"] and titles(w) == ["Dentist", "Picnic"]
+    # After a restart too, with Family still failing: the time of the last whole read the ledger holds.
+    w.e = w.make()
+    w.e.site = site_days.SiteDays(w.e, w.sent.append, spawn=lambda job: job())
+    tick(w)
+    assert w.sent[-1] is not kept and w.sent[-1]["read"]["family"] and titles(w) == ["Dentist", "Picnic"]
+    assert w.sent[-1]["read"]["family"] < w.sent[-1]["made"]
+
+
+def test_nothing_goes_while_the_sync_is_off_or_handed_back(site):
+    w = site
+    w.opt["mode"] = "off"
+    settle(w, 20)
+    assert w.sent == []
+    w.opt["mode"] = "shadow"
+    activate(w)
+    w.e.roll_back("a made-up reason", w.clock())
+    n = len(w.sent)
+    settle(w, 40)
+    assert len(w.sent) == n
+
+
+# -- the sending ----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("answer", [LinkError(404, "not found"), LinkError(403, "refused"), LinkError(0, "ConnectionRefusedError"),
+                                    LinkError(400, "events[0]: t"), RuntimeError("Dentist")])
+def test_a_link_that_doesnt_take_it_gives_one_line_and_quiet_and_the_sync_goes_on(site, caplog, answer):
+    w = site
+    caplog.set_level(logging.DEBUG, logger="harness.site_days")
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    w.answer = answer
+    activate(w)                                                        # the sync's own work is done all the same
+    lines = [r for r in caplog.records if r.name == "harness.site_days"]
+    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    w.answer = None
+    settle(w, 6)
+    assert titles(w) == ["Dentist"]                                    # and it goes once the link takes it
+    assert "Dentist" not in " ".join(r.getMessage() for r in caplog.records if r.name == "harness.site_days")
+
+
+def test_a_fault_in_putting_it_together_never_reaches_the_sync(site, monkeypatch, caplog):
+    w = site
+    monkeypatch.setattr(site_days, "build", lambda *a, **k: 1 / 0)
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    assert w.sent == [] and w.errors == []
+    assert sum(r.name == "harness.site_days" for r in caplog.records) == 1
+
+
+def test_the_sync_never_waits_for_a_slow_link_and_only_one_send_runs(w):
+    hold, began = threading.Event(), []
+
+    def slow(body):
+        began.append(body)
+        hold.wait(20)
+    w.e.site = site_days.SiteDays(w.e, slow)
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    try:
+        activate(w)                                                    # many turns, with the first send still held
+        assert len(began) == 1 and w.e.site._going
+    finally:
+        hold.set()
+
+
+def test_the_real_line_to_the_link_signs_it_and_an_older_link_refuses_it(monkeypatch):
+    from fake_servers import LinkHandler, LinkState
+    import http.server
+    st, got = LinkState("t" * 40), []
+    real = LinkHandler._ok
+
+    def ok(self, text=""):
+        got.append((self.command, self.path, text))
+        return real(self, text)
+    monkeypatch.setattr(LinkHandler, "_ok", ok)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LinkHandler)
+    srv.state = st
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        link = CainLink(lambda: "t" * 40, host="127.0.0.1", port=srv.server_address[1])
+        with pytest.raises(LinkError) as e:
+            link.calendar(example())
+        assert e.value.code == 404 and got[0][:2] == ("POST", "/calendar") and json.loads(got[0][2]) == example()
+    finally:
+        srv.shutdown()
+
+
+def test_the_built_app_sends_through_cains_link(tmp_path):
+    pytest.importorskip("fcntl")                                       # build() holds a lock Windows doesn't have
+    from harness import __main__ as program
+    from test_mail_judge_page import _shut
+    controller, _, _ = program.build(str(tmp_path), port=0, family_port=0)
+    try:
+        site = controller.sync.site
+        assert isinstance(site, site_days.SiteDays) and site.sync is controller.sync
+        assert site.send.__func__ is CainLink.calendar
+    finally:
+        _shut(controller)
