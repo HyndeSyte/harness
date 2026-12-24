@@ -68,12 +68,43 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 // The exporter's counts line (surface/export --unattended --dry-run).
 // vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
 // name-like word would have left out but for the owner's allow list (round 2, point 5).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number; unread?: number }
 export function countsOf(stderr: string): Counts | null {
   const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
   const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
   return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
+}
+// Cain 0.35.13: the counts without the rows that can't be read, which have a count of their own.
+export const readable = (c: Counts | null, unread = 0): Counts | null =>
+  c && unread <= c.other ? { ...c, rowsIn: c.rowsIn - unread, other: c.other - unread, unread } : null;
+// Cain 0.35.7: an open row with no line in state/surface.md yet can't be on the site, and new work adds them all day,
+// so the feed leaves them out of its counts (rows in, and other): they never make a jump in rows left out. The number
+// is the exporter's own, from its dry run line; one larger than its other rows is not taken. Review round 1, point 3:
+// only a row never on the site leaves the count. `lost` is how many of them were on the site at the last upload and
+// have lost their line since (lostRows): those still count as left out, so a truncated or badly merged
+// state/surface.md stops the upload. Null (can't tell) takes none out.
+export function lineRows(c: Counts | null, stderr: string, lost: number | null = null): Counts | null {
+  const nl = Number(/^Dry run: .* (\d{1,9}) with no line in state\/surface\.md yet\./m.exec(stderr)?.[1] ?? 0);
+  const take = lost === null ? 0 : nl - lost;
+  return c && take > 0 && nl <= c.other ? { ...c, rowsIn: c.rowsIn - take, other: c.other - take } : c;
+}
+// 0.35.8 review round 1, point 4: the rows on the site at the last upload (its up row digests) that are now open with
+// no line (the exporter's own noLine digests, intersected with them); a row the filter now holds for another reason is
+// counted where it is held, never here. Both sets are stable row ids (lib.ts rowIdPrint: the digest of the row's id,
+// never of its words), so a reworded row is the same row. Null when either isn't known: none taken out.
+export function lostRows(onSite: Set<string> | null, rows: { noLine?: string[] } | null): number | null {
+  if (!onSite || !rows?.noLine) return null;
+  return new Set(rows.noLine.filter((x) => onSite.has(x))).size;
+}
+// Review round 1, point 2: the basis a count of rows left out was made on. A saved count (the last upload's left, a dry
+// run's left) from before lineRows counted every row with no line too, so it can't be set against a count made now.
+// One from before is worked out again from its report: its held row digests are the rows its filter left out or
+// skipped (each row once), never more than it would count now, so the stop check is never looser. None: null, and
+// the next upload waits on a fresh dry run.
+export const BASIS = 2;
+export function leftBase(x: { left: number; basis?: number }, held: string[] | null | undefined): number | null {
+  return x.basis === BASIS ? x.left : held ? new Set(held).size : null;
 }
 export const leftOf = (c: Counts) => c.term + c.word + c.other;
 export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a-f]{64})/.exec(stderr)?.slice(1) ?? null;
@@ -81,6 +112,18 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
 // through the vocabulary or the allow list (Cain 0.24.0), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
+// Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
+// warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
+// a key to know it by; never its text. Null when the report has no such part.
+export const ROW_WARNINGS = "row warnings (fix the row in the record):";
+export interface Unread { key: string; name: string }
+export function unreadOf(report: string, pending: string): Unread[] | null {
+  const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
+  return part === undefined ? null : [...part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)].map(([, n]) => {
+    const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();
+    return { key: id ?? createHash("sha256").update(raw).digest("hex").slice(0, 16), name: id ?? `line ${n}` };
+  });
+}
 // The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
 // report has no such line (an exporter from before 0.24.0).
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
@@ -97,10 +140,12 @@ export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
 export const UP_PRINTS = "up row digests (every row up): ";
 // Review round 2: noId, how many held rows have no stable id (HELD_NO_ID); left out when the report doesn't say.
 export const HELD_NO_ID = "held rows with no stable id: ";
-export function rowsOf(report: string): { held: string[]; up: string[]; noId?: number } | null {
-  const held = printsOf(report, HELD_PRINTS), up = printsOf(report, UP_PRINTS);
+// 0.35.8 review round 1, point 4: noLine, the open rows with no line yet (NOLINE_PRINTS); none when the report doesn't say.
+export const NOLINE_PRINTS = "no line row digests (open rows with no line in state/surface.md yet): ";
+export function rowsOf(report: string): { held: string[]; up: string[]; noId?: number; noLine?: string[] } | null {
+  const held = printsOf(report, HELD_PRINTS), up = printsOf(report, UP_PRINTS), nl = printsOf(report, NOLINE_PRINTS);
   const n = report.split("\n").find((l) => l.startsWith(HELD_NO_ID))?.slice(HELD_NO_ID.length);
-  return held && up ? { held, up, ...(n !== undefined && /^\d+$/.test(n) ? { noId: Number(n) } : {}) } : null;
+  return held && up ? { held, up, ...(n !== undefined && /^\d+$/.test(n) ? { noId: Number(n) } : {}), ...(nl ? { noLine: nl } : {}) } : null;
 }
 // The rows up only through a word list that are new: not among the known digests (the approved dry run's and
 // the last upload's). They hold the upload only when they jump against the reference (the newer of the two),
@@ -147,13 +192,106 @@ export function carryHolds(c: Counts, prints: string[], last: LastUp, rows: { he
 // (id, the enabled id), kept until he approves another; noId when any of them had no stable id, or the report didn't
 // say. Every upload under a carry is refused (null when it may go) when a row about to go up is one of them, or when
 // the baseline, its stable ids or the check's row digests are missing.
-export interface Base { id: string; held?: string[]; noId: boolean }
-export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null): string | null {
+// 0.35.8 review round 1, point 7: cut, the rows whose approval record SAID_MAX later words pushed out; gone, the rows
+// whose words went when they left the open list. Kept so a refusal can say why (whyRefused).
+export interface Base { id: string; held?: string[]; noId: boolean; texts?: Record<string, Said[]>; out?: Texts; cut?: string[]; gone?: string[] }
+// Cain 0.35.7: what he held back is a row's words, not its number. texts keeps, per baseline row, every digest of its
+// words (feed/main.ts rowTexts) it was held back with: at his approval, and at each later check that still held it
+// (noteHeld). out keeps the baseline rows the last upload sent up, with the words they went up with (noteUp).
+// A baseline row may go up when it is on his site already with these very words; and, under a carry that has
+// uploaded before (proven: the same exporter, filter and added terms), with words never held: the record changed,
+// not the code, and the exporter judges them as it does a new row's. So a new exporter's first upload lets up no
+// baseline row that isn't up already, reworded or not. Words held before, a row with no words kept, or none
+// readable now, are refused as before: no exporter lets up what was held, at once or later.
+// Review round 1, point 1: each digest says how it was kept ("approval": at the upload that followed his approval;
+// "held": a later check). Only a row whose first digest was kept at his approval may go up for new words: one whose
+// words were first read later (every baseline from before 0.35.7) is refused, since the words it was held back with at
+// his approval were never seen. Point 8: at most SAID_MAX digests a row, the newest; the oldest dropped first, so a
+// row that loses its approval digest that way is refused from then on.
+export type Texts = Record<string, string>;
+export interface Said { d: string; how: "approval" | "held" }
+export const SAID_MAX = 32;
+const digestOf = (x: Said | string) => (typeof x === "string" ? x : x?.d);
+const mayGoUp = (base: Base, now: Texts, x: string, proven: boolean) => {
+  if (!now[x]) return false;
+  if (base.out?.[x] === now[x]) return true;
+  const t = base.texts?.[x];
+  return proven && Array.isArray(t) && t.length > 0 && typeof t[0] === "object" && t[0]?.how === "approval" && !t.some((y) => digestOf(y) === now[x]);
+};
+export function baseRefuses(base: Base | undefined, rows: { held: string[]; up: string[] } | null, now: Texts = {}, proven = false): string | null {
   if (!base?.held) return "no held row digests from the last approved upload";
   if (base.noId) return "a row the last approved upload held back has no stable id";
   if (!rows) return "the new check gave no row digests";
-  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x)).length;
+  const b = new Set(base.held), out = rows.up.filter((x) => b.has(x) && !mayGoUp(base, now, x, proven)).length;
   return out ? `${out} row${out === 1 ? "" : "s"} the last approved upload held back would go up` : null;
+}
+// `open`: the open rows' digests in the record now; a row no longer there loses its words (point 8). Null: none dropped.
+export function noteHeld(base: Base | undefined, rows: { held: string[] } | null, now: Texts, how: Said["how"] = "held", open: Set<string> | null = null): void {
+  if (!base?.held || !rows) return;
+  const b = new Set(base.held);
+  for (const x of rows.held) {
+    if (!b.has(x) || !now[x]) continue;
+    const t = base.texts?.[x] ?? [];
+    if (t.some((y) => digestOf(y) === now[x])) continue;
+    const all = [...t, { d: now[x], how }];
+    if (all.length > SAID_MAX && all.slice(0, all.length - SAID_MAX).some((y) => typeof y === "object" && y?.how === "approval")) base.cut = [...new Set([...(base.cut ?? []), x])];
+    (base.texts ??= {})[x] = all.slice(-SAID_MAX);
+  }
+  if (open && base.texts) for (const x of Object.keys(base.texts)) if (!open.has(x)) { delete base.texts[x]; base.gone = [...new Set([...(base.gone ?? []), x])]; }
+}
+// Point 7: why each baseline row about to go up is refused, in words he can act on (no row's text), each cause once.
+export function whyRefused(base: Base | undefined, rows: { up: string[] } | null, now: Texts = {}, proven = false): string[] {
+  if (!base?.held || base.noId || !rows) return [];
+  const b = new Set(base.held), out = new Set<string>();
+  for (const x of rows.up) {
+    if (!b.has(x) || mayGoUp(base, now, x, proven)) continue;
+    const t = base.texts?.[x], first = Array.isArray(t) && typeof t[0] === "object" ? t[0] : undefined;
+    out.add(!now[x] ? "a row's words can't be read now"
+      : t?.some((y) => digestOf(y) === now[x]) ? "a row's words now are words held back before"
+      : !proven ? "a new exporter's first upload lets up no row held back at his approval"
+      : base.gone?.includes(x) ? "a row held back at his approval left the open list and reopened, so its words at his approval are gone"
+      : base.cut?.includes(x) ? `a row held back at his approval was reworded more than ${SAID_MAX} times, which pushed out its record of his approval`
+      : first?.how === "approval" ? "a row held back at his approval would go up"
+      : "a row held back at his approval has no record of its words then (kept before 0.35.7)");
+  }
+  return [...out];
+}
+export function noteUp(base: Base | undefined, rows: { up: string[] } | null, now: Texts): void {
+  if (!base?.held) return;
+  const up = new Set(rows?.up ?? []);
+  base.out = Object.fromEntries(base.held.filter((x) => up.has(x) && now[x]).map((x) => [x, now[x]]));
+}
+// Cain 0.35.7: the dry run his Turn it on card is for (the link's /feed-dry): the newest passing one made under this
+// filter since the last upload, with its six card numbers (rows in, private term, word, up, vocabulary, allow list); a
+// dry run from before 0.35.7 kept none, so they are read from its notice as it was raised. No numbers, no card.
+// 0.35.8 review round 1, point 5: the notice's third count is word and other together, so it goes in as other (word 0).
+export const dryNumbers = (cause: string | undefined, id: string): number[] | undefined =>
+  new RegExp(`^${id}( \\d{1,9}){6}( again)?$`).test(cause ?? "") ? cause!.split(" ").slice(1, 7).map(Number).map((x, i) => (i === 2 ? 0 : x)) : undefined;
+// Round 2, point 1: none when any newer dry run exists, under any filter, failed or not.
+export function standingDry<T extends { owner: string; pass: boolean; prints?: string[]; at: number }>(dry: Record<string, T>, owner: string, since: number): [string, T] | null {
+  const xs = Object.entries(dry).filter(([k, x]) => /^[0-9a-f]{16}$/.test(k) && x.pass && !!x.prints && x.owner === owner && x.at > since);
+  const top = xs.sort((a, b) => b[1].at - a[1].at)[0];
+  return top && !Object.entries(dry).some(([k, x]) => k !== top[0] && x.at > top[1].at) ? top : null;
+}
+// Cain 0.35.7: a site that stays behind is put in front of Cain once, to write where he reads at every check-in (an
+// item in his record), and once more when it clears. Told only after PAUSE_TELL, so a retry that heals says nothing;
+// the caller keeps `told` only once the link took its line. Review round 1, point 6: a tick is "ok" (it uploaded, or
+// nothing was due), "benign" (an explicit list: a setup wait, the failed dry run's backoff) or "paused" (anything else).
+// 0.35.8 review round 1, point 1: benign means only that a single one doesn't start the clock. The first benign tick
+// with no pause leaves a soft one; a second in a row makes it a pause from the first, and a pause advances to its tell on
+// benign ticks as on paused ones, so a dry run that keeps failing, or setup that never finishes, is told. Point 2: an
+// ok tick after a told pause says back once, with no pause: the caller clears it once the link took the line.
+export const PAUSE_TELL = 30 * MIN;
+export interface Pause { since: number; told?: boolean; soft?: boolean }
+export const UP_OK = new Set(["uploaded", "up to date"]);
+export const BENIGN = new Set(["the dry run failed; it runs again later"]);
+export const tickKind = (why: string, setupWait: boolean): "ok" | "benign" | "paused" => (UP_OK.has(why) ? "ok" : setupWait || BENIGN.has(why) ? "benign" : "paused");
+export function pauseStep(p: Pause | undefined, kind: "ok" | "benign" | "paused" | boolean, now: number): { pause?: Pause; say?: "paused" | "back" } {
+  const k = kind === true ? "ok" : kind === false ? "paused" : kind;
+  if (k === "ok") return p?.told ? { say: "back" } : {};
+  if (k === "benign" && !p) return { pause: { since: now, soft: true } };
+  const q: Pause = p && !(p.soft && k === "paused") ? { since: p.since, ...(p.told ? { told: true } : {}) } : { since: now };
+  return { pause: q, ...(!q.told && now - q.since >= PAUSE_TELL ? { say: "paused" as const } : {}) };
 }
 // Cain 0.29.1, review round 1: a carry in force, checked on every use against the live inputs it was made under (the
 // filter digest, the added terms digest, the enabled value) and the exporter it was made for. "end" ends it for good
@@ -472,17 +610,25 @@ export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string)
 // The overdue promises for his site, from the record keeper's own status (/data/record-holds.json, its `overdue`,
 // worked out by record/core.ts and never again here): the item each is on and its days late. Its words, party and
 // area stay on the Pi. Null when it isn't a current count: an unreadable status, an error in place of a count, one
-// the keeper marked stale, one older than LATE_MAX_AGE (the keeper works it out every round), or an item that isn't
-// a code as the keeper takes one. Never a zero. Null too when the keeper has never seen a promise recorded (its
-// `commitments`: missing, or none held): nothing written down is not nothing late, and the site says it can't tell.
-export const LATE_MAX_AGE = HOUR;
+// the keeper marked stale, one older than LATE_MAX_AGE (the keeper works it out every round), one dated more than
+// LATE_SKEW ahead of this clock, or an item that isn't a code as the keeper takes one. Never a zero. Null too when
+// the keeper has never seen a promise recorded: its `commitments.next` (record/core.ts, the next K id, 1 in an empty
+// store and stepped by every commitment made, never lowered) is missing or 1. A lifetime marker, not the count held,
+// so a store whose promises were all cleared still counts zero late. Nothing written down is not nothing late, and
+// the site says it can't tell.
+export const LATE_MAX_AGE = HOUR, LATE_SKEW = 5 * MIN;
 // record/core.ts's ITEM, held the same by a test; not imported, since the signer (side.ts) loads this file.
 export const LATE_ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
-export function lateOf(status: string | null, now: number): { item: string; days: number }[] | null {
+export interface Late { item: string; days: number }
+// What the exporter reads them from (surface/README.md, version 8): a file of their own, the count with the list.
+export const overdueFile = (list: Late[] | null) => JSON.stringify(list && { count: list.length, list });
+export function lateOf(status: string | null, now: number): Late[] | null {
   let o: any, held: unknown;
-  try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.count; } catch { return null; }
-  if (!isCount(held) || held < 1) return null;
-  if (!o || typeof o !== "object" || o.error || o.stale || !isIsoTime(o.at) || Math.abs(now - Date.parse(o.at)) > LATE_MAX_AGE) return null;
+  try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.next; } catch { return null; }
+  if (!isCount(held) || held <= 1) return null;
+  if (!o || typeof o !== "object" || o.error || o.stale || !isIsoTime(o.at)) return null;
+  const age = now - Date.parse(o.at);
+  if (age > LATE_MAX_AGE || age < -LATE_SKEW) return null;
   if (!Array.isArray(o.list) || o.list.length !== o.count) return null;
   const list = o.list.map((c: any) => ({ item: c?.item, days: c?.days }));
   return list.every((c: any) => typeof c.item === "string" && LATE_ITEM.test(c.item) && isCount(c.days) && c.days > 0) ? list : null;

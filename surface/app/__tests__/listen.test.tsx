@@ -307,6 +307,13 @@ test("no button while only a service's voices are offered; it shows when one on 
   expect(screen.queryByTestId("listen-start")).not.toBeNull();
 });
 
+test("under version 8 it reads what is overdue as counted, and one that couldn't be counted never as all clear", () => {
+  const says = (overdue: unknown) => script({ ...toBoard({ ...makeFixture(now), waiting: [], overdue }), items: [], themes: [], unwritten: 0, hidden: 0 }, now).state;
+  expect([says({ count: 0, list: [] }), says(null), says({ count: 2, list: [] }), says({ count: 1, list: [{ item: null, days: 3 }] })]).toEqual([
+    "All clear. Nothing is open.", "Nothing is open.", "Nothing is open.", "Nothing needs you. One promise is overdue.",
+  ]);
+});
+
 test("nothing that needs him: the state line, and that is all", () => {
   render(<Voice of={{ ...board, waiting: [], items: [] }} />);
   tap("listen-start");
