@@ -58,6 +58,13 @@ def note_stopped_undo(ledger: Ledger, kind: str, target: str, words: str, db) ->
     note_stopped(ledger, key, db)
 
 
+def undo_held(ledger: Ledger, kind: str, target: str) -> bool:
+    """Whether an Undo kept while stopped (note_stopped_undo) is still kept: not dropped, and still to be done."""
+    key = f"{UNDO}{kind}:{target}"
+    return ledger.get_meta(UNDO_WORDS + key) is not None and not _dropped(ledger, key) \
+        and _undo_waiting(ledger.db, key)
+
+
 def _dropped(ledger: Ledger, key: str) -> bool:
     return ledger.db.execute("SELECT 1 FROM events WHERE kind='stopped_dropped' AND detail=? LIMIT 1",
                              (json.dumps({"job": key}, sort_keys=True),)).fetchone() is not None

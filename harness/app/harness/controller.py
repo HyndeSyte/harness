@@ -197,7 +197,8 @@ class Controller:
         self._handover_jobs: dict[str, list] = {}
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
-        self._site_tell_next, self._site_tell_ill = datetime.min.replace(tzinfo=timezone.utc), False
+        # _site_tell_ill None: not known yet, so the first pass after a start sets the health item either way.
+        self._site_tell_next, self._site_tell_ill = datetime.min.replace(tzinfo=timezone.utc), None
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -3375,7 +3376,9 @@ class Controller:
         if h.undo:
             self._undo_handover(h, str(m["id"]), site=site)
             return
-        text, flags, reply_to = (site.text, [], None) if site else self._discord_words(m, msgs, owner)
+        # Words his device didn't sign are the link's claim: they make the request so his card can show it, and
+        # nothing goes on from them without his tap (runner._on_change).
+        text, flags, reply_to = (site.text or site.claimed, [], None) if site else self._discord_words(m, msgs, owner)
         if reply_to and self.mail_dates is not None:
             # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
             # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
@@ -3391,7 +3394,7 @@ class Controller:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
         if site:
-            origin.update(sent_at=site.at.isoformat(), site=site.device, about=site.about)
+            origin.update(sent_at=site.at.isoformat(), site=site.device, about=site.about or "")
         note = ""
         if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
@@ -3414,7 +3417,7 @@ class Controller:
             # Before the request exists, so no crash can leave one that reads as a Discord request (site_of).
             self.ledger.set_meta(f"site_msg:{m['id']}", json.dumps(
                 {"device": site.device, "message": str(m["id"]), "label": site.label, "text": site.text,
-                 "bound": site.bound}))
+                 "bound": site.bound, **({} if site.bound else {"claimed": site.claimed})}))
         jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
         if jobs:
             job_id = jobs[0]
@@ -3477,7 +3480,7 @@ class Controller:
         try:
             s = site_words.read(proof, self.ledger.now())
         except site_words.NotHis as why:
-            h.finish("refused", f"Not taken as his message from his site: {why}. Nothing changed.")
+            h.finish("refused", f"Not taken as his message from his site: {scrub.scrub(str(why))}. Nothing changed.")
             return None
         why = site_words.limits(params) if params is not None else ""
         if why:
@@ -3485,8 +3488,9 @@ class Controller:
             return None
         devices = self._site_devices()
         if proof.get("added") is not True:
-            # Refused, and the device stays on this App's list: the link's word can stop a change, never undo his
-            # thumbs up (he takes that back himself, Devices.stands).
+            # Removing a device is his defence for a lost one; the link's later "added again" never undoes it:
+            # the row stays, marked removed, until his thumbs up on a new message (Devices.cleared).
+            devices.removed(s.device)
             h.finish("refused", "That device isn't added to his site now, so nothing was done. Nothing changed.")
             return None
         try:
@@ -3495,7 +3499,14 @@ class Controller:
             h.finish("error", f"The specialist couldn't read Discord ({scrub.scrub(e.code)}). Nothing changed.")
             return None
         if not cleared:
-            h.finish("refused", site_words.WAITING)
+            h.finish("refused", site_words.REMOVED if devices.is_removed(s.device) else site_words.WAITING)
+            return None
+        if s.bound:
+            devices.signs(s.device, seen=True)
+        elif params is None or devices.signs(s.device):
+            # Unsigned words write nothing with no card: an undo never; a change never once this device has signed
+            # (a page open from before, or changed words). A device that never has gets his card, as before.
+            h.finish("refused", site_words.RELOAD if devices.signs(s.device) else site_words.NO_UNDO)
             return None
         if not site_words.once(self.ledger, s, str(m["id"])):
             h.finish("refused", "That signed message from his site was already used for another one, so nothing "
@@ -3516,7 +3527,10 @@ class Controller:
         if not isinstance(signed, dict) or signed.get("device") != device:
             return "I couldn't check that the device it came from is still added to your site"
         try:
-            if proof.get("added") is not True or not devices.stands(device, proof.get("key")):
+            if proof.get("added") is not True:
+                devices.removed(device)      # as in _site_signed: marked, and good again only by a new thumbs up
+                return "the device it came from is no longer added to your site"
+            if not devices.stands(device, proof.get("key")):
                 return "the device it came from is no longer added to your site"
         except DiscordError:
             return "I couldn't read your thumbs up for that device in Discord"
@@ -3528,45 +3542,67 @@ class Controller:
         _finish) or with the undo (site_tell:undo:<proposal>, said once the undo has settled, as it went), and
         stays until Discord took it: tried again every SITE_TELL_AGAIN, with one health item while any has waited
         SITE_TELL_LATE."""
+        cc = self.calendar_change
+        if not cc.site_tells:
+            return
         rows = self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'site_tell:%' ORDER BY key").fetchall()
         now = self.ledger.now()
         late = False
+        left = 0
         for row in rows:
             try:
                 kept = json.loads(row["value"])
                 at = datetime.fromisoformat(kept["at"])
             except (ValueError, KeyError, TypeError):
-                kept, at = {}, now
+                # A row that doesn't read still stands for a change: he is told of one, in general words.
+                log.warning("a kept line for a change made from his site doesn't read; a general one goes instead")
+                kept, at = {"text": "From your site: a calendar change was made. If that wasn't you, say "
+                                    "\"undo that\" here."}, now
             text = kept.get("text")
             if row["key"].startswith("site_tell:undo:"):
+                pid = row["key"].rsplit(":", 1)[-1]
                 u = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
-                                           (row["key"].rsplit(":", 1)[-1],)).fetchone()
+                                           (pid,)).fetchone()
                 state = (u["undo_state"] if u is not None else "") or "none"
-                if state in ("requested", "undoing", "settling"):
-                    continue
-                what = str(kept.get("words") or "a change").removeprefix("Undoing ")
-                text = site_words.told_text({**(kept.get("mark") or {}), "undo": True},
-                                            (f"Undone: {what}" if state == "undone" else
-                                             f"An undo was asked for and did not go through: {what}"))
+                what = str(kept.get("words") or "a change")
+                mark = {**(kept.get("mark") or {}), "undo": True}
+                held = kept.get("held") and commands.undo_held(self.ledger, "calendar_change", pid)
+                if state == "undone":
+                    text = site_words.told_text(mark, f"Undone: {what}")
+                elif state in ("requested", "undoing", "settling") or (held and kept.get("said")):
+                    text = None                  # still under way, or kept while paused and already said so
+                elif held:
+                    text = site_words.told_text(mark, f"An undo was asked for while changes are paused, so it "
+                                                      f"waits for you to turn them back on: {what}")
+                else:
+                    text = site_words.told_text(mark, f"An undo was asked for and did not go through: {what}")
+                waits = state != "undone" and (text is None or held)
+            else:
+                waits = False
             if text and now >= self._site_tell_next:
                 try:
                     self.discord.api.send(self.discord.dm(), text)
                     text = None
+                    if waits:                    # the paused words are out; the row stays for how it ends
+                        self.ledger.set_meta(row["key"], json.dumps({**kept, "said": True}))
                 except DiscordError as e:
                     self._site_tell_next = now + SITE_TELL_AGAIN
                     log.warning("the line for a change made from his site isn't out yet (%s): tried again",
                                 scrub.scrub(e.code))
-            if not text:
+            if not text and not waits:
                 with self.ledger.tx() as db:
                     db.execute("DELETE FROM meta WHERE key=?", (row["key"],))
-            elif now - at >= SITE_TELL_LATE:
-                late = True
+            else:
+                left += 1
+                late = late or now - at >= SITE_TELL_LATE    # a line not out, or an undo still not settled
+        cc.site_tells = left > 0
         sync = self.sync
         if sync is not None and late != self._site_tell_ill:
             try:
                 if late:
-                    sync._raise_once(Issue(SITE_TELL_HEALTH, "site", "A calendar change was made from his site and "
-                                           "the calendar App's own line about it hasn't reached his Discord.", now))
+                    sync._raise_once(Issue(SITE_TELL_HEALTH, "site", "A calendar change or undo from his "
+                                           "site has waited over 10 minutes for the calendar App's own line "
+                                           "about it in his Discord.", now))
                 else:
                     sync.store.clear_health(SITE_TELL_HEALTH)
                 self._site_tell_ill = late
@@ -3621,17 +3657,18 @@ class Controller:
                 h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
                          + "). Nothing more was undone.")
             return
+        if site is not None and h.undo != "last":
+            h.finish("refused", "Not undone: from his site only his last change there can be undone. Nothing changed.")
+            return
         if site is not None:
             why = self._site_stands(site.device, asked_in)
             if why:
                 h.finish("refused", f"Not undone: {why}. Nothing changed.")
                 return
-        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id, site_only=site is not None)
-        if site is not None and pid is not None:
-            # Said by this App itself once the undo has settled, as it went (_site_tell).
-            self.ledger.set_meta(f"site_tell:undo:{pid}", json.dumps(
-                {"mark": {"device": site.device, "label": site.label, "text": site.text}, "words": words,
-                 "at": self.ledger.now().isoformat()}))
+        # From his site: the App's line about the undo is written in the undo's transaction (undo_by_words).
+        status, words, pid = cc.undo_by_words(
+            h.undo, self.config.owner_user_id, site_only=site is not None,
+            site=None if site is None else {"device": site.device, "label": site.label, "text": site.text})
         if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
