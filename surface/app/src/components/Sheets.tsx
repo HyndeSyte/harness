@@ -4,6 +4,7 @@
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
@@ -95,6 +96,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
+  const { id } = useAnswering();
   const [text, setText] = useState(prefill ?? "");
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
@@ -170,6 +172,12 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.edge, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
+      {/* The same ID is in the Discord message that asks about a change sent from this device. */}
+      {id ? (
+        <T variant="footnote" color={theme.muted} testID="talk-device-id" style={{ marginTop: 6 }}>
+          {`This device's ID: ${id.match(/.{4}/g)?.join(" ")}`}
+        </T>
+      ) : null}
       {mode !== "copy" && problem === "long" ? (
         <T variant="footnote" color={theme.muted} role="alert" testID="talk-long" style={{ marginTop: 6 }}>
           {`That's more than one message holds (${TEXT_MAX.toLocaleString("en-US")} characters). Shorten it, or send the rest next.`}
