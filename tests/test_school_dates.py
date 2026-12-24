@@ -700,7 +700,7 @@ def test_a_change_waits_out_the_night_unless_its_about_the_next_day(s):
 def test_a_school_day_off_or_a_coachs_change_is_not_a_change_here(s):
     get(s, "Team practice", "Practice on Nov 9 is cancelled.", item("Practice", N, school=False, cancelled=True),
         frm="coach@rec.example")
-    assert family(s) == [] and told(s)[0][0].startswith("<b>An email calls this off. I haven't changed Family")
+    assert family(s) == [] and told(s) == []
 
 
 def test_undo_leaves_an_event_someone_edited(s):

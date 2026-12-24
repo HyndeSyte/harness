@@ -11,7 +11,6 @@ from harness.school_dates import _DATE, _is, _undotted, plain, stated
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_school_dates import CONCERT, CONCERT_TEXT, PUT, family, get, item, no_network, s, seed, tap, told  # noqa: F401
-from test_school_moves import KEPT, h, news  # noqa: F401
 
 TODAY, DAY = date(2026, 10, 21), date(2026, 12, 10)
 C = "The winter concert is Thursday, Dec 10 at 6 PM."
@@ -304,21 +303,3 @@ def test_a_shared_platform_address_adds_nothing_without_a_tap_unless_it_is_liste
     [(text, buttons)] = told(s)
     assert (family(s) == PUT) is direct and buttons == (["Undo"] if direct else ["Apply", "Leave it"])
     assert direct or "isn't in school_senders" in text and "6:30 PM" in text
-
-
-def test_a_move_that_could_mean_either_of_two_events_reaches_him_as_a_card(h):
-    """Which one is meant can't be said: Family is left alone, and the card is in what's sent to him, not just made."""
-    seed(h, "Winter concert", "DTSTART;VALUE=DATE:20261212", "DTEND;VALUE=DATE:20261213")
-    before = family(h)
-    text, buttons = news(h, "The winter concert has moved to Dec 15.", t.concert("2026-12-15", moved=True))
-    assert KEPT in text and buttons == ["Apply", "Leave it"] and family(h) == before
-    [sent] = h.last                                      # the bot's own record of what went out
-    assert "Winter concert" in sent[1] and h.ledger.db.execute(
-        "SELECT COUNT(*) FROM mail_dates WHERE state='fam_ask'").fetchone()[0] == 1
-
-
-def test_cancelled_and_moved_with_no_date_gives_the_message_and_no_card(h):
-    """The new day is only a weekday, so no move can be offered; and it isn't just off, so no removal either."""
-    text, buttons = news(h, "The winter concert is cancelled and moved to Monday.", item(
-        "Winter concert", "2026-12-10", cancelled=True))
-    assert buttons == [] and KEPT in text and "Winter concert" in text and family(h) == PUT

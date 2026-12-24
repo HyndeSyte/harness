@@ -311,8 +311,7 @@ camp, doctor or seller, another school, his own studies or work, something passe
 date in words of the sentence that gives its day. sure: true only \
 when the email itself gives this one day and any time you list: nothing guessed, worked out or repeating. cancelled: \
 true only when it calls off a school date (then list it, by its plain name, on that day). was: the day a rescheduled \
-date was before (YYYY-MM-DD), if given, else empty. One put off with no new day is cancelled: on the day it was, or \
-today's date with sure false if not given.
+date was before (YYYY-MM-DD), if given, else empty.
 settled: true only when the date stands as written: nothing in the email calls it off, moves, strikes out, corrects \
 or leaves it open, or limits it to a grade, class or school that isn't clearly the children's own.
 
@@ -561,7 +560,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         at = at if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at) else ""
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
         moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
-        change = bool(m) and (off or bool(school) and moved)
+        change = bool(m and school) and (off or moved)
         direct = bool(m and school) and not change and it.get("sure") is True and school_dates.shown(
             m, what, day, at, today, output["items"])
         direct = it.get("settled") is True and direct
@@ -570,7 +569,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
                          school, bool(direct), off, change,
-                         school_dates.change(m, what, day, was, it) if change else "day" * (direct == "day"),
+                         school_dates.written(m.text, was) if change and was != str(day) else "day" * (direct == "day"),
                          bool(m and m.proven and m.proven == sender_of(m.sender))))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]

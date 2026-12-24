@@ -228,7 +228,6 @@ class Controller:
             self.calendar_change.after_fast = self._newer_since
         if self.mail_dates is not None:
             self.mail_dates.to_family = self._mail_to_family if self.calendar_change is not None else None
-            self.mail_dates.school.change = self._mail_change
             cc = self.calendar_change
             self.mail_dates.family_on = (lambda: cc.on()) if cc is not None else (lambda: False)
         self.canary = daily.Canary(self.ledger, self.config, self.engines, self.executor,
@@ -322,20 +321,16 @@ class Controller:
             first = last = day.isoformat()
         change = {"calendar": "family", "op": "add", "title": title, "dates": "", "start": first,
                   "end": last, "days": "", "until": "", "location": "", "kind": "", "every": ""}
-        self._mail_change(change, f"From his mail, for the Family calendar: {title}, {day:%a %b} {day.day}", "mail_family")
-        return True
-
-    def _mail_change(self, change: dict, said: str, kind: str = "mail_change") -> bool:
-        """One change to Family, tapped on a mail's card. Whether it was handed over."""
         d = effects.REGISTRY[effects.CALENDAR_CHANGE]
         try:
             params = d.validate({"changes": [change]})
         except effects.ParamError as e:
             log.warning("mail date for Family couldn't be offered: %s", str(e)[:80])
-            return False
+            return True
         owner = self.config.owner_user_id
         with self.ledger.tx() as db:
-            job_id = self.ledger.made_job(owner, said, kind=kind, db=db)
+            job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
+                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never

@@ -1628,14 +1628,7 @@ that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email too long to read whole always asks.
 
-A move or cancellation in the school's own new mail (proven as above, listed or not) gets a card with *Move it* or
-*Take it off* in place of that message, when the email says it in plain words and only one event can be meant, one
-Harness put on Family from the same address's mail (or another at the school's own domain, when this email writes the
-event's day). A cancellation gets one only when the email says nothing else that could change it: a second date, a
-heading or a condition means only the message. Nothing is moved or taken off without that tap. An event
-that runs over more than one day gets only the message. A move is one write,
-read back, so the event is never off both days, and one *Undo* puts either back. The card says so when someone has
-changed the event since; if it changes after the card, the tap leaves it alone. A listed address's mail is always read.
+A listed address's mail is always read, whatever its subject.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
