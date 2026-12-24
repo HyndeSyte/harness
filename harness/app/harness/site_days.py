@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from . import scrub
 from .cain_relay import LinkError
 from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK
 from .sync_store import ACTIVE, SHADOW
@@ -228,7 +229,7 @@ class SiteDays:
                 self._plan, self._day, self._sent = plan, day, same
                 self._sent_at, self._failed_at, self._said, self._bad = now, None, False, bad
             except LinkError as e:
-                self._failed(now, f"the link answered {e.code}" if e.code else "no answer")
+                self._failed(now, scrub.scrub(f"the link answered {e.code}") if e.code else "no answer")
             except Exception as e:               # noqa: BLE001
                 self._failed(now, type(e).__name__)
             finally:
