@@ -1084,16 +1084,18 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   "not one of the devices" is said as that and asked about every 30 seconds. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
-  It follows the newest copy: an event gone from it says so and offers no directions, one from an old copy says how old, and
-  with the days hidden the sheet shows none. Work and what couldn't be shown open nothing.
-- One event's address is `/days#event=<its k>` (`eventPath`): the page opens with that event's sheet up. What follows the `#`
-  never leaves the device.
+  It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
+  old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is
+  given the place alone, never this site's address.
+- One event's address is `/days#event=<its k>`: the page opens with that event's sheet up, once, and takes the `#` off. What
+  follows it never leaves the device.
 - A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
   (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
   A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
   one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id
-  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise. Another tab
+  raising it is seen at once.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
 - A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,

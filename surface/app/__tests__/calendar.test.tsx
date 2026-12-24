@@ -3,12 +3,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayHeading, dayOf, directions, entries, eventAt, eventDrive, eventPath, eventWhen, homeRow, isStreet, leaveLine, mark, missing, nextOf, plusDays, times, todayAt } from "../src/calendar";
+import { awayLine, calendarNotice, clash, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, homeRow, isStreet, leaveLine, mark, missing, nextOf, plusDays, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY } from "../src/calendar-keep";
 import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
@@ -51,6 +50,7 @@ const show = (days: DaysAhead | null, over: Partial<Calendar> = {}, at = now, el
   return render(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "none", days, ...over }}>{page(el)}</CalendarContext.Provider>);
 };
 beforeEach(() => {
+  window.location.hash = "";
   mockPush.mockClear();
   mockParams = {};
 });
@@ -163,6 +163,17 @@ describe("a parcel as days", () => {
     expect(run(at(5, 10), at(5, 10, 30))).toEqual(["10:00 AM", "to 10:30", null]);
     const d = daysOf([ev("school", at(5, 8), at(5, 15), { t: "School", c: "family" }), ev("run", at(5, 7, 45), at(5, 8, 15), { c: "school", o: "school" })]);
     expect(entries(d).find((e) => e.k === "run")).toMatchObject({ from: Date.parse(at(5, 8)), to: Date.parse(at(5, 8, 15)), leave: Date.parse(at(5, 7, 45)) });
+  });
+
+  test("a drive to a school run that starts earlier keeps its time; a run that holds both bells is told by neither", () => {
+    const run = (school: [string, string], over: DayEvent[] = []) => {
+      const d = daysOf([ev("school", ...school, { t: "School", c: "family" }), ev("run", at(5, 7, 45), at(5, 8, 15), { c: "school", o: "school" }), ...over]);
+      return entries(d).find((e) => e.k === "run")!;
+    };
+    const day: [string, string] = [at(5, 8), at(5, 15)];
+    expect(run(day, [ev("early", at(5, 7, 20), at(5, 7, 45), { c: "drive", o: "run" })])).toMatchObject({ from: Date.parse(at(5, 8)), leave: Date.parse(at(5, 7, 20)) });
+    expect(run(day)).toMatchObject({ from: Date.parse(at(5, 8)), leave: Date.parse(at(5, 7, 45)) });
+    expect(run([at(5, 7, 50), at(5, 8, 10)])).toMatchObject({ from: Date.parse(at(5, 7, 45)), leave: null });
   });
 
   test("an end on another date than its start says so, in the line and in the title", () => {
@@ -368,16 +379,23 @@ describe("the page", () => {
     expect(work.textContent).toContain("Work");
   });
 
-  test("an event opens its own sheet: when, the drive, where, and Directions only for a street; it offers no change", () => {
-    const open = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+  test("an event opens its own sheet: when, the drive, where, and Directions only for a street; it offers no change", async () => {
+    const open = jest.spyOn(window, "open").mockReturnValue(null);
     show(makeDays(now));
     const row = (t: RegExp) => screen.getAllByTestId(/^event-/).find((n) => t.test(n.textContent!))!;
     act(() => void fireEvent.click(row(/Dentist/)));
     expect(text("event-when")).toBe("Tuesday, January 5, 10:30 AM to 11:15 AM");
     expect(text("event-sheet")).toContain("Leave by 10:05 AM");
     expect(label("directions")).toBe("Directions to Mill House Dental, 12 Mill Lane, Appleford");
-    tap("directions");
-    expect(open).toHaveBeenCalledWith(directions("Mill House Dental, 12 Mill Lane, Appleford"));
+    // The map gets the place alone: no referrer, so never this site's address.
+    await act(async () => void fireEvent.click(screen.getByTestId("directions")));
+    expect(open.mock.calls).toEqual([[directions("Mill House Dental, 12 Mill Lane, Appleford"), "_blank", "noopener,noreferrer"]]);
+    expect(screen.queryByTestId("maps-shut")).toBeNull();
+    open.mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    await act(async () => void fireEvent.click(screen.getByTestId("directions")));
+    expect(text("maps-shut")).toBe("Maps didn't open.");
     expect(text("sheet")).not.toMatch(/Cain|change|move/i);
     tap("sheet-close");
     act(() => void fireEvent.click(row(/Lunch/)));
@@ -385,7 +403,7 @@ describe("the page", () => {
     open.mockRestore();
   });
 
-  test("a sheet left open follows the newest copy, and says when its event is gone", () => {
+  test("a sheet left open follows the newest copy, names no event that is gone, and closes when the days go", () => {
     const at10 = ev("a", at(5, 10), at(5, 11), { t: "Vet" });
     const el = (d: DaysAhead) => <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "open", days: d }}>{page(<Days />)}</CalendarContext.Provider>;
     setBoard(now);
@@ -394,18 +412,50 @@ describe("the page", () => {
     x.rerender(el(daysOf([{ ...at10, s: at(5, 12), e: at(5, 13) }])));
     expect(text("event-when")).toBe("Tuesday, January 5, 12:00 PM to 1:00 PM");
     x.rerender(el(daysOf([])));
-    expect(text("event-sheet")).toBe("VetThis isn't in the newest update of your calendar.");
+    expect(text("event-sheet")).toBe("This event isn't hereIt isn't in the newest update of your calendar.");
     // An old copy says how old it is and what was planned, never what to do now.
     const d = daysOf([{ ...at10, p: "12 Mill Lane, Appleford" }, ev("go", at(5, 9, 35), at(5, 10), { c: "drive", o: "a" }), ev("home", at(5, 11), at(5, 11, 25), { c: "drive", o: "a" })]);
     x.rerender(el(d));
     expect(text("event-sheet")).toContain("Leave by 9:35 AM");
+    expect(screen.getByTestId("directions")).toBeTruthy();
     setBoard(new Date(now.getTime() + 60 * 60_000));
     x.rerender(el(d));
     expect(text("event-sheet")).toContain("As of 8:59 AM. Changes since may be missing.The drivePlanned to leave by 9:35 AM");
+    expect(screen.queryByTestId("directions")).toBeNull();
     // The Worker says this isn't one of his devices: the sheet goes with the days.
     x.rerender(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "stopped" }}>{page(<Days />)}</CalendarContext.Provider>);
-    expect(text("event-sheet")).toBe("Your calendar isn't here right now");
+    expect([screen.queryByTestId("sheet"), screen.queryByTestId("event-sheet")]).toEqual([null, null]);
     expect(document.body.textContent).not.toMatch(/Vet|Mill Lane/);
+    // They come back without it.
+    x.rerender(el(d));
+    expect(screen.queryByTestId("event-sheet")).toBeNull();
+  });
+
+  test("the sheet of an event that is over says so; one still on, or ahead, doesn't", () => {
+    show(daysOf([ev("a", at(5, 8), at(5, 8, 30)), ev("b", at(5, 8, 45), at(5, 9, 30))]));
+    tap("done");
+    tap("event-a");
+    expect(text("event-age")).toBe("This is over.");
+    tap("sheet-close");
+    tap("event-b");
+    expect(screen.queryByTestId("event-age")).toBeNull();
+  });
+
+  test("away from home the sheet says whose time it gives, and home's day when that is the one it is listed under", () => {
+    const say = (tz: string, e: DayEvent) => {
+      const d = daysOf([e], { tz });
+      return eventAway(entries(d)[0], d, now);
+    };
+    const late = ev("a", at(5, 22), at(5, 23));
+    expect(say("UTC", late)).toBeNull();
+    expect(say("America/New_York", late)).toBe("This is this device's time.");
+    expect(say("Asia/Tokyo", late)).toBe("This is this device's time. At home it starts on Wednesday, January 6.");
+    expect(say("Asia/Tokyo", ev("b", "2027-01-05", "2027-01-06"))).toBeNull();
+    const d = daysOf([late], { tz: "Asia/Tokyo" });
+    show(d);
+    tap("event-a");
+    expect([text("event-when"), text("event-away")]).toEqual(["Tuesday, January 5, 10:00 PM to 11:00 PM", "This is this device's time. At home it starts on Wednesday, January 6."]);
+    expect(text("sec-tomorrow")).toBe("Wednesday, January 6, home time");
   });
 
   test("what can be opened, and whose calendar it says: never one for a drive or a school run", () => {
@@ -418,22 +468,43 @@ describe("the page", () => {
     expect(text("event-sheet")).toBe("SchoolTuesday, January 5, 8:00 AM to 3:00 PMCalendarFamily");
   });
 
-  test("one event has an address: its sheet opens over the page once there are days, once, and again for the same address", () => {
+  test("one event has an address: its sheet opens once there are days, once, and never by itself again after it is closed", async () => {
     const d = daysOf([ev("vet", at(5, 10), at(5, 11), { t: "Vet" })]);
     const el = (days: DaysAhead | null) => <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "opening", days }}>{page(<Days />)}</CalendarContext.Provider>;
-    expect(eventPath("vet")).toBe("/days#event=vet");
+    const up = () => screen.queryByTestId("event-sheet") !== null;
+    const shut = async () => {
+      tap("sheet-close");
+      await waitFor(() => expect(up()).toBe(false));
+    };
+    // The browser says a # changed by itself, a moment later.
+    const go = (hash: string) => act(async () => { window.location.hash = hash; await new Promise((r) => setTimeout(r, 20)); });
     expect(["event=vet", "#event=vet", "event=", "event=a b", "x=vet", undefined].map(eventAt)).toEqual(["vet", "vet", null, null, null, null]);
     setBoard(now);
-    mockParams = { "#": "event=vet" };
+    await go("event=vet");
     const x = render(el(null));
-    expect(screen.queryByTestId("event-sheet")).toBeNull();
+    expect(up()).toBe(false);
     x.rerender(el(d));
     expect(text("event-sheet")).toContain("VetTuesday, January 5, 10:00 AM to 11:00 AM");
-    expect(mockParams["#"]).toBeUndefined();
+    expect(window.location.hash).toBe("");
+    await shut();
+    x.rerender(el({ ...d }));
+    expect(up()).toBe(false);
+    // The same address again opens it again, with the page already up.
+    await go("event=vet");
+    expect(up()).toBe(true);
+    await shut();
+    // Even where the # can't be taken off, a closed one stays closed.
+    const kept = jest.spyOn(window.history, "replaceState").mockImplementation(() => {});
+    await go("event=vet");
+    expect([up(), window.location.hash]).toEqual([true, "#event=vet"]);
+    await shut();
+    x.rerender(el({ ...d }));
+    expect(up()).toBe(false);
+    kept.mockRestore();
     cleanup();
-    mockParams = { "#": "event=gone" };
+    await go("event=gone");
     render(el(d));
-    expect(text("event-sheet")).toBe("This event isn't hereThis isn't in the newest update of your calendar.");
+    expect(text("event-sheet")).toBe("This event isn't hereIt isn't in the newest update of your calendar.");
   });
 
   test("a drive on another date than its event carries that date on the sheet", () => {
@@ -446,7 +517,10 @@ describe("the page", () => {
     const say = Object.fromEntries(entries(d).map((e) => [e.k, eventWhen(e)]));
     expect(say).toEqual({ a: "Tuesday, January 5, 10:00 PM to Wednesday, January 6, 1:00 AM", b: "Tuesday, January 5, 9:00 AM", c: "Tuesday, January 5, all day", d: "Tuesday, January 5 to Thursday, January 7" });
     expect(["12 Mill Lane, Appleford", "Mill House Dental, 12 Mill Lane, Appleford", "Pool, 221B Weir Rd"].map(isStreet)).toEqual([true, true, true]);
-    expect([null, "Maple School", "Room 4", "Appleford", "https://video.example/j/123 abc", "Zoom 555"].map(isStreet)).toEqual([false, false, false, false, false, false]);
+    expect(["4 N Main St Suite 200, Appleford", "1200 US Route 9, Appleford", "10 The Green, Appleford, NY 10001"].map(isStreet)).toEqual([true, true, true]);
+    for (const p of [null, "Maple School", "Room 4", "Appleford", "https://video.example/j/123 abc", "Zoom 555", "101 Conference Room", "101 Conference Room, Main building", "2 PM pickup", "2 pm Dr. Lee"]) expect([p, isStreet(p)]).toEqual([p, false]);
+    // One that ends on the day it starts, which the parcel's own check refuses, is still that day.
+    expect(eventWhen(entries({ ...d, events: [ev("e", "2027-01-05", "2027-01-05")] })[0])).toBe("Tuesday, January 5, all day");
     expect(directions("1 A&B St")).toBe("https://maps.apple.com/?daddr=1%20A%26B%20St");
   });
 
@@ -888,6 +962,16 @@ describe("this device's copy", () => {
     await flush();
     await waitFor(() => expect([shows("Zebra walk"), shows("Zebra run")]).toEqual([false, true]), { timeout: 10_000 });
     expect(x.asked.length).toBe(asked + 1);
+  });
+
+  test("another tab raising the lowest number is seen at once, with nothing else changing here", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    x.answer.now = await x.s.seal("Zebra run", 9);
+    const key = `cain-calendar-floor:${ID}`;
+    x.ls.setItem(key, String(today.getTime() + 9));
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key })));
+    expect(shows("Zebra walk")).toBe(false);
+    await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
   });
 
   test("Update now asks the site for the calendar again and shows what came", async () => {
