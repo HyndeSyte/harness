@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering an invitation from your site with Yes, Maybe or No. It waits for Harness 0.29.12, the test below and the page itself.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. Typing "Yes to" something yourself is still a message to Cain.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site. If Harness doesn't say anything, it is asked again until it does.
+- **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations by itself. Nothing is mailed unless you tap Go ahead.
+
 ## 0.35.23
 
 - **What you type to Cain on your site can now change your own calendar,** one event at a time and with undo. Until now only Discord could. Family, a whole repeating series and events with guests still go through Discord; on Family only Harness's own copy of the event follows.

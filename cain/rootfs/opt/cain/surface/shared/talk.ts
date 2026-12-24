@@ -54,6 +54,10 @@ export interface Said {
   about: string | null;
   text: string;
   salt?: string; // 32 random bytes, hex, sealed beside the words: what keeps their signed digest from being guessed
+  // Only on his tap on an invitation's Yes, Maybe or No: the link hands it to the calendar App and never to Cain's session.
+  // Sealed beside his words and only ever with a salt. It says where the message goes and nothing more: the App
+  // takes it only when its one-time id is the tap's own (harness invites.py tap_id) and the words are the signed ones.
+  tap?: "invitation";
 }
 
 // One thread entry as the Pi keeps it (/data/link/talk.json), never sent anywhere as is.
@@ -169,8 +173,9 @@ export function talkProblem(t: unknown): string | null {
 
 // What he typed, checked before sealing (the app) and after opening (the Pi).
 export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
-  if (!isPlainObject(s) || !(exactly(s, ["about", "text"]) || exactly(s, ["about", "text", "salt"]))) return "not exactly about and text";
+  if (!isPlainObject(s) || !(exactly(s, ["about", "text"]) || exactly(s, ["about", "text", "salt"]) || exactly(s, ["about", "text", "salt", "tap"]))) return "not exactly about and text";
   if ("salt" in s && !isDigest(s.salt)) return "salt: not 64 hex digits";
+  if ("tap" in s && s.tap !== "invitation") return "tap: not one this knows";
   if (s.about !== null && (typeof s.about !== "string" || !s.about.trim() || Array.from(s.about).length > ABOUT_MAX || /[\r\n]/.test(s.about)))
     return "about: not an item title";
   if (typeof s.text !== "string" || !s.text.trim()) return "text: empty";
@@ -270,9 +275,10 @@ export async function sealMessage(
   nonce: string,
   salt?: string,
 ): Promise<Message> {
+  if (said.tap && !salt) throw new Error("a tap is sealed only with a salt, so its words are signed");
   const head = { v: TALK_V, purpose: PURPOSE_MESSAGE, device, box: await rawOf(box.publicKey), at, nonce } as const;
   const key = await agreed(box.privateKey, inbox, hexBytes(nonce), INFO_MESSAGE);
-  const words = salt ? { about: said.about, text: said.text, salt } : { about: said.about, text: said.text };
+  const words = salt ? { about: said.about, text: said.text, salt, ...(said.tap ? { tap: said.tap } : {}) } : { about: said.about, text: said.text };
   const { iv, ct } = await sealWith(key, enc.encode(canonical(words)), messageAad(head));
   return salt ? { ...head, iv, ct, said: await saidDigest(salt, said.about, said.text) } : { ...head, iv, ct };
 }

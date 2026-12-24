@@ -101,6 +101,8 @@
 #   keeper.sh fastpath migrate-clock     only posts him the card with Use the clock as it is now, when
 #                                        Harness's clock is behind its own records and holds backup
 #                                        pruning up; the clock is taken as right only on his tap
+#   keeper.sh fastpath invite-test       only posts him the card for the one live test of whether Harness can
+#                                        answer invitations by itself; the test starts only on his tap
 #   keeper.sh digest                     take today's calendar digest for the morning message
 #   keeper.sh meanings <file>            send what Dane said kinds of Family events mean: the
 #                                        table in areas/family/calendar-meanings.md (rows of
@@ -282,9 +284,10 @@ if [ "$cmd" = fastpath ]; then
           || { echo '{"status":"error","said":"--candidate takes the absolute path of the incoming build: its source tree (the harness App folder) or its image path (/opt/harness)"}'; exit 2; } ;;
     migrate-override) [ $# -eq 1 ] || { echo '{"status":"error","said":"fastpath migrate-override takes nothing more"}'; exit 2; } ;;
     migrate-clock) [ $# -eq 1 ] || { echo '{"status":"error","said":"fastpath migrate-clock takes nothing more"}'; exit 2; } ;;
+    invite-test) [ $# -eq 1 ] || { echo '{"status":"error","said":"fastpath invite-test takes nothing more"}'; exit 2; } ;;
     migrate-restore) { [ $# -eq 3 ] && [[ "${2:-}" =~ ^[0-9]{1,4}$ ]] && [[ "${3:-}" =~ ^[0-9A-Za-z._-]{4,64}$ ]]; } \
           || { echo '{"status":"error","said":"fastpath migrate-restore takes the backup'"'"'s schema version and build: fastpath migrate-restore <schema> <build>"}'; exit 2; } ;;
-    *) echo '{"status":"error","said":"fastpath takes smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open <gmail|family>, migrate-check [path] [--candidate <path>], migrate-override, migrate-restore <schema> <build> or migrate-clock"}'; exit 2 ;;
+    *) echo '{"status":"error","said":"fastpath takes smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open <gmail|family>, migrate-check [path] [--candidate <path>], migrate-override, migrate-restore <schema> <build>, migrate-clock or invite-test"}'; exit 2 ;;
   esac
 fi
 if [ "$cmd" = waiting ]; then

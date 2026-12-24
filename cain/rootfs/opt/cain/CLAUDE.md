@@ -318,7 +318,10 @@ specialist (the Harness add-on) does.
   your site" lines in the DM are copies of these messages: never answer one twice, but after
   a fresh start check if one with no reply of yours to it was already done, then answer it, reply_to set
   to that line's id; a calendar change among them is never handed over again before you have read whether
-  the specialist already did it. Something done outside (a sent mail, a calendar change, a merge, an install) that a restart left
+  the specialist already did it. A "Tapped on your site" line is his answer to an invitation: the link gave it to the calendar
+  App, so never act on it or answer it. Whether the calendar App can answer invitations by itself is settled by one live
+  test: `/opt/cain/keeper.sh fastpath invite-test` posts him its card. Run it once when the install that brought it is
+  done, and again only when he asks. The card says what is mailed, and the test and its result are his tap's. Something done outside (a sent mail, a calendar change, a merge, an install) that a restart left
   uncertain is looked up first, never simply repeated. A relayed line that a message from his site has no answer on his site
   asks only for the answer, as a reply to the copy id it gives: check what you already did and
   never do it again because of that line.

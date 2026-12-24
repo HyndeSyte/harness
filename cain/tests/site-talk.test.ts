@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_NOT_TAKEN, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
@@ -1632,5 +1632,82 @@ describe("what his device signed, kept for the specialist's own check", () => {
     await t.site.tick();
     expect(t.r.last().id).not.toBe(id);
     expect(t.site.proof(t.r.last().id)).toBeNull();
+  });
+});
+
+// His tap on an invitation: a message with `tap` sealed beside his words. The link hands it to the calendar App itself,
+// never to Cain's session, and a tap that isn't taken comes back into his talk with why.
+describe("his answer to an invitation", () => {
+  const tapped = async (answers: ({ status: string; him: string } | null)[]) => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const asked: string[][] = [];
+    const deps = (t.site as any).d;
+    deps.handTap = async (id: string, user: string) => { asked.push([id, user]); return answers.length > 1 ? answers.shift()! : answers[0]; };
+    deps.link.siteReply = (text: string, to: string, n: string) => t.r.link.siteReply(text, to, n);
+    const send = async (said: any, n = nonce()) => {
+      const m = await sealMessage(d.box, d.id, t.inbox, said, new Date(t.r.t.now).toISOString(), n, "cd".repeat(32));
+      t.q.push({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
+      await t.site.tick();
+      return m;
+    };
+    const replies = () => t.r.calls.filter((c) => c.method === "POST" && c.body?.message_reference && c.path === `/channels/${DM}/messages`).map((c) => c.body);
+    return { ...t, d, asked, send, replies };
+  };
+  const YES = { about: null, text: "Yes to Team dinner, Thu Jan 14", tap: "invitation" as const };
+
+  test("taken: handed to the calendar App once, never to Cain's session, with no words added; what his device signs has the same fields as any message", async () => {
+    const t = await tapped([{ status: "sending", him: "Your answer is on its way." }]);
+    const m = await t.send(YES);
+    expect(Object.keys(m).sort()).toEqual(["at", "box", "ct", "device", "iv", "nonce", "purpose", "said", "v"]);
+    const e = t.thread();
+    expect(t.asked).toEqual([[e[0].id, OWNER]]);
+    expect(t.drops()).toEqual([]);
+    expect(t.replies()).toEqual([]);
+    expect(e).toMatchObject([{ from: "you", text: YES.text, got: true }]);
+    expect(e[0].drop).toBeUndefined();
+    expect(t.r.calls.some((c) => c.method === "POST" && c.body?.content === `Tapped on your site: ${YES.text}`)).toBe(true);
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.tick();
+    expect(t.asked.length).toBe(1);
+    expect(t.relays).toEqual([]);                                        // Cain is never asked to answer it
+    expect(t.alarms.raised).toEqual([]);
+  });
+
+  test("not taken: the App's words come into his talk as the answer; without words, a plain line", async () => {
+    for (const [him, words] of [["That answer wasn't sent: this device isn't cleared yet.", "That answer wasn't sent: this device isn't cleared yet."], ["", TAP_NOT_TAKEN]]) {
+      const t = await tapped([{ status: "refused", him }]);
+      await t.send(YES);
+      await t.site.bringOwed();
+      expect(t.replies().map((b) => b.content)).toEqual([words]);
+      const [his, answer] = t.thread();
+      expect(answer).toMatchObject({ from: "cain", text: words, answers: his.id });
+      expect((await t.opened(t.d)).map((x) => x?.text)).toEqual([YES.text, words]);
+      expect(t.drops()).toEqual([]);
+    }
+  });
+
+  test("the App doesn't say yet: asked again about the same copy, never posted twice, and the rest of his messages go on", async () => {
+    const t = await tapped([null, { status: "working", him: "" }, { status: "refused", him: "That answer wasn't sent: it took more than 5 minutes to get here." }]);
+    await t.send(YES);
+    expect(t.replies()).toEqual([]);
+    await t.send({ about: null, text: "Still on?" });
+    expect(t.drops().length).toBe(1);
+    for (let i = 0; i < 4 && !t.replies().length; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
+    expect(t.asked.length).toBe(3);
+    expect(new Set(t.asked.map((a) => a[0])).size).toBe(1);
+    expect(t.replies().map((b) => b.content)).toEqual(["That answer wasn't sent: it took more than 5 minutes to get here."]);
+    expect(t.r.calls.filter((c) => String(c.body?.content).startsWith("Tapped on your site")).length).toBe(1);
+  });
+
+  test("how a message begins decides nothing: he may type Yes to himself, and another tap word doesn't open", async () => {
+    const t = await tapped([{ status: "sending", him: "" }]);
+    await t.send({ about: null, text: "Yes to Team dinner, Thu Jan 14" });
+    expect(t.asked).toEqual([]);
+    expect(t.drops().length).toBe(1);
+    await t.send({ about: null, text: "x", tap: "ship" });
+    expect(t.asked).toEqual([]);
+    expect(t.drops().length).toBe(1);
   });
 });

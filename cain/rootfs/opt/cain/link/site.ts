@@ -249,7 +249,11 @@ export interface LinkSide {
   // A message of Cain's as Discord shows it now (core.ts siteWords); null once it is deleted there. Throws when Discord
   // doesn't say.
   siteWords?: (id: string) => Promise<string | null>;
+  // A line of the calendar App's to him, as a reply to his message's copy, so it joins his talk (core.ts siteReply).
+  siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
 }
+// What a tap that wasn't taken says when the calendar App gave no words of its own: it is off there, or older.
+export const TAP_NOT_TAKEN = "That answer wasn't sent: your calendar App didn't take it.";
 export interface SiteDeps {
   link: LinkSide;
   load: () => State;                                 // the link's records, for the offers
@@ -272,6 +276,8 @@ export interface SiteDeps {
   // through refresh(), after every poll.
   // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
   calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
+  // His tap on an invitation, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
+  handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
 
 export class SiteAnswers {
@@ -719,7 +725,7 @@ export class SiteAnswers {
       this.d.store.saveState(s1);
       this.keepBox(dev.id, m.box, at);
     }
-    const text = said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
+    const text = said.tap ? `Tapped on your site: ${said.text}` : said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
     // The thread must read before the post: a message is never posted without room for its entry.
     try { this.thread(); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
     // Each step after the post marks itself done on the posting marker, so a retry does only what is left.
@@ -767,7 +773,7 @@ export class SiteAnswers {
           pruneTalk(f, t);
           if (!f.entries.some((e) => e.id === p.id))
             f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
-              key: newContentKey(), posted: t, answered: false, drop: tag });
+              key: newContentKey(), posted: t, answered: false, ...(said.tap ? {} : { drop: tag }) });
           f.said[p.id] = t;
           pruneTalk(f, t);
           this.d.store.talk.save(f);
@@ -775,7 +781,11 @@ export class SiteAnswers {
         step({ kept: true });
       } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
     }
-    const dir = this.drops();
+    if (said.tap && !(done && mark?.dropped)) {
+      if (!(await this.handTap(p, key))) return "retry";
+      step({ dropped: true });
+    }
+    const dir = said.tap ? null : this.drops();
     // One his session has already (its receipt is in, or its entry says so) is never handed again, whatever was noted.
     if (dir && !(done && (mark?.dropped || receiptsIn(dir).includes(tag) || this.thread().entries.some((e) => e.drop === tag && e.got)))) {
       try {
@@ -801,9 +811,29 @@ export class SiteAnswers {
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
     this.talkAt = this.d.now();
-    this.log("a message from his site was posted in his DM and waits for Cain's session");
+    this.log(said.tap ? "his answer to an invitation went to the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
     await this.talkRefresh();
     return "done";
+  }
+
+  // His tap on an invitation goes to the calendar App and nowhere else. One it took needs no words here: his calendar page
+  // shows how it goes. Anything else comes back into his talk in the App's words, so a tap never just disappears. false: the
+  // App hasn't said yet; asked again, and it says the same of a tap it knows (harness invites.py said), so asking twice
+  // never answers twice.
+  private async handTap(p: Posted, key: string): Promise<boolean> {
+    this.failWhy = "the calendar App hasn't answered about it";
+    const r = await this.d.handTap?.(p.id, p.user_id);
+    if (!r || ((r.status === "working" || r.status === "error" || r.status === "stale") && !r.him)) return false;
+    if (r.status !== "sending" && r.status !== "same") {
+      this.failWhy = "why it wasn't taken couldn't be posted";
+      try { await this.d.link.siteReply!(r.him || TAP_NOT_TAKEN, p.id, key); }
+      catch (e) { this.log(`couldn't say why his answer to an invitation wasn't taken (${String(e).slice(0, 80)}); tried again later`); return false; }
+    }
+    await this.talkSerial(async () => {
+      const f = this.thread(), e = f.entries.find((x) => x.id === p.id);
+      if (e && !e.got) { e.got = true; this.d.store.talk.save(f); }
+    });
+    return true;
   }
 
   // Review round 1: a message that couldn't be delivered waits apart (site-state.json stuck), so the queue's later

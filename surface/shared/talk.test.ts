@@ -193,3 +193,18 @@ describe("the thread", () => {
     expect(talkProblem({ inbox: home.raw, thread: [], more: 1 })).toBe("talk: not exactly inbox and thread");
   });
 });
+
+describe("a tap on an invitation", () => {
+  test("its mark is sealed with his words, and opens only as the one word it can be", async () => {
+    const home = await makeBoxPair();
+    const raw = await rawOf(home.publicKey);
+    const m = await sealMessage(await makeBoxPair(), DEV, raw, { about: null, text: "Yes to Team dinner", tap: "invitation" }, AT, NONCE, "ab".repeat(32));
+    expect(messageProblem(m)).toBeNull(); // the envelope is any message's: the Worker sees no difference
+    expect(await openMessage(home.privateKey, m)).toEqual({ about: null, text: "Yes to Team dinner", tap: "invitation", salt: "ab".repeat(32) });
+    const salt = "ab".repeat(32);
+    expect(saidProblem({ about: null, text: "x", salt, tap: "ship" })).toBe("tap: not one this knows");
+    expect(saidProblem({ about: null, text: "x", salt, tap: undefined })).not.toBeNull();
+    expect(saidProblem({ about: null, text: "x", tap: "invitation" })).not.toBeNull(); // no salt, so its words weren't signed
+    expect(sealMessage(await makeBoxPair(), DEV, raw, { about: null, text: "x", tap: "invitation" }, AT, NONCE)).rejects.toThrow("salt");
+  });
+});
