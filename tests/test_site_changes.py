@@ -380,14 +380,14 @@ def test_undo_on_his_site_takes_back_what_his_site_changed_and_nothing_else(m, s
 
 # -- the security read of Dec 24 ---------------------------------------------------------------------------------
 
-def test_the_message_he_gives_a_thumbs_up_shows_the_whole_code_of_the_key_that_signed(m, site):
+def test_the_message_he_gives_a_thumbs_up_shows_the_whole_id_of_the_key_that_signed(m, site):
     # A stolen link hands over a message its own key signed, under his device's label. The App's message shows
-    # that key's whole code, which is not the one his device shows him on his site.
+    # that key's whole ID, which is not the one his device shows him on his site.
     thief = Device(0xBAD)
     site.asks("add the dentist 3 to 4 today", DENTIST, dev=thief)
     shown = site.sent[0]["content"]
     assert site_words.code(thief.id) in shown and site_words.code(site.pc.id) not in shown
-    assert len(site_words.code(thief.id).replace(" ", "")) == 16 and shown.startswith("Code " + site_words.code(thief.id)) and "your site says it is" in shown
+    assert len(site_words.code(thief.id).replace(" ", "")) == 16 and shown.startswith("This device's ID: " + site_words.code(thief.id) + ".") and "your site says it is" in shown
 
 
 def test_every_change_from_his_site_gets_the_apps_own_line_in_his_dm(m, site):
