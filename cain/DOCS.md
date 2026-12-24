@@ -1266,6 +1266,8 @@ back anything, it has no Supervisor access, and no switch.
   with the kind of the last error only, again each day (never at night), and once when they work again. GitHub out
   of reach for the PC jobs has its own notice to you, so it isn't said twice. `/data/due/<job>.failing` is there from
   the first failed round to the next good one. A turn of the alarms that got no lock doesn't count as finished.
+  The App's log names each failed end (the part, its exit and how long it ran); of a part that dies at once every
+  time, one an hour.
 - **Late jobs of the App itself** (0.35.14). The probe looks at every such mark after each pass. What a job past
   its time runs is stopped, with all that it started, so its loop starts it again; what of that still runs 5
   minutes later is ended by force, and what was started since is left to work. Still late 5 minutes after that,
