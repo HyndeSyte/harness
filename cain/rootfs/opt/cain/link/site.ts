@@ -40,7 +40,7 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
-import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
@@ -239,6 +239,8 @@ export interface LinkSide {
   siteWords?: (id: string) => Promise<string | null>;
   // The calendar App's words to him, as a reply to his tap's copy, so they join his talk (core.ts siteReply).
   siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
+  // The calendar App's cards he may answer on his site with a signed tap, each by its message in his DM (core.ts siteOffers).
+  siteOffers?: () => { message: string; offer: Offer }[];
 }
 // A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
 export const TAP_KEEP_MS = 24 * 3600_000;
@@ -1083,6 +1085,17 @@ export class SiteAnswers {
   }
 
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
+  // Each open card he may answer here is an entry of Cain's in his talk, with what to show and sign (its offer); once the
+  // card is answered, closed or expired the entry stays as words and the offer goes.
+  private offers(f: TalkFile): void {
+    const open = new Map((this.d.link.siteOffers?.() ?? []).map((o) => [o.message, o.offer]));
+    for (const e of f.entries) if (e.offer && !open.has(e.id)) delete e.offer;
+    for (const [id, offer] of open) {
+      const e = f.entries.find((x) => x.id === id);
+      if (e?.from === "cain") e.offer = offer;
+      else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
+    }
+  }
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 
   // site.json's talk again: the thread sealed for each listed device whose box key is known. Null until the link has its
@@ -1094,6 +1107,7 @@ export class SiteAnswers {
         if (!k) { this.sealed = null; return; }
         const f = this.thread();
         const n = f.entries.length;
+        this.offers(f);
         pruneTalk(f, this.d.now());
         const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);

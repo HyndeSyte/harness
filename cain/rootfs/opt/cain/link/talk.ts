@@ -19,7 +19,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { canonical, toBase64 } from "../surface/shared/canonical";
-import { type Entry, entryBody, type SealedEntry, sealEntry, type Talk, THREAD_KEEP_MS, THREAD_MAX } from "../surface/shared/talk";
+import { type Entry, entryBody, offerProblem, type SealedEntry, sealEntry, type Talk, THREAD_KEEP_MS, THREAD_MAX } from "../surface/shared/talk";
 import { checkFolder } from "../probe/folder";
 
 // The sealed talk in site.json stays under this: the oldest go first. A quarter of the Worker's 512 KB, so a long
@@ -128,7 +128,7 @@ export function talkFileProblem(f: any): string | null {
     } else {
       if (e.nonce !== null || e.posted !== undefined || e.answered !== undefined || e.drop !== undefined || e.got !== undefined
         || e.gotAt !== undefined || e.reminded !== undefined || e.lateAlarm !== undefined || e.late !== undefined) return "entries: not Cain's entry";
-      if (!opt(e.answers, str)) return "entries: not Cain's entry";
+      if (!opt(e.answers, str) || !opt(e.offer, (v) => offerProblem(v) === null)) return "entries: not Cain's entry";
     }
   }
   if (!obj(f.said) || !Object.values(f.said).every((v) => Number.isFinite(v))) return "said: not ids and times";

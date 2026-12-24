@@ -1679,3 +1679,52 @@ describe("his tap on his site", () => {
     expect([t.asked.length, t.drops().length, t.thread().length]).toEqual([0, 1, 1]);
   });
 });
+
+// A card of the calendar App that comes with something for his site to show (a change he typed there): while the card is
+// open it is an entry of Cain's in his talk with the App's own strings and the label of each answer, sealed like the rest.
+describe("a card he can answer on his site with a signed tap", () => {
+  const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
+  const SITE = { kind: "change", id: "n0nce-1", strings: ["Change your calendar? Add Dentist, today, 3:00 to 4:00 (Gmail)", 'Exactly: add "Dentist" on Gmail; starts 2026-11-11 15:00; ends 2026-11-11 16:00', "Answers: Do it / Not now"], answers: ["do", "not"] };
+  const ROWS = [{ type: 1, components: [btn("Do it", "k:a:n0nce-1"), btn("Not now", "k:d:n0nce-1")] }];
+  const offered = async (site: unknown = SITE, rows = ROWS) => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.boxNote(d));
+    await t.site.tick();
+    (t.site as any).d.link.siteOffers = () => t.r.link.siteOffers();
+    const card = await t.r.link.addCard({ text: "**Change your calendar?** Add Dentist", rows, kind: "card", ordinary: ["k:a:n0nce-1", "k:d:n0nce-1"], site });
+    const id = await t.r.link.show(card, { item: "none" });
+    await t.site.talkRefresh();
+    return { t, d, id };
+  };
+
+  test("it is in his talk with exactly the App's strings, opens on his device, and isn't offered the old way", async () => {
+    const { t, d, id } = await offered();
+    const offer = { kind: "change", id: "n0nce-1", strings: SITE.strings, answers: { do: "Do it", not: "Not now" } };
+    expect(t.thread().map((e) => [e.id, e.from, e.text, e.offer])).toEqual([[id, "cain", SITE.strings[0], offer]]);
+    expect((await t.opened(d)).map((e) => e?.offer)).toEqual([offer]);
+    expect(talkFileProblem(t.store.talk.read())).toBeNull();
+    // Needs you never offers it: a press with no signed tap is not the way to answer it.
+    expect(t.store.site().offers[id]).toBeUndefined();
+    // His device signs those strings: the digest the App checks is over exactly what was sealed.
+    const tap = await signTap(d.key, d.id, { kind: "change", id: "n0nce-1", answer: "do" }, (await t.opened(d))[0]!.offer!.strings);
+    expect(tap.t.shown).toBe(await shownOf(SITE.strings));
+  });
+
+  test("once the card's buttons come off, the entry stays as words and the offer goes", async () => {
+    const { t, d, id } = await offered();
+    await t.r.link.editButtons(Number(Object.keys(t.r.state().cards)[0]), []);
+    await t.site.talkRefresh();
+    expect(t.thread().map((e) => [e.id, e.text, e.offer])).toEqual([[id, SITE.strings[0], undefined]]);
+    expect((await t.opened(d)).map((e) => [e?.text, e?.offer])).toEqual([[SITE.strings[0], undefined]]);
+  });
+
+  test("what isn't whole is no offer: a card with none, one malformed, or an answer with no button of its own", async () => {
+    const other = [{ type: 1, components: [btn("Do it", "k:a:someone-else"), btn("Not now", "k:d:n0nce-1")] }];
+    for (const [site, rows] of [[null, ROWS], ["yes", ROWS], [{ ...SITE, strings: [] }, ROWS], [{ ...SITE, strings: [7] }, ROWS], [{ ...SITE, answers: "do" }, ROWS], [{ ...SITE, id: 5 }, ROWS], [SITE, other]] as [unknown, typeof ROWS][]) {
+      const { t } = await offered(site, rows);
+      expect([JSON.stringify(site), t.r.link.siteOffers().length, t.thread().length]).toEqual([JSON.stringify(site), 0, 0]);
+    }
+  });
+});

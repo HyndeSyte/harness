@@ -68,6 +68,25 @@ export interface Entry {
   // his (Cain 0.30.0, review round 1): Cain's session has had it 10 minutes and no answer is threaded to it, so Cain was
   // reminded; cleared once an answer joins. Sealed only when true.
   late?: boolean;
+  offer?: Offer; // Cain's: a thing the calendar App asks him to answer there, while its card is open
+}
+
+// A thing his site shows with answers to tap (tap.ts): the App's own id and strings for it, shown as they are and signed
+// with his answer, and the label of each answer word.
+export interface Offer {
+  kind: string;
+  id: string;
+  strings: string[];
+  answers: Record<string, string>;
+}
+export function offerProblem(o: unknown): string | null {
+  if (!isPlainObject(o) || !exactly(o, ["kind", "id", "strings", "answers"])) return "not an offer";
+  if (typeof o.kind !== "string" || !/^[a-z]{1,16}$/.test(o.kind) || typeof o.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(o.id)) return "kind or id: not one";
+  const line = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
+  if (!Array.isArray(o.strings) || !o.strings.length || o.strings.length > 40 || !o.strings.every((x) => line(x, 600))) return "strings: not lines";
+  const a = isPlainObject(o.answers) ? Object.entries(o.answers) : [];
+  if (!a.length || a.length > 4 || !a.every(([k, v]) => /^[a-z]{1,16}$/.test(k) && line(v, 40))) return "answers: not words and labels";
+  return null;
 }
 
 // One thread entry as it goes into site.json and the signed snapshot.
@@ -278,7 +297,9 @@ export const gotOf = (e: Pick<Entry, "from" | "got">): boolean | null => (e.from
 // Whether his entry says no answer is threaded to it yet (Cain reminded): only his, only once Cain's session has it.
 export const lateOf = (e: Pick<Entry, "from" | "got" | "late">): boolean => e.from === "you" && e.got === true && e.late === true;
 // The sealed body: late only when true, so an entry that never was late seals as before.
-export const entryBody = (e: Entry) => ({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e), ...(lateOf(e) ? { late: true } : {}) });
+// offer only on Cain's, only while there is one.
+export const entryBody = (e: Entry) => ({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e), ...(lateOf(e) ? { late: true } : {}),
+  ...(e.from === "cain" && e.offer ? { offer: e.offer } : {}) });
 
 // Seals one entry once under its content key, and the content key for each device box key the Pi knows.
 export async function sealEntry(inboxPriv: CryptoKey, e: Entry, boxes: Record<string, string>): Promise<SealedEntry> {
@@ -302,6 +323,7 @@ export interface Opened {
   nonce: string | null;
   got: boolean | null; // his: whether Cain's session has it; null for Cain's
   late?: true; // his: no answer threaded to it yet, Cain reminded (present only when so)
+  offer?: Offer; // Cain's: what he can answer here with a tap (present only while its card is open)
 }
 
 // Opens one entry on a device, or null when it has no key for this device or doesn't open.
@@ -315,12 +337,15 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
     const late = isPlainObject(body) && Object.hasOwn(body, "late");
-    if (!isPlainObject(body) || !exactly(body, late ? ["from", "about", "text", "nonce", "got", "late"] : ["from", "about", "text", "nonce", "got"]) || (body.from !== "you" && body.from !== "cain")) return null;
+    const offer = isPlainObject(body) && Object.hasOwn(body, "offer");
+    if (!isPlainObject(body) || !exactly(body, ["from", "about", "text", "nonce", "got", ...(late ? ["late"] : []), ...(offer ? ["offer"] : [])]) || (body.from !== "you" && body.from !== "cain")) return null;
+    if (offer && (body.from !== "cain" || offerProblem(body.offer))) return null;
     if (late && (body.late !== true || body.from !== "you" || body.got !== true)) return null;
     if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX)) return null;
     if (body.nonce !== null && !isNonce(body.nonce)) return null;
     if (body.from === "you" ? typeof body.got !== "boolean" : body.got !== null) return null;
-    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null, got: body.got as boolean | null, ...(late ? { late: true as const } : {}) };
+    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null, got: body.got as boolean | null, ...(late ? { late: true as const } : {}),
+      ...(offer ? { offer: body.offer as unknown as Offer } : {}) };
   } catch {
     return null;
   }
