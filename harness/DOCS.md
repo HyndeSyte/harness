@@ -1991,7 +1991,8 @@ shows nothing after 10 minutes, it looks in your iCloud inbox for that one email
 it. Only "the answer is there, and it came in your name" turns the buttons on, at once; a plain no turns them off, and
 a test that couldn't finish changes nothing. If Harness stops in the middle, it cleans up when it starts again. What it
 can't delete within half an hour it tells you, and goes on trying. The log says the result, never an address. A second
-run needs a second card; while one card waits, no other is sent.
+run needs a second card; while one card waits, no other is sent. A test that couldn't start within 10 minutes of your
+tap, because calendar work was stopped or Harness was down, doesn't start any more, and tells you so.
 
 Once it has passed, a tap on your site changes only your own answer on the event, only if the event is still as Harness
 read it, and Google emails whoever invited you. 20 answers a day at most. Harness's Google key could change your answers

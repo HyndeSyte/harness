@@ -306,6 +306,22 @@ def test_while_calendar_work_is_stopped_nothing_moves(world):
     assert len(w.wrote) == n and w.t.offer(OWNER)[0] == "refused"
 
 
+def test_a_tap_starts_it_within_ten_minutes_or_not_at_all_and_only_once(world):
+    w = world()
+    w.t.offer(OWNER)
+    w.tap()
+    w.ledger.set_meta("paused", "1")                                     # calendar work is stopped
+    w.turn(1, 11)
+    w.ledger.set_meta("paused", "")
+    w.turn(1, 3)
+    assert "within 10 minutes of your tap" in w.texts()[-1] and w.wrote == [] and w.proof() is None
+    assert w.tap().startswith("That card isn't the current one")
+    w.turn(1, 30)
+    w.start()
+    w.turn(1, 30)
+    assert w.wrote == [] and w.t._row()["step"] == "done"
+
+
 def test_the_transport_writes_only_in_the_tests_own_calendar():
     t = Transport(lambda: "p1-caldav.icloud.com")
     for method, path in (("PUT", "/7/calendars/fam/x.ics"), ("DELETE", "/7/calendars/fam/"), ("MKCALENDAR", "/7/calendars/new/"),

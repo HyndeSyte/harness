@@ -1,7 +1,8 @@
 """One live test, on his tap: can this App itself answer an invitation for him, and is whoever invited him told?
 
 It never starts by itself. Cain asks for the card (keeper.sh fastpath invite-test), the card says what mail goes between
-which two of his own addresses, and only his Go ahead starts it, once. A second run needs a second card.
+which two of his own addresses, and only his Go ahead starts it, once and within 10 minutes, or not at all: a long stop, or
+records put back from a copy, never start it later. A second run needs a second card.
 
 From his own iCloud account it makes a calendar shared with no one, with one meeting on it: "Test, ignore", ten days
 ahead at 3:00 AM, shown as free (so it is copied nowhere), his Gmail the only guest. iCloud mails that invitation. Once
@@ -45,6 +46,7 @@ AGAIN = timedelta(minutes=10)
 CARD_S = 24 * 3600
 
 NOT_RUN = {
+    "late": "it couldn't start within 10 minutes of your tap, so no mail was sent",
     "server": "iCloud named a server Harness doesn't use",
     "unread": "iCloud or Google couldn't be reached",
     "same": "iCloud counts your Gmail as your own address, so it would invite no one",
@@ -247,6 +249,8 @@ class InviteTest:
                 self._end(self._row(), "unread")
 
     def _asked(self, row, now, since) -> None:
+        if not timedelta(0) <= since < STEP:
+            raise Stop("late")
         gmail = self.sync.address_fn() or ""
         self.cloud.ready(gmail)
         if self.cloud.find(self.cloud.at, "d:getetag") is not None:
