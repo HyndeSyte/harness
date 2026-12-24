@@ -5676,6 +5676,7 @@ class CalendarChange:
         the length of this plan: the next one, from Discord, starts without it. It is one change, and at the
         moment of the write (`run`) the device his message came from must still be his, asked just now
         (site_gate), and that message must not have written already (one signed message, one write)."""
+        fresh = ""
         if pid != "preview":
             row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
             site = self.site_of(row["job_id"]) if row is not None else None
@@ -5696,9 +5697,17 @@ class CalendarChange:
                 if why:
                     raise Refuse(why)
                 self.ledger.set_meta(key, mine)
+                fresh = "" if wrote else key
         self._own_only = site is not None
         try:
             return self._plan_every(params, pid, run=run, keys=keys, settle=settle)
+        except Refuse:
+            # The calendar's own check said no before anything was written: the message has not made its one
+            # change, so the mark set just now goes (one an earlier run set stays).
+            if fresh:
+                with self.ledger.tx() as db:
+                    db.execute("DELETE FROM meta WHERE key=?", (fresh,))
+            raise
         finally:
             self._own_only = False
 
@@ -6155,6 +6164,8 @@ class CalendarChange:
             site = self.site_of(p["job_id"])
             wrote = [part for part in done if not part.already]
             partly = [x.what for _, landed, _, _ in failed for x in landed]
+            if site is not None and not (done or partly or undo):
+                db.execute("DELETE FROM meta WHERE key=?", (f"site_wrote:{site.get('message', '')}",))   # nothing landed
             if site is not None and (wrote or partly):
                 # From his site: this message has made its one write, and this App's own line about it is written
                 # down with the write, to go out with its own token until Discord took it (controller._site_tell).

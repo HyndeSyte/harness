@@ -636,3 +636,36 @@ def test_no_kept_line_means_no_read_for_one(m, site):
     m.c._site_tell()
     m.ledger.db.set_trace_callback(None)
     assert seen == []
+
+
+def test_a_write_the_calendar_refused_leaves_the_message_its_one_change(m, site, monkeypatch):
+    from harness.calendar_change import Refuse
+    site.cleared()
+    copy = site.types("add the dentist 3 to 4 today")
+    real, said_no = m.cc._plan_every, []
+
+    def refusing(params, pid, *, run=False, **kw):
+        if run and not said_no:
+            said_no.append(pid)
+            raise Refuse("the calendar changed under it")
+        return real(params, pid, run=run, **kw)
+    monkeypatch.setattr(m.cc, "_plan_every", refusing)
+    first = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert first["status"] != "executed" and said_no and titled(m, "Dentist") == []
+    assert m.ledger.get_meta(f"site_wrote:{copy}") is None              # nothing landed: no change was made
+    again = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert again["status"] == "executed" and len(titled(m, "Dentist")) == 1, again
+    # A mark an earlier run set is never taken away by a later refusal.
+    kept = m.ledger.get_meta(f"site_wrote:{copy}")
+    said_no.clear()
+    with pytest.raises(Refuse):
+        m.cc._plan_all(built(DENTIST), json.loads(kept)["proposal"], run=True)
+    assert m.ledger.get_meta(f"site_wrote:{copy}") == kept
+
+
+def test_an_undo_from_his_site_takes_the_last_change_only(m, site):
+    site.cleared().asks("add the dentist 3 to 4 today", DENTIST)
+    out = m.send(Handover(paired=OWNER, undo="70001", message=site.types("undo the one before")))
+    assert out["status"] == "refused" and "only his last change" in out["said"], out
+    assert len(titled(m, "Dentist")) == 1
+    assert m.send(Handover(paired=OWNER, undo="last", message=site.types("undo that")))["status"] != "refused"
