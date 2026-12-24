@@ -217,10 +217,10 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.edge, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
-      {/* The same code is in Cain's Discord message when he asks about a change sent from this device. */}
+      {/* The same ID is in the Discord message that asks about a change sent from this device. */}
       {id ? (
-        <T variant="footnote" color={theme.muted} testID="talk-device-code" style={{ marginTop: 6 }}>
-          {`This device's code: ${id.match(/.{4}/g)?.join(" ")}`}
+        <T variant="footnote" color={theme.muted} testID="talk-device-id" style={{ marginTop: 6 }}>
+          {`This device's ID: ${id.match(/.{4}/g)?.join(" ")}`}
         </T>
       ) : null}
       {mode !== "copy" && problem === "long" ? (

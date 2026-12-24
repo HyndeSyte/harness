@@ -533,9 +533,11 @@ without one of those devices' box keys, so no word filter runs on it.
   device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
   entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
   `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
-- **This device's code** stands under the message box on every device he added, whatever Send can do there: the device id
+- **This device's ID** stands under the message box on every device he added, whatever Send can do there: the device id
   its messages are signed as (`shared/answer.ts` `deviceIdOf`: the first 16 hex digits of the SHA-256 of its own public
-  key), worked out on the device and never read from the snapshot. A device not added yet shows none.
+  key), worked out on the device as its key is made and kept beside it, never read from the snapshot. The Discord message
+  that asks about a change sent from a device names the same ID. A device not added yet shows none. It is not the six-digit
+  code the set-up screen and the Add it card show before a device is added.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
@@ -1088,6 +1090,11 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
+- A copy home made more than 3 days ago by the device's own clock (`KEEP_MS`) isn't drawn and is taken out of the app's cache,
+  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. Opening the app adds nothing to that, and
+  one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
+  is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
+  back defeats the limit.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
@@ -1096,6 +1103,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
+- Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and
+  lately. Its times are told against this device's date. A device that is added is never told there to add itself.
 - One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
   (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
   never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
