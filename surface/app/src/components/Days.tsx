@@ -1,7 +1,7 @@
 // The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
 import { useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import { cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, opens, over, spoken, things, times, weekday, whole, workLine, type Day, type Entry } from "../calendar";
+import { bandsOf, cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, monthShort, opens, over, spoken, things, times, weekday, whole, workLine, type Cell, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -10,14 +10,14 @@ import { FontScale, T } from "./Text";
 const web = Platform.OS === "web";
 const unread = web ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
 
-export type View_ = "today" | "week";
+export type View_ = "today" | "week" | "five";
 
 // `day`: what the first is called, "Today" or, away from home, the day's own name.
 export function Switch({ view, day, onView }: { view: View_; day: string; onView: (v: View_) => void }) {
   const theme = useTheme();
   return (
     <View role="tablist" aria-label="Show" style={[styles.track, { backgroundColor: theme.dark ? theme.card : theme.soft }]}>
-      {([["today", day], ["week", "Week"]] as const).map(([v, name]) => {
+      {([["today", day], ["week", "Week"], ["five", "5 weeks"]] as const).map(([v, name]) => {
         const on = v === view;
         return (
           <Press key={v} role="tab" selected={on} label={name} onPress={() => onView(v)} testID={`view-${v}`} containerStyle={{ flex: 1 }} style={[styles.tab, on ? elevate(theme, 2) : styles.off, on && theme.dark ? { backgroundColor: theme.soft2 } : null]}>
@@ -207,12 +207,88 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
   );
 }
 
-export function AllWeek({ onPress }: { onPress: () => void }) {
+const DOTS = 4;
+// A row's own height before its bands, and a band's.
+const [CELL, BAND] = [58, 21];
+
+// Five weeks as a grid: each day its date and a dot for each event, counted and never told apart; a trip a band with its
+// name. Each day is one control that opens the day, and says in words what the dots only count.
+export function FiveWeeks({ rows, today, now, from, onDay }: { rows: Cell[][]; today: string | null; now: Date | null; from: string | null; onDay: (day: string) => void }) {
+  const theme = useTheme();
+  const scale = useContext(FontScale);
+  return (
+    <View testID="five">
+      <View {...unread} style={styles.cells}>
+        {rows[0].map((c) => (
+          <T key={c.date} variant="caption" color={theme.muted} style={styles.cellName}>
+            {weekday(c.date, "short")}
+          </T>
+        ))}
+      </View>
+      {rows.map((row) => {
+        const bands = bandsOf(row);
+        const lanes = Math.max(0, ...bands.map((b) => b.lane + 1));
+        return (
+          <View key={row[0].date} style={{ borderTopWidth: 1, borderColor: theme.line }}>
+            <View style={styles.cells}>
+              {row.map((c, i) => (
+                <DayCell key={c.date} cell={c} today={c.date === today} now={now} banded={bands.filter((b) => b.from <= i && b.to >= i).map((b) => b.e)} height={(CELL + BAND * lanes) * scale} focus={from === c.date} onDay={onDay} />
+              ))}
+            </View>
+            <View {...unread} style={styles.bands}>
+              {bands.map((b) => (
+                <View key={b.e.k} style={[styles.band, { backgroundColor: theme.soft2, top: (CELL - 4 + BAND * b.lane) * scale, height: (BAND - 3) * scale, left: `${(b.from * 100) / 7}%`, width: `${((b.to - b.from + 1) * 100) / 7}%` }]}>
+                  <T variant="caption" numberOfLines={1}>
+                    {b.e.title}
+                  </T>
+                </View>
+              ))}
+            </View>
+          </View>
+        );
+      })}
+      <T variant="footnote" color={theme.muted} style={styles.key}>
+        Each dot is an event. Work times aren't counted here.
+      </T>
+    </View>
+  );
+}
+
+function DayCell({ cell: { date, day }, today, now, banded, height, focus, onDay }: { cell: Cell; today: boolean; now: Date | null; banded: Entry[]; height: number; focus: boolean; onDay: (day: string) => void }) {
+  const theme = useTheme();
+  const scale = useContext(FontScale);
+  const ref = useFocus(focus);
+  const n = Number(date.slice(8));
+  const number = (
+    <View {...unread} style={[styles.date, { minWidth: 28 * scale, height: 28 * scale }, today ? { backgroundColor: theme.ink } : null]}>
+      <T variant={today ? "subheadStrong" : "subhead"} color={today ? theme.app : day ? theme.ink : theme.faint} style={styles.digits}>
+        {n === 1 ? `${monthShort(date)} 1` : String(n)}
+      </T>
+    </View>
+  );
+  if (!day) return <View style={[styles.cell, { height }]}>{number}</View>;
+  const list = eventsOf(day).filter((e) => !banded.includes(e));
+  const all = eventsOf(day).length;
+  const said = [today && "Today", longDay(date), all ? cap(things(all)) : !workLine(day) && emptyDay(day, now), ...banded.map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day)];
+  return (
+    <Press pressRef={ref} onPress={() => onDay(date)} label={said.filter(Boolean).join(". ")} testID={`cell-${date}`} containerStyle={styles.cellBox} style={[styles.cell, { height }]}>
+      {number}
+      <View {...unread} style={styles.dots}>
+        {list.slice(0, list.length > DOTS ? DOTS - 1 : DOTS).map((e) => (
+          <View key={e.k} testID="dot" style={[styles.dot, { backgroundColor: theme.ink }]} />
+        ))}
+        {list.length > DOTS ? <T variant="caption">{`+${list.length - DOTS + 1}`}</T> : null}
+      </View>
+    </Press>
+  );
+}
+
+export function AllWeek({ label, onPress }: { label: string; onPress: () => void }) {
   const theme = useTheme();
   return (
-    <Press pressRef={useFocus(true)} onPress={onPress} label="All week" testID="all-week" style={styles.done}>
+    <Press pressRef={useFocus(true)} onPress={onPress} label={label} testID="all-week" style={styles.done}>
       <Icon name="back" size={18} color={theme.muted} />
-      <T variant="subheadStrong">All week</T>
+      <T variant="subheadStrong">{label}</T>
     </Press>
   );
 }
@@ -235,6 +311,16 @@ const styles = StyleSheet.create({
   columns: { flexDirection: "row", gap: SPACE.sm, marginTop: SPACE.sm },
   column: { flex: 1, flexBasis: 0, minWidth: 0 },
   columnIn: { flex: 1, borderTopWidth: 1, paddingTop: SPACE.sm, gap: SPACE.sm },
+  cells: { flexDirection: "row" },
+  cellName: { flex: 1, textAlign: "center", paddingVertical: 6 },
+  cellBox: { flex: 1, minWidth: 0 },
+  cell: { flex: 1, alignItems: "center", paddingTop: 5, gap: 3, borderRadius: 0 },
+  date: { alignItems: "center", justifyContent: "center", borderRadius: RADII.pill, paddingHorizontal: 4 },
+  dots: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },
+  dot: { width: 5, height: 5, borderRadius: 3 },
+  bands: { ...StyleSheet.absoluteFill, pointerEvents: "none" },
+  band: { position: "absolute", borderRadius: 6, paddingHorizontal: 6, justifyContent: "center", borderWidth: 0 },
+  key: { marginTop: SPACE.md },
   pill: { borderWidth: 1, borderRadius: RADII.pill, paddingHorizontal: 9, minHeight: 24, justifyContent: "center" },
   row: { flexDirection: "row", gap: SPACE.md, minHeight: 60, paddingVertical: SPACE.md, borderBottomWidth: 1 },
   next: { flexDirection: "row", gap: SPACE.md, minHeight: 60, padding: SPACE.lg, marginVertical: SPACE.sm, borderWidth: 1, borderRadius: RADII.row },

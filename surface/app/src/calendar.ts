@@ -159,6 +159,42 @@ const sure = (d: Day) => d.read.me && d.read.family && d.read.work && !d.list.so
 export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) =>
   now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : sure(d) ? "Next" : "Next here";
 // A line as a screen reader says it, in one go.
+// --- five weeks ------------------------------------------------------------------------------------------
+
+// Five rows of seven, from the Sunday on or before today. A day gone by, or one the copy doesn't hold, is only its date.
+export interface Cell {
+  date: string;
+  day: Day | null;
+}
+export function fiveWeeks(days: DaysAhead, all: Entry[], today: string, now: Date | null): Cell[][] {
+  const first = plusDays(today, -new Date(utcOf(today)).getUTCDay());
+  const cell = (n: number): Cell => ({ date: plusDays(first, n), day: plusDays(first, n) < today ? null : dayOf(days, all, plusDays(first, n), now) });
+  return [0, 1, 2, 3, 4].map((w) => [0, 1, 2, 3, 4, 5, 6].map((d) => cell(w * 7 + d)));
+}
+// What lasts several days is a band across a row of days, at most two deep; one that finds no room is counted with the rest.
+export interface Band {
+  e: Entry;
+  from: number; // its first and last place in the row
+  to: number;
+  lane: number;
+}
+export function bandsOf(row: Cell[]): Band[] {
+  const out: Band[] = [];
+  const has = (c: Cell, e: Entry) => !!c.day?.list.includes(e);
+  for (const e of new Set(row.flatMap((c) => c.day?.list ?? []))) {
+    if (!e.allDay || e.allDay[0] === e.allDay[1]) continue;
+    const from = row.findIndex((c) => has(c, e));
+    const to = row.reduce((n, c, i) => (has(c, e) ? i : n), from);
+    const lane = [0, 1].find((l) => !out.some((b) => b.lane === l && b.from <= to && b.to >= from));
+    if (lane !== undefined) out.push({ e, from, to, lane });
+  }
+  return out;
+}
+export function fiveHeading(cells: Day[]): string {
+  const n = new Set(cells.flatMap((d) => eventsOf(d).map((e) => e.k))).size;
+  return n ? `${cap(things(n))}${cells.every(sure) ? "" : " here"} in five weeks` : nothing(cells[0], "in these five weeks");
+}
+
 // Where a day stands in something that lasts several: "Day 2 of 4".
 export const dayCount = (e: Entry, d: Day) =>
   e.allDay && e.allDay[0] !== e.allDay[1] ? `Day ${(utcOf(d.day) - utcOf(e.allDay[0])) / 86_400_000 + 1} of ${(utcOf(e.allDay[1]) - utcOf(e.allDay[0])) / 86_400_000 + 1}` : null;
@@ -204,6 +240,7 @@ export function dayHeading(day: Day, when: string, now: Date): string {
 
 const says = (day: string, how: Intl.DateTimeFormatOptions) => new Date(utcOf(day)).toLocaleDateString("en-US", { ...how, timeZone: "UTC" });
 export const weekday = (day: string, how: "long" | "short" = "long") => says(day, { weekday: how });
+export const monthShort = (day: string) => says(day, { month: "short" });
 const monthDay = (day: string) => says(day, { month: "long", day: "numeric" });
 export const longDay = (day: string) => says(day, { weekday: "long", month: "long", day: "numeric" });
 export const daySpan = (a: string, z: string) => (a === z ? monthDay(a) : `${monthDay(a)} to ${a.slice(0, 7) === z.slice(0, 7) ? Number(z.slice(8)) : monthDay(z)}`);

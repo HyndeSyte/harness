@@ -2,10 +2,10 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Platform, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useAnswering } from "../answering";
-import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, emptyDay, entries, eventsOf, eventAt, failed, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, weekday, type Day } from "../calendar";
+import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, emptyDay, entries, eventsOf, eventAt, failed, fiveHeading, fiveWeeks, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, weekday, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard, settable } from "../components/Answer";
-import { AllWeek, DayList, Switch, Week, type View_ } from "../components/Days";
+import { AllWeek, DayList, FiveWeeks, Switch, Week, type View_ } from "../components/Days";
 import { Empty, Section } from "../components/Parts";
 import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
@@ -15,7 +15,7 @@ import { useSheet } from "../sheet";
 import { SPACE, WIDE_AT } from "../theme";
 import { asOf } from "../time";
 
-// His calendar: today and tomorrow, or the seven days from today. It only shows: nothing here changes an event. It needs the board, whose signed list
+// His calendar: today and tomorrow, the seven days from today, or five weeks. It only shows: nothing here changes an event. It needs the board, whose signed list
 // says this is one of his devices: with none, the screen says what is wrong with the board.
 export default function Days() {
   const board = useBoard();
@@ -92,11 +92,14 @@ export default function Days() {
       </View>
     ) : null;
   const week = weekOf(days, all, day, live);
-  const one = view === "week" && picked ? dayOf(days, all, picked, live) : null;
+  const five = fiveWeeks(days, all, day, live);
+  const held = five.flat().flatMap((c) => c.day ?? []);
+  const one = view !== "today" && picked ? dayOf(days, all, picked, live) : null;
   const old = `Your calendar, ${age}`;
   const [title, when] =
     one ? [name(one.day), eventsOf(one).length ? cap(things(eventsOf(one).length)) : null]
     : view === "week" && week.length ? [live ? weekHeading(week, !!away) : old, `${daySpan(week[0].day, week[week.length - 1].day)}${away ? ", home time" : ""}`]
+    : view === "five" && held.length ? [live ? fiveHeading(held) : old, `${daySpan(held[0].day, held[held.length - 1].day)}${away ? ", home time" : ""}`]
     : [today && live ? dayHeading(today, on(today, "Today"), live) : old, name(day)];
   const go = (v: View_) => {
     setView(v);
@@ -128,6 +131,7 @@ export default function Days() {
           {one ? (
             <>
               <AllWeek
+                label={view === "week" ? "All week" : "All 5 weeks"}
                 onPress={() => {
                   setFrom(one.day);
                   setPicked(null);
@@ -139,6 +143,8 @@ export default function Days() {
             <Empty testID="week-empty">{`${emptyDay(week[0], live)} on any of these days.`}</Empty>
           ) : view === "week" ? (
             <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
+          ) : view === "five" ? (
+            <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} onDay={setPicked} />
           ) : (
             <View style={twoUp ? styles.split : null}>
               {section(today, "Today")}
