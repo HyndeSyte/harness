@@ -22,7 +22,7 @@ export interface Entry {
   allDay: [string, string] | null; // the first day and the last
   family: boolean; // on the Family calendar, not his own
   work: boolean;
-  his: boolean; // his to be at: his own, a school run, work, or a Family event with a drive of his
+  his: boolean; // his to be at: his own unless it is marked free, a school run, work, or a Family event he goes to; a drive to it decides
   leave: number | null;
   place: string | null;
   trip: boolean; // a drive or a school run with a line of its own
@@ -65,7 +65,7 @@ export function entries(days: DaysAhead): Entry[] {
   const trips = new Set(days.events.filter((e) => e.o && e.c === "drive" && !allDay(e)));
   const line = (e: DayEvent) =>
     out.set(e.k, {
-      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, plusDays(e.e, -1)] : null, family: e.c === "family", work: false, his: e.c !== "family",
+      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, plusDays(e.e, -1)] : null, family: e.c === "family", work: false, his: e.c === "family" ? !!e.h : !e.f,
       leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
@@ -176,21 +176,25 @@ const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 
 // That a day has nothing (else), said only of the calendars that were read. Work alone says little of his day, so then it is
 // the other two that are named.
-export function nothing({ read }: Day, when: string, more = false): string {
+// `at`: something marked free is listed, so it says only that he has to be at nothing.
+export function nothing({ read }: Day, when: string, more = false, at = false): string {
   const on = [read.me && "your own calendar", read.family && "Family", read.work && "your work calendar"].filter(Boolean);
   if (read.work && on.length === 1) return "Your own calendar and Family weren't fully read lately";
-  return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
+  return on.length ? `Nothing${more ? " else" : ""}${at ? " to be at" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
   if (next) return next.from > now.getTime() ? `${sure(day) ? "" : "Next here: "}${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${stamp(next.to, day)}`;
-  const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
-  if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
+  // What is left and neither his nor Family's is marked free: it is never the title, and Family's aren't the only ones then.
+  const [free, on] = [day.list.filter((e) => !e.his && !e.family), day.list.filter((e) => whole(e, day) && (e.his || e.family))];
+  const timed = day.list.filter((e) => !whole(e, day));
+  const left = timed.filter((e) => !over(e, now));
+  if (left.some((e) => e.family)) return `${day.read.me && day.read.work && !on.some((e) => e.his) && left.every((e) => e.family) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
   if (on.length) return on.length === 1 ? `All day: ${cut(on[0].title)}` : `${cap(things(on.length))} all day`;
-  return nothing(day, when, timed.length > 0);
+  return nothing(day, when, timed.length > left.length, free.some((e) => !over(e, now)));
 }
 
 export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });

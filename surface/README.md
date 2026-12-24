@@ -1096,8 +1096,9 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
   back defeats the limit.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
-- "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
+- "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
+  One of his own marked free (`f`) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
   day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
   time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.

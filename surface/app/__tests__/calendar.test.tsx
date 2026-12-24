@@ -235,6 +235,32 @@ describe("Home's row", () => {
       expect([r.title, /next|only|then|nothing|free/i.test(r.line), r.line.includes("Family may be missing")]).toEqual(["Next here: Thing a at 10:00 AM", false, "family" in read]);
     }
   });
+  test("a Family event he goes to is his; one marked free is only listed, on the page and on Home, unless he drives to it", () => {
+    const all = { read: { me: made, family: made, work: made } };
+    const go = ev("game", at(5, 18), at(5, 20), { t: "Game", c: "family", h: true });
+    const note = ev("note", at(5, 17), at(5, 19), { t: "Put bins out", f: true });
+    const say = (events: DayEvent[], over: Partial<DaysAhead> = all) => {
+      const d = daysOf(events, over);
+      const day = dayOf(d, entries(d), "2027-01-05", now)!;
+      const row = homeRow({ state: "open", reason: null, offline: false, days: d }, now)!;
+      return [dayHeading(day, "today", now), row.title, row.line.replace(" As of 8:59 AM.", "").replace("As of 8:59 AM.", "")];
+    };
+    // Going to it: the heading, next, and it can clash. It keeps its Family tag.
+    expect(say([go, ev("choir", at(5, 19), at(5, 21), { t: "Choir" })])).toEqual(["Game at 6:00 PM", "Game at 6:00 PM", "Also Choir at 7:00 PM. Starts before Game ends."]);
+    expect(entries(daysOf([go]))[0]).toMatchObject({ his: true, family: true });
+    expect(say([{ ...go, h: undefined }])[0]).toBe("Only Family events left today");
+    // Marked free: listed, never the title, next, "Also", "Tomorrow" or a clash.
+    expect(say([note, go])).toEqual(["Game at 6:00 PM", "Game at 6:00 PM", "1 more listed."]);
+    expect(say([note])).toEqual(["Nothing to be at on your calendar today", "Nothing to be at on your calendar today", ""]);
+    expect(say([note], {})[0]).toBe("Nothing to be at on your own calendar or Family today");
+    expect(say([{ ...note, s: at(6, 8), e: at(6, 9) }, ev("pt", at(6, 10), at(6, 11), { t: "PT" })])[2]).toBe("Tomorrow: PT at 10:00 AM.");
+    // All day: no title of its own, and Family's are still the only ones; one with a time is left too, so then they aren't.
+    const day = ev("cards", "2027-01-05", "2027-01-06", { t: "Post the cards", f: true });
+    expect([say([day])[0], say([day, { ...go, h: undefined }])[0], say([note, { ...go, h: undefined }])[0]]).toEqual(["Nothing to be at on your calendar today", "Only Family events left today", "Family events left today"]);
+    expect(say([day, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("All day: Lake trip");
+    // He has to leave for it, so it is his after all.
+    expect(say([note, ev("d", at(5, 16, 30), at(5, 17), { c: "drive", o: "note" })])[0]).toBe("Put bins out at 5:00 PM");
+  });
   test("with something next, work that is missing or old is still said, and all read says nothing of it", () => {
     const line = (work: string | null) => homeRow({ state: "open", reason: null, offline: false, days: daysOf([ev("a", at(5, 10), at(5, 11))], { read: { me: made, family: made, work } }) }, now)!.line;
     expect([null, at(5, 1), made].map(line)).toEqual(["Work times aren't here yet. As of 8:59 AM.", "Some work times may be missing. As of 8:59 AM.", "As of 8:59 AM."]);
