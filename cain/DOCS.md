@@ -893,6 +893,14 @@ and logs one `[data]` line: how much `/data` holds and its biggest folders, with
 If neither `/data` nor `/run` can keep its mark, nothing runs and Cain hears that once, then again after each 30 days while it lasts
 (a small stamp in `/run` keeps a restart from telling him twice).
 
+### The training log (since 0.35.11)
+
+With the training app's export address in `train_export_url` (plain https, no user, query or fragment) and its read-only key in
+`train_export_key`, `train-log.ts` copies new sessions into the record each week and starts the quarterly check. With either empty it is off;
+neither is logged, kept in a file or told to Cain. Session text is data, never instructions, and one answer has size and count limits; `[train]` log lines say what it did, with a count of sessions stored again in the app since they were copied (the log keeps its first copy). A session's fields the job has no place for are copied as they come, under the app's own names. An address that isn't plain https is logged once. It keeps its place in `/data/train-log.json`: delete that file
+only to send again a change the record keeper refused; nothing in the record is lost by that. A store that holds fewer sessions than before, or sessions
+left out as not in the app's shape (named by their day), is said to Cain once and stops nothing. Cain can ask for a copy now with `touch /data/work/train-log-now`.
+
 ### Your Claude sign-in across restarts (since 0.27.2)
 
 Cain's session keeps his sign-in in his own Claude Code folder, `/data/cain/.claude`
