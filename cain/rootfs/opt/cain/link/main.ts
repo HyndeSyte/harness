@@ -84,7 +84,7 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
-import { bodyMax, CALENDAR_BODY, CALENDAR_PATH, SiteCalendar } from "./calendar";
+import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, SiteCalendar } from "./calendar";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
@@ -391,7 +391,7 @@ const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, t
   // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
-    link.relayLine(`His calendar on his site isn't updating: ${cause}. Your App tells him that itself, by day. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
+    link.relayLine(cainLine(cause));
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
 const site: SiteAnswers = new SiteAnswers({ link, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,

@@ -1077,6 +1077,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
+- A device just added, while the parcel up there is sealed only for the others, says it was just added and the calendar is coming,
+  asks every 5 seconds for two minutes, then every 30. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
   It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
@@ -1087,15 +1089,22 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
   (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
-  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id
-  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
+  A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
+  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise. Another tab
+  raising it is seen at once.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
-- A copy home made more than 3 days ago by the device's own clock (`KEEP_MS`) isn't drawn and is taken out of the app's cache,
-  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. Opening the app adds nothing to that, and
-  one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
+- A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
+  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
+  back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
+  to the 3 days, and one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
   is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
   back defeats the limit.
+- When that is only the device's clock, the page and Home say its clock is wrong and to set it to automatic, never that his calendar
+  is too old. It is known from a copy made in this clock's future, or from the site's own time on the answer (its `Date`) being over
+  an hour away. With no answer, a clock days ahead can't be told from an old copy, so it says too old.
+- `/calendar` is sent `no-store` like every answer of the Worker's, and the service worker lets it past.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
@@ -1106,7 +1115,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
 - Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and
-  lately. Its times are told against this device's date. A device that is added is never told there to add itself.
+  lately. Its times are told against this device's date. It says a device is added only when home's signed
+  list has it, and to add it or finish adding it only when the page has the card for that.
 - One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
   (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
   never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
@@ -1125,17 +1135,22 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
-  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. With no kept
-  page and no network, a plain page says there's no signal.
+  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. The mark comes
+  off as the page starts (`app/entry.ts`, before the router reads the address), so a later reload waits 4 seconds
+  again. With no kept page and no network, a plain page says there's no signal.
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it
   (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
 - **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
   send", and only his tap sends it again.
+- **The phone's word that it has no signal is a hint.** A Home Screen app can go on saying so once it is back. So a
+  message is tried all the same, and "You're offline." or "No signal." shows only until a read gets through
+  (`useNoSignal`, `app/src/data.ts`), which is asked for as soon as the phone says it.
 - **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
-  opens offline until he signs in again. An expired sign-in doesn't: offline, the phone can't know, and the
-  last view still opens. The saved view itself stays in the browser's storage, as before.
+  opens offline until he signs in again. Signing out anywhere else, or on another device, doesn't, and nor does an
+  expired sign-in: offline, the phone can't know, and the last view still opens. The saved view itself stays in the
+  browser's storage, as before.
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
