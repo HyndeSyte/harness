@@ -253,52 +253,74 @@ def _on(m, day: str) -> bool:
 
 # Any sign in a mail of a date off, moved, corrected or open. The net under the reading: wide on purpose.
 _DOUBT = re.compile(
-    r"(?i)(?:\b(?:not|never|cannot)|n['\u2019]t) (?:be |yet )?(?:tak\w+ place|happen|held|go(?:ing)? ahead|going|meet|run|confirmed|on\b|"
-    r"this year)|\b(?:update:|(?:canc|postpon|reschedul|replac|revis|suspend|tentative|provisional)\w*|(?:moved?|moving|changed|"
+    r"(?i)\b(?:update:|(?:canc|postpon|reschedul|replac|revis|suspend|tentative|provisional)\w*|(?:moved?|moving|changed|"
     r"chang\w+ (?:of |the |in )?(?:date|day|time|plan)|(?:date|day|time|plan|schedule)s? (?:\w+ )?chang\w+|switched|pushed|shifted|bumped|instead|off|on hold|axed|nixed|scrapped|shelved|deferred|withdrawn|abandoned|"
-    r"delay(?:ed|s)?|typo|tb[adc]|pending|unconfirmed|in doubt|new date|should read|snow date|no longer|"
+    r"delay(?:ed|s)?|typo|tb[adc]|pending|unconfirmed|in doubt|should read|"
     r"to be (?:decided|determined|confirmed|announced)|weather (?:allowing|permitting))\b)")
+# The same in other words, and signs that a part is someone else's words or an old mail's.
+_DOUBT_TOO = re.compile(
+    r"(?i)\b(?:push(?:ing|es)?|swap\w*|scratch\w*|pull\w* the plug|double[- ]booked|up in the air|waiting (?:on|for|to)|"
+    r"(?:new|another|different|other) (?:day|date|night|evening|time|week)s?|decided|week (?:after|later)|green light|"
+    r"when (?:the|we|they|our|it)|nobody|nothing|against|sick|flu|last year\w*|wrote|forward(?:ed|ing)|"
+    r"pass(?:ed|ing)? (?:(?:this|it|that) )?(?:along|on)|(?:note|message|e-?mail|letter|flyer) (?:\w+ ){0,2}below|"
+    r"cut|mix(?:ed)?[- ]?up|(?:have|got) a date|a date for|to follow|follows|following (?:day|night|"
+    r"evening|week)|forward by|(?:day|night|week|month)s? (?:earlier|late|early|sooner)|than we|flood\w*|shut|without (?:heat|power|water)|"
+    r"writes|sent out|on behalf of|fyi from|sharing this|copied|repost\w*|original (?:\w+ )?(?:message|note|announcement|date)|"
+    r"the (\d{1,2})(?:st|nd|rd|th)(?! (?:grade|annual|floor|street)|:))\b|\b(?:from|sent):(?!\S)")
 _NOT_OFF = (r"(?i)\b(?:days?|time|(?:drop|kick|pick)\w*(?: \w+)?|\d+%?)[ -]off\b|"
             r"\boff[ -](?:campus|site|to|of|from|limits)\b|\b(?:(?:make|test|quiz|homework) corrections|(?:is|are) on (?!hold))\b")
 
 
-# A word that leaves something open, in any sentence of the mail; and one that does only in a sentence on the event.
-_OPEN_WORD = re.compile(r"(?i)\b(?:no|not|never|nor|cannot|if|unless|whether|(?-i:may|MAY)|might|maybe|could|perhaps|probably|possibly|likely|"
-                        r"rain[- ]?(?:date|day|plan)s?|make[- ]?up|depend\w*|subject to|assuming|provided|hop(?:e|ing) to|hopefully|except|"
-                        r"unfortunately|sadly|regret\w*|unable)\b|n['\u2019]t\b")
-_OPEN_ON_IT = re.compile(r"(?i)\b(?:clos(?:ed|es|ing|ure)|skip\w*|without|earlier|later|sooner|before|after)\b")
+# A condition, a "not" or a "might" leaves something open in any sentence; _UNSURE does in a sentence on the event.
+_OPEN_WORD = re.compile(
+    r"(?i)\b(?:if|unless|whether|until|till|once|in case|in the event|(?:so|as) long as|assuming|provided|barring|contingent|depend\w*|"
+    r"subject to|no|not|never|nor|none|neither|cannot|(?<!in )may(?!\W{0,2}\d)|might|could|would|should|maybe|perhaps|probably|possibly|"
+    r"likely|uncertain|unclear|undecided|unable|hopefully|hop(?:e|es|ing)(?! you(?:['\u2019]ll| will| can) (?:join|come|attend|drop by|be there)\b)|"
+    r"(?:rain|snow)[- ]?(?:date|plan)s?|rain day|make[- ]?up|fingers crossed|stay tuned|except|unfortunately|sadly|regret\w*)\b|n['\u2019]t\b")
 _ITS_KIND = re.compile(r"(?i)\b(?:event|show|performance|celebration|evening)\b")
-# What is said to the reader, on what they do, or is only a way of speaking: "if you plan to come", "no homework".
-_TO_READER = re.compile(
-    r"(?i)\b(?:if|whether) (?:you|your \w+|they|anyone)\b(?![^.,;:!?]*\bhear)[^.,;:!?]*|"
-    r"\byou (?:may|might|could|(?:do|are|have|need|can|will)(?: not|n['\u2019]t)|cannot|can['\u2019]t|won['\u2019]t)\b|"
-    r"\bhop(?:e|ing) to see\b|\b(?:cannot|can['\u2019]t) wait\b|\bnot to be missed\b|"
-    r"\b(?:do not|don['\u2019]t) (?:forget|be late|miss|hesitate|worry)\b|"
-    r"\bno (?:school|homework|snacks?|cost|charge|fee|problem|rush)\b(?=\W*(?:$|on\b|that\b|this\b|today|tomorrow|mon|tue|wed|thu|fri|sat|sun))")
+# The few clauses with such a word that say nothing of a date. The whole clause has to be one of these, with no word more.
+_TELL = r"(?:let (?:me|us) know|tell (?:me|us)|(?:e-?mail|call|contact|ask) (?:me|us|the (?:school )?office)|sign up|rsvp|register)"
+_QUESTIONS = r"you have (?:any )?(?:questions|concerns|questions or concerns)"
+_HARMLESS = re.compile(
+    rf"(?i)[\W_]*(?:(?:please )?{_TELL} if {_QUESTIONS}|(?:if {_QUESTIONS}|should you have (?:any )?questions),? (?:please )?{_TELL}|"
+    rf"if you(?: plan to| would like to| want to| can) (?:come|attend|join us|help),? please {_TELL}|"
+    rf"(?:please )?{_TELL} if you (?:haven['\u2019]t|have not)(?: already| yet)?(?: done so)?(?: already| yet)?|"
+    r"(?:(?:i|we) )?(?:can['\u2019]t|cannot) wait(?: to see you(?: all)?(?: there| then)?)?|"
+    r"(?:please )?(?:don['\u2019]t|do not) be late|not to be missed|"
+    r"(?:(?:i|we) )?hope to see you(?: all)?(?: there| then| soon)?|"
+    r"(?:bring )?no (?:homework|snacks?) ?(?:that night|tonight)?|you may bring a (?:friend|guest|snack))[\W_]*")
+_NO_SCHOOL = re.compile(r"(?i)[\W_]*no (?:school|classes)(?: on)?(?: for (?:all )?students)?[\W_]*")
 
 
 def doubt(subject: str, text: str, what: str = "", day: date | None = None) -> bool:
-    """The one test of the whole mail, its subject included: whether any sentence says a date is off, moved or corrected, or
-    leaves anything open, whichever event it is on. Only then may a date go on with no tap."""
+    """The one test of the whole mail, subject included: whether anything says a date is off, moved or corrected, or leaves
+    anything open, whichever event it is on. A clause is judged whole: it has no such word, or it is all harmless."""
     names, mail = mail_dates._names, re.sub(_NOT_OFF, " ", " ".join(f"{subject} . {text}".split()))
-    if _DOUBT.search(mail) or _TAKEN_BACK.search(mail) or _UNSURE.search(_DATE.sub(" ", subject)):
+    if _DOUBT.search(mail) or _TAKEN_BACK.search(mail) or any(
+            not (day and m[1] and int(m[1]) == day.day) for m in _DOUBT_TOO.finditer(f"{subject}\n{text}")):
         return True
-    for s in _sentences(_WRAPPED.sub(" ", _NO_WORD.sub("", text))):
-        on_it = names(what) & names(s) or _ITS_KIND.search(s) or day and re.search(rf"(?i)\b{day:%a}", s) or any(
-            day and _is(m, day) for m in _DATE.finditer(s))
-        shut = on_it and re.search(r"(?i)\bno (?:school|class)", s) and what[:3].lower() != "no "    # that day, for this event
-        left = _DATE.sub(" ", s if shut else _TO_READER.sub(" ", s))
-        if _OPEN_WORD.search(left) or on_it and (_OPEN_ON_IT.search(left) or _UNSURE.search(left)):
-            return True
+    on_it, weekday = False, re.compile(rf"(?i)\b{_WEEKDAY}")
+    for i, s in enumerate(filter(None, [subject or "-", *_sentences(_WRAPPED.sub(" ", _NO_WORD.sub("", text)))])):
+        dates = [*_DATE.finditer(s)]
+        its_day = day and (re.search(rf"(?i)\b{day:%a}", s) or any(_is(m, day) for m in dates))
+        on_it = bool(not i or names(what) & names(s) or _ITS_KIND.search(s) or its_day
+                     or on_it and re.match(r"(?i)(?:it|this|that|they|these|there)\b", s))
+        elsewhere = what[:3].lower() == "no " or not its_day and (dates or weekday.search(s))
+        for part in re.split(r" [-\u2013\u2014] |[;:] ?", _DATE.sub(" ", s)):
+            if _HARMLESS.fullmatch(part) or elsewhere and _NO_SCHOOL.fullmatch(weekday.sub(" ", part)):
+                continue
+            if _OPEN_WORD.search(part) or on_it and _UNSURE.search(part):
+                return True
     return False
 
 
 _SET_APART = re.compile(rb"(?i)<(?:s|strike|del|blockquote)\b|line-through|gmail_quote|divRplyFwdMsg|yahoo_quoted|moz-cite|"
                         rb"type=[\"']?cite")
 _SIGNED = re.compile(r"(?i)(?:gmail_signature|id=[\"']?signature)(?s:.*)|(?m:^--[ \t]*\r?$)(?s:.*)")
-# Mail on a child's health, marks or conduct is not sent to the model just because of who it's from.
-_PRIVATE = re.compile(r"(?i)\b(?:nurse|iep|504|grades|report cards?|conduct|behaviou?r|disciplin\w*|evaluations?|assessments?|"
-                      r"health|medical|medication|ill|illness|counsel\w*|confidential|private)\b")
+# A mail with one of these isn't sent to the model just for who it's from.
+_PRIVATE = re.compile(r"(?i)\b(?:nurse|iep|504|grades|report cards?|conduct|behaviou?r|disciplin\w*|evaluat\w+|assessments?|"
+                      r"health|medic\w+|allerg\w+|ill|illness|sick|fever|injur\w+|hospital|doctor|diagnos\w+|therap\w+|"
+                      r"special education|suspen\w+|detention|bull(?:y|ied|ying)|incident|counsel\w*|confidential|private)\b")
 
 
 def set_apart(raw: bytes) -> bool:
@@ -307,7 +329,7 @@ def set_apart(raw: bytes) -> bool:
     for p in (imip._read(raw) or ()) and imip._read(raw).walk():
         if p.get_content_type() == "message/rfc822":
             return True
-        body = p.get_payload(decode=True) or b"" if p.get_content_maintype() == "text" else b""
+        body = (p.get_payload(decode=True) or b"") if p.get_content_maintype() == "text" else b""
         words = body.decode("utf-8", "replace")
         signed = _SIGNED.search(words)
         if _SET_APART.search(body) or re.search(r"(?m)^[ \t]*>", words) and p.get_content_type() == "text/plain" or signed and \
@@ -316,9 +338,8 @@ def set_apart(raw: bytes) -> bool:
     return False
 
 
-_UNSURE = re.compile(r"(?i)\b(?:no|not|never|nor|if|unless|whether|or|may|might|maybe|could|should|would|hop\w+ to|"
-                     r"probably|possibly|likely|rain|make[- ]?up|confirm\w*|was|were|except|but|originally|previously|"
-                     r"provid\w+|assuming|depend\w+|subject to|think|expect\w*|plan\w*|aim\w*|hopefully|now)\b|n['\u2019]t\b|\?")
+_UNSURE = re.compile(r"(?i)\b(?:or|rain|confirm\w*|was|were|but|originally|previously|think|expect\w*|plan\w*|aim\w*|now|"
+                     r"clos(?:ed|es|ing|ure)|skip\w*|without|earlier|later|sooner|before|after)\b|\?")
 _NO_WORD = re.compile(r"<?https?://[^\s>]+>?(?:[ \t]*\n)?|(?<=\S)\*+|\*+(?=\S)|"
                       r"(?<=\b[A-Z][a-z])\.(?= )|(?<=\b[A-Z][a-z]{2})\.(?= )")
 _WRAPPED = re.compile(r"(?<=\S)[ \t]*\n[ \t]+(?![-*\u2022]\s|\d{1,2}[.)]\s)(?=\S)")
@@ -416,15 +437,16 @@ class SchoolDates:
         """On unless he turned it off."""
         return self._option("school_dates") is not False
 
-    def reads(self, m, fetch) -> bool:
-        """Mail from an address he listed, itself and not just its domain, and proven to be from it, is read whatever its
-        subject says, but for a private subject. `fetch` reads the email here, which is what proves it; nothing is sent
-        on before that."""
+    def lists(self, m) -> bool:
+        """From an address he listed, itself and not just its domain, with no private subject: see reads."""
         sender = mail_dates.sender_of(m.sender)
-        if not self.option_on() or not sender or _PRIVATE.search(m.subject) or sender not in re.split(r"[\s,;]+", str(self._option("school_senders") or "").lower()):
-            return False
-        fetch(m)
-        return m.proven == sender
+        return bool(sender and self.option_on() and not _PRIVATE.search(m.subject) and sender in re.split(
+            r"[\s,;]+", str(self._option("school_senders") or "").lower()))
+
+    def reads(self, m, fetch) -> bool:
+        """Its mail goes to the model whatever the subject says, once `fetch` has read it here and it is proven to be from
+        that address, with no private word in it."""
+        return not _PRIVATE.search(f"{fetch(m)} {m.lines}") and m.proven == mail_dates.sender_of(m.sender)
 
     def _trusted(self, sender: str) -> bool:
         """Listed in school_senders: only that lets a school's dates go on with no tap (round 2: never a tap)."""

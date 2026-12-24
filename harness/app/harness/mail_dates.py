@@ -1137,20 +1137,29 @@ class MailDates:
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
                     r.skipped += 1                     # he said no to this kind: never sent, never said
                     r.skipped_list.append({"sender": m.sender[:80], "subject": m.subject[:100], "rule": rule})
-                elif m.message_id not in seen and (picked(m.sender, m.subject) or self.school.reads(m, text_of)):
+                elif m.message_id not in seen and (
+                        (usual := picked(m.sender, m.subject)) or self.school.lists(m)):
                     if r.sent_to_engine >= MAX_TO_ENGINE:
                         r.more = True
                         break
+                    sent = 1
                     try:
+                        if not usual and not self.school.reads(m, text_of):
+                            r.last_uid = m.uid         # the mark moves on, so it isn't read here again
+                            continue
                         text_of(m)
                         out = call_with_retries(
                             engine, system=SYSTEM, user=user_content(m, today), schema=output_schema(),
                             budget_s=60, sleep=self.sleep, monotonic=self.monotonic)
-                    except (OSError, imaplib.IMAP4.error, EOFError):
-                        raise
+                    except (OSError, imaplib.IMAP4.error, EOFError) as e:
+                        if usual or m.uid in fetched:
+                            raise
+                        # Only his list asks for this one: tried MAX_TRIES times, then passed, so it holds no mail up.
+                        log.warning("a listed address's mail couldn't be read (%s)", type(e).__name__)
+                        out, sent = None, 0
                     except Exception:                  # this message's trouble, not the mailbox's
                         out = None
-                    r.sent_to_engine += 1
+                    r.sent_to_engine += sent
                     if out is not None and out.result is not None:
                         r.spend.append(out.result)
                     if out is not None and out.result is None and out.error is not None \

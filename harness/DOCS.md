@@ -1560,23 +1560,20 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
   days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
   "now", "every Monday", and a date with no year more than 180 days off.
-- From 0.29.9 no date in an email goes on by itself when anything in that email, its subject included, is a sign
-  that a date is off, moved, corrected or not settled, whatever the reading says and whichever event it is about.
-  Every date in it gets its card. The signs: cancel, postpone, reschedule, replace, revise, suspend, delay,
-  tentative, provisional (any ending); moved, changed, a date, day, time or plan changing, switched, pushed,
-  shifted, bumped, instead; "off" (but not day off, time off, drop off, kick off, off campus, off to and the
-  like); on hold, axed, nixed, scrapped, shelved, deferred, withdrawn, abandoned; "not", "won't", "never" or
-  "cannot" before take place, happen, be held, go ahead, run, confirmed or "this year"; no longer, TBD, pending,
-  unconfirmed, in doubt, to be confirmed, new date, should read, typo, snow date, weather permitting; a word
-  that takes something back (correction, wrong, mistake, ignore, after all, still on); and "no" before the name
-  of an event the email has ("no winter concert"). "No homework", "no school" and "bring no snacks" are fine.
-  A heading "Update:" counts too.
-- The same goes for anything in the email, before the date or after it and in any paragraph, that leaves something
-  open: "no", "not", "never", "if", "unless", "may", "might", "could", "perhaps", "likely", "rain date", "make-up",
-  "depends", "subject to", "hope to", "except", "unfortunately" and the like, or a word ending in "n't". What is said
-  about what you do is fine ("if you plan to come", "you may bring a friend", "don't forget", "hope to see you"). In
-  the subject, and in a sentence on the event, its day or its weekday, a question mark, "or", "should", "was", "but",
-  "closed", "skip", "earlier", "later", "before" and "after" count too.
+- From 0.29.9 no date in an email goes on by itself when anything in that email, its subject included, gives a
+  reason for doubt, whatever the reading says and whichever event it is about. Every date in it gets its card.
+  - Any sign of a change: cancelled, postponed, moved, swapped, pushed back, a new or different day, "off" (but not
+    day off, drop off or off campus), on hold, tentative, TBD, pending, decided, waiting on, the 17th when the date
+    is the 10th, a word that takes something back (correction, wrong, ignore, after all) and the like.
+  - Any condition, "not" or "might": if, unless, whether, until, once, in case, provided, no, never, a word in
+    "n't", may, could, would, should, likely, we hope, rain date and the like.
+  - Any sign that a part is an old mail or someone else's: wrote, forwarded, passing this along, see the note
+    below, last year, a "From:" line.
+  - In the subject, in a sentence on the event, its day or its weekday, and in one that reads on from it with "It" or
+    "This": a question mark, "or", "was", "but", "closed", "skip", "earlier", "later", "before", "after".
+  - Fine are only a few clauses, word for word and with nothing added: "let us know if you have any questions", "if
+    you plan to come, please tell us", "hope to see you there", "don't be late", "no homework", "bring no snacks",
+    "you may bring a friend", and "no school" on another day.
 - The reading has to agree: it marks each date as settled only when nothing in the email calls it off, moves,
   strikes out, corrects or leaves it open, or limits it to a grade, class or school that isn't clearly the
   children's own. A date it doesn't mark so asks, and so does one the words above catch.
@@ -1589,10 +1586,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
   writes, with AM or PM or as "2 to 3pm" (when the event has no time, the sentence has none); and it has no
   number left over, no word that spans days (as above, and "week", though "this week" and "next week" are fine),
-  nothing after "from", "after" or "now", and no word that leaves it unsure ("no", "not", "if", "unless", "or",
-  "may", "might", "could", "should", "would", "hope to", "probably", "was", "were", "but", "except", "rain date",
-  "make-up", "off", "changed", "moved", "cancelled", "postponed", "tentative", "TBD", "to be confirmed", or a
-  question mark). The same holds for a line with no sentence end right above it, which may read on into it, and
+  nothing after "from", "after" or "now", and nothing that leaves it unsure (as above). The same holds for a line
+  with no sentence end right above it, which may read on into it, and
   for the nearest heading that ends in a colon. No other sentence that names the event, nor the subject, has
   another day, a weekday or a change. The sentences after it, to the next one with a date or the end of its
   paragraph (and into the next paragraph when that starts with "It", "This" or "They"), give no other date,
@@ -1642,8 +1637,9 @@ there", with an *Undo* to try again. An email too long to read whole always asks
 
 Mail from an exact address in `school_senders` is read whatever its subject, once Gmail shows it really came from that
 address. Mail from a school listed by its whole domain, or that isn't proven, is read only when its subject or sender
-has one of the usual words, as all mail is. A private subject (nurse, IEP, grades, report card, conduct, health and the
-like) isn't read just for who sent it.
+has one of the usual words, as all mail is. Mail with a private word anywhere in it (nurse, IEP, grades, conduct, ill,
+evaluation, counselor and the like) isn't sent to the model just for who sent it. That is checked on the Pi. If such an
+email can't be fetched, it's tried three times and then passed over, so it never holds up the rest.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

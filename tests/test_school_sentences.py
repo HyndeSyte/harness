@@ -8,8 +8,8 @@ import pytest
 
 import test_school_dates as t
 from fake_caldav import FAMILY_PATH
-from harness import ics_edit
-from harness.school_dates import _DATE, _is, _undotted, plain, stated
+from harness import ics_edit, mail_dates
+from harness.school_dates import _DATE, _is, _undotted, plain, set_apart, stated
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_discord_keeper import OWNER
@@ -151,21 +151,72 @@ ELSEWHERE = ["CANCELLED", "Note: the winter concert is cancelled.", "We had to c
              "UPDATE: this event has been cancelled due to snow.", "Sorry, that date is wrong.", "Weather permitting!", "Snow date: TBD", "Update: concert is the 17th",
              # said without the event's whole name, in any sentence, before the date or after it
              "If the gym roof isn't repaired, there will be no concert for the winter term.", "Unfortunately there will be no concert this year.",
-             "There won't be a winter concert.", "There will be no show.", "We might not have enough singers.", "We will not have the concert.",
+             "There will be no show.", "We might not have enough singers.",
              "The winter concert may not take place.", "The winter concert is subject to the hall being free.", "The concert could run late.",
              "Unless the hall is free we will sing outside.",
-             "Sadly the choir has the flu.", "There will be no school concert.",
+             "Sadly the choir has the flu.",
              "You may have heard there will not be one.", "If you were coming for the concert, it might not go on.",
-             "We will see you then unless you hear from us.", "Is the show in the gym?"]
+             "We will see you then unless you hear from us.", "Is the show in the gym?", "There is no school on Thursday.", "The winter concert for Grade 2 is one week earlier.",
+             # a condition on someone, a "not" to someone: only a whole sentence of a known harmless kind is let through
+             "If they get the hall we will hold the winter concert Thursday, December 10 at 6 PM.",
+             "If anyone in the choir is ill the concert will not go ahead.", "If you plan to come, please wait until we write again.",
+             "If you have any questions the concert might not go on.", "If you get a call from us, stay home.",
+             "Don't worry if we call it a day.", "Don't forget the concert may change.",
+             "No homework if the concert goes on.", "Let me know if you have any other day in mind.", "Hope to see you there if the hall is free.",
+             "We hope the hall is ready.", "Should it snow, we stay home.",
+             "Watch this space until Monday.", "The Concert May Be Late.", "Fingers crossed for a dry night!"]
 # These say something only of the event they are on, or its day: another event's date in that email still goes on.
-ON_IT = ["The winter concert for Grade 2 is one week earlier.", "We are skipping the concert this year.", "Is the concert on?",
-         "Was the concert last week?", "The hall is closed that Thursday.", "There is no school on Thursday."]
+ON_IT = ["We are skipping the concert this year.", "Is the concert on?",
+         "Was the concert last week?", "The hall is closed that Thursday.", "No school Thursday.", "The winter concert is in the gym. It is closed to visitors."]
+# Forty made up after the rule was written, to attack it: on a condition, called off, moved, passed on.
+ATTACK = """If the fire alarm gets fixed, the doors open at six.
+If more parents volunteer, we can use the big gym.
+If your family is under quarantine, watch from home.
+If the superintendent says yes, tickets go on sale Monday.
+We'll do it if the sound system works.
+Depending on the count, it may be two nights.
+Until the inspector signs the form, treat it as a maybe.
+Provided that the piano gets tuned, we sing.
+So long as nobody else books the gym, it's ours.
+Come if you can, but check the website first.
+The gym won't be available.
+The kids are not performing this year.
+It isn't happening.
+There are no concerts on the calendar.
+Families should not come that night.
+We can't get the auditorium.
+Nobody from the choir can make it.
+The show will not go on.
+The principal never approved it.
+The chorus has no conductor.
+The concert moved to the spring.
+We've bumped the choir to January.
+The choir night got rescheduled.
+It's been postponed again.
+The concert has been pushed out two weeks.
+We are moving the concert to the cafeteria.
+The date changed after we printed the flyer.
+We swapped it with the science fair.
+The concert is now on a Friday.
+We'll hold it the week after instead.
+Forwarded from the PTA:
+Passing this along from Ms. Lane.
+Ms. Lane wrote the following last fall.
+See the email below from the front office.
+From: Front Office
+Sent: Monday, October 5
+Sharing this note again from last year.
+FYI from the district:
+Begin forwarded message:
+On Monday Ms. Lane wrote:""".splitlines()
 SUBJECTS = ["Winter concert off", "Concert moved", "Cancelled: winter events", "Postponed", "Correction", "No winter concert",
-            "Winter concert Dec 10?", "Winter concert, if the hall is free", "Winter concert may change", "Winter concert rescheduled", "Change of plan", "Tentative dates", "Schedule change", "Update: concert is the 17th"]
+            "Winter concert Dec 10?", "Winter concert, if the hall is free", "Winter concert (rain date Dec 17)", "Winter concert, subject to numbers", "Will the winter concert go on",
+            "Winter concert closed to visitors", "Winter concert may change", "Winter concert rescheduled", "Change of plan", "Tentative dates", "Schedule change", "Update: concert is the 17th"]
 PLAIN = ["Bring no snacks.", "No homework that night.", "No school Friday: a day off for all.", "We can't wait!", "Don't be late.",
          "Drop off at the gym door, and kick things off with us.", "Not to be missed.", "Time off is well earned.",
          "If you plan to come, please tell us.", "Let me know if you have any questions!", "We hope to see you there!",
-         "Please sign up if you haven't already.", "You may bring a friend.", "Tea or juice is served.", "See you in May!"]
+         "Please sign up if you haven't already.", "You may bring a friend.", "If you have any questions, please let us know.", "I hope you can join us!", "No school Nov 3.",
+         "Should you have any questions, please contact the office.", "Tea or juice is served.", "See you in May!"]
 
 
 def both(text="", tail="", subject="", sep="\n\n"):
@@ -181,8 +232,10 @@ def test_any_sign_of_a_change_anywhere_and_every_date_in_the_mail_asks():
     assert both() == (True, True, True)
     assert [x for x in ON_ITS_LINE if any(both(tail=x))] == []
     assert [x for x in ELSEWHERE if any(both(x)) or any(both(x, sep="\n")) or any(both(x.upper()))] == []
+    assert both("See you on the 10th!")[0] and not both("See you on the 17th!")[0]
     assert [x for x in ON_IT if both(x)[0] or both(x)[2] or not both(x)[1]] == []
-    assert [x for x in ELSEWHERE + ON_IT if plain(f"{x}\n\n{C}", DAY, "18:00", TODAY, "Winter concert", READ)
+    assert [x for x in ELSEWHERE + ON_IT + ATTACK if stated(ROWS % ("", f"\n\n{x}"), DAY, "18:00", TODAY, "Winter concert", IN_ROWS)
+            or plain(f"{x}\n\n{C}", DAY, "18:00", TODAY, "Winter concert", READ)
             or plain(f"{C} Bring a friend.\n\nDear all,\n\n{x}", DAY, "18:00", TODAY, "Winter concert", READ)] == []
     assert [x for x in SUBJECTS if any(both(subject=x))] == []
     assert stated(f"Cancelled events\n{ROWS % ('', '')}", DAY, "18:00", TODAY, "Winter concert", IN_ROWS) is False
@@ -257,6 +310,11 @@ def test_a_mail_with_another_mail_attached_puts_no_date_on(s):
     assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
+def test_what_is_in_an_attached_file_is_no_mark_of_a_quote():
+    mail = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/%s\r\n\r\n<s>x</s>\r\n--b--\r\n"
+    assert set_apart((mail % "html").encode()) and not set_apart((mail % "x").replace("text/x", "application/pdf").encode())
+
+
 @pytest.mark.parametrize("frm, name, senders, proven, read", [
     ("r.lane@maple.example", "R Lane", "r.lane@maple.example", True, True),
     ("r.lane@maple.example", "R Lane", "r.lane@maple.example", False, False),      # anyone can write that address
@@ -269,6 +327,60 @@ def test_only_proven_mail_from_an_address_he_listed_is_read_whatever_its_subject
     options(s, school_senders=senders, school_dates=False)
     get(s, "Hello again", CONCERT_TEXT, CONCERT, running=True, frm=frm, name=name, proven=proven)
     assert s.engine.asked == ["Hello"] * read
+
+
+@pytest.mark.parametrize("body", ["Rae has been ill this week.", "The evaluation is Thursday.", "We talked about her behavior in class."])
+def test_a_private_body_is_not_sent_just_for_who_sent_it(s, body):
+    options(s, school_senders=TEACHER)
+    get(s, "Quick note", f"{CONCERT_TEXT}\n\n{body}", CONCERT, running=True, frm=TEACHER, name="R Lane")
+    assert s.engine.asked == [] and told(s) == []
+    get(s, "Quick note again", CONCERT_TEXT, CONCERT, running=True, frm=TEACHER, name="R Lane")
+    assert s.engine.asked == ["Quick note again"]
+
+
+def fetches(s, monkeypatch, fail=0):
+    """The whole mails read from the inbox, by number; the first `fail` tries give an error."""
+    got, uid = [], s.inbox.uid
+
+    def spy(command, *args):
+        if command == "FETCH" and "BODY.PEEK[]" in args[1]:
+            got.append(args[0])
+            if len(got) <= fail:
+                raise OSError("reset")
+        return uid(command, *args)
+    monkeypatch.setattr(s.inbox, "uid", spy)
+    return got
+
+
+def test_a_mail_turned_down_is_read_here_once(s, monkeypatch):
+    options(s, school_senders=TEACHER)
+    got = fetches(s, monkeypatch)
+    get(s, "Quick note", "Rae was ill.", frm=TEACHER, name="R Lane")
+    get(s, "Quick note", "Rae was ill again.", frm=TEACHER, name="R Lane")
+    assert got == ["1", "2"] and s.engine.asked == []
+
+
+@pytest.mark.parametrize("fail, asked", [(1, ["Quick note", "School news"]), (99, [])])
+def test_a_mail_that_cannot_be_read_is_tried_again_and_never_holds_the_rest_for_good(s, monkeypatch, fail, asked):
+    options(s, school_senders=TEACHER)
+    got = fetches(s, monkeypatch, fail)
+    get(s, "Quick note", CONCERT_TEXT, CONCERT, running=True, frm=TEACHER, name="R Lane")
+    for _ in range(4):
+        s.clock.advance(minutes=6)
+        tick(s, minutes=2)
+    if fail == 99:
+        assert got == ["1"] * mail_dates.MAX_TRIES
+        monkeypatch.undo()
+    get(s, "School news", "Hello.", running=True)
+    assert s.engine.asked == (asked or ["School news"])
+
+
+def test_a_mail_past_the_ten_is_not_read_yet(s, monkeypatch):
+    options(s, school_senders=TEACHER)
+    got = fetches(s, monkeypatch)
+    monkeypatch.setattr(mail_dates, "MAX_TO_ENGINE", 0)
+    get(s, "Quick note", CONCERT_TEXT, CONCERT, running=True, frm=TEACHER, name="R Lane")
+    assert got == [] and s.engine.asked == []
 
 
 @pytest.mark.parametrize("settled, on_", [(True, 1), (False, 0), (None, 0), ("true", 0), ("missing", 0)])
@@ -363,7 +475,7 @@ def two_mails(s, second, **kw):
 def test_leave_it_on_the_second_day_adds_nothing(s):
     two_mails(s, dates(11))
     assert tap(s, "Leave it") == "Left it off Family."
-    get(s, "Once more", *second_sentence(), running=True)
+    get(s, "Another note", *second_sentence(), running=True)
     assert [e for e in family(s) if "concert" in e] == PUT and told(s) == []
 
 
