@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LATE_MIN, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -43,12 +43,12 @@ function house(holds: boolean, off = 0) {
   const steady = () => s.now - NOW + 4321.5;
   const begin = (state: State) => new LinkStep({ read: () => h.disk.word, write: (word) => { if (h.full) throw new Error("no write"); h.disk.word = word; } }, state, steady());
   let step = begin("on");
-  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady(), h.step.last, h.step.tries);
+  const make = () => makeList(h.state, h.due.map(([at, end]) => ({ at, end })), h.heard, steady(), h.step.last, h.step.tries);
   const point = (p: (typeof POINTS)[number]) => { if (h.dies !== p) return; h.dies = ""; throw new Dead(); };
   // One try and what its answer asks for. `lost`: the site takes it, and the answer never comes.
   const hear = (tries = 1): boolean => {
     if (tries > 5) throw new Error("it goes round");
-    h.step.turn(h.state, steady()); point("before the write"); const l = h.step.next(h.due.map(([at, start]) => ({ at, start })), steady());
+    h.step.turn(h.state, steady()); point("before the write"); const l = h.step.next(h.due.map(([at, end]) => ({ at, end })), steady());
     if (!l) return (h.holds = false);
     point("between write and send");
     h.flight.push(l); point("after the send, on its way");
@@ -70,7 +70,7 @@ function house(holds: boolean, off = 0) {
   const send = (state: State = h.state, due: Moment[] = h.due) => { Object.assign(h, { state, due }); h.sent = s.now; h.fresh = !hear(); return s.answers.at(-1); };
   const turn = () => {
     const now = h.heard ? siteNow(h.heard, steady()) : 0;
-    const waits = !!h.heard && h.state === "on" && waiting(h.due.map(([at, start]) => ({ at, start })), h.heard, h.holds, now);
+    const waits = !!h.heard && h.state === "on" && waiting(h.due.map(([at, end]) => ({ at, end })), h.heard, h.holds, now);
     if (h.fresh || s.now - h.sent >= AGAIN_MIN * MIN || (waits && s.now - h.sent >= MIN) || (waits && minuteOf(s.now) > minuteOf(h.sent))) send();
     if (h.step.unheard(steady()) !== (h.unheard.length % 2 === 1)) h.unheard.push(`${minuteOf(s.now) - m}: ${switchSays(h.state, h.known)}`);
   };
@@ -98,7 +98,7 @@ describe("a list by itself", () => {
     }
   });
   test("review 1: the fullest list fits an upload, and the link makes none that is fuller", () => {
-    const due = Array.from({ length: MOMENTS_MAX + 1 }, (_, i) => ({ at: m + i * 20, start: m + i * 20 + 9999 })), full = list({ store: "x".repeat(64), n: TOP, moments: momentsOf(due, NOW) });
+    const due = Array.from({ length: MOMENTS_MAX + 1 }, (_, i) => ({ at: m + i * 20, end: m + i * 20 + 9999 })), full = list({ store: "x".repeat(64), n: TOP, moments: momentsOf(due, NOW) });
     expect([full.moments.length, full.moments[0], momentsProblem(full)]).toEqual([MOMENTS_MAX, [m, m + 1440], null]);
     expect(JSON.stringify({ list: full, key_id: "k".repeat(64), sig: "x".repeat(88) }).length).toBeLessThan(MOMENTS_BYTES_MAX);
   });
@@ -205,9 +205,9 @@ describe("the site's clock is the only one", () => {
 });
 
 describe("a pair goes once, in its window", () => {
-  test("review 1: by its minute, until its event has begun or 20 minutes are over; one set for the start, 7 minutes after it", () => {
-    for (const [p, last] of [[[m, m + 60], 20], [[m, m + 10], 9], [[m, m], 7], [[m, m + 1], 0]] as [Moment, number][]) {
-      for (let k = -2; k <= 25; k++) expect([p[1] - m, k, dueNow([p], NOW + k * MIN + 30_000, []).length]).toEqual([p[1] - m, k, k >= 0 && k <= last ? 1 : 0]);
+  test("review 1, 479: by its minute, until its event has begun, however long that is; one set for the start, 7 minutes after it", () => {
+    for (const [p, last] of [[[m, m + 60], 59], [[m, m + 10], 9], [[m, m], 7], [[m, m + 1], 0], [[m, m + 1440], 1439]] as [Moment, number][]) {
+      for (const k of [...Array.from({ length: 65 }, (_, i) => i - 2), 1438, 1439, 1440, 1441]) expect([p[1] - m, k, dueNow([p], NOW + k * MIN + 30_000, []).length]).toEqual([p[1] - m, k, k >= 0 && k <= last ? 1 : 0]);
       expect(closes(p)).toBe(p[0] === p[1] ? m + 8 : p[1]);
     }
   });
@@ -386,7 +386,7 @@ describe("cold read 3", () => {
       run(m + 40); expect([holds, state, s.went]).toEqual([holds, state, state === "on" ? [[m + 11, ...A]] : []]);
     }
     const close: Moment = [m + 5, m + 8], { s, send, run } = house(true); send("on", [close]); s.refuses = 2; run(m + 40); expect([s.went, s.refuses]).toEqual([[], 0]);
-    for (const state of STATES) for (const [k, may] of [[4, true], [5, true], [34, false]] as const) expect(mayPush(held({ state }), A, m + k)).toBe(state === "on" && may);
+    for (const state of STATES) for (const [k, may] of [[4, true], [5, true], [34, true], [35, false]] as const) expect(mayPush(held({ state }), A, m + k)).toBe(state === "on" && may);
   });
   // Two runs, the first's lists still on their way when the second's is taken. "Ahead": the store's number is past its clock.
   test("a restart outnumbers what the run before it still has on its way: of 24 orders, an off is never undone; an on is, in 6, and only while the store is ahead", () => {
@@ -445,7 +445,7 @@ describe("cold read 3", () => {
 });
 
 describe("the step's limits", () => {
-  const due = [{ at: m + 5, start: m + 35 }], step = (state: State, t = 0, word: string | null = "off") => { const disk = { word, full: false }; return { disk, step: new LinkStep({ read: () => disk.word, write: (w) => { if (disk.full) throw new Error("no write"); disk.word = w; } }, state, t) }; };
+  const due = [{ at: m + 5, end: m + 35 }], step = (state: State, t = 0, word: string | null = "off") => { const disk = { word, full: false }; return { disk, step: new LinkStep({ read: () => disk.word, write: (w) => { if (disk.full) throw new Error("no write"); disk.word = w; } }, state, t) }; };
   // Two runs at one site. The first is on and gets no answer for `tries` tries, `every` ms apart, by a steady clock that
   // runs `fast` times too fast; the second is off, and what the first sent lands after it.
   const late = (tries: number, every: number, fast: number, ahead: number) => {
@@ -514,7 +514,7 @@ describe("no answer, and a site that holds nothing", () => {
     }
   });
   test("a site that holds the list has half a minute for its own alarm before it is asked; one that doesn't is asked at once, and neither for one that fired", () => {
-    const h = (fired: Moment[]): Heard => ({ ...take(null, NOW, true, held()).answer, fired, read: 0 }), due = [{ at: m, start: m + 1 }];
+    const h = (fired: Moment[]): Heard => ({ ...take(null, NOW, true, held()).answer, fired, read: 0 }), due = [{ at: m, end: m + 1 }];
     for (const [holds, ms, asks] of [[true, 0, false], [true, 29_999, false], [true, 30_000, true], [true, 59_999, true], [false, 0, true], [false, -1, false]] as const) {
       expect([holds, ms, waiting(due, h([]), holds, NOW + ms)]).toEqual([holds, ms, asks]); expect(waiting(due, h([[m, m + 1]]), holds, NOW + ms)).toBe(false);
     }
@@ -527,7 +527,7 @@ describe("no answer, and a site that holds nothing", () => {
     expect(s.went.slice(1)).toEqual([[m + 58, m + 50, m + 90]]);
   });
   test("review 3: and until its window closes, no longer", () => {
-    const { s, h, send, run } = house(false); send("on", [A]); s.down = true; run(m + 5 + LATE_MIN + 1); s.down = false; h.fresh = false; const sent = s.answers.length;
+    const { s, h, send, run } = house(false); send("on", [A]); s.down = true; run(A[1]); s.down = false; h.fresh = false; const sent = s.answers.length;
     run(m + 40); expect([s.went, s.answers.length]).toEqual([[], sent]);
   });
   test("review 2, cold read 2: answers that are lost cost nothing: one is made after another, and what was taken goes once", () => {
@@ -541,7 +541,14 @@ describe("no answer, and a site that holds nothing", () => {
     for (const holds of [true, false]) {
       const { s, send, run } = house(holds); send("on", [[m + 4, m + 60], [m + 20, m + 24], A, [m + 20, m + 60]].sort((x, y) => x[0] - y[0] || x[1] - y[1]) as Moment[]);
       s.down = true; run(m + 25); s.down = false; run(m + 70);
-      expect([holds, s.went]).toEqual([holds, [[m + 25, ...A], [m + 25, m + 20, m + 60]]]);
+      expect([holds, s.went]).toEqual([holds, [[m + 25, m + 4, m + 60], [m + 25, ...A], [m + 25, m + 20, m + 60]]]);
+    }
+  });
+  test("479: a minute long past when it is first listed goes at once, once, and the site says it went for as long as it is of use", () => {
+    for (const holds of [true, false]) {
+      const { s, h, send, run } = house(holds), P: Moment = [m - 600, m + 120]; send("on", [P]); run(m + 119);
+      expect([holds, s.went, h.heard!.fired]).toEqual([holds, [[m, ...P]], [P]]); expect(s.answers.length).toBeLessThan(6);
+      s.now = (m + 120) * MIN; send(); expect(h.heard!.fired).toEqual([]);
     }
   });
 });

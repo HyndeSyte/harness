@@ -4,7 +4,7 @@
 //
 // The list is all the site is ever given of a reminder: whole minutes since 1970, in pairs, when to alert and when the
 // event starts. No title, place, calendar, kind or time zone. The start is there so that nobody goes on trying to
-// deliver a reminder whose event has begun.
+// deliver a reminder whose event has begun. (One for a drive that is over well before its event has that drive's start.)
 //
 // Three rules carry it:
 // 1. A list names the store it is for and has a number. The store's id is random and made with it, so a list signed for
@@ -20,6 +20,8 @@
 // can't be reached, off included: so home never calls it off before the site has said so (switchSays). A store put back
 // from an older copy has its old id and state, and goes by them until the link's next list: whoever does that empties it.
 // A house put back from a backup has its old word of the switch (below), and goes by it until the site answers.
+// Turned on, or with a store that was emptied, the site gives at once each reminder whose minute is past and whose event
+// hasn't begun: for a day after its minute (START_MAX_MIN), and in one push.
 // While a store's number is ahead of the site's clock, for whatever reason, an off of an earlier run can still undo a newer
 // on (numberFor), until the link's next list.
 //
@@ -34,11 +36,9 @@ export const MOMENTS_BYTES_MAX = 16 * 1024; // the whole signed upload, as JSON
 export const MOMENTS_AHEAD_MIN = 7 * 24 * 60; // how far ahead the link lists alerts
 // A start is said as at most a day after its alert, which is all the site needs of it.
 export const START_MAX_MIN = 24 * 60;
-// A reminder still goes this long after its minute while its event hasn't begun: an event moved close, a site that was
+// A reminder whose minute is past goes at once, however long past, until its start: an event moved close, a site that was
 // away. One set for the start itself has no time before that, so it goes until this long after, which leaves room for
-// the site's second new try, 6 minutes on. One at 0 minutes before a drive is set for when
-// he leaves (due.ts): it has the 20, up to the event's start, and the phone says "Leave now."
-export const LATE_MIN = 20;
+// the site's second new try, 6 minutes on.
 export const START_LATE_MIN = 7;
 // The link says what is true this often, with nothing changed: a store that was emptied, or put back from an older copy,
 // is told no other way while no reminder is due.
@@ -75,7 +75,7 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 const order = (a: Moment, b: Moment) => a[0] - b[0] || a[1] - b[1];
 const has = (l: readonly Moment[], p: Moment) => l.some((x) => order(x, p) === 0);
 // Whether it is too late for a pair at minute `m`.
-export const closed = ([at, start]: Moment, m: number) => m > at + LATE_MIN || m >= closes([at, start]);
+export const closed = (p: Moment, m: number) => m >= closes(p);
 // The first minute that is too late for its event: a push service holds the push until then, and no longer.
 export const closes = ([at, start]: Moment) => (at === start ? start + START_LATE_MIN + 1 : start);
 // The pairs to go at `now`: their minute has come, it is not too late, and they are not among those `done`.
@@ -126,7 +126,7 @@ export interface Answer {
   state: State; // the site's own, whatever the list said
   now: number; // the store's clock, in milliseconds
   holds: boolean; // whether it keeps lists. If not, it keeps nothing of one but what is due
-  fired: Moment[]; // those not yet past LATE_MIN
+  fired: Moment[]; // those not yet closed
   error?: string;
 }
 // Anything else (a gate in front of the site, an older site) is no answer.
@@ -141,7 +141,7 @@ export interface Taken {
 // One question for every list whose signature is good. Off wins a tie, since a lost off is the worse fault; it is also
 // how off gets through at the highest number there is, where nothing else can.
 export function take(list: unknown, now: number, holds: boolean, held: Held): Taken {
-  const answer = (h: Held): Answer => ({ store: h.store, n: h.n, state: h.state, now, holds, fired: h.fired.filter((p) => p[0] >= minuteOf(now) - LATE_MIN) });
+  const answer = (h: Held): Answer => ({ store: h.store, n: h.n, state: h.state, now, holds, fired: h.fired.filter((p) => !closed(p, minuteOf(now))) });
   const no = (status: 400 | 409, error: string): Taken => ({ status, answer: { ...answer(held), error }, held, keep: null, due: [] });
   const wrong = momentsProblem(list);
   if (wrong) return no(400, wrong);
@@ -176,7 +176,7 @@ export const siteNow = (h: Heard, steady: number) => Math.floor(h.now + steady -
 // within seconds to minutes until there is one, off above all; until then the link takes it that the site holds nothing.
 // While a pair is due and not among those the site says fired, one goes each minute (waiting). A dry run at a site that
 // holds nothing is counted at home.
-export function makeList(state: State, due: readonly { at: number; start: number }[], heard: Heard | null, steady: number, last: Moments | null, tries: number): Moments {
+export function makeList(state: State, due: readonly { at: number; end: number }[], heard: Heard | null, steady: number, last: Moments | null, tries: number): Moments {
   const n = heard && numberFor(state, heard, steady, last, tries);
   if (!heard || n === null) return { v: MOMENTS_V, store: "", n: 1, state, moments: [] };
   const now = siteNow(heard, steady);
@@ -197,14 +197,14 @@ export function numberFor(state: State, heard: Heard, steady: number, last: Mome
   return Math.min(Math.max(heard.n + past, siteNow(heard, steady)), TOP);
 }
 // All that is due up to 7 days ahead and what is not yet too late, the nearest when there are too many.
-export function momentsOf(due: readonly { at: number; start: number }[], now: number): Moment[] {
+export function momentsOf(due: readonly { at: number; end: number }[], now: number): Moment[] {
   const m = minuteOf(now), out: Moment[] = [];
-  for (const p of due.map((d): Moment => [d.at, Math.min(d.start, d.at + START_MAX_MIN)]).sort(order)) if (!closed(p, m) && p[0] <= m + MOMENTS_AHEAD_MIN && !has(out.slice(-1), p)) out.push(p);
+  for (const p of due.map((d): Moment => [d.at, Math.min(d.end, d.at + START_MAX_MIN)]).sort(order)) if (!closed(p, m) && p[0] <= m + MOMENTS_AHEAD_MIN && !has(out.slice(-1), p)) out.push(p);
   return out.slice(0, MOMENTS_MAX);
 }
 // Whether a pair waits to be said fired. A site that holds the list has half a minute first, for its own alarm: no more,
 // since one set a minute before its event is of no use after that minute.
-export const waiting = (due: readonly { at: number; start: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 30_000 : 0), heard.fired).length > 0;
+export const waiting = (due: readonly { at: number; end: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 30_000 : 0), heard.fired).length > 0;
 
 // The switch. The site goes on by what it has, so home says of it only what the site has said. The link keeps one word of
 // that on disk, `word`, because a change of the switch starts it anew: a State the site's store is in, whatever list of
@@ -265,7 +265,7 @@ export class LinkStep {
     return true;
   }
   // The next list, to be sent as it is. Null: its word can't be kept, so nothing may go.
-  next(due: readonly { at: number; start: number }[], steady: number): Moments | null {
+  next(due: readonly { at: number; end: number }[], steady: number): Moments | null {
     const list = makeList(this.state, due, this.heard, steady, this.last, this.tries);
     const known = onSend(this.known, list);
     this.last = list;
