@@ -25,86 +25,108 @@ test("a drive before it: counted back from when he leaves; the drives themselves
   expect(of([back("19:30", "20:00")], "19:30", 10)).toEqual(["19:20  19:30"]);
   for (const list of [[], [drive("18:35", "19:00", { o: "z" })], [back("16:00", "16:25")]]) expect(of(list, "19:00")).toEqual(["18:30  19:00"]);
 });
-test("a drive that is over before the event: one more, for that drive, of use until it begins; over three hours ahead, it was left behind", () => {
+test("a drive that is over before the event, however long before: one more, for that drive, of use until it begins", () => {
   expect(of([drive("08:00", "09:00")], "12:00")).toEqual(["07:30 08:00 08:00", "10:30 11:00 12:00"]);                         // a flight
-  expect(of([drive("08:00", "09:00")], "12:01")).toEqual(["10:31 11:01 12:01"]);
+  expect(of([drive("08:00", "09:00")], "12:01")).toEqual(["07:30 08:00 08:00", "10:31 11:01 12:01"]);
+  expect(of([drive("08:00", "09:00")], "22:00")).toEqual(["07:30 08:00 08:00", "20:30 21:00 22:00"]);
   expect(of([drive("17:00", "17:30"), e("coffee", "17:45", "18:30")], "19:00")).toEqual(["16:30 17:00 17:00", "18:00 18:30 19:00"]);
   expect(of([drive("08:00", "09:00")], "12:00", 0)[0]).toBe("08:00 08:00 08:00");
 });
-test("a drive that ends after the start says how long the way is, whatever its name but the way back's", () => {
-  for (const t of [DRIVE_THERE, "Zebra"]) for (const [s, leave] of [["15:30", "15:05"], ["15:29", "15:04"], ["15:05", "14:40"], ["15:00", "14:35"], ["09:00", "08:35"]])
-    expect([t, s, of([drive("15:05", "15:30", { t }), back("16:00", "16:25")], s, 0)]).toEqual([t, s, [`${leave} ${leave} ${s}`]]);
+test("a drive that ends after the start counts while it begins before it; one that begins at the start or after is none of its, whatever its name", () => {
+  for (const t of [DRIVE_THERE, "Zebra"]) for (const [s, went] of [["15:30", ["15:05 15:05 15:30"]], ["15:29", ["15:04 15:04 15:29", "15:05 15:05 15:05"]], ["15:06", ["14:41 14:41 15:06", "15:05 15:05 15:05"]], ["15:05", ["15:05  15:05"]], ["09:00", ["09:00  09:00"]]] as const)
+    expect([t, s, of([drive("15:05", "15:30", { t }), back("16:00", "16:25")], s, 0)]).toEqual([t, s, [...went]]);
 });
-test("several drives: the longest for the usual one, the first of those that count for the early one, in any order", () => {
+test("a drive of more than six hours counts six for the usual one, and its own start all the same", () => {
+  expect(of([drive("06:00", "12:00")], "12:00")).toEqual(["05:30 06:00 12:00"]);
+  expect(of([drive("05:59", "12:00")], "12:00")).toEqual(["05:29 05:59 05:59", "05:30 06:00 12:00"]);
+  expect(of([drive("00:30", "20:00"), drive("19:35", "20:00")], "20:00")).toEqual(["00:00 00:30 00:30", "13:30 14:00 20:00", "19:05 19:35 19:35"]);
+});
+test("several drives: the longest for the usual one, and one more for each that begins at another minute, in any order", () => {
   const pieces = [drive("17:00", "17:20"), drive("17:40", "18:00")];                                                       // around something at home
   for (const list of [pieces, [...pieces].reverse()]) expect(of(list, "18:00")).toEqual(["16:30 17:00 17:00", "17:10 17:40 18:00"]);
-  expect(of([drive("09:00", "09:45"), drive("17:35", "18:00")], "18:00")).toEqual(["16:45 17:15 18:00"]);
+  expect(of([drive("09:00", "09:45"), drive("17:35", "18:00")], "18:00")).toEqual(["08:30 09:00 09:00", "16:45 17:15 18:00", "17:05 17:35 17:35"]);
+  expect(of([drive("09:00", "09:30"), drive("09:00", "09:30", { k: "again" })], "18:00")).toEqual(["08:30 09:00 09:00", "17:00 17:30 18:00"]);
   expect(of([{ ...drive("18:35", "19:00"), s: "2027-01-05T13:35:00-05:00", e: "2027-01-05T14:00:00-05:00" }], "19:00")).toEqual(["18:05 18:35 19:00"]);
 });
 test("a drive or an event with times that can't be read, that end before they begin or take whole days is passed over, and spoils none beside it", () => {
-  const good = drive("18:35", "19:00"), bad = [{ s: "soon" }, { e: "" }, { s: "2027-01-05T19:00:00Z", e: "2027-01-05T18:00:00Z" }, { s: "2027-01-05", e: "2027-01-06" }].map((x, i) => ({ ...good, k: `bad${i}`, ...x }));
+  const good = drive("18:35", "19:00"), bad = [{ s: "soon" }, { e: "" }, { s: "2027-01-05T18:20:00Z", e: "2027-01-05T18:00:00Z" }, { s: "2027-01-05", e: "2027-01-06" }].map((x, i) => ({ ...good, k: `bad${i}`, ...x }));
   for (const b of bad) { expect(of([b], "19:00")).toEqual(["18:30  19:00"]); expect(of([b, good], "19:00")).toEqual(["18:05 18:35 19:00"]); }
   expect(dueOf([{ ...e("a", "19:00", "20:00", { a: 5 }), s: "a very long word" }, e("b", "19:00", "20:00", { a: 5 })]).map((d) => d.key)).toEqual(["b"]);
 });
 
 // --- what must hold, apart from the rule ------------------------------------------------------------------------------
-// A day as it goes: the event, his drive, what his calendar has of each at every minute, and the site that is handed what
-// dueOf says of it. The tests know only the day itself: when he must really leave.
-const T = m("10:00"), iso = (x: number) => new Date(x * 60_000).toISOString().replace(".000", "");
-interface Day { start: number; way: number; ends?: number; a: number; moved?: { at: number; to: number }; catches?: number; t?: string; more?: DayEvent[] }
-// `ends`: when the drive ends, if not at the start. `catches`: minutes from the move until the drive has moved too; left out: never.
-function lived({ start, way, ends = start, a, moved, catches = Infinity, t = DRIVE_THERE, more = [] }: Day): number[] {
-  let held: Held = { ...newStore("s"), state: "on" };
+// A day as it goes: what his calendar has of the event and its drives from each minute on, and the site that is handed what
+// dueOf says of it. A test knows only the day itself, and says for itself when he must leave.
+const T = m("22:00"), iso = (x: number) => new Date(x * 60_000).toISOString().replace(".000", "");
+interface Way { from: number; to: number; t?: string }
+interface Has { at: number; start: number; ways: Way[] }                                                                    // from minute `at` on
+function lived(day: Has[], a: number): number[] {
+  let held: Held = { ...newStore("s"), state: "on" }, list: Moment[] = [];
   const went: number[] = [];
-  let list: Moment[] = [], was = "";
-  for (let x = T - 720; x < T + 720; x++) {
-    const now = moved && x >= moved.at ? moved.to : start, end = moved && x >= moved.at + catches ? moved.to : ends;
-    if (was !== (was = `${now} ${end}`)) list = momentsOf(dueOf([{ k: "d", t, s: iso(end - way), e: iso(end), c: "drive", o: "a" }, ...more, { k: "a", t: "Zebra", s: iso(now), e: iso(now + 30), c: "me", a }]), x * 60_000);
+  for (let x = T - 1320; x < T + 480; x++) {
+    const has = day.find((d) => d.at === x);
+    if (has) list = momentsOf(dueOf([...has.ways.map(({ from, to, t = DRIVE_THERE }, i): DayEvent => ({ k: `d${i}`, t, s: iso(from), e: iso(to), c: "drive", o: "a" })), { k: "a", t: "Zebra", s: iso(has.start), e: iso(has.start + 30), c: "me", a }]), x * 60_000);
     const f = fire(list, x * 60_000, held);
     held = f.held;
     if (f.due.length) went.push(x);                                                                                         // one push, however many are due
   }
   return went;
 }
-const says = (d: Day) => lived(d).map(hm);
-const usual: Day = { start: T, way: 30, a: 30 };
-const move = (at: string, to: string, catches?: number): Day => ({ ...usual, moved: { at: m(at), to: m(to) }, catches });
+const FIRST = T - 1320;
+// The event at 10:00 with its drive 9:30 to 10:00, moved at `at` to `to`; its drive follows `catches` minutes later, or never.
+const ten: Has = { at: FIRST, start: m("10:00"), ways: [{ from: m("09:30"), to: m("10:00") }] };
+const move = (at: string, to: string, catches?: number): Has[] => [ten, { ...ten, at: m(at), start: m(to) },
+  ...(catches === undefined ? [] : [{ at: m(at) + catches, start: m(to), ways: [{ from: m(to) - 30, to: m(to) }] }])];
 test("the cases: usual, a flight, moved later before and after it went, moved earlier, a drive that catches up or never does", () => {
   for (const [name, day, went] of [
-    ["usual", usual, ["09:00"]],
-    ["a flight", { start: m("12:00"), way: 60, ends: m("09:00"), a: 30 }, ["07:30", "10:30"]],
+    ["usual", [ten], ["09:00"]],
+    ["a flight", [{ at: FIRST, start: m("12:00"), ways: [{ from: m("08:00"), to: m("09:00") }] }], ["07:30", "10:30"]],
+    ["a drive long before", [{ at: FIRST, start: m("18:00"), ways: [{ from: m("08:00"), to: m("09:00") }] }], ["07:30", "16:30"]],
     ["moved far, before it went", move("08:30", "15:00", 5), ["14:00"]],
     ["moved far, after it went", move("09:40", "15:00", 5), ["09:00", "14:00"]],
     ["moved once it had begun", move("11:00", "15:00"), ["09:00", "14:00"]],
     ["moved two hours, the drive five minutes later", move("08:30", "12:00", 5), ["11:00"]],
     ["moved two hours, after he had to leave", move("09:40", "12:00", 5), ["09:00", "11:00"]],
     ["moved earlier", move("08:40", "09:50", 5), ["08:50"]],
-    ["moved earlier, its minute past", move("08:40", "09:20", 5), ["08:40"]],
-    ["moved earlier, long after its minute", { ...move("08:40", "09:05"), a: 120 }, ["07:30", "08:40"]],
-    ["the calendar can't be written, moved far", move("08:30", "15:00"), ["14:00"]],
+    ["moved earlier than its drive", move("08:00", "09:20", 5), ["08:20"]],
+    ["moved earlier than its drive, the right minute past", move("08:40", "09:20", 5), ["08:45"]],
+    ["the calendar can't be written, moved far", move("08:30", "15:00"), ["09:00", "14:00"]],
     ["the calendar can't be written, moved two hours", move("08:30", "12:00"), ["09:00", "11:00"]],
-    ["the calendar can't be written, moved earlier", move("08:30", "09:50"), ["08:50"]],
-  ] as [string, Day, string[]][]) expect([name, says(day)]).toEqual([name, went]);
+    ["the calendar can't be written, moved earlier", move("08:30", "09:50"), ["08:50", "09:00"]],
+    ["the calendar can't be written, moved earlier than its drive", move("08:30", "09:20"), ["08:50"]],
+  ] as [string, Has[], string[]][]) expect([name, lived(day, 30).map(hm)]).toEqual([name, went]);
 });
-test("any day: never after he had to leave, one at the right minute wherever the event goes, and none hours early for a drive left behind", () => {
+test("any real drive, from the start to twelve hours ahead, beside one left behind of another length: his minutes before he must leave, and at most one more for each drive", () => {
   let n = 0;
-  for (const way of [1, 25, 60, 150]) for (const a of [0, 10, 45, 180]) for (const t of [DRIVE_THERE, "Zebra"]) for (const more of [[], [back("10:30", "11:00")]]) {
-    // A real drive, up to three hours ahead of its event.
-    for (const ahead of [0, 1, 20, 61, 180]) {
-      const went = lived({ start: T, way, ends: T - ahead, a, t, more }), leaves = T - ahead - way;
-      n++; if (went[0] !== leaves - a || went.length > 2) throw new Error(`real: ${[way, a, t, ahead, went.map(hm)]}`);
-    }
-    for (const at of [T - 300, T - 90, T - 5, T + 40]) for (const by of [-120, -20, 15, 90, 181, 420]) for (const catches of [0, 5, undefined]) {
-      const to = T + by, went = lived({ start: T, way, a, t, more, moved: { at, to }, catches }), what = `${[way, a, t, at - T, by, catches, went.map(hm)]}`;
-      if (at >= to) continue;                                                                                               // it has begun already
-      n++;
-      const right = Math.max(at, to - way - a), after = went.filter((x) => x >= at);
-      if (!after.includes(right)) throw new Error(`lost: ${what}`);
-      if (after.some((x) => x < to - way - a - 180) || (by > 180 && after.length > 1)) throw new Error(`hours early: ${what}`);
-      if (after.length > 2) throw new Error(`again: ${what}`);
-    }
+  // When he must leave is chosen first; how long he drives, and how early he is, follow from it.
+  for (let before = 1; before <= 900; before += 29) for (const way of [1, 25, 60, 150, 400]) for (const a of [0, 45, 180]) for (const old of [null, [30, 10], [700, 200], [200, 45], [-40, 60], [90, 480]] as const) for (const t of [DRIVE_THERE, "Zebra"]) {
+    const leaves = T - before;
+    if (way > before || before - way > 720) continue;
+    const ways: Way[] = [{ from: leaves, to: leaves + way, t }, ...(old ? [{ from: T - old[0], to: T - old[0] + old[1] }] : []), { from: T + 60, to: T + 85, t: DRIVE_BACK }];
+    const went = lived([{ at: FIRST, start: T, ways }], a);
+    n++;
+    if (!went.includes(leaves - a)) throw new Error(`late: ${[before, way, a, old, t, went.map(hm)]}`);
+    if (went.length > 1 + (old ? 2 : 1)) throw new Error(`too many: ${[before, way, a, old, t, went.map(hm)]}`);
   }
-  expect(n).toBeGreaterThan(3000);
+  expect(n).toBe(4176);
+});
+test("any move: one at the right minute wherever the event goes, and what an old drive adds is one, before that drive", () => {
+  let n = 0;
+  const S = m("12:00");
+  for (const way of [1, 25, 60, 150]) for (const a of [0, 10, 45, 180]) for (const at of [S - 300, S - 90, S - 5, S + 40]) for (const by of [-120, -20, 15, 90, 181, 420]) for (const catches of [0, 5, undefined]) {
+    const to = S + by, old = [{ from: S - way, to: S }, { from: S + 30, to: S + 30 + way, t: DRIVE_BACK }], what = `${[way, a, at - S, by, catches]}`;
+    if (at >= to) continue;                                                                                                 // it has begun already
+    n++;
+    const went = lived([{ at: FIRST, start: S, ways: old }, { at, start: to, ways: catches === 0 ? [{ from: to - way, to }] : old }, ...(catches ? [{ at: at + catches, start: to, ways: [{ from: to - way, to }] }] : [])], a).filter((x) => x >= at);
+    const right = Math.max(at, to - way - a), stale = catches !== 0 && S - way >= to;                                          // the old drive begins once the event has
+    // With such a drive nothing says how far it is: counted from the start until the drive follows, and then at once.
+    const due = !stale ? right : catches && at + catches < to ? Math.max(right, at + catches) : Math.max(at, to - a);
+    if (!went.includes(due)) throw new Error(`lost: ${what}: ${went.map(hm)}`);
+    const early = went.filter((x) => x < right);
+    if (early.length > 1 || early.some((x) => x > S - way) || (catches === 0 && early.length)) throw new Error(`hours early: ${what}: ${went.map(hm)}`);
+    if (went.length > 2) throw new Error(`again: ${what}: ${went.map(hm)}`);
+  }
+  expect(n).toBe(864);
 });
 test("the drives' names are the ones Harness gives them", () => {
   const py = readFileSync(join(import.meta.dir, "../../harness/app/harness/site_days.py"), "utf8");
