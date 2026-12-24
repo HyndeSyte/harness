@@ -43,8 +43,11 @@ export interface Signer { key_id: string; sign: (bytes: Uint8Array) => string }
 // `for`: the devices the site's parcel may be sealed for. `n`, `at`: the last parcel's that the site took; 0 and "" for none,
 // and they move only on its 200, or past what its 409 names. `maybe`: it was never heard to take one, but one may be there.
 export interface CalendarKept { for: string[]; n: number; at: string; maybe?: boolean }
-// One may be there with no number known: noted so, or noted by Cain 0.35.21, which wrote who a parcel was for and no more.
-const may = (k: CalendarKept) => !k.n && (!!k.maybe || k.for.length > 0);
+// One may be there with no number known: noted so (`maybe`, written only for a site heard to take a calendar), or only
+// who it was sent for (Cain 0.35.21 wrote that and no more, and so does a first send to a site not yet heard to take
+// one). The second counts once the site is heard to take a calendar: until then an outage or a removal says nothing of
+// a calendar the site may never have had.
+const may = (k: CalendarKept, takes: boolean) => !k.n && (!!k.maybe || (takes && k.for.length > 0));
 export interface CalendarDeps {
   host: string;
   now: () => number;
@@ -70,6 +73,7 @@ export class SiteCalendar {
   private fails = 0;
   private left = 0;                                // devices whose box key is no real key, so left out
   private past = { n: 0, at: "" };                 // the number and time the site was last heard to hold, beside the kept ones
+  private takes = false;                           // the site answered as one that takes a calendar, in this run
   private stepped = false;                         // it said so and was believed; again only at the next try
   private busy = false;
   private last: Promise<void> = Promise.resolve();
@@ -87,7 +91,7 @@ export class SiteCalendar {
   private kept(): { for: string[] | null; n: number; at: string; none: boolean } {
     const k = this.d.store.calendarFor(), p = this.past;
     // `none`: the site holds no parcel, as far as it can be known.
-    return { none: !!k && !k.n && !may(k) && !p.n, for: k?.for ?? null, n: Math.max(k?.n ?? 0, p.n), at: k && k.at > p.at ? k.at : p.at };
+    return { none: !!k && !k.n && !may(k, this.takes) && !p.n, for: k?.for ?? null, n: Math.max(k?.n ?? 0, p.n), at: k && k.at > p.at ? k.at : p.at };
   }
 
   // The specialist's post. A refusal names the field, never what is in it.
@@ -164,9 +168,11 @@ export class SiteCalendar {
     this.why = why;
     // A site that holds none: its "not yet" ends what was late, and no answer (the network) says nothing of it. One that
     // may hold one is late like any other, but for its word that it takes no calendar.
-    const quiet = !!kept && (kept.none ? [...NOT_YET, NO_ANSWER].includes(why) : why === NO_ROUTE && !kept.n);
+    // An error of the site's or the network's own (5xx) is an outage like no answer: of a site that holds none, nothing.
+    const outage = why === NO_ANSWER || why.startsWith("status 5");
+    const quiet = !!kept && (kept.none ? outage || NOT_YET.includes(why) : why === NO_ROUTE && !kept.n);
     if (!quiet) this.late ??= this.d.now();
-    else if (why !== NO_ANSWER) this.late = null;
+    else if (!outage) this.late = null;
     this.waits = w?.key ?? "";
     this.cancel?.();
     this.cancel = (this.d.later ?? timer)(() => { this.cancel = null; this.waits = ""; this.stepped = false; void this.send(); }, Math.min(RETRY_MS * 2 ** Math.min(this.fails++, 10), RETRY_MAX_MS));
@@ -225,15 +231,19 @@ export class SiteCalendar {
     // Nothing waits from here to the send: a device removed while it was sealed is not in it.
     if (this.wanted()?.key !== w.key) return AGAIN;
     // Noted before it goes, since it may land with no answer. A file that can't be read is left so until the site took one.
-    const before = this.d.store.calendarFor(), held = !!before && (before.n > 0 || may(before));
-    const noted = !!before && ids.length > 0 && (!held || ids.some((id) => !before.for.includes(id)));
-    if (noted) this.d.store.saveCalendarFor({ ...before, for: [...new Set([...before.for, ...ids])], ...(before.n ? {} : { maybe: true }) });
+    const before = this.d.store.calendarFor(), held = !!before && (before.n > 0 || may(before, this.takes));
+    // `maybe` only for a site heard to take a calendar; until then who it goes to is noted and no more.
+    const sure = this.takes && !!before && !before.n && !before.maybe;
+    const noted = !!before && ids.length > 0 && (!held || sure || ids.some((id) => !before.for.includes(id)));
+    if (noted) this.d.store.saveCalendarFor({ ...before, for: [...new Set([...before.for, ...ids])], ...(!before.n && this.takes ? { maybe: true } : {}) });
     const body: SignedParcel = { parcel, key_id: signer.key_id, sig: signer.sign(parcelBytes(parcel, signer.key_id)) };
     let status: number, said: Record<string, unknown> = {};
     try {
       const r = await this.d.fetch(`https://${this.d.host}/calendar`, { method: "PUT", redirect: "manual", signal: AbortSignal.timeout(15_000), body: JSON.stringify(body),
         headers: { "CF-Access-Client-Id": t.id, "CF-Access-Client-Secret": t.secret, "x-surface-publisher": t.token, "content-type": "application/json" } });
       status = r.status;
+      // Only the calendar's own route answers so: taken, older than the one held, or a field refused.
+      if (status === 200 || status === 409 || status === 400) this.takes = true;
       if (status === 400 || status === 409) said = (await r.json().catch(() => null)) ?? {}; else await r.body?.cancel();
     } catch { return NO_ANSWER; }
     if (status === 200) {
