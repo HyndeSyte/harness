@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.35.16
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
+
+## 0.35.15
+
+- A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM, and never more than one such line an hour. One that finishes in the meantime is never mentioned.
+
+## 0.35.14
+
+- Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
+- A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
+
 ## 0.35.13
 
 - When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
