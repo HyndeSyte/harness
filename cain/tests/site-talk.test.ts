@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_BACKOFF_MAX_MS, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { shownOf, signTap, TAP_WORDS } from "../rootfs/opt/cain/surface/shared/tap";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
@@ -1687,8 +1687,43 @@ describe("his tap on his site", () => {
     t.r.later(2 * ANSWER_WAIT_MS + 1000);
     await t.site.tick();
     expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
-    // The rule is the tap's own, in so many words: not a side effect of how a message waits for Cain's session.
-    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/site.ts"), "utf8")).toContain("const keptTap = ");
+  });
+
+  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, a message is given up on after its last try and a tap never is", async () => {
+    for (const isTap of [false, true]) {
+      const t = await tapped([{ status: "sending", him: "" }]);
+      const save = t.store.talk.save.bind(t.store.talk);
+      let broken = true;
+      t.store.talk.save = (f: any) => { if (broken && f.entries.length) throw new Error("ENOSPC"); return save(f); };
+      const m = isTap ? (await t.send()).m : await t.say({ about: null, text: TEXT });
+      const key = talkKey(t.d.id, "message", m.nonce);
+      for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+      const st = t.store.state();
+      expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.kept, t.store.site().answers.map((a: any) => a.why), t.asked.length])
+        .toEqual([isTap, isTap, false, isTap ? [] : ["Couldn't be delivered"], 0]);
+      if (!isTap) continue;
+      broken = false;
+      t.r.later(2 * ANSWER_WAIT_MS + 1000);
+      await t.site.tick();
+      expect([t.store.state().stuck?.[key], t.asked.length, t.thread()[0].got, t.store.site().answers]).toEqual([undefined, 1, true, []]);
+      expect(t.r.calls.filter((c) => String(c.body?.content).startsWith("Tapped on your site")).length).toBe(1);
+    }
+  });
+
+  test("past the day, a reply that can't be posted keeps the tap waiting and tried again; it ends in exactly one reply", async () => {
+    for (const [answer, words] of [[null, TAP_UNKNOWN], [{ status: "refused", him: "That tap wasn't taken." }, "That tap wasn't taken."]] as [any, string][]) {
+      const t = await tapped([null]);
+      const { m } = await t.send();
+      const key = talkKey(t.d.id, "message", m.nonce);
+      const deps = (t.site as any).d, reply = deps.link.siteReply;
+      let fails = 0;
+      deps.link.siteReply = async (...a: [string, string, string]) => { if (fails < 3) { fails++; throw new Error("Discord 503"); } return reply(...a); };
+      t.r.later(TAP_KEEP_MS + 1000);
+      if (answer) deps.handTap = async () => answer;
+      for (let i = 0; i < 3; i++) { await t.site.tick(); expect([!!t.store.state().stuck?.[key], t.replies(), t.thread()[0].got]).toEqual([true, [], undefined]); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      for (let i = 0; i < 3; i++) { await t.site.tick(); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      expect([fails, t.replies().map((b) => b.content), t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers]).toEqual([3, [words], undefined, true, []]);
+    }
   });
 
   test("a tap signed for another device than the one that sent it is refused: no copy in his DM, nothing asked of the App", async () => {
