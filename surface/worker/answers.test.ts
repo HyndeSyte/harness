@@ -738,13 +738,16 @@ describe("snapshot version 7 in the store's order", () => {
   });
 
   // Every pair of an app and this Worker, deployed in any order or put back: what goes up is always what the page reads.
-  test("8 is named only after a page that reads it; a page that can't is refused a stored 8 once, and then 8 isn't named until one can", async () => {
+  test("8 is named only after a page that reads it; a page that can't is sent a stored 8 once, which it says it can't read, and then 8 isn't named until one can", async () => {
     at(0);
     const e = env();
     const read = async (reads?: string) => {
       const headers = { "cf-access-jwt-assertion": await ownerJwt(), ...(reads === undefined ? {} : { "x-surface-reads": reads }) };
-      return (await worker.fetch(new Request(`${APP}/snapshot`, { headers }), e)).status;
+      const res = await worker.fetch(new Request(`${APP}/snapshot`, { headers }), e);
+      const { version } = (await res.json()) as { version: number };
+      return version > (Number(reads) || 7) ? `${res.status}, unreadable` : res.status;
     };
+    const NOT = "200, unreadable"; // never a 401, which every build words as a sign-in that ran out
     let live = 0;
     // Cain's next upload, as his link and feed make it: version 8 only while the Worker names 8.
     const upload = async () => {
@@ -755,15 +758,31 @@ describe("snapshot version 7 in the store's order", () => {
     expect([await upload(), await read(), await read("7"), await upload()]).toEqual([7, 200, 200, 7]);   // an older app, or none yet
     expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
     for (const old of [undefined, "7", "x", "0"]) {
-      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // an old tab, or an older app put back
+      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, NOT, 7, 200, 7]);   // an old tab, or an older app put back
       expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
     }
     // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
-    for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, 401, 7]);
+    for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, NOT, 7]);
     expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
     // The exporter's own reads say nothing about a page.
     await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
     expect(await upload()).toBe(8);
+  });
+
+  test("nobody but the owner learns what is stored: the same refusal with a version 8 held, a 7 or none, and it notes no page", async () => {
+    at(0);
+    const said = [];
+    for (const held of [null, v7(1), v8(1)]) {
+      const e = env();
+      if (held) expect((await put(e, held)).status).toBe(200);
+      for (const who of [null, "not.a.jwt", await jwt({ aud: [AUD], email: "someone@example.com" })]) {
+        const res = await worker.fetch(new Request(`${APP}/snapshot`, { headers: { "x-surface-reads": "8", ...(who ? { "cf-access-jwt-assertion": who } : {}) } }), e);
+        said.push([res.status, await res.text(), [...res.headers].filter(([k]) => k.startsWith("x-surface"))]);
+      }
+      expect(e.store.raw().get("page:reads")).toBeUndefined();
+    }
+    expect(said.map(([status]) => status)).toEqual(Array(9).fill(403));
+    expect([said.slice(3, 6), said.slice(6)]).toEqual([said.slice(0, 3), said.slice(0, 3)]);
   });
 
   test("a note of what the page reads that can't be kept never keeps the page from its snapshot", async () => {

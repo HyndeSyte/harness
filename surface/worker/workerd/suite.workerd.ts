@@ -63,7 +63,7 @@ let jwk: JsonWebKey & { kid: string };
 const b64u = (b: Uint8Array | string) => Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
 async function jwt(claims: Record<string, unknown>, kid = "kid-1") {
   const head = b64u(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
-  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000, ...claims }));
+  const body = b64u(JSON.stringify({ aud: ["common_name" in claims ? INGEST_AUD : AUD], iss: TEAM, exp: (Date.now() + ahead) / 1000 + 3600, iat: (Date.now() + ahead) / 1000, ...claims }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", rsa.privateKey, new TextEncoder().encode(head + "." + body));
   return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
 }
@@ -85,16 +85,22 @@ const bindings = (publicKeys: string) => ({
   INGEST_HOSTNAME: "ingest.example.com",
   EXPORTER_ROTATION: "none",
 });
+const PHONE = "https://web.push.apple.com/made-up";
+const pushed: Request[] = [];
+// How far the Worker's clock, and the tokens made for it, are from the real one; the runtime runs its alarms by the real one.
+let ahead = 0;
+const SHIFT = () => `const Real = Date; globalThis.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.now() + ${ahead}])); } static now() { return Real.now() + ${ahead}; } };\n`;
 const options = (publicKeys: string) => ({
-  modules: [{ type: "ESModule" as const, path: "index.js", contents: script }],
+  modules: [{ type: "ESModule" as const, path: "index.js", contents: (ahead ? SHIFT() : "") + script }],
   compatibilityDate: "2026-07-01",
   bindings: bindings(publicKeys),
   // The real binding: the SnapshotStore class, SQLite-backed, kept on disk across option changes.
   durableObjects: { STORE: { className: "SnapshotStore", useSQLite: true } },
   durableObjectsPersist: persist,
-  // Access's signing keys; any other outbound request fails the test.
+  // Access's signing keys and one made-up phone's push address; any other outbound request fails the test.
   outboundService: (req: Request) => {
     if (req.url === `${TEAM}/cdn-cgi/access/certs`) return Response.json({ keys: [jwk] });
+    if (req.url === PHONE && req.method === "POST") return void pushed.push(req), new Response(null, { status: 201 });
     return new Response("no outbound requests in this suite", { status: 599 });
   },
 });
@@ -621,6 +627,47 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await dispatch(OUTAGES)).status).toBe(403);
     const res = await dispatch(OUTAGES, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
     expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
+  });
+
+  // Noon at home, just gone, so the alarm is due at once; or 3 AM, next, when it is set for the morning, still to come.
+  test.each([["day", 12, -1], ["night", 3, 1]] as const)("alerts by %s: a device turned on, a new question, and the object's own alarm sends one empty push, or none at night", async (when, hour, way) => {
+    const home = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" });
+    while (Number(home.format(Date.now() + ahead)) !== hour) ahead += way * 60_000;
+    try {
+      const { kty, crv, x, y, d } = await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair).privateKey);
+      await mf.dispose();
+      mf = new Miniflare({ ...options(keys.publicEntry), bindings: { ...bindings(keys.publicEntry), STORE_NAME: `alerts-${when}`, PUSH_KEY: JSON.stringify({ kty, crv, x, y, d }) } });
+      await mf.ready;
+      const on = await dispatch("https://surface.example.com/alerts", {
+        method: "POST",
+        body: JSON.stringify({ url: PHONE, on: true }),
+        headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" },
+      });
+      expect([on.status, await bodyOf(on)]).toEqual([200, { v: 1, key: expect.any(String), on: true, last: [], devices: 1, had: 0, failed: null, stopped: {} }]);
+      const { sig: _, ...v4 }: Record<string, unknown> = { ...signSnapshot(buildSnapshot(join(FIX, "synthetic"), policy, new Date(Date.now() + ahead), { seq: 1, commit: "a".repeat(40), policy: POLICY }).snapshot, privateKey(keys.privatePem), policy) };
+      const signRaw = (seq: number, waiting: unknown[]) => {
+        const s = { ...v4, version: 5, revision: { seq, commit: String(seq).repeat(40), policy: POLICY }, waiting, waiting_more: 0, live: 1 };
+        return { ...s, sig: toBase64(new Uint8Array(sign(null, signedBytes(s), privateKey(keys.privatePem)))) };
+      };
+      expect((await put(signRaw(1, []))).status).toBe(200);
+      const row = { text: "A question waits in Discord", link: "https://discord.com/channels/@me/100000000000000001/100000000000000002", posted: new Date(Date.now() + ahead).toISOString(), item: null };
+      expect((await put(signRaw(2, [row]))).status).toBe(200);
+      for (let i = 0; i < (when === "day" ? 50 : 10) && !pushed.length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(pushed).toHaveLength(when === "day" ? 1 : 0);
+      if (when === "night") return;
+      const [push] = pushed.splice(0);
+      const life = Number(push.headers.get("ttl")); // until 10 PM, home's time; it may be past one by now
+      expect([await push.text(), life > 8 * 3600 && life <= 10 * 3600, /^vapid t=/.test(push.headers.get("authorization") ?? "")]).toEqual(["", true, true]);
+    } finally {
+      ahead = 0;
+    }
+  }, 30_000);
+
+  test("use counts: one opening counted in the real store, and the week's total read back", async () => {
+    await fresh("counts", keys.publicEntry);
+    const owner = { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "counts", "content-type": "application/json" };
+    expect((await dispatch("https://surface.example.com/counts", { method: "POST", headers: owner, body: JSON.stringify({ screen: "home", device: "iPhone" }) })).status).toBe(202);
+    expect(await (await dispatch("https://surface.example.com/counts", { headers: owner })).json()).toEqual({ v: 1, days: 7, total: 1, screens: { home: 1 }, devices: { iPhone: 1 } });
   });
 
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {

@@ -1,20 +1,23 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { AlertNotes, Alerts, useSaw } from "../components/Alerts";
 import { AnswerBlock } from "../components/Answer";
+import { Listen, Read } from "../components/Listen";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, askId, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
+import { placeOf, useReading } from "../speech";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
 
 // Home reads top to bottom as three things: what needs him (the one tinted card), what Cain is doing
 // (Next from Cain, then In motion) and his life (the nine areas). Always in that order, each section
-// present even when empty.
+// present even when empty. Whether alerts are on for this device comes last.
 export default function Home() {
   const state = useBoard();
   const router = useRouter();
@@ -26,6 +29,8 @@ export default function Home() {
   // Sized from the width Screen gives its content (less its hairlines and the safe-area insets).
   const { twoUp, main, side: sideW, tileW } = homeLayout(width, contentWidth(width, true, useSafeAreaInsets()), useContext(FontScale));
   const cardsShown = twoUp ? CARDS_ON_DESKTOP : CARDS_ON_HOME;
+  useSaw(state.board ? liveAsks(state.board).slice(0, cardsShown).map(askId) : []);
+  const reading = useReading();
   return (
     <Screen state={state} home heading={(b) => stateLine(b, state.now)} sub={() => longDate(state.now)} testID="home">
       {(board) => {
@@ -34,6 +39,8 @@ export default function Home() {
         const asks = needsYou(board);
         const total = needCount(board);
         const liveShown = live.slice(0, cardsShown);
+        const asksShown = asks.slice(0, cardsShown - liveShown.length);
+        const shown = [...liveShown.map(askId), ...asksShown.map((i) => i.id)];
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
         const lateLine = overdueLine(board, state.now);
@@ -47,19 +54,25 @@ export default function Home() {
             {total ? (
               <View style={styles.cards}>
                 {liveShown.map((w) => (
-                  <WaitCard key={w.link} wait={w} now={state.now} results={board.answers} />
+                  <Read key={w.link} on={reading === askId(w)}>
+                    <WaitCard wait={w} now={state.now} results={board.answers} />
+                  </Read>
                 ))}
-                {asks.slice(0, cardsShown - liveShown.length).map((i) => (
-                  <NeedCard key={i.id} item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+                {asksShown.map((i) => (
+                  <Read key={i.id} on={reading === i.id}>
+                    <NeedCard item={i} ask={board.asks?.[i.id]} now={state.now} onOpen={(it) => openItem(it, board)} onTalk={openTalk} />
+                  </Read>
                 ))}
                 {total > cardsShown ? (
-                  <LinkRow
-                    title={`Show all ${total}`}
-                    line={`${total - cardsShown} more need you.`}
-                    label={`Show all ${total} that need you`}
-                    onPress={() => router.push("/needs-you")}
-                    testID="show-all"
-                  />
+                  <Read on={reading !== null && placeOf(reading, board, state.now, shown) === "all"}>
+                    <LinkRow
+                      title={`Show all ${total}`}
+                      line={`${total - cardsShown} more need you.`}
+                      label={`Show all ${total} that need you`}
+                      onPress={() => router.push("/needs-you")}
+                      testID="show-all"
+                    />
+                  </Read>
                 ) : null}
               </View>
             ) : (
@@ -106,7 +119,7 @@ export default function Home() {
             </View>
           </>
         );
-        return twoUp ? (
+        const page = twoUp ? (
           <View style={styles.split} testID="split">
             <View style={{ width: main }} testID="split-main">
               {needs}
@@ -115,6 +128,7 @@ export default function Home() {
             <View style={{ width: sideW }} testID="split-side">
               {life}
               {cainAside ? cain : null}
+              <Alerts />
             </View>
           </View>
         ) : (
@@ -122,6 +136,14 @@ export default function Home() {
             {needs}
             {cain}
             {life}
+            <Alerts />
+          </>
+        );
+        return (
+          <>
+            <AlertNotes />
+            <Listen board={board} now={state.now} shown={shown} />
+            {page}
           </>
         );
       }}

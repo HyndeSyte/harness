@@ -1,10 +1,11 @@
 import { useRouter } from "expo-router";
-import { useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Platform, StyleSheet, View, type HostInstance } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "../components/Icon";
 import { Empty, IdeaRow, LinkRow, List, PlanRow, Section, styles as parts, surface } from "../components/Parts";
 import { Press } from "../components/Press";
-import { Screen } from "../components/Screen";
+import { BAR, Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
 import { ageLine, fixesLine, hiddenLine, laterByArea, laterNotes, motionAsOf, motionEmpty, needsLine, roadmap, roadmapLine, unwrittenLine } from "../model";
@@ -18,6 +19,7 @@ const MOVED = "Moved in the three days before this update.";
 
 // One tap from Home: how many are in motion (their rows are on In motion's page), then Next, then Later by area.
 export default function Roadmap() {
+  const one = useState(""); // the one open fold
   const state = useBoard();
   const router = useRouter();
   const { openItem } = useSheet();
@@ -45,7 +47,7 @@ export default function Roadmap() {
               <List>
                 {next.slice(0, NEXT_SHOWN).map(row)}
                 {next.length > NEXT_SHOWN ? (
-                  <Fold id="next" name="The rest" count={next.length - NEXT_SHOWN} what="more next">
+                  <Fold one={one} id="next" name="The rest" count={next.length - NEXT_SHOWN} what="more next">
                     {next.slice(NEXT_SHOWN).map(row)}
                   </Fold>
                 ) : null}
@@ -56,7 +58,7 @@ export default function Roadmap() {
             <Section title="Later" testID="sec-later" />
             <List>
               {laterByArea(board).map((a) => (
-                <Fold key={a.id} id={a.id} name={a.name} count={a.items.length + a.putOff.length} what="for later">
+                <Fold key={a.id} one={one} id={a.id} name={a.name} count={a.items.length + a.putOff.length} what="for later">
                   {a.items.map(row)}
                   {a.putOff.map((r, i) => (
                     <IdeaRow key={i} row={r} />
@@ -84,12 +86,21 @@ export default function Roadmap() {
 }
 
 // A part of a list, closed to its name and how many until tapped.
-function Fold({ id, name, count, what, children }: { id: string; name: string; count: number; what: string; children: ReactNode }) {
+function Fold({ one: [at, to], id, name, count, what, children }: { one: [string, (id: string) => void]; id: string; name: string; count: number; what: string; children: ReactNode }) {
   const theme = useTheme();
-  const [open, setOpen] = useState(false);
+  const open = at === id;
+  const insets = useSafeAreaInsets();
+  const ref = useRef<HostInstance>(null);
+  // Its name stays in view when one above it closes, clear of the bars.
+  useLayoutEffect(() => {
+    const el: unknown = ref.current;
+    if (!open || Platform.OS !== "web" || !(el instanceof HTMLElement)) return;
+    el.style.scrollMargin = `${insets.top + BAR + SPACE.sm}px 0 ${insets.bottom + 110}px`;
+    el.scrollIntoView?.({ block: "nearest" });
+  }, [open]);
   return (
     <View style={parts.list}>
-      <Press onPress={() => setOpen(!open)} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
+      <Press pressRef={ref} onPress={() => to(open ? "" : id)} expanded={open} label={`${name}, ${count} ${what}`} testID={`fold-${id}`} style={[parts.row, surface(theme, true)]}>
         <T variant="lede" style={{ flex: 1 }}>
           {name}
         </T>
