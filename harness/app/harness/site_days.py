@@ -1,5 +1,6 @@
-"""His days ahead, for the calendar on his site (0.29.6): after a plan that changed something, and every 15 minutes, one
-signed message to Cain's link, which seals it for his devices. The shape is surface/shared/calendar.ts (DaysAhead);
+"""His days ahead, for the calendar on his site (0.29.6): at the start, after a plan that changed something, and every 15
+minutes whatever changed, one signed message to Cain's link, which seals it for his devices. The link keeps it in memory
+only, so after Cain restarts the next one is what brings his calendar back. The shape is surface/shared/calendar.ts (DaysAhead);
 tests/fixtures/days-ahead.json is one both sides are tested against.
 
 In it: each event of his own and of Family with its title, times and place, that it repeats, that others are on it,
@@ -8,8 +9,10 @@ the link and nowhere else: nothing here is written down, and a log line holds a 
 
 What the App put on a calendar itself is left out by the ledger's ids and the App's own mark on it, never by a title:
 the event it was made from is listed, once. An add he asked for (family_adds) carries the mark too, and is listed.
+An event that can't be placed never leaves its day looking free: it shows as UNSHOWN on its day, or, with no day to be
+read, its calendar counts as not read whole since the last time all of it could be (WHOLE, kept in the ledger).
 Nothing here can hold up or break the sync: it is put together after the sync's own turn, any error is caught, and
-the sending has a thread of its own. An older Cain, or none, gives one log line; it is tried again without another.
+the sending has a thread of its own. An older Cain, or none, gives one log line; it is tried again each minute without another.
 """
 from __future__ import annotations
 
@@ -30,9 +33,11 @@ log = logging.getLogger("harness.site_days")
 
 DAYS = 42                                # today and the 41 days after it
 EVERY = timedelta(minutes=15)
-AGAIN = timedelta(minutes=5)             # after a send that failed
+AGAIN = timedelta(minutes=1)             # after one that failed or was refused: the sync's own next read, for good
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
+UNSHOWN = "Something here couldn't be shown"
+WHOLE = "site_whole|"                    # + calendar: when it was last read whole ("never"), while one has no day; "" when none
 NAMES = {PERSONAL: "me", FAMILY: "family"}
 BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
@@ -72,16 +77,32 @@ def _others(src) -> bool:
     return any(p and p != src.calendar_name.lower() and not p.endswith("@resource.calendar.google.com") for p in people)
 
 
-def build(sources: dict, wants: dict, read: dict, *, tz: str, now: datetime, mine: Callable, test: Callable,
-          days: int = DAYS) -> tuple[dict, int]:
-    """The message, and how many events were left out because they couldn't be put in it. `mine(src)`: a block the App
-    made. `test(key)`: the sync's own test. `read`: calendar -> when it was last read whole, or None."""
+def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
+    """The day of a single event the sync couldn't read whole. None when it repeats, or its start says no day."""
+    try:
+        if cal == PERSONAL:
+            e = json.loads(raw)
+            text = "" if e.get("recurrence") else e["start"].get("dateTime") or e["start"]["date"]
+        else:
+            found = re.findall(r"^DTSTART[^:\r\n]*:([0-9TZ]+)", raw, re.M)
+            text = found[0] if raw.count("BEGIN:VEVENT") == 1 == len(found) and not re.search(r"^R(?:RULE|DATE)", raw, re.M) else ""
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return (when.astimezone(zone) if when.tzinfo else when).date()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime, mine: Callable, test: Callable,
+          lost=(), days: int = DAYS) -> tuple[dict, int]:
+    """The message, and how many events it couldn't show. `mine(src)`: a block the App made. `test(key)`: the sync's own
+    test. `lost`: (calendar, id, day or None) of each event the sync couldn't read. `read(cals)`: when each calendar was
+    last read whole, given those with an event that has no day."""
     zone = ZoneInfo(tz)
     first = now.astimezone(zone).date()
     rows: list[tuple[date, date, dict]] = []             # its first and last day at home, and the event
-    bad, seen = 0, set()
+    bad, seen, nowhere = 0, set(), set()
 
-    def put(key: str, start, end, title: str, name: str, **more) -> None:
+    def put(key: str, start, end, title: str, name: str, cal: str, **more) -> None:
         nonlocal bad
         try:
             s, e = _span(start, end)
@@ -90,31 +111,45 @@ def build(sources: dict, wants: dict, read: dict, *, tz: str, now: datetime, min
                 b = max(a, (end - timedelta(microseconds=1)).astimezone(zone).date())
             else:
                 a, b = start, date.fromisoformat(e) - timedelta(days=1)
-            k = _name(key)
-            if b >= first and k not in seen:
-                rows.append((a, b, {"k": k, "t": title, "s": s, "e": e, "c": name, **more}))
-                seen.add(k)
         except (TypeError, ValueError, OverflowError, AttributeError):
-            bad += 1
+            unshown(key, start.astimezone(zone).date() if isinstance(start, datetime) else start, cal)
+            return
+        k = _name(key)
+        if b >= first and k not in seen:
+            rows.append((a, b, {"k": k, "t": title, "s": s, "e": e, "c": name, **more}))
+            seen.add(k)
 
+    def unshown(key: str, day, cal: str) -> None:
+        nonlocal bad
+        if not isinstance(day, date):
+            nowhere.add(cal)
+        elif day >= first:
+            put(key, day, day, UNSHOWN, NAMES[cal], cal)
+        else:
+            return
+        bad += 1
+
+    for cal, rid, day in lost:
+        unshown(f"lost|{cal}|{rid}", day, cal)
     for key, src in sources.items():
         if src.cancelled or src.partstat.upper() == "DECLINED" or test(key) or mine(src):
             continue
         place = _line(src.location, PLACE_MAX)
-        put(key, src.start, src.end, _line(src.title, TITLE_MAX) or "(no title)", NAMES[src.cal],
+        put(key, src.start, src.end, _line(src.title, TITLE_MAX) or "(no title)", NAMES[src.cal], src.cal,
             **({"p": place} if place else {}), **({"r": True} if src.inst else {}), **({"g": True} if _others(src) else {}))
     for key, want in wants.items():
         if want.role in BLOCKS and not test(want.source):
             name, title = BLOCKS[want.role]
-            put(key, want.start, want.end, title, name, o=_name(want.source))
+            put(key, want.start, want.end, title, name, want.cal, o=_name(want.source))
 
     rows.sort(key=lambda r: (r[2]["s"] + "\n" + r[2]["k"]))
+    whole = {NAMES[c]: _moment(t) if t else None for c, t in read(nowhere).items()}
     while True:
         last = first + timedelta(days=days - 1)
         events = [e for a, _, e in rows if a <= last]
         held = {e["k"] for e in events}
         body = {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
-                "read": {**{NAMES[c]: _moment(read[c]) if read.get(c) else None for c in CALENDARS}, "work": None},
+                "read": {**whole, "work": None},
                 "events": [{f: v for f, v in e.items() if f != "o" or v in held} for e in events], "work": []}
         # As it is sent, every character beyond ASCII written out: never less than the size the link counts.
         if len(events) <= EVENTS_MAX and len(json.dumps(body)) <= BYTES_MAX:
@@ -122,6 +157,11 @@ def build(sources: dict, wants: dict, read: dict, *, tz: str, now: datetime, min
         if days == 1:
             raise ValueError("one day over the limit")
         days -= 1
+
+
+def _within(now: datetime, then: datetime | None, span: timedelta) -> bool:
+    """Less than `span` since `then`. Not when the clock was set back past it: that never holds a send."""
+    return then is not None and timedelta(0) <= now - then < span
 
 
 def _thread(job: Callable[[], None]) -> None:
@@ -137,8 +177,10 @@ class SiteDays:
         self._plan, self._day = None, None       # the plan and the day last put together
         self._sent = ""                          # what went last, without its times of reading
         self._sent_at: datetime | None = None
-        self._wait: datetime | None = None       # after a failure: not before this
-        self._said = False                       # that failure is logged once
+        self._failed_at: datetime | None = None
+        self._said = False                       # a failure is logged once
+        self._bad = 0                            # the count of events not shown, logged when it changes
+        self._whole: dict[str, datetime | None] = {}     # when each calendar was last read with nothing lost
 
     def look(self, now: datetime) -> None:
         try:
@@ -147,16 +189,16 @@ class SiteDays:
             self._failed(now, type(e).__name__)
 
     def _failed(self, now: datetime, why: str) -> None:
-        self._wait = now + AGAIN
+        self._failed_at = now
         if not self._said:
             self._said = True
             log.warning("his days ahead aren't on their way to his site (%s); tried again quietly", why)
 
     def _look(self, now: datetime) -> None:
         sync, store = self.sync, self.sync.store
-        if self._going or (self._wait is not None and now < self._wait) or store.mode() not in (SHADOW, ACTIVE):
+        if self._going or _within(now, self._failed_at, AGAIN) or store.mode() not in (SHADOW, ACTIVE):
             return
-        late = self._sent_at is None or now - self._sent_at >= EVERY
+        late = not _within(now, self._sent_at, EVERY)
         plan, sources = sync.last_plan, sync.last_sources
         day = now.astimezone(ZoneInfo(sync.tz)).date()
         if plan is self._plan and day == self._day and not late:
@@ -169,7 +211,11 @@ class SiteDays:
             plan, sources = sync.plan_now(now)
         read = {c: sync._read_at.get(c) or (datetime.fromisoformat(r.full_at) if r and r.full_at else None)
                 for c, r in cursors.items()}
-        body, bad = build(sources, plan.wants, read, tz=sync.tz, now=now, mine=self._mine(),
+        zone, raws = ZoneInfo(sync.tz), {c: store.source(c) for c in {c for c, _, _ in sync._unread_said}}
+        lost = [(c, rid, _day_of(c, raws[c][rid].raw, zone) if rid in raws[c] else None)
+                for c, rid, _ in sorted(sync._unread_said)]
+        body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
+                          mine=self._mine(),
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
         same = json.dumps({**body, "made": "", "read": [v is not None for v in body["read"].values()]})
         if same == self._sent and not late:
@@ -180,10 +226,10 @@ class SiteDays:
         def go() -> None:
             try:
                 self.send(body)
-                if self._said or self._sent_at is None or bad:
-                    log.info("his days ahead went to his site: %d events, %d left out", len(body["events"]), bad)
+                if self._said or self._sent_at is None or bad != self._bad:
+                    log.info("his days ahead went to his site: %d events, %d couldn't be shown", len(body["events"]), bad)
                 self._plan, self._day, self._sent = plan, day, same
-                self._sent_at, self._wait, self._said = now, None, False
+                self._sent_at, self._failed_at, self._said, self._bad = now, None, False, bad
             except LinkError as e:
                 self._failed(now, f"the link answered {e.code}" if e.code else "no answer")
             except Exception as e:               # noqa: BLE001
@@ -195,6 +241,23 @@ class SiteDays:
         except BaseException:
             self._going = False
             raise
+
+    def _read(self, read: dict, nowhere: set[str]) -> dict:
+        """When each calendar was last read whole. One with an event that has no day keeps the time from before it came,
+        over a restart too."""
+        ledger, out = self.sync.ledger, dict(read)
+        for cal in CALENDARS:
+            kept = ledger.get_meta(WHOLE + cal) or ""
+            if cal in nowhere:
+                was = self._whole.get(cal)
+                value = kept or (was.isoformat() if was else "never")
+                out[cal] = None if value == "never" else datetime.fromisoformat(value)
+            else:
+                value, self._whole[cal] = "", read[cal]
+            if value != kept:
+                with ledger.tx() as db:
+                    ledger.set_meta(WHOLE + cal, value, db)
+        return out
 
     def _mine(self) -> Callable:
         """Whether an event is one the App made from another: the blocks this sync owns, the old copiers' own rows, a

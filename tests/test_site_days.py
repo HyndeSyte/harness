@@ -12,6 +12,7 @@ import pytest
 
 from harness import caldav, site_days, sync_engine
 from harness.cain_relay import CainLink, LinkError
+from harness.site_days import UNSHOWN
 from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, Src, Want,
                                 want_key)
 from fake_caldav import FAMILY_PATH
@@ -42,8 +43,10 @@ def want(role, s, start, end):
     return key, Want(PERSONAL, key, role, "Busy", start, end, False, s.key)
 
 
-def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False):
-    return site_days.build({s.key: s for s in srcs}, dict(wants), read or {}, tz=TZ, now=now, mine=mine, test=test)
+def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False, lost=()):
+    times = {c: (read or {}).get(c) for c in (PERSONAL, FAMILY)}
+    return site_days.build({s.key: s for s in srcs}, dict(wants), lambda nowhere: {c: None if c in nowhere else t for c, t in times.items()},
+                           tz=TZ, now=now, mine=mine, test=test, lost=lost)
 
 
 def example():
@@ -96,7 +99,7 @@ def test_titles_are_kept_real_and_only_links_and_addresses_come_out():
         assert [e["t"] for e in build([src("a", said, u(6, 15), u(6, 16))])[0]["events"]] == [shown]
 
 
-def test_declined_cancelled_tests_and_the_past_stay_out_and_one_bad_event_costs_only_itself():
+def test_declined_cancelled_tests_and_the_past_stay_out_and_a_bad_event_shows_on_its_day():
     body, bad = build([
         src("no", "Declined", u(6, 15), u(6, 16), partstat="DECLINED"), src("off", "Off", u(6, 15), u(6, 16), cancelled=True),
         src("old", "Yesterday", u(4, 15), u(4, 16)), src("late", "Too far", date(2027, 2, 16), date(2027, 2, 17)),
@@ -105,8 +108,17 @@ def test_declined_cancelled_tests_and_the_past_stay_out_and_one_bad_event_costs_
         src("room", "Room only", u(6, 15), u(6, 16), attendees=(ADDRESS, "x@resource.calendar.google.com")),
     ], test=lambda k: "|test|" in k)
     got = events(body)
-    assert set(got) == {"Fine", "Same day", "Room only"} and bad == 1
+    assert set(got) == {"Fine", "Same day", "Room only", UNSHOWN} and bad == 1
+    assert (got[UNSHOWN]["s"], got[UNSHOWN]["e"], got[UNSHOWN]["c"]) == ("2027-01-06", "2027-01-07", "me")
     assert got["Same day"]["e"] == "2027-01-07" and "g" not in got["Room only"]
+
+
+def test_an_event_with_no_day_makes_its_calendar_not_read_whole():
+    read = {PERSONAL: NOW, FAMILY: NOW}
+    body, bad = build([src("ok", "Fine", u(6, 15), u(6, 16)), src("x", "No start", None, None)], read=read,
+                      lost=[(FAMILY, "past.ics", date(2026, 12, 1)), (FAMILY, "f.ics", date(2027, 1, 8))])
+    assert body["read"]["me"] is None and body["read"]["family"] and bad == 2
+    assert [(e["t"], e["s"], e["c"]) for e in body["events"]] == [("Fine", "2027-01-06T15:00:00Z", "me"), (UNSHOWN, "2027-01-08", "family")]
 
 
 def test_too_much_drops_the_farthest_days_and_says_where_it_ends():
@@ -198,6 +210,18 @@ def test_sent_on_a_change_and_every_fifteen_minutes_and_not_between(site):
     assert len(w.sent) == n + 1 and titles(w) == ["Dentist, moved"]
 
 
+def test_it_goes_at_the_start_though_nothing_changed(site):
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    n = len(w.sent)
+    old = w.e.site
+    w.e = w.make()
+    w.e.site = site_days.SiteDays(w.e, old.send, spawn=old.spawn)
+    tick(w)                                                            # its first turn, nothing new on either calendar
+    assert len(w.sent) == n + 1 and titles(w) == ["Dentist"]
+
+
 def test_a_calendar_never_read_says_so_and_a_failed_read_keeps_its_time(site):
     w = site
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
@@ -223,6 +247,49 @@ def test_a_calendar_never_read_says_so_and_a_failed_read_keeps_its_time(site):
     assert w.sent[-1]["read"]["family"] < w.sent[-1]["made"]
 
 
+def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
+    w = site
+    tick(w)
+    bad = fam_ics("odd1", "Secret", at(TOMORROW, 11), at(TOMORROW, 12))
+    odd = re.sub(r"(DTSTART|DTEND):(\d+T\d+)Z", r"\1;TZID=Nowhere/Made-up:\2", bad)
+    w.ic.seed(FAMILY_PATH + "odd1.ics", odd)
+    settle(w)
+    one = w.sent[-1]["events"]
+    assert [(e["t"], e["s"], e["c"]) for e in one] == [(UNSHOWN, TOMORROW.isoformat(), "family")]
+    settle(w, 20)
+    good = w.sent[-1]["read"]["family"]
+    # One that repeats has no one day: Family isn't read whole any more, and keeps the time from before it came.
+    w.ic.seed(FAMILY_PATH + "odd2.ics", odd.replace("odd1", "odd2").replace("SUMMARY", "RRULE:FREQ=WEEKLY\r\nSUMMARY"))
+    settle(w, 30)
+    kept = w.sent[-1]["read"]
+    assert good <= kept["family"] < kept["me"] and len(w.sent[-1]["events"]) == 1
+    old, w.e = w.e.site, w.make()                                      # and over a restart
+    w.e.site = site_days.SiteDays(w.e, old.send, spawn=old.spawn)
+    settle(w, 20)
+    assert w.sent[-1]["read"]["family"] == kept["family"] < w.sent[-1]["read"]["me"]
+    w.ic.seed(FAMILY_PATH + "odd2.ics", fam_ics("odd2", "Swim", at(TOMORROW, 9), at(TOMORROW, 10)))
+    settle(w, 20)
+    assert w.sent[-1]["read"]["family"] > kept["family"] and titles(w) == [UNSHOWN, "Swim"]
+    assert not any("Secret" in json.dumps(b) for b in w.sent)
+
+
+def test_a_clock_set_back_never_holds_a_send(site):
+    w = site
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    activate(w)
+    n = len(w.sent)
+    w.clock.advance(hours=-5)
+    tick(w)
+    assert len(w.sent) == n + 1 and w.sent[-1]["made"] == w.clock().strftime("%Y-%m-%dT%H:%M:%SZ")
+    w.answer = LinkError(0, "x")
+    w.clock.advance(minutes=20)
+    tick(w)
+    w.answer = None
+    w.clock.advance(hours=-5)                                          # and after one that failed
+    tick(w)
+    assert len(w.sent) == n + 2
+
+
 def test_nothing_goes_while_the_sync_is_off_or_handed_back(site):
     w = site
     w.opt["mode"] = "off"
@@ -245,11 +312,14 @@ def test_a_link_that_doesnt_take_it_gives_one_line_and_quiet_and_the_sync_goes_o
     caplog.set_level(logging.DEBUG, logger="harness.site_days")
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     w.answer = answer
+    real, tries = w.e.site.send, []
+    w.e.site.send = lambda body: (tries.append(w.clock()), real(body))
     activate(w)                                                        # the sync's own work is done all the same
+    assert len(tries) > 3 and all(b - a <= timedelta(minutes=2) for a, b in zip(tries, tries[1:]))
     lines = [r for r in caplog.records if r.name == "harness.site_days"]
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
     w.answer = None
-    settle(w, 6)
+    settle(w, 2)
     assert titles(w) == ["Dentist"]                                    # and it goes once the link takes it
     assert "Dentist" not in " ".join(r.getMessage() for r in caplog.records if r.name == "harness.site_days")
 
