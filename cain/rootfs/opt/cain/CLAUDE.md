@@ -690,6 +690,8 @@ second view adds value; skip it for small, obvious things.
   a review of a Ship card's own head goes on that card. needs_facts adds Perplexity to check current facts
   (it checks facts; it is not a judge). consequential is for decisions that are costly
   to undo: they need OpenAI and Gemini both to answer, and wait up to a day for that.
+  A seat that keeps timing out is called four times at most, then the review ends with the answers it has. You hear
+  once when one still waits after an hour and a half: never send it again under a new id.
 - The result comes to you as "Relayed by the add-on: Review <id> done ...". Read the
   verdicts.md it names under reviews/ in the record, decide what to adopt, and run
   `/opt/cain/review.sh useful <id> <seat> <n>` with how many findings you adopted from

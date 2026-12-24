@@ -1253,7 +1253,7 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
-- **Late builds and installs** (0.35.11). Cain keeps one file in `/data/jobs` for each cloud build or
+- **Late builds and installs** (0.35.12). Cain keeps one file in `/data/jobs` for each cloud build or
   install, until he has dealt with its end. A build's file still there after 4 hours, or an install's after
   90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
   one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set

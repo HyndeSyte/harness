@@ -1,4 +1,4 @@
-// Late cloud jobs (Cain 0.35.11): a Build or an install that hangs, or ends with nobody dealing with it, is
+// Late cloud jobs (Cain 0.35.12): a Build or an install that hangs, or ends with nobody dealing with it, is
 // said once to Cain, then once to the owner. The one sign read is the file Cain keeps in /data/jobs for each run
 // (cse_<id>, "build | <title>" or "ship | <title>"): he writes it at the start and deletes it once he has dealt
 // with the end, so a file still there is a job still open. No hold, record or start log is read.
