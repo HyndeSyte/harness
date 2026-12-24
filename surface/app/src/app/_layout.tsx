@@ -9,7 +9,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
 import { TalkBar } from "../components/TalkBar";
-import { FontScale } from "../components/Text";
+import { FontScale, T } from "../components/Text";
 import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { keepOffline } from "../offline";
@@ -61,7 +61,12 @@ export default function Layout() {
                           <TalkBar />
                         </>
                       ) : (
-                        <View style={{ flex: 1, backgroundColor: theme.bg }} />
+                        // The same line as the page's own (public/index.html), where that one stood.
+                        <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: theme.bg }}>
+                          <T variant="body" color={theme.muted}>
+                            Opening…
+                          </T>
+                        </View>
                       )}
                     </SheetProvider>
                   </BottomSheetModalProvider>

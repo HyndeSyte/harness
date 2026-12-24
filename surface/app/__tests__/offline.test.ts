@@ -1,5 +1,9 @@
 import { AWAY_MS, keepOffline, MISSING, signInAddress } from "../src/offline";
 
+// The router's own start: where it finds the page.
+let mockStarted = "";
+jest.mock("expo-router/entry", () => void (mockStarted = globalThis.location.href));
+
 // The page's side of the service worker: registered once the page has loaded, a new version looked for on
 // every return, and an open page moved onto it only after he was away, never over words he typed.
 const listeners: Record<string, (e: unknown) => void> = {};
@@ -70,4 +74,14 @@ test("a screen's file that is gone brings one clear question, and reloads on his
 test("Sign in again marks its own address, on the screen he was on", () => {
   expect(signInAddress("https://app.example/area/farm?x=1")).toBe("https://app.example/area/farm?x=1&signin=1");
   expect(signInAddress("https://app.example/?signin=1")).toBe("https://app.example/?signin=1");
+});
+
+// Left there, every later reload of the page would wait a minute on a weak signal instead of 4 seconds.
+test("the mark is off the address before the router reads it, and the rest of the address stays", () => {
+  const before = window.location.pathname;
+  window.history.replaceState({ id: "k" }, "", "/area/farm?x=1&signin=1#top");
+  jest.isolateModules(() => require("../entry"));
+  expect(mockStarted).toBe(`${window.location.origin}/area/farm?x=1#top`);
+  expect([window.location.href, window.history.state]).toEqual([mockStarted, { id: "k" }]);
+  window.history.replaceState(null, "", before);
 });
