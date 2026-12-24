@@ -11,24 +11,24 @@ export interface Due {
   leave: number | null; // when the drive to it starts, when there is one
 }
 const minute = (s: string) => minuteOf(Date.parse(s));
-// A drive gets him there when it ends up to an hour before the start, or its own length if longer: time to park. Further
-// off, the event moved and left it behind: the reminder would come hours early. Not past an event between; nearest wins.
-const EARLY_MIN = 60, AFTER_MIN = 10;
+// The names Harness gives its drives (site_days.py). One with another name is a drive there if it starts before the event.
+export const DRIVE_THERE = "Drive there", DRIVE_BACK = "Drive back";
 // By `at`, then start, then key. A drive has none of its own; all day, none chosen (null) or not known (left out): none.
 export function dueOf(events: readonly DayEvent[]): Due[] {
-  const drives = new Map<string, string>(); // event -> the start of the drive there: it starts before the event does
-  const starts = new Map(events.map((e) => [e.k, e.s])), near = new Map<string, number>();
+  // Event -> when he must leave. Early, never late: each drive there counts, however long before the event it ends and
+  // whatever is in between, and the earliest wins. One that ends after the start, as when the event moved earlier and its
+  // old drive stayed, says only how long the way is. One left behind by a later event reminds early, beside the drive
+  // that is still on his calendar.
+  const leaves = new Map<string, number>(), starts = new Map(events.map((e) => [e.k, minute(e.s)]));
   for (const d of events) {
-    const start = d.c === "drive" && d.o ? starts.get(d.o) : undefined;
-    if (!d.o || !start || d.s >= start) continue;
-    const gap = minute(start) - minute(d.e), off = Math.abs(gap), was = near.get(d.o) ?? Infinity;
-    if (gap < -AFTER_MIN || gap > Math.max(EARLY_MIN, minute(d.e) - minute(d.s)) || events.some((x) => x.c !== "drive" && x.k !== d.o && x.s >= d.e && x.e <= start)) continue;
-    if (off <= was) near.set(d.o, off), drives.set(d.o, d.s); // by start, so of two alike the later
+    const start = d.c === "drive" && d.o && d.t !== DRIVE_BACK ? starts.get(d.o) : undefined, from = minute(d.s);
+    if (!d.o || start === undefined || (from >= start && d.t !== DRIVE_THERE)) continue;
+    leaves.set(d.o, Math.min(leaves.get(d.o) ?? start, from, start - (minute(d.e) - from)));
   }
   const out: Due[] = [];
   for (const e of events) {
     if (typeof e.a !== "number" || e.c === "drive" || e.s.length <= 10) continue;
-    const start = minute(e.s), there = drives.get(e.k), leave = there === undefined ? null : minute(there);
+    const start = minute(e.s), leave = leaves.get(e.k) ?? null;
     out.push({ key: e.k, at: (leave ?? start) - e.a, start, leave });
   }
   return out.sort((x, y) => x.at - y.at || x.start - y.start || (x.key < y.key ? -1 : 1));

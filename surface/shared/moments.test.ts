@@ -483,7 +483,7 @@ describe("the step's limits", () => {
       expect([apart, h.n > now + 3000]).toEqual([apart, ahead]);
     }
   });
-  test("the last list is told by what it says, not by being the same object; an answer for another store's, or an older one, touches nothing", () => {
+  test("a late answer is told by its list's own number, not by what the list says; an answer for another store's, or an older one, touches nothing", () => {
     const h = held({ n: 5 }), { step: one, disk } = step("on"), a1 = one.next(due, 0)!, a2 = one.next(due, 10)!, said = take(a1, NOW, true, h).answer;
     // Two questions on their way are the same list: the late answer to the first isn't the second's, and opens no limit.
     expect(a1).toEqual(a2); expect([one.answered(a1, said, 9e6), one.heard, one.tries]).toEqual([false, null, 2]); expect(one.answered(a2, said, 20)).toBe(true);
