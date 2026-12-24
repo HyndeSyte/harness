@@ -10,7 +10,7 @@
 
 ## 0.29.8
 
-- **A plain town is no longer asked about.** When an event's place is only a town and its state, like "Maple Hollow, VA", Harness finds the town on the map and works out the drive to it, instead of asking you where it is. If the state has two towns of that name, or the map doesn't know it, you're still asked. A place in a town, like "Mill House, Maple Hollow, VA", goes as before.
+- **A plain town is no longer asked about.** When an event's place is only a town and its state, like "Maple Hollow, VA", Harness finds the town on the map and works out the drive to it, instead of asking you where it is. If the state has another place of that name, a neighborhood too, or the map doesn't know it, you're still asked. A place in a town, like "Mill House, Maple Hollow, VA", goes as before.
 
 ## 0.29.7
 
