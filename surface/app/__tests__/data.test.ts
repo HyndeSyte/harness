@@ -69,7 +69,7 @@ const cacheOf = (...keys: string[]) => ({ timestamp: Date.now(), buster: "b", cl
 const disk = () => AsyncStorage.getItem("cain-app-cache");
 const saving = () => new Promise((r) => setTimeout(r, 400));
 
-test("a cache dropped for good stays dropped: a save still waiting doesn't bring it back, and reading it back writes nothing", async () => {
+test("a cache dropped for good stays dropped: a save still waiting doesn't bring it back, nor does reading it back", async () => {
   const p = makePersister();
   p.persistClient(cacheOf("board"));
   await p.removeClient();
@@ -83,26 +83,44 @@ test("a cache dropped for good stays dropped: a save still waiting doesn't bring
   await p.removeClient();
   await saving();
   expect(await disk()).toBeNull();
+  // Read back and kept: the copy past its time is gone from storage too, though nothing else is saved.
+  await AsyncStorage.setItem("cain-app-cache", JSON.stringify({ timestamp: 0, buster: "b", clientState: { mutations: [], queries: [{ queryKey: ["calendar", "x"], state: { data: spent } }] } }));
+  await p.restoreClient();
+  await saving();
+  expect(JSON.parse((await disk())!)).toEqual(got);
 });
 
 test("a save there is no room for is tried once more without his calendar, never over a later save or a removal", async () => {
   const p = makePersister();
   const full = () => jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("QuotaExceededError"));
   await AsyncStorage.setItem("cain-app-cache", "days dropped since");
-  let room = full();
+  full(); // for one try: the double's own store takes the rest
   p.persistClient(cacheOf("board", "calendar"));
   await saving();
   expect(JSON.parse((await disk())!).clientState.queries.map((q: { queryKey: string[] }) => q.queryKey[0])).toEqual(["board"]);
-  room.mockRestore();
   let fail = (_: Error) => {};
-  room = jest.spyOn(AsyncStorage, "setItem").mockImplementationOnce(() => new Promise((_, no) => void (fail = no)));
+  jest.spyOn(AsyncStorage, "setItem").mockImplementationOnce(() => new Promise((_, no) => void (fail = no)));
   p.persistClient(cacheOf("board", "calendar"));
   await saving();
   await p.removeClient();
   fail(new Error("QuotaExceededError"));
   await saving();
   expect(await disk()).toBeNull();
-  room.mockRestore();
+});
+
+test("with no room even without his calendar, nothing stays, so days dropped since don't", async () => {
+  const p = makePersister();
+  const real = AsyncStorage.setItem;
+  try {
+    await AsyncStorage.setItem("cain-app-cache", "days dropped since");
+    expect(await disk()).toBe("days dropped since");
+    AsyncStorage.setItem = async () => Promise.reject(new Error("QuotaExceededError"));
+    p.persistClient(cacheOf("board", "calendar"));
+    await saving();
+    expect(await disk()).toBeNull();
+  } finally {
+    AsyncStorage.setItem = real;
+  }
 });
 
 // A device he has taken off his list hears it from the next answer, so coming back to the page always asks for one.

@@ -165,15 +165,18 @@ type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; statu
 // One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
 // followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
 // While the browser says there is no signal, a small read goes first, since that can be wrong: offline is when it fails.
+// It asks the Worker, on a path the service worker never answers from its cache. `handed` is called as the post itself goes.
 export const ASK_MS = 5000;
-export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Posted> {
+export const ASK_PATH = "/snapshot/digest";
+export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init), handed = () => {}): Promise<Posted> {
   const body = JSON.stringify(env);
   if (new TextEncoder().encode(body).length > BODY_MAX) return { ok: false, failure: "other" };
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    const read = fetchImpl("/manifest.webmanifest", { credentials: "same-origin", redirect: "manual", cache: "no-store" }).then(() => true, () => false);
+    const read = fetchImpl(ASK_PATH, { credentials: "same-origin", redirect: "manual", cache: "no-store" }).then(() => true, () => false);
     if (!(await Promise.race([read, new Promise((done) => setTimeout(() => done(false), ASK_MS))]))) return { ok: false, failure: "offline" };
   }
   let res: Awaited<ReturnType<FetchLike>>;
+  handed();
   try {
     res = await fetchImpl(path, {
       method: "POST",
@@ -220,6 +223,9 @@ export const NOTE_FOR_MS = 30 * 60_000; // an answer whose row has left shows it
 // How long the Pi keeps an enrollment waiting for his tap before its card closes (cain link/core.ts
 // ENROLL_LIFE_MS).
 export const ENROLL_OPEN_MS = 30 * 60_000;
+// Home takes no enrollment older than CLOCK_SKEW_MS. Two minutes on, one it took would show here.
+export const ENROLL_TAKE_MS = CLOCK_SKEW_MS + 2 * 60_000;
+export const ENROLL_AGAIN_MS = 30_000; // the Worker takes five a minute
 
 // Where a set-up that was posted stands, read only from the signed snapshot's pending enrollment (review round
 // 2): yours, the Pi holds this very device (its id and the code it showed), so the code and "tap Add it" show;
@@ -227,13 +233,15 @@ export const ENROLL_OPEN_MS = 30 * 60_000;
 // its own keys and grind a code to match, but not the signed id), so he is told to tap No; home, none yet (the
 // card isn't in Discord yet); ended, none any more though this one was held, or the card's time has passed (he
 // tapped No, or it ran out), so set-up starts over. A held own enrollment past the Pi's longest hold is an
-// old snapshot served again, so it counts as ended.
-export type Enrollment = "yours" | "another" | "home" | "ended";
+// old snapshot served again, so it counts as ended. With no answer to its post yet it may never have left: unsure, it is
+// sent again by itself; lost, the time home would take it in has passed.
+export type Enrollment = "yours" | "another" | "home" | "ended" | "unsure" | "lost";
 export function enrollmentOf(
   device: { id: string; code: string; made: string },
   enrolling: Enrolling | null | undefined,
   seenOwn: boolean,
   now: Date,
+  unsure = false,
 ): Enrollment {
   const age = now.getTime() - Date.parse(device.made);
   if (enrolling) {
@@ -242,7 +250,8 @@ export function enrollmentOf(
     // still naming it is an old one served again (review round 2): never "yours" then.
     return age < ENROLL_OPEN_MS + CLOCK_SKEW_MS ? "yours" : "ended";
   }
-  return seenOwn || age >= ENROLL_OPEN_MS ? "ended" : "home";
+  if (seenOwn || age >= ENROLL_TAKE_MS) return unsure && !seenOwn ? "lost" : "ended";
+  return unsure ? "unsure" : "home";
 }
 
 export interface Status {
@@ -277,7 +286,7 @@ export function statusOf(p: Pending, results: readonly AnswerResult[] | undefine
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= GIVE_BACK_MS) return { text: "No word from home on it. Check Discord before you answer again.", done: false, open: true, waiting: false };
   if (p.unconfirmed && age < WAIT_ALARM_MS) return { text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true };
-  if (p.unconfirmed) return { text: "No word from home, so it may not have gone. You can answer again.", done: false, open: true, waiting: false };
+  if (p.unconfirmed) return { text: "No word from home, so it may not have gone. You can answer again, but if it did go, home keeps that first answer.", done: false, open: true, waiting: false };
   if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
   return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
 }
