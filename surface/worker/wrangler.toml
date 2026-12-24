@@ -17,7 +17,7 @@ preview_urls = false
 
 # Round 2 of pull request 109, item 2: the Worker's routes, here and nowhere else. On the app hostname,
 # exactly the data paths the app and the owner use, /snapshot and /snapshot/digest, and the site's two
-# answer posts, /answers and /devices (site answers, org/projects/surface/answer-on-site-spec.md), /outages and /calendar (no wildcard:
+# answer posts, /answers and /devices (site answers, org/projects/surface/answer-on-site-spec.md), /outages, /calendar and /mail (no wildcard:
 # Cloudflare matches a route against the whole URL, query string included, so /snapshot?x and every other
 # path on the app hostname are served by Pages, behind the same Access application). A Worker route takes
 # precedence over the hostname's other origin for the paths it matches (surface/README.md, Access: two
@@ -31,6 +31,7 @@ routes = [
   "app-hostname.invalid/devices",
   "app-hostname.invalid/outages",
   "app-hostname.invalid/calendar",
+  "app-hostname.invalid/mail",
   "ingest-hostname.invalid/*",
 ]
 
