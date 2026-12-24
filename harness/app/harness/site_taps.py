@@ -148,11 +148,11 @@ class Taps:
     it is settled; site_tap_copy:<copy> = "<when> <device>:<one-time id>"; site_tap_line:<the same> is this App's own line
     until Discord took it. Everything here runs in the controller's own thread."""
 
-    def __init__(self, ledger, devices: Callable[[], site_words.Devices], late: Callable[[bool], None] = lambda late: None):
+    def __init__(self, ledger, devices: Callable[[], site_words.Devices], late: Callable[..., None] = lambda late, link=False: None):
         self.ledger, self.devices, self.late = ledger, devices, late
         self.kinds: dict[str, Kind] = {}
         self._wrote, self._read = 0, -1                      # lines written; how many when `tell` last found none left
-        self._next, self._ill = EVER, None
+        self._next, self._ill, self._deaf = EVER, None, None # `_deaf`: since when Cain's link can't be asked
         self._asked, self._sent = {}, set()                  # when `found` was last asked, by tap; the lines Discord took
 
     def handle(self, copy: str, proof_of: Callable[[str], dict | None]) -> Word | None:
@@ -174,9 +174,14 @@ class Taps:
             return had
         try:
             proof = proof_of(copy)
-        except LinkError as e:                               # "nothing" with no words for him: the link asks again
+        except LinkError as e:
             log.warning("Cain's link couldn't be asked about a message in his DM (%s)", scrub.scrub(e.code))
-            return None
+            self._deaf = self._deaf or self.ledger.now()
+            if self.ledger.now() - self._deaf >= LATE:
+                self.late(True, link=True)
+            return Word("unread")
+        self._deaf = None
+        self.late(False, link=True)
         if not isinstance(proof, dict) or "tap" not in proof:
             return None
         try:

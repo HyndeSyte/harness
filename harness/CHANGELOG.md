@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.29.11
+## 0.29.13
+
+- **A calendar change you type on your site now waits on a card.** Before, Harness did nothing with it. Now the change Cain builds from your words comes as a card with Do it and Not now, and nothing goes to your calendar until you answer.
+- **For now you answer that card in Discord.** Your site shows it under your message once the next Cain update is in.
+- **The card says exactly what will change,** and your device signs those very lines with your answer.
+- **That means every detail of it:** a repeat is said in words ("repeats every 2 weeks on Mon, Wed until Mar 3, 2027"), and times are in your home time. If a change ever has a detail your site can't show, your site doesn't offer it and the card in Discord says so.
+- **If Cain can't be asked about a tap for a moment,** the tap waits and is asked about again.
+- **Only one answer wins,** and a press from your site that your device didn't sign is turned down.
+- **If the event changed after the card was made, nothing is written** and a fresh card comes.
+
+## 0.29.12
 
 - **Nothing looks different yet.** This is groundwork for answering from your site: Harness can now check a tap you make there for itself. Nothing uses it until the next updates.
 - **A tap counts only for exactly what you saw.** Your device signs which thing it was, your answer and the very words on the screen. If anything was changed on the way, Harness takes nothing and tells you so.
@@ -8,6 +18,16 @@
 - **Harness tells you in your Discord DM itself** when a tap did something, whatever the link does.
 - **A device you take off your site and add again is asked about at once,** and after that once a day at most. If a message can't be sent yet, the tap says when it can.
 - **Take your thumbs up off and you are not asked again every 10 minutes.** The next message about that device comes a day later at the soonest. Putting your thumbs up back on the same message counts again at once.
+
+## 0.29.11
+
+- **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.
+- **What you sent after it is read too.** If you wrote more before Cain handed the change over, that read also gets those messages (yours only, at most 10) and is asked whether any of them takes the request back or changes it. "what's for dinner" changes nothing; "actually never mind" makes it a card. If one of them can't be read as plain words (a picture, a forward, more than 10), it's a card.
+- **If the event changed while this was happening,** nothing is written and the change comes on a fresh card for your tap, with the event as it is now.
+- **Anything else comes to you as a card.** If that read says no, quotes something you didn't write, or doesn't answer within 8 seconds, the change waits for your tap, and the card says which it was. It can only add a card, never take one away.
+- **What leaves your Pi for this:** your words for that one request, your own messages after it up to the handover, the change, and the event it moves or removes. It goes to Anthropic only. Nothing of Cain's, no mail and no other event.
+- **Its cost has its own ceiling** of 5 dollars a month, and the settings page shows this month's count: asked, agreed, sent to a card, no answer.
+- Cards you tap, "undo that", dates from your mail and Family adds are not touched.
 
 ## 0.29.10
 

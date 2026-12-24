@@ -17,6 +17,7 @@ import {
 import { fromBase64, hex, toBase64 } from "../../shared/canonical";
 import type { Offer } from "../../shared/v6";
 import {
+  ASK_MS,
   answerEnvelope,
   batchEnvelope,
   batchGroups,
@@ -25,6 +26,7 @@ import {
   buildAnswer,
   challengeNow,
   ENROLL_OPEN_MS,
+  ENROLL_TAKE_MS,
   enrollmentOf,
   gone,
   hurry,
@@ -154,6 +156,9 @@ describe("version 6: the snapshot reader", () => {
     // His No (it was shown as his, and is gone), or the card's time past: ended.
     expect(enrollmentOf(d, null, true, soon)).toBe("ended");
     expect(enrollmentOf(d, null, false, new Date(now.getTime() + ENROLL_OPEN_MS))).toBe("ended");
+    // Sooner than that: home takes none over 10 minutes old, so past it none is coming. One with no answer says that instead.
+    const at = (ms: number, seen = false) => [false, true].map((unsure) => enrollmentOf(d, null, seen, new Date(now.getTime() + ms), unsure));
+    expect([at(ENROLL_TAKE_MS - 1), at(ENROLL_TAKE_MS), at(60_000, true)]).toEqual([["home", "unsure"], ["ended", "lost"], ["ended", "ended"]]);
     // An old snapshot still naming this device, served again past the Pi's longest hold: ended, never the code.
     expect(enrollmentOf(d, { id: d.id, code: d.code }, false, new Date(now.getTime() + ENROLL_OPEN_MS + 9 * 60_000))).toBe("yours");
     expect(enrollmentOf(d, { id: d.id, code: d.code }, false, new Date(now.getTime() + ENROLL_OPEN_MS + 10 * 60_000))).toBe("ended");
@@ -279,7 +284,7 @@ describe("Clear these", () => {
 
 describe("posting an envelope", () => {
   const env = { kind: "answer", answer: buildAnswer(offer(1, [["Yes", false]]), 0, "0123456789abcdef"), sig: "AAAA" } as Envelope;
-  const reply = (status: number, over: Record<string, unknown> = {}) => jest.fn(async () => ({ ok: status >= 200 && status < 300, status, type: "basic", redirected: false, ...over }));
+  const reply = (status: number, over: Record<string, unknown> = {}) => jest.fn(async () => ({ ok: status >= 200 && status < 300, status, type: "basic", redirected: false, json: async () => ({ error: "no" }), ...over }));
   test("same origin, a POST of JSON to the bare path with the Worker's header naming the route, no redirect followed", async () => {
     const f = reply(202);
     expect(await postEnvelope("/answers", env, f)).toEqual({ ok: true });
@@ -299,19 +304,43 @@ describe("posting an envelope", () => {
     expect((dinit.headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
   });
   test("only the Worker's 202 is sent: a 200 is some other page answering", async () => {
-    expect(await postEnvelope("/answers", env, reply(200))).toEqual({ ok: false, failure: "other" });
+    expect(await postEnvelope("/answers", env, reply(200, { json: async () => JSON.parse("<") }))).toEqual({ ok: false, failure: "unconfirmed" });
   });
-  test("507 is a full queue, 429 too many, 409 a device already waiting, 503 a fault, a redirect or 401 a sign-in, no answer offline, anything else didn't send", async () => {
+  test("507 is a full queue, 429 too many, 409 a device already waiting, a redirect or 401 a sign-in, no answer not confirmed, anything else didn't send", async () => {
     expect(await postEnvelope("/answers", env, reply(507))).toEqual({ ok: false, failure: "full" });
     expect(await postEnvelope("/answers", env, reply(429))).toEqual({ ok: false, failure: "busy" });
     expect(await postEnvelope("/devices", env, reply(409))).toEqual({ ok: false, failure: "waiting" });
-    expect(await postEnvelope("/answers", env, reply(503))).toEqual({ ok: false, failure: "fault" });
     for (const s of [400, 413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(0, { type: "opaqueredirect" }))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(403))).toEqual({ ok: false, failure: "other" });
-    expect(await postEnvelope("/answers", env, reply(500))).toEqual({ ok: false, failure: "other" });
-    expect(await postEnvelope("/answers", env, async () => { throw new TypeError("Failed to fetch"); })).toEqual({ ok: false, failure: "offline" });
+    // A gateway's answer, or a fault of the Worker's own, can come after the post was taken.
+    for (const s of [500, 502, 503, 504]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "unconfirmed" });
+    for (const json of [undefined, async () => JSON.parse("<html>"), async () => ({ title: "Error 429" }), async () => null])
+      for (const s of [403, 408, 429, 507]) expect(await postEnvelope("/answers", env, reply(s, { json }))).toEqual({ ok: false, failure: "unconfirmed" });
+    expect(await postEnvelope("/answers", env, async () => { throw new TypeError("Failed to fetch"); })).toEqual({ ok: false, failure: "unconfirmed" });
+  });
+  test("while the browser says there is no signal: offline only when nothing was handed over; a post home took is never said not to have gone", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    // What the service worker keeps still opens with no signal, so only a path it never answers can tell.
+    const site = (get: () => Promise<unknown>, post: () => Promise<unknown>) => {
+      const took: string[] = [];
+      return { took, fetch: like<Parameters<typeof postEnvelope>[2]>(jest.fn((u: string, i: RequestInit) => (i.method === "POST" ? (took.push(u), post()) : u === "/snapshot/digest" && i.cache === "no-store" ? get() : yes()))) };
+    };
+    const [yes, no] = [async () => ({ ok: true, status: 202, type: "basic" }), async () => { throw new TypeError("Failed to fetch"); }];
+    const said = async (s: ReturnType<typeof site>) => [await postEnvelope("/answers", env, s.fetch), s.took.length];
+    try {
+      expect(await said(site(yes, no))).toEqual([{ ok: false, failure: "unconfirmed" }, 1]);
+      expect(await said(site(no, yes))).toEqual([{ ok: false, failure: "offline" }, 0]);
+      expect(await said(site(yes, yes))).toEqual([{ ok: true }, 1]);
+      jest.useFakeTimers();
+      const slow = said(site(() => new Promise(() => {}), yes));
+      await jest.advanceTimersByTimeAsync(ASK_MS);
+      expect(await slow).toEqual([{ ok: false, failure: "offline" }, 0]);
+    } finally {
+      jest.useRealTimers();
+      line.mockRestore();
+    }
   });
   test("a body over 16 KB is never sent", async () => {
     const f = reply(202);
@@ -346,6 +375,9 @@ describe("each answer's line, from the signed snapshot only", () => {
     expect(statusOf(p(), [{ nonce: "e".repeat(32), state: "applied", why: null }], at(1)).text).toBe("Sent, waiting for home since 2:02 PM");
   });
   test("a post that didn't go says why: a full queue, wait a minute, or it didn't send", () => {
+    const lost = p({ unconfirmed: true });
+    expect(statusOf(lost, [], at(1))).toEqual({ text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true });
+    expect(statusOf(lost, [], at(3))).toEqual({ text: "No word from home, so it may not have gone. You can answer again, but if it did go, home keeps that first answer.", done: false, open: true, waiting: false });
     expect(statusOf(p({ state: "failed", failure: "full" }), [], at(0)).text).toMatch(/queue is full/);
     expect(statusOf(p({ state: "failed", failure: "busy" }), [], at(0)).text).toBe("Too many at once. Wait a minute, then try again.");
     expect(statusOf(p({ state: "failed", failure: "fault" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again.", open: true });
@@ -440,5 +472,13 @@ describe("set-up", () => {
     const err = await setUp({ ...base, credentials: ok, post: async () => ({ ok: false, failure: "full" }) }).catch((e) => e);
     expect(err).toBeInstanceOf(SetUpError);
     expect(err.failure).toBe("full");
+    // No answer came back: home may hold it already, so its keys are kept and its card says where that stands.
+    // The signed enrollment stays with them, to be sent again as it is; one that was taken leaves none.
+    for (const failure of ["unconfirmed", "offline"] as const) {
+      let sent: Envelope | undefined;
+      const kept = await setUp({ ...base, credentials: ok, post: async (_, e) => ((sent = e), { ok: false, failure }) });
+      expect([kept.code, kept.enroll]).toEqual([expect.stringMatching(/^\d{3} \d{3}$/), sent]);
+    }
+    expect((await setUp({ ...base, credentials: ok, post: async () => ({ ok: true }) })).enroll).toBeUndefined();
   });
 });
