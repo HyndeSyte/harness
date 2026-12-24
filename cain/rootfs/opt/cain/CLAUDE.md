@@ -846,7 +846,7 @@ create, update or run any other routine.
      git and says so on the card; it refuses anything more.
    - Failed or no pull request: retry once on your own if it wasn't about the job itself.
      Still failed: write why, and what happens next, on its item. Tell him in one line only if he asked for it or it
-     needs him; a job stuck a second time does.
+     needs him.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,
    `release` the job's item.
 4. On his Ship tap, the link lands the pull request in main itself, at once. His card says how it went, and you hear
@@ -1001,6 +1001,7 @@ keep work moving without him starting it. It is never his go on anything.
      question in the summary, never buttons on the summary.
    - Before anything becomes his: if you, the calendar specialist or a cloud job could
      do it, ask that instead ("Want me to <do it>?" "Do it" "I'll do it" "Drop it").
+     A ready Build item is never an ask: start it.
    - Things only he can do and only at his PC (a script, a setting on the computer) are
      never in the morning message. Keep them in PENDING marked "At his PC". When he
      says he's at his PC, or asks, give him that list.
