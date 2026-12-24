@@ -1983,10 +1983,10 @@ and how your last tap went. It carries nothing of it, and your site shows no but
 test comes with the next version. Google says a program's own account may change a guest's answer, but not plainly that
 whoever invited you is then told, so the test settles both. The `invitations` option, on `off`, takes the buttons away.
 
-Once it has passed, a tap on your site changes only your own answer on the event, only if the event is still as Harness
-read it, and Google emails whoever invited you. 20 answers a day at most. Harness's Google key could change your answers
+Once it has passed, a tap on your site changes only your own answer on the event, only if the event is still as your
+page showed it, and Google emails whoever invited you. 20 answers a day at most. Harness's Google key could change your answers
 from then on also for someone who stole it. An event that a program's Google account put on your calendar, Harness's own
-included, can't be answered from your site, nor can one that comes from a calendar or a group instead of a person, or
+included, can't be answered from your site, nor can one made or sent by an address of your own, one that comes from a calendar or a group instead of a person, or
 that doesn't say who made it.
 
 One tap is one answer to one event. Your device's signature covers the event, your answer and what the page showed of
@@ -1994,12 +1994,14 @@ it (title, hours, place, who sent it, "This one" or "Every one"), so nothing on 
 another title over it. The tap is written down before Google is asked, and an answer Google may have taken is never sent
 again. While an answer to an event, or to any day of its series, is still on its way, another tap for it isn't taken. A
 tap over 5 minutes old isn't taken. A repeating event asks "This one" or "Every one", and only what you chose is
-answered. Harness reads the event again right before: if it moved, was called off, or already has that answer, nothing
-is sent.
+answered. Harness reads the event again right before: if its title, hours, place or sender isn't what your page showed, if it was
+called off, or if it already has that answer, nothing is sent and you hear why. Google takes the answer only for the very
+version Harness read, so a change in that last moment stops it too.
 
 It says "sent" only after reading your answer back from the event. It says it didn't go through when Google refused it
 or Harness stopped before it asked. If your answer can't be seen on the event after 5 minutes, it says it isn't
-confirmed; should it turn up within an hour, it says sent after all. While Google can't be read it says it is checking.
+confirmed; should it turn up within an hour, it says sent after all. While Google can't be read it says it is checking,
+for an hour at most; then it isn't confirmed, and you can answer again.
 How an answer went stays on your site for a day. Nothing in the log names the event or the sender.
 
 A tap counts only from a device on Harness's own list with your thumbs up still on its message, and only once. It is

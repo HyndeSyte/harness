@@ -258,7 +258,7 @@ class SiteDays:
     def __init__(self, sync, send: Callable[[dict], None], *, spawn: Callable = _thread, invites=None):
         self.sync, self.send, self.spawn, self.invites = sync, send, spawn, invites
         self._stamp = ""                         # how his answers to invitations stood when it last went
-        self._shut = False                       # invitations left off after an error is logged once
+        self._shut = self._missed = False        # an error with invitations: logged once until a turn without one; this turn
         self._going = False
         self._plan, self._day = None, None       # the plan and the day last put together
         self._sent = ""                          # what went last, without its times of reading
@@ -287,6 +287,7 @@ class SiteDays:
         try:
             return ask() if self.invites else None
         except Exception as e:                   # noqa: BLE001
+            self._missed = True
             if not self._shut:
                 self._shut = True
                 log.warning("his invitations are left off his site's calendar (%s)", type(e).__name__)
@@ -342,6 +343,7 @@ class SiteDays:
         # No day the sync didn't read: its read ends AHEAD from now, whatever DAYS says.
         days = max(1, min(DAYS, ((now + sync_engine.AHEAD).astimezone(zone).date() - day).days))
         work = self.work.latest(now, sync.tz, days) if self.work else (None, [])
+        self._missed = False
         stamp = self._asked(lambda: self.invites.stamp()) or ""
         if plan is self._plan and day == self._day and stamp == self._stamp and not late and work == self._work:
             return
@@ -366,6 +368,9 @@ class SiteDays:
                           work=work, guest=self.work.address() if self.work else "",
                           invite=self._invite(),
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
+        self._shut = self._missed
+        if self._missed:
+            stamp = None                         # the next turn puts them together again, with the buttons back
         if len(self._marked) != self._alone:
             self._alone = len(self._marked)
             log.info("his days ahead: %d events are left out by the App's mark alone, with no record of them", self._alone)

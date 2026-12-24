@@ -31,7 +31,7 @@ class Google(FakeGoogle):
         e = super()._instance(eid)
         if e is not None:
             master = self.events[e["recurringEventId"]]
-            e.update({k: json.loads(json.dumps(master[k])) for k in ("attendees", "organizer", "creator") if k in master}, etag='"day"')
+            e.update({k: json.loads(json.dumps(master[k])) for k in ("attendees", "organizer", "creator", "location") if k in master}, etag='"day"')
         return e
 
     def request(self, method, url, *, headers=None, json_body=None, body=None, timeout=30):
@@ -247,6 +247,27 @@ def test_it_never_says_how_it_went_without_reading_it(site):
     assert st(w) == ["unsure"]
 
 
+def test_one_never_read_back_isnt_confirmed_after_an_hour_and_stops_no_other_tap(site):
+    w = site
+    tap(w, "yes")
+    look, w.gc.look = w.gc.look, lambda *a: ("unknown", None)
+    tick(w, 60, 58)
+    assert st(w) == ["checking"]
+    tick(w, 60, 4)
+    assert st(w) == ["unsure"]
+    w.gc.look = look
+    assert tap(w, "no")[0] == "sending"
+
+
+def test_one_row_that_cant_be_looked_at_stops_no_other(site):
+    w = site
+    w.ledger.set_meta("invite:aaa", json.dumps({"id": "x", "k": "x", "scope": "one", "answer": "yes", "at": "never", "state": "out"}))
+    tap(w, "yes")
+    w.e.invites._looked = None
+    w.e.invites.look(w.clock())
+    assert w.e.invites._rows()["dinner1"]["state"] == "sent"
+
+
 def test_a_restart_in_the_middle_never_writes_twice(site, monkeypatch):
     w = site
     t = tapped(w, "yes")
@@ -293,9 +314,65 @@ def test_google_saying_no_is_said_at_once_and_an_edit_in_between_is_read_again(s
     tick(w, 20)
     assert (st(w), shown(w)[0]["i"]["why"], his(w), w.g.mails) == (["failed"], "calendar", "needsAction", [])
     w.g.no = 0
-    w.g.before = lambda: w.g.edit("dinner1", location="12 Elm Street")
-    assert tap(w, "yes")[0] == "sending" and w.g.events["dinner1"]["location"] == "12 Elm Street"
+    w.g.before = lambda: w.g.edit("dinner1", description="Bring a chair")     # nothing his page shows
+    assert tap(w, "yes")[0] == "sending" and w.g.events["dinner1"]["description"] == "Bring a chair"
     assert len(w.g.mails) == 1
+
+
+CHANGES = {"start": lambda: {"start": timed("x", "x", at(TOMORROW, 17), at(TOMORROW, 18))["start"]},
+           "end": lambda: {"end": timed("x", "x", at(TOMORROW, 17), at(TOMORROW, 22))["end"]},
+           "title": lambda: {"summary": "Something else"}, "place": lambda: {"location": "12 Elm Street"},
+           "sender": lambda: {"organizer": {"email": "kim@example.com", "displayName": "Kim Park"}},
+           "sender of the same name": lambda: {"organizer": {"email": "other@example.com", "displayName": "Sam Lee"}}}
+
+
+@pytest.mark.parametrize("when", ["before his tap", "between the read and the write"])
+@pytest.mark.parametrize("what", CHANGES)
+def test_an_event_changed_since_his_page_was_made_is_not_answered(site, what, when):
+    w = site
+    t, change = tapped(w, "yes"), lambda: w.g.edit("dinner1", **CHANGES[what]())
+    if when.startswith("before"):
+        change()                                                        # the sync hasn't read it yet
+    else:
+        w.g.before = change
+    assert w.door.take(t) == words(invites.CHANGED)
+    assert w.g.mails == [] and his(w) == "needsAction" and w.e.invites._rows() == {}
+    tick(w, 60, 2)
+    now = shown(w, "Something else" if what == "title" else "Team dinner")[0]
+    assert tap(w, "yes", event=now)[0] == "sending"                     # his page has it as it is now
+    tick(w, 60, 2)
+    assert w.g.mails == [("dinner1", "accepted")] and w.g.patches == (1 if when.startswith("before") else 2)
+
+
+def test_an_event_that_didnt_change_is_answered_once_whatever_it_holds(site):
+    w = site
+    w.g.put(invite("long1", "  Dinner   at https://example.com/x with  everyone " + "very " * 60, at(TOMORROW, 12), location=" Hall 2,  12 Elm Street "))
+    w.g.put({**invite("bare1", "", at(TOMORROW, 14)), "organizer": {"email": SAM}})
+    tick(w, 60, 2)
+    for eid, title in (("long1", next(e["t"] for e in w.sent[-1]["events"] if e["t"].startswith("Dinner"))), ("bare1", "(no title)")):
+        t = tapped(w, "yes", event=shown(w, title)[0])
+        assert w.door.take(t)[0] == w.door.take(t)[0] == "sending"
+        tick(w, 60, 2)
+        assert w.g.mails.count((eid, "accepted")) == 1 and his(w, eid) == "accepted"
+    assert w.g.patches == 2
+
+
+@pytest.mark.parametrize("what", [k for k in CHANGES if k != "start"] + ["time of day"])
+@pytest.mark.parametrize("scope", ["one", "all"])
+def test_a_series_changed_since_his_page_was_made_is_not_answered(site, what, scope):
+    w = site
+    day = shown(w, "Weekly")[1]
+    old = json.loads(json.dumps(w.g._instance("weekly1_" + day["s"].replace("-", "").replace(":", ""))))
+    change = {"start": timed("x", "x", at(TOMORROW, 10), at(TOMORROW, 11))["start"], "end": timed("x", "x", at(TOMORROW, 10), at(TOMORROW, 11))["end"]} \
+        if what == "time of day" else CHANGES[what]()
+    w.g.edit("weekly1", **change)
+    if what == "time of day" or scope == "all":
+        w.g.put(old)                                                    # that day stands alone now, and still is as his page has it
+    got = tap(w, "yes", scope, event=day)
+    if scope == "one" and what == "time of day":
+        assert got[0] == "sending" and [m[0] for m in w.g.mails] == [old["id"]]     # the one day he answered didn't change
+    else:
+        assert got == words(invites.CHANGED) and w.g.mails == []
 
 
 def test_this_one_answers_one_day_and_every_one_the_series(site):
@@ -402,10 +479,11 @@ def test_a_meeting_moved_between_the_read_and_the_write_is_not_answered(site):
                                   *({"organizer": {"email": a, "displayName": "Someone"}} for a in (
                                       "app@made-up.iam.gserviceaccount.com", "unknownorganizer@calendar.google.com",
                                       "team@group.calendar.google.com", "feed@import.calendar.google.com",
-                                      "room@resource.calendar.google.com", "Id@Example.net", ""))])
+                                      "room@resource.calendar.google.com", "Id@Example.net", ADDRESS.upper(), "")),
+                                  {"creator": {"email": "Id@Example.net"}}, {"creator": {"email": ADDRESS}}])
 def test_only_another_persons_invitation_has_buttons(site, made):
     w = site
-    w.e.invites.me = lambda: {ADDRESS, "id@example.net"}
+    w.e.invites.me = lambda: {"", None, " MAILTO:Id@example.net "}
     w.g.put({**invite("fake1", "Fake", at(TOMORROW, 11)), **made})
     tick(w, 60, 2)
     assert "i" in shown(w)[0] and all("i" not in e for e in shown(w, "Fake")) and (shown(w, "Fake") or "eventType" in made)
@@ -575,6 +653,31 @@ def test_no_more_than_a_days_worth(site):
     w.clock.advance(hours=25)
     tick(w, 60, 2)
     assert tap(w, "yes", event=shown(w, "Weekly")[-1])[0] == "sending"
+
+
+def test_a_full_day_of_answers_is_over_a_day_later(site):
+    w = site
+    with w.e.ledger.tx() as db:
+        for i in range(invites.A_DAY):
+            kept = {"word": "sending", "him": "", "tap": {"kind": "invitation"}}
+            w.e.ledger.set_meta(f"site_tap:{i:032x}", f"{w.clock().isoformat()} {json.dumps(kept)}", db)
+    assert tap(w, "yes") == words(invites.FULL)
+    w.clock.advance(hours=24, seconds=1)
+    assert tap(w, "yes")[0] == "sending"                                # the 20 are still kept, and don't count any more
+    assert w.ledger.db.execute("SELECT count(*) FROM meta WHERE key LIKE 'site_tap:000000%'").fetchone()[0] == invites.A_DAY
+
+
+def test_an_error_leaves_the_buttons_out_for_one_turn_only(site, monkeypatch, caplog):
+    w = site
+    for ask in ("shown", "stamp"):
+        with monkeypatch.context() as m:
+            m.setattr(w.e.invites, ask, lambda: 1 / 0)
+            w.g.edit("dinner1", description=ask)
+            tick(w, 60, 3)
+            assert ("i" in shown(w)[0]) == (ask == "stamp")
+        tick(w, 60, 2)
+        assert shown(w)[0]["i"] == {"a": "none", "o": "Sam Lee"}
+    assert caplog.text.count("his invitations are left off") == 2       # each time it breaks, once
 
 
 def test_buttons_only_once_proven_and_not_when_off(ledger, tmp_path):
