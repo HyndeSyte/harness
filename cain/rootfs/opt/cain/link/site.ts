@@ -112,8 +112,10 @@ export const CODE_KEEP_MS = 30 * 24 * 3600_000;
 // `key` is the device key it checked out under, so the specialist can still check a message whose device was removed
 // since, and refuse it itself.
 export const PROOF_KEEP_MS = 13 * 3600_000;
-export interface Proof { message: Message; sig: string; key: string; label: string; kept: number }
-export interface ProofAnswer { message: Message; sig: string; key: string; label: string; said: { about: string | null; text: string }; added: boolean }
+// `salt`: the one sealed beside his words when his device signed their digest (talk.ts saidDigest); kept only here,
+// never in the thread, and handed to the specialist so it can check the words against what was signed.
+export interface Proof { message: Message; sig: string; key: string; label: string; kept: number; salt?: string }
+export interface ProofAnswer { message: Message; sig: string; key: string; label: string; said: { about: string | null; text: string; salt?: string }; added: boolean }
 // An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
 export const SEQ_AHEAD_MS = 24 * 3600_000;
 export interface Tokens { id: string; secret: string; token: string }
@@ -170,11 +172,11 @@ export class SiteStore {
     } catch { return null; }
   }
   devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : []; }
-  // False when that list can't be trusted: no file yet, a damaged one, or one that names no device at all. A single odd
+  // False when that list can't be trusted: no file yet, a damaged one, or one with no whole device in it. A single odd
   // entry costs only itself.
   devicesKnown(): boolean {
     const d = readJson<unknown>(this.devicesPath, null);
-    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id)));
+    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id) && Number.isFinite(x.last_used)));
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
@@ -268,8 +270,8 @@ export interface SiteDeps {
   relay?: (text: string) => void;
   // His calendar (calendar.ts): told the devices he has added, each with its box key, at the start, at every write and,
   // through refresh(), after every poll.
-  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out.
-  calendar?: { devices: (boxes: Record<string, string> | null) => void };
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
+  calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
 }
 
 export class SiteAnswers {
@@ -311,7 +313,7 @@ export class SiteAnswers {
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
   }
   private tellCalendar(): void {
-    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null); }
+    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null, this.d.store.devices().map((x) => x.id)); }
     catch { this.log("his calendar couldn't be told his devices"); }
   }
   private boxes(): Record<string, string> {
@@ -352,7 +354,7 @@ export class SiteAnswers {
     try { e = this.thread().entries.find((k) => k.id === id && k.from === "you"); } catch { return null; }
     if (!e) return null;
     const added = this.listedDevices().some((d) => d.id === x.message.device && d.device_key === x.key);
-    return { message: x.message, sig: x.sig, key: x.key, label: x.label, said: { about: e.about, text: e.text }, added };
+    return { message: x.message, sig: x.sig, key: x.key, label: x.label, said: { about: e.about, text: e.text, ...(x.salt ? { salt: x.salt } : {}) }, added };
   }
 
   // -- devices -----------------------------------------------------------------
@@ -747,9 +749,15 @@ export class SiteAnswers {
     try {
       const proofs = this.d.store.proofs(), t = this.d.now();
       for (const [id, x] of Object.entries(proofs)) if (!(t - x.kept <= PROOF_KEEP_MS)) delete proofs[id];
-      proofs[p.id] ??= { message: m, sig: b.sig, key: signer, label: dev.label, kept: t };
+      // One signed message, one copy: a second copy id for a one-time id already kept gets no proof of its own.
+      const twin = Object.entries(proofs).some(([id, x]) => id !== p.id && x.message.device === m.device && x.message.nonce === m.nonce);
+      if (!twin) proofs[p.id] ??= { message: m, sig: b.sig, key: signer, label: dev.label, kept: t, ...(said.salt ? { salt: said.salt } : {}) };
       this.d.store.saveProofs(proofs);
-    } catch (e) { this.log(`couldn't keep what his device signed for a message from his site (${String(e).slice(0, 80)}); a calendar change can't rest on it`); }
+    } catch (e) {
+      // Its name or code only: an error's own words can quote what it was reading.
+      const what = (e as NodeJS.ErrnoException)?.code ?? (e instanceof Error ? e.name : "error");
+      this.log(`couldn't keep what his device signed for a message from his site (${String(what).slice(0, 40)}); a calendar change can't rest on it`);
+    }
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
     if (!(done && mark?.kept)) {
       try {

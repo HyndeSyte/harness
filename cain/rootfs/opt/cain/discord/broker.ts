@@ -167,11 +167,14 @@ export class BrokerSession {
   // false when there is no session to hand it to yet. Claude Code drops a channel message without a word until it has
   // connected the server whole and then taken up its channel, which nothing here sees: so this waits for its first
   // tools/list to be answered and LISTEN_MS after that.
+  // `about` goes in a tag's attribute: quotes, angle brackets, controls and line ends are taken out and it is cut
+  // at 120 characters, so a title someone else wrote can't close the tag or pass for a line of its own.
   siteMessage(d: { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }, now = Date.now()): boolean {
     if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
+    const about = d.about === null ? "" : Array.from(d.about.replace(/["'`<>\u2018-\u201f\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim()).slice(0, 120).join("");
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
       content: d.text,
-      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site", ...(d.about ? { about: d.about } : {}) } } }));
+      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site", ...(about ? { about } : {}) } } }));
     try { this.d.heard?.(); } catch { /* the probe then asks as usual */ }
     this.d.log("handed his session a message from his site");
     return true;

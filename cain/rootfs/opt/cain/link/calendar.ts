@@ -25,8 +25,10 @@ export const RETRY_MAX_MS = 5 * 60_000;
 
 // What the alarm says is wrong (notice.sh, site-calendar).
 export const LATE = "an update hasn't gone through for 10 minutes";
-export const REMOVED = "a device that is off your list can still open the last calendar sent there";
+export const REMOVED = "a device that is off your list may still open the last calendar sent there";
 export const UNREAD = "the list of your devices at home can't be read";
+// The line for Cain beside it. When he is told is notice.sh's rule (waits, let_in).
+export const cainLine = (cause: string) => `His calendar on his site isn't updating: ${cause}. Your App tells him that itself, ${cause === REMOVED ? "at once, at night too" : "by day: from 9 PM it waits for 9 AM"}. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`;
 // Why nothing goes on a site that never took a calendar: it isn't set up for one yet (the App is installed before the
 // site), so no alarm. From the first one it took on, each is a fault.
 const NO_TOKENS = "the site's tokens aren't set up", NO_KEY = "the site doesn't take sealed text yet", NO_ROUTE = "the site doesn't take a calendar yet";
@@ -54,6 +56,7 @@ const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); 
 export class SiteCalendar {
   private days: DaysAhead | null = null;
   private boxes: Record<string, string> | null = null;   // null while SiteAnswers can't tell, or hasn't yet
+  private ids: string[] = [];                      // while it can't: the devices the list still names
   private sent = "";                               // the days and devices of the parcel the site last took
   private waits = "";                              // those of the one that failed last, until the retry's timer runs
   private cancel: (() => void) | null = null;
@@ -65,7 +68,7 @@ export class SiteCalendar {
   private last: Promise<void> = Promise.resolve();
   private said = new Set<string>();                // why nothing goes, each logged once until something does
   private late: number | null = null;              // since when a parcel is unsent
-  private shut = false;                            // and it leaves out a device the site's parcel is sealed for
+  private shut = false;                            // and it leaves out a device the site's parcel is, or may be, sealed for
   private unread: number | null = null;            // since when the device list can't be read while the site holds a parcel
   private raised: string | null = null;            // the alarm that stands, "" for none; null at the start: one may, from before
   constructor(private d: CalendarDeps) {}
@@ -97,21 +100,23 @@ export class SiteCalendar {
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }
 
-  // The devices he has added now, each with its box key; null when that can't be told: then nothing is sealed.
-  devices(boxes: Record<string, string> | null): void {
-    this.boxes = boxes;
+  // The devices he has added now, each with its box key; null when that can't be told: then nothing is sealed. `ids`:
+  // those a list like that still names, so one that is gone from it is shut out all the same.
+  devices(boxes: Record<string, string> | null, ids: string[] = []): void {
+    this.boxes = boxes; this.ids = ids;
+    const kept = this.kept();
     if (boxes) this.unread = null;
-    else if (this.unread === null && this.kept().for?.length !== 0) this.unread = this.d.now();
+    else if (this.unread === null && (kept.for?.length !== 0 || (ids.length && kept.n))) this.unread = this.d.now();
     void this.send();
   }
 
   // What the site should hold now, or null when there is nothing to send. Days older than what it holds are no use.
   private wanted(): { days: DaysAhead; boxes: Record<string, string>; key: string } | null {
     const { boxes } = this, kept = this.kept();
-    if (!boxes) return null;
-    if (this.days && this.days.made >= kept.at) return { days: this.days, boxes, key: canonical([this.days, boxes]) };
-    if (kept.for?.every((id) => Object.hasOwn(boxes, id))) return null;
-    const now = momentOf(this.d.now()), made = now > kept.at ? now : kept.at, day = made.slice(0, 10);
+    if (boxes && this.days && this.days.made >= kept.at) return { days: this.days, boxes, key: canonical([this.days, boxes]) };
+    if (boxes ? kept.for?.every((id) => Object.hasOwn(boxes, id)) : !this.ids.length || !kept.for || kept.for.every((id) => this.ids.includes(id))) return null;
+    // Made when the last one was, never now: days made before this went up, but after those, still replace it.
+    const made = kept.at || momentOf(this.d.now()), day = made.slice(0, 10);
     return { days: { v: 1, made, tz: "UTC", from: day, to: day, read: { me: null, family: null, work: null }, events: [], work: [] }, boxes: {}, key: "none" };
   }
 
@@ -143,21 +148,23 @@ export class SiteCalendar {
   private failed(why: string, w: { boxes: Record<string, string>; key: string } | null): void {
     if (!this.said.has(why)) { this.said.add(why); this.log(`not sent (${why}); trying again`); }
     const kept = w && this.kept();
-    if (!kept || kept.n > 0 || !NOT_YET.includes(why)) {
+    // A note that can't be read: one was sent, and it may be sealed for anyone (a site with no route holds none).
+    if (!kept || kept.n > 0 || !NOT_YET.includes(why) || (!kept.for && why !== NO_ROUTE)) {
       this.late ??= this.d.now();
-      if (kept?.for && w) this.shut = kept.n > 0 && kept.for.some((id) => !Object.hasOwn(w.boxes, id));
+      if (kept && w) this.shut = !kept.for || kept.for.some((id) => !Object.hasOwn(w.boxes, id));
     }
     this.waits = w?.key ?? "";
     this.cancel?.();
     this.cancel = (this.d.later ?? timer)(() => { this.cancel = null; this.waits = ""; this.stepped = false; void this.send(); }, Math.min(RETRY_MS * 2 ** Math.min(this.fails++, 10), RETRY_MAX_MS));
   }
-  // The site holds what is wanted. `took`: it just took it.
+  // The site holds what is wanted. `took`: it just took it. An alarm from before a restart is over then too, but with no
+  // days held that isn't known.
   private settled(took = false): void {
     if (took && this.said.size) this.log("it goes up again");
     if (took) this.said.clear();
     this.cancel?.(); this.cancel = null;
     this.waits = ""; this.fails = 0; this.late = null; this.shut = false;
-    if (this.unread === null && (this.raised || (took && this.raised === null))) { this.raised = ""; this.d.clearAlarm(); }
+    if (this.unread === null && (this.raised || ((took || this.days) && this.raised === null))) { this.raised = ""; this.d.clearAlarm(); }
   }
   // The alarm: at once for a device still let in, for the rest after ALARM_AFTER_MS.
   private watch(): void {
