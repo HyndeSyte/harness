@@ -12,9 +12,8 @@ import { awayLine, calendarNotice, clash, dayHeading, dayOf, directions, entries
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
-import { makeFixture } from "../src/dev/fixture";
+import { makeDays, makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
-import { makeDays } from "./fixtures/days";
 
 // His calendar on the site: what a parcel becomes on the page and on Home, what each fault says, and that this
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
