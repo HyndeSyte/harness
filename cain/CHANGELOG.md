@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.20
+
+- More groundwork for your calendar on your site: Cain has the shape of its days and the words of its alarm. Nothing uses either yet, so you won't notice a change.
+
 ## 0.35.19
 
 - Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.
