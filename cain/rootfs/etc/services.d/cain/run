@@ -309,10 +309,11 @@ export TMUX_CMD
 # files are read (the readback is his).
 # The daily upkeep of /data (data-upkeep.ts) is looked at beside each tick and runs once a day by its own mark: in the
 # background, last in line for the processor and bounded, so it never holds up an alarm, and however it ends is no matter here.
-# Every part of the App that runs again and again starts through job() (0.35.13), so none can hang, fail or die unheard
-# (probe/due.ts; a test fails on a loop begun any other way):
+# Every part of the App that runs again and again starts through job() (0.35.13), so each is started again and leaves a mark
+# (due.ts; a test fails on a loop begun any other way):
 #   job <name> <seconds> <pause> "<what stops for Dane without it, or nothing>" <command...>
-# runs the command for ever, pause seconds after each end, whatever the end. After <seconds> without finishing well it is
+# runs the command for ever, pause seconds after each end, whatever the end; after quick failures in a row longer each
+# time, up to a minute. After <seconds> without finishing well it is
 # late. Ending with 0 is finishing well; a program that stays up says so itself (due.ts ran). mark() alone is for a daily
 # step inside another job. A mark that can't be written stops nothing.
 DUE=/run/cain/due DUE_KEPT=/data/due
@@ -329,13 +330,18 @@ mark() {   # mark <name> <seconds> <its loop's pid, or 0> <words>
     || bashio::log.warning "The job $1 has no mark: nobody hears if it is late"
 }
 job() {
-  local name="$1" pause="$3" at=""
+  local name="$1" pause="$3" at="" wait="$3" from
   mark "$1" "$2" "$BASHPID" "$4"
   export CAIN_JOB="$name"
   shift 4
   while true; do
-    if "$@" 2>&1 && [ "$at" != $((SECONDS / 60)) ]; then at=$((SECONDS / 60)); touch "$DUE_KEPT/$name.ran" 2>/dev/null || true; fi
-    sleep "$pause" || true
+    from=$SECONDS
+    if "$@" 2>&1; then
+      wait=$pause
+      if [ "$at" != $((SECONDS / 60)) ]; then at=$((SECONDS / 60)); touch "$DUE_KEPT/$name.ran" 2>/dev/null || true; fi
+    elif [ $((SECONDS - from)) -gt 60 ]; then wait=$pause
+    elif [ "$wait" -lt 60 ]; then wait=$((wait < 30 ? wait * 2 : 60)); fi
+    sleep "$wait" || true
   done
 }
 turn() { local rc=0; "$@" || rc=$?; [ "$rc" -lt 126 ]; }   # a script's turn is done whatever it answers, unless it couldn't run or was stopped

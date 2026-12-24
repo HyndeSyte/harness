@@ -1,8 +1,9 @@
 // The marks of the App's own repeating jobs (Cain 0.35.13). The run script's job() starts each one and writes
 // /run/cain/due/<job>: how long it may go without finishing well, when it is first late, its loop's pid and the run
 // script's, and what stops for Dane without it. Each time it finishes well /data/due/<job>.ran gets a new time. The
-// probe reads both (probe/due.ts). A mark that can't be written never stops the job.
-import { closeSync, openSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
+// probe is to read both. A mark that can't be written never stops the job.
+import { closeSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { relay } from "./data-upkeep";
 
 export const MARKS = process.env.DUE_DIR ?? "/run/cain/due", KEPT = process.env.DUE_KEPT ?? "/data/due";
 export interface Mark { allow: number; ran: number; due: number; pid: number; parent: number; words: string }   // milliseconds
@@ -18,6 +19,31 @@ export function ran(name = process.env.CAIN_JOB, now = Date.now()): void {
 export function off(...inside: string[]): void {
   for (const n of [process.env.CAIN_JOB, ...inside]) if (n) try { rmSync(`${MARKS}/${n}`, { force: true }); } catch { /* as above */ }
 }
+
+// A round of a job that keeps running, and why it failed (null: it worked; undefined: it failed and another alarm tells
+// it). A failing round is no late job: GitHub out of reach or an ended key isn't mended by a new start. After FAILS
+// minutes with a failed round, none good between, Cain hears once, and once when it works again.
+export const FAILS = 120;
+let fails = -1, counted = -Infinity;
+export function round(why?: string | null, up = performance.now()): void {
+  ran();
+  const job = process.env.CAIN_JOB, f = `${KEPT}/${job}.failing`;
+  const say = (t: string) => relay(process.env.RELAY_QUEUE ?? "/data/relay.queue", `The job ${job} in your App ${t} Not a message from Dane.`);
+  if (!job || why === undefined) return;
+  if (fails < 0) try { fails = Number(readFileSync(f, "utf8")) || 0; } catch { fails = 0; }
+  if (why === null ? !fails : fails >= FAILS || up - counted < 55_000) return;
+  const was = fails;
+  fails = why === null ? 0 : fails + 1; counted = up;
+  try { if (fails) writeFileSync(f, `${fails}`, { mode: 0o600 }); else rmSync(f, { force: true }); } catch { /* counted here */ }
+  try {
+    if (why === null && was >= FAILS) say("works again, and what waited went in. Nothing to tell Dane, unless you told him.");
+    if (fails === FAILS) say(`runs, but has failed for 2 hours: ${kindOf(why!)}. It keeps trying by itself and what waits isn't lost; a restart won't help. If a key of Dane's ended, tell him in one line which to renew. Else nothing to tell him: log it as a Build item if it is still so tomorrow.`);
+  } catch { /* the queue is full or gone */ }
+}
+// The kind of an error only: its own words may hold an address or a name.
+export const kindOf = (why: string) => /authentication|username|access denied|write access|repository not found|error: 40[13]/i.test(why) ? "GitHub refuses its key"
+  : /resolve|unable to access|connect|timed? ?out|hung up|early EOF|RPC|error: 5\d\d/i.test(why) ? "GitHub doesn't answer"
+  : /ENOSPC|no space/i.test(why) ? "the disk is full" : "an error only the App's log names";
 
 export function markOf(name: string, now: number, marks = MARKS, kept = KEPT): Mark | null {
   let m: RegExpExecArray | null;

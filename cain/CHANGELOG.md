@@ -2,9 +2,9 @@
 
 ## 0.35.13
 
-- A part of the App that hangs, keeps failing or stops is no longer silent: the check-ins, the record, your site's feed, the jobs for your PC, the reviews and the rest that run again and again. The App starts it again by itself, and Cain hears how that went.
-- If that doesn't help, Cain puts it on his list to fix. Two hours later you get one line, only between 7 AM and 10 PM and only when something of yours has stopped: saving changes to your list, sending jobs to your PC, or repeating alarms you haven't seen. One more line comes when it works again.
-- A part that crashed once could stay off until the App restarted. Now each is started again.
+- A part of the App that crashed once could stay off until the App restarted: the record, the jobs for your PC, your site's feed, the reviews and others. Now each is started again, whatever ended it, with a longer pause after each quick failure, a minute at most.
+- When saving changes to your list, or the jobs for your PC, have failed for 2 hours (a key that ended, for one), Cain hears it once with the kind of cause, and once when it works again. The App doesn't restart them for that: it wouldn't help.
+- Each of these parts now keeps a mark of when it last finished and when it is due again. The next version reads those marks and acts when one is late.
 
 ## 0.35.12
 
