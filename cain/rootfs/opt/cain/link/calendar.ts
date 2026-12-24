@@ -8,8 +8,9 @@
 // no days are held is still shut out at once: by a parcel with no days, sealed for no device, until the next post.
 // SiteAnswers calls devices() whenever it writes site.json and after every poll, so a device added, removed or lapsed
 // gets a new parcel sealed and sent at once, and one that failed to go is tried again.
-import { canonical } from "../surface/shared/canonical";
+import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { DAYS_BYTES_MAX, type DaysAhead, daysProblem, momentOf, onlyKnown, parcelBytes, sealCalendar, type SignedParcel } from "../surface/shared/calendar";
+import { own } from "../surface/shared/talk";
 import type { InboxKey } from "./talk";
 import type { Tokens } from "./site";
 
@@ -113,8 +114,14 @@ export class SiteCalendar {
     if (!signer) return "the signing key can't be read";
     const now = this.d.now(), ids = Object.keys(boxes).sort();
     this.n = this.n > now + AHEAD_MS ? now : Math.max(now, this.n + 1);
-    const parcel = await sealCalendar(key.priv, days, boxes, this.n);
-    const left = ids.length - Object.keys(parcel.keys).length;
+    // A box key that is no real key costs only its own device.
+    const good: Record<string, string> = {};
+    for (const id of ids) try {
+      await crypto.subtle.importKey("raw", own(fromBase64(boxes[id])), { name: "ECDH", namedCurve: "P-256" }, false, []);
+      good[id] = boxes[id];
+    } catch { /* left out, and counted below */ }
+    const parcel = await sealCalendar(key.priv, days, good, this.n);
+    const left = ids.length - Object.keys(good).length;
     if (left !== this.left) this.log(`${left} of ${ids.length} devices left out: their key can't be sealed for`);
     this.left = left;
     // Noted before it goes, since it may land with no answer: those noted already and these; then these alone.

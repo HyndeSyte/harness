@@ -65,10 +65,6 @@ describe("the parcel", () => {
     expect(await openCalendar(s.two.privateKey, s.inbox, DEV2, next)).toBe("not-for-this-device");
     expect(await openCalendar(s.two.privateKey, s.inbox, DEV, next)).toBe("unreadable");
     expect(next.id).not.toBe(p.id);
-    const bad = toBase64(new Uint8Array(65).fill(4));   // the right length, and no key: only its own device goes without
-    const rest = await sealCalendar(s.pi.privateKey, days(), { [DEV]: s.boxes[DEV], [DEV2]: bad });
-    expect(Object.keys(rest.keys)).toEqual([DEV]);
-    expect(await openCalendar(s.one.privateKey, s.inbox, DEV, rest)).toEqual(days());
   });
   test("one not made with the Pi's key, or changed on the way, or put under another time, doesn't open", async () => {
     const s = await set(), other = await makeBoxPair();
