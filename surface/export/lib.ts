@@ -1987,6 +1987,8 @@ export interface BuiltV4 {
   upPrints?: string[];
   // Cain 0.29.1, review round 2: how many of the held rows have no well-formed id (their digest is of the raw line).
   heldNoId?: number;
+  // 0.35.8 review round 1, point 4: the stable digest of each open row with no line in state/surface.md yet.
+  noLinePrints?: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2646,7 +2648,7 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
-  const heldPrints = new Set<string>(), upPrints = new Set<string>();
+  const heldPrints = new Set<string>(), upPrints = new Set<string>(), noLinePrints = new Set<string>();
   let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
@@ -2685,7 +2687,7 @@ function buildWith(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
-    } else if (out.kind === "unwritten") unwritten++;
+    } else if (out.kind === "unwritten") { unwritten++; noLinePrints.add(rowIdPrint(row)); }
     else if (out.kind === "excluded") {
       excluded++;
       if (out.term) leftOut.term++;
@@ -2768,6 +2770,7 @@ function buildWith(
     heldPrints: [...heldPrints].sort(),
     upPrints: [...upPrints].sort(),
     heldNoId,
+    noLinePrints: [...noLinePrints].sort(),
     themed,
     stale,
     seen: seen ? nextSeen : null,

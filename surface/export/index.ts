@@ -977,7 +977,10 @@ export const HELD_PRINTS = "held row digests (rows left out or skipped): ";
 export const UP_PRINTS = "up row digests (every row up): ";
 // Review round 2: how many held rows have no stable id, so the feed never rests a carry on their raw-line digests.
 export const HELD_NO_ID = "held rows with no stable id: ";
-export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site" | "heldPrints" | "upPrints" | "heldNoId">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
+// 0.35.8 review round 1, point 4: the stable digests of the open rows with no line yet, so the feed counts as lost
+// only rows that were on the site and now have no line.
+export const NOLINE_PRINTS = "no line row digests (open rows with no line in state/surface.md yet): ";
+export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" | "unknowns" | "nameLike" | "waitingHeldRows" | "linkRecords" | "site" | "heldPrints" | "upPrints" | "heldNoId" | "noLinePrints">, approval: string | null = null, bytesFile: string | null = null, prints: string[] | null = null): string {
   const lines = [PRIVATE_REPORT, ""];
   lines.push(
     approval
@@ -1014,7 +1017,8 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   }
   // Unattended (Cain 0.24.0): the digests of the rows up only through the large word list or the allow list.
   if (prints) lines.push("", `${ROW_PRINTS}${prints.join(" ")}`);
-  if (prints && b.heldPrints && b.upPrints) lines.push(`${HELD_PRINTS}${b.heldPrints.join(" ")}`, `${UP_PRINTS}${b.upPrints.join(" ")}`, ...(b.heldNoId === undefined ? [] : [`${HELD_NO_ID}${b.heldNoId}`]));
+  if (prints && b.heldPrints && b.upPrints) lines.push(`${HELD_PRINTS}${b.heldPrints.join(" ")}`, `${UP_PRINTS}${b.upPrints.join(" ")}`, ...(b.heldNoId === undefined ? [] : [`${HELD_NO_ID}${b.heldNoId}`]),
+    ...(b.noLinePrints ? [`${NOLINE_PRINTS}${b.noLinePrints.join(" ")}`] : []));
   return lines.join("\n") + "\n";
 }
 
