@@ -16,9 +16,10 @@ export const CALENDAR_KEY = ["calendar"] as const;
 export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
 
-// off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
+// off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: no box key,
+// or the board names none of home's.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
-// device yet. stopped: it had one, and the Worker now says it isn't one of the devices. none: it couldn't be fetched
+// device yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: days.
 export interface Calendar {
   state: "off" | "add" | "removed" | "nokey" | "opening" | "none" | "waiting" | "stopped" | "open";
@@ -122,12 +123,12 @@ export function useCalendarLive({ device, phase, removed, floor, inbox }: { devi
     phase === "off" ? "off"
     : phase === "loading" ? "opening"
     : phase !== "ready" ? (removed ? "removed" : "add")
-    : !box ? "nokey"
+    : !box || !inbox ? "nokey"
     : days ? "open"
-    : stopped && kept?.parcel ? "stopped"
+    : stopped ? "stopped"
     : kept && !parcel ? "waiting"
-    : ready && !q.error && !got ? "opening"
+    : !q.error && !got ? "opening"
     : "none";
-  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : typeof got === "string" ? "unverified" : null;
+  const reason = q.error instanceof LoadError ? q.error.reason : typeof got === "string" ? "unverified" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }
