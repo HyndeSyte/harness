@@ -76,7 +76,7 @@ def allowed(data_dir: str, ledger, google, address: str) -> bool:
         with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
             return json.load(f).get(OPTION) != "off" and bool(address and google.key()) \
                 and ledger.get_meta(PROOF) == proven(google, address)
-    except (OSError, ValueError, AttributeError):
+    except Exception:                            # noqa: BLE001: what can't be read turns nothing on
         return False
 
 

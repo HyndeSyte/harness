@@ -53,7 +53,7 @@ TRIES = 3                                    # when the meeting changed between 
 
 NOT_RUN = {
     "late": "it couldn't start within 10 minutes of your tap, so no mail was sent",
-    "other": "one of your two addresses isn't the one the card named any more",
+    "other": "one of your two addresses, or Harness's Google key, changed since the card",
     "moving": "the meeting went on changing while Harness answered",
     "server": "iCloud named a server Harness doesn't use",
     "unread": "iCloud or Google couldn't be reached",
@@ -71,7 +71,8 @@ SAYS = {
            "and No on invitations from now on.",
     "no": "It doesn't work: Google doesn't let Harness answer for you. Your site goes on showing invitations without "
           "buttons.",
-    "untold": "It doesn't work well enough: Harness set the answer, but whoever invited you isn't told. Your site goes on "
+    "untold": "It doesn't work well enough: Harness set the answer, but nothing shows that whoever invited you is told, in "
+              "your name. Your site goes on "
               "showing invitations without buttons.",
     "guests": "It doesn't work well enough: the answer changed another guest's entry too. Your site goes on showing "
               "invitations without buttons.",
@@ -95,7 +96,7 @@ class Transport(CalDavTransport):
 
 class Cloud:
     def __init__(self, client, transport):
-        self.client, self.transport, self.at, self.me = client, transport, "", ""
+        self.client, self.transport, self.at, self.me, self.mine = client, transport, "", "", set()
 
     def call(self, method, url, body=None, **headers):
         auth, base = self.client._auth() or ({}, "")
@@ -123,6 +124,7 @@ class Cloud:
         self.at = home.rstrip("/") + "/" + OWN
         mine = [h.text.strip()[7:].lower() for h in about.findall(f".//{C}calendar-user-address-set/{D}href")
                 if (h.text or "").strip().lower().startswith("mailto:")]
+        self.mine = set(mine)
         self.me = next((a for a in mine if a.endswith(("@icloud.com", "@me.com", "@mac.com"))), "")
         if gmail.lower() in mine:
             raise Stop("same")
@@ -145,20 +147,9 @@ class Cloud:
             raise Stop("make")
 
     def told(self, uid: str, gmail: str) -> str:
-        """What iCloud's own copy of the meeting says: "yes" once his Gmail answered Maybe there, in its own name and with
-        the other entry as it was; "name", "guests", or "" while it shows no answer."""
+        """What iCloud's own copy of the meeting says (`_says`)."""
         r = self.call("GET", self.at + uid + ".ics")
-        text = re.sub(r"\r?\n[ \t]", "", r.body.decode("utf-8", "replace")) if r.status == 200 else ""
-        guests = {}
-        for line in text.lower().splitlines():
-            if line.startswith("attendee"):
-                about, _, who = line.rpartition(":mailto:")
-                guests[who.strip()] = about + ";"
-        his = guests.pop(gmail.lower(), "")
-        if "partstat=tentative;" not in his:
-            return ""
-        return "name" if "sent-by=" in his else "yes" if set(guests) <= {self.me} \
-            and all("partstat=accepted;" in g for g in guests.values()) else "guests"
+        return _says(_lines(r.body), gmail, self.mine) if r.status == 200 else ""
 
     def clean(self) -> bool:
         """True once the test's calendar is gone. The meeting goes first, so that iCloud calls it off with the guest."""
@@ -172,42 +163,52 @@ class Cloud:
         return self.find(self.at, "d:getetag") is None
 
     def mailed(self, gmail: str, uid: str, asked: datetime, box=imaplib.IMAP4_SSL) -> str:
-        """Only when iCloud's copy shows no answer: did a mail about this very run come to his iCloud inbox? Opened
-        read-only and searched for the test's title. A mail counts only when it names this run's own meeting (`uid`) and
-        was sent after his tap (`asked`); an earlier run's never does. "yes", "name" or "untold"."""
-        senders = set()
+        """Only when iCloud's copy shows no answer: did his Gmail's Maybe come to his iCloud inbox? Opened read-only. Of a
+        mail with the test's title the head is read, and the rest only when his Gmail sent it after his tap (`asked`). It
+        counts only as a calendar's reply for this run's own meeting (`uid`), so an earlier run's never does."""
+        said = set()
         with box("imap.mail.me.com", ssl_context=ssl.create_default_context(), timeout=20) as m:
             m.login(self.me, base64.b64decode(self.client._auth()[0]["Authorization"][6:]).decode().split(":", 1)[1])
             m.select("INBOX", readonly=True)
-            found = m.search(None, "SINCE", (asked - timedelta(days=1)).strftime("%d-%b-%Y"), "SUBJECT", f'"{TITLE}"')[1][0].split()
+            found = m.search(None, "SINCE", (asked - timedelta(days=1)).strftime("%d-%b-%Y"), "FROM", f'"{gmail}"',
+                             "SUBJECT", f'"{TITLE}"')[1][0].split()
+            read = lambda n, what: email.message_from_bytes(m.fetch(n, f"(BODY.PEEK[{what})")[1][0][1])      # noqa: E731
             for n in found[-20:]:                # nothing is marked as read
-                mail = email.message_from_bytes(m.fetch(n, "(BODY.PEEK[]<0.262144>)")[1][0][1])
-                if _of(mail, uid, asked):
-                    senders.add(email.utils.parseaddr(str(mail["From"] or ""))[1].lower())
-        senders -= {self.me}
-        return "untold" if not senders else "yes" if gmail.lower() in senders else "name"
+                if _his(read(n, "HEADER]"), gmail, asked):
+                    for part in read(n, "]<0.262144>").walk():
+                        lines = _lines(part.get_payload(decode=True) or b"") if part.get_content_type() == "text/calendar" else ()
+                        if "method:reply" in lines and f"uid:{uid}" in lines:
+                            said.add(_says(lines, gmail, self.mine))
+        return next((s for s in ("yes", "name", "guests") if s in said), "untold")
 
 
-def _of(mail, uid: str, asked: datetime) -> bool:
-    """Whether a mail is about this run's own meeting, sent after his tap."""
+def _his(head, gmail: str, asked: datetime) -> bool:
+    """Whether his Gmail sent a mail, after his tap."""
     try:
-        sent = email.utils.parsedate_to_datetime(str(mail["Date"]))
-        if sent.tzinfo is None or sent < asked:
-            return False
-    except (TypeError, ValueError):
+        return email.utils.parseaddr(str(head["From"]))[1].lower() == gmail.lower() \
+            and email.utils.parsedate_to_datetime(str(head["Date"])) >= asked
+    except (TypeError, ValueError):              # no date, or none with a zone
         return False
-    texts = (part.get_payload(decode=True) or b"" for part in mail.walk() if not part.is_multipart())
-    return any(re.search(rb"(?<![\w-])" + re.escape(uid.encode()) + rb"(?![\w-])", re.sub(rb"\r?\n[ \t]", b"", t)) for t in texts)
 
 
-def _pair(*addresses: str) -> str:
-    """The card's two addresses, kept without holding them."""
-    return hashlib.sha256("\n".join(a.strip().lower() for a in addresses).encode()).hexdigest()
+def _lines(ics: bytes) -> list[str]:
+    return re.sub(r"\r?\n[ \t]", "", ics.decode("utf-8", "replace")).lower().splitlines()
 
 
-def _others(e: dict) -> str:
-    """Every other guest's entry on Google's copy, kept without holding it."""
-    return hashlib.sha256(json.dumps([a for a in e.get("attendees") or [] if not a.get("self")], sort_keys=True).encode()).hexdigest()
+def _says(lines: list[str], gmail: str, mine: set) -> str:
+    """What a calendar's text says of his answer: "yes" when his Gmail answered Maybe, in its own name and with no other entry
+    changed; "name", "guests", or "" while it shows no answer. The one other guest is himself, by any address of his iCloud
+    (`mine`), and accepted: the test wrote him so, and iCloud may leave that out."""
+    guests = {}
+    for line in lines:
+        if line.startswith("attendee"):
+            about, _, who = line.rpartition(":mailto:")
+            guests[who.strip()] = about + ";"
+    his = guests.pop(gmail.lower(), "")
+    if "partstat=tentative;" not in his:
+        return ""
+    return "name" if "sent-by=" in his else "yes" if set(guests) <= mine \
+        and all("partstat=accepted;" in g or "partstat=" not in g for g in guests.values()) else "guests"
 
 
 class InviteTest:
@@ -225,6 +226,14 @@ class InviteTest:
         with self.ledger.tx() as db:
             self.ledger.set_meta(ROW, json.dumps(row), db)
         return row
+
+    def _keyed(self, *what) -> str:
+        """An address kept without holding it, nor a hash that a guess could find: his Google key is in it."""
+        return hashlib.sha256(json.dumps([self.google.key(), what], sort_keys=True).encode()).hexdigest()
+
+    def _others(self, e: dict) -> str:
+        """Every other guest's entry on Google's copy."""
+        return self._keyed([a for a in e.get("attendees") or [] if not a.get("self")])
 
     def _running(self) -> bool:
         return self._row().get("step", "done") != "done"
@@ -250,14 +259,14 @@ class InviteTest:
             run = choices.mint(self.ledger, kind="invite_test", target=f"run {ident}", chat_id=chat_id, ttl_s=CARD_S, db=db)
             leave = choices.mint(self.ledger, kind="invite_test", target=f"leave {ident}", chat_id=chat_id, ttl_s=CARD_S, db=db)
             self.ledger.set_meta(ROW + "_card", ident, db)
-            self.ledger.set_meta(ROW + "_between", _pair(self.cloud.me, gmail), db)
+            self.ledger.set_meta(ROW + "_between", self._keyed(self.cloud.me, gmail.lower()), db)
             self.ledger.enqueue(chat_id=chat_id, kind="notice", text=render.fit(
                 "<b>Can Harness answer invitations for you? One test.</b> If it works, your site gets Yes, Maybe and No, and a "
                 "tap there emails your answer to whoever invited you.\n"
                 f"Your iCloud ({render.escape(self.cloud.me)}) invites your Gmail ({render.escape(gmail)}) to \"{TITLE}\". "
                 "Harness answers Maybe, reads the answer on both sides and deletes the meeting. That's about three emails, "
-                "only between those two addresses. If iCloud's calendar doesn't show the answer, Harness looks for that one "
-                "email in your iCloud inbox. It takes up to 25 minutes."),
+                "only between those two addresses. If iCloud's calendar doesn't show the answer, Harness looks for it in "
+                "your iCloud inbox, in mail from your Gmail with that title. It takes up to 25 minutes."),
                 buttons=[[("Go ahead", choices.callback_data(run)), ("Not now", choices.callback_data(leave))]],
                 binds=[{"type": "choice", "nonce": n} for n in (run, leave)], db=db)
             self.ledger.event("invite_test", {"step": "offered"}, db=db)
@@ -321,7 +330,7 @@ class InviteTest:
         """His Gmail address, once both are read anew and still are the two that the card named."""
         gmail = self.sync.address_fn() or ""
         self.cloud.ready(gmail)
-        if _pair(self.cloud.me, gmail) != row.get("between"):
+        if self._keyed(self.cloud.me, gmail.lower()) != row.get("between"):
             raise Stop("other")
         return gmail
 
@@ -349,19 +358,21 @@ class InviteTest:
             raise Stop("shape")
         if row.get("tries", 0) >= TRIES:
             raise Stop("moving")
+        gmail = self._between(row)
         maker = e.get("creator") or {}
-        row = self._put(row, step="answer", others=_others(e), tries=row.get("tries", 0) + 1,
+        row = self._put(row, step="answer", others=self._others(e), tries=row.get("tries", 0) + 1,
                         maker="doesn't name" if not maker.get("email") else "names him as" if maker.get("self") else "names")
-        got = self.google.answer(self.sync.address_fn(), e["id"], invites.answer_body(e, "tentative"), e.get("etag"))
+        got = self.google.answer(gmail, e["id"], invites.answer_body(e, "tentative"), e.get("etag"))
         if got.kind == "changed":                # nothing was written: read again
             self._put(row, step="wait")
         else:
             self._put(row, step="sent", said_by_google=got.kind)
 
     def _sent(self, row, now, since) -> None:
+        self._between(row)
         e = self._copy(row) or {}
         if invites._status(e) == "tentative":
-            if _others(e) != row["others"]:
+            if self._others(e) != row["others"]:
                 self._end(row, "guests")
             else:
                 self._put(row, step="told")

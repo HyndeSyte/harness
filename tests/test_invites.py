@@ -6,6 +6,7 @@ import secrets
 import sys
 from datetime import timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -703,13 +704,21 @@ def test_buttons_only_once_proven_and_not_when_off(ledger, tmp_path):
     for other in ("no", "yes", ""):
         ledger.set_meta(invites.PROOF, other)
         assert not allowed("auto")
+    assert not allowed("auto", SimpleNamespace(key=lambda: 1 / 0))       # nor when the key can't be read
 
 
-def test_another_way_of_answering_needs_a_new_live_test(monkeypatch):
-    """What the proof stands for. When this has to change, raise WAY with it: a live test must show the new way too."""
-    me = {"email": ADDRESS, "self": True, "responseStatus": "needsAction", "comment": "x"}
-    assert (invites.WAY, invites.answer_body({"attendees": [{"email": SAM}, me]}, "accepted")) == (
-        1, {"attendees": [{**me, "responseStatus": "accepted"}], "attendeesOmitted": True})
+def test_another_way_of_answering_needs_a_new_live_test(monkeypatch, clock):
+    """What the proof stands for: the whole request. When it has to change, raise WAY with it: a live test must show the new
+    way too."""
+    me, asked = {"email": ADDRESS, "self": True, "responseStatus": "needsAction", "comment": "x"}, []
+    gc = google_cal.GoogleCalendar(SimpleNamespace(request=lambda *a, **k: asked.append((*a, k)) or HttpResponse(200)), lambda: KEY, clock)
+    gc._access = lambda: ("token", None)
+    gc.answer(ADDRESS, "dinner1", invites.answer_body({"attendees": [{"email": SAM}, me]}, "accepted"), '"7"')
+    (method, url, more), = asked
+    assert (invites.WAY, method, url, more["headers"], json.loads(more["body"])) == (
+        1, "PATCH", f"https://www.googleapis.com/calendar/v3/calendars/{quote(ADDRESS, safe='')}/events/dinner1?sendUpdates=all",
+        {"Authorization": "Bearer token", "If-Match": '"7"', "Content-Type": "application/json"},
+        {"attendees": [{**me, "responseStatus": "accepted"}], "attendeesOmitted": True})
     old = invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS)
     monkeypatch.setattr(invites, "WAY", 2)
     assert invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS) != old and KEY not in old and ADDRESS not in old
