@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, isLast, type Known, LATE_MIN, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, unheard, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, isLast, type Known, LATE_MIN, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -38,17 +38,19 @@ function site(holds: boolean) {
 const POINTS = ["before the write", "between write and send", "after the send, taken", "after the send, on its way", "after the answer, before its write", "after the answer's write"] as const;
 class Dead extends Error {}
 function house(holds: boolean, off = 0) {
-  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null, was: false }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), last: null as Moments | null, given: [] as [Moments, Answer][], known: onStart(null, false) as Known, since: 0, unheard: [] as string[] };
+  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), given: [] as [Moments, Answer][], unheard: [] as string[], get step() { return step; }, set step(x: LinkStep) { step = x; },
+    get known() { return step.known; }, set known(k: Known) { step.known = k; }, get heard() { return step.heard; }, set heard(x: Heard | null) { step.heard = x; } };
   const steady = () => s.now - NOW + 4321.5;
-  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady(), h.last);
-  const save = (known: Known) => { const word = toWrite(known, h.disk.word); if (word === null) return true; if (!h.full) h.disk = { word, was: true }; return !h.full; };
+  const begin = (state: State) => new LinkStep({ read: () => h.disk.word, write: (word) => { if (h.full) throw new Error("no write"); h.disk.word = word; } }, state, steady());
+  let step = begin("on");
+  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady(), h.step.last, h.step.tries);
   const point = (p: (typeof POINTS)[number]) => { if (h.dies !== p) return; h.dies = ""; throw new Dead(); };
   // One try and what its answer asks for. `lost`: the site takes it, and the answer never comes.
-  const hear = (l: Moments, tries = 1): boolean => {
+  const hear = (tries = 1): boolean => {
     if (tries > 5) throw new Error("it goes round");
-    const next = onSend(h.known, l); h.last = l; point("before the write");
-    if (!save(next) && l.state !== "off") return (h.holds = false);
-    h.known = next; point("between write and send");
+    h.step.turn(h.state, steady()); point("before the write"); const l = h.step.next(h.due.map(([at, start]) => ({ at, start })), steady());
+    if (!l) return (h.holds = false);
+    point("between write and send");
     h.flight.push(l); point("after the send, on its way");
     if (s.down || h.gate) return (h.holds = false);
     const a = s.put(l); point("after the send, taken");
@@ -57,26 +59,25 @@ function house(holds: boolean, off = 0) {
   };
   // An answer, whenever it comes: one to a list given up on, with another sent since, is dropped whole.
   const got = (l: Moments, a: Answer, tries = 1): boolean => {
-    if (!isLast(l, h.last)) return false;
-    const said = onAnswer(h.known, l, a); point("after the answer, before its write");
-    save(said); h.known = said; point("after the answer's write"); h.then?.();
-    h.heard = { ...a, read: steady() }; h.holds = a.holds;
+    if (isLast(l, h.step.last)) point("after the answer, before its write");
+    if (!h.step.answered(l, a, steady())) return false;
+    point("after the answer's write"); h.then?.(); h.holds = a.holds;
     if (skewed(a, s.now + h.off) && !h.health.includes("clock")) h.health.push("clock");
     if (!a.error) return true;
     if (stuck(a) && h.state !== "off") { h.health.push("the highest number"); return false; }
-    return hear(make(), tries + 1);
+    return hear(tries + 1);
   };
-  const send = (state: State = h.state, due: Moment[] = h.due) => { if (state !== h.state) h.since = steady(); Object.assign(h, { state, due }); h.sent = s.now; h.fresh = !hear(make()); return s.answers.at(-1); };
+  const send = (state: State = h.state, due: Moment[] = h.due) => { Object.assign(h, { state, due }); h.sent = s.now; h.fresh = !hear(); return s.answers.at(-1); };
   const turn = () => {
     const now = h.heard ? siteNow(h.heard, steady()) : 0;
     const waits = !!h.heard && h.state === "on" && waiting(h.due.map(([at, start]) => ({ at, start })), h.heard, h.holds, now);
     if (h.fresh || s.now - h.sent >= AGAIN_MIN * MIN || (waits && s.now - h.sent >= MIN) || (waits && minuteOf(s.now) > minuteOf(h.sent))) send();
-    if (unheard(h.state, h.known, h.since, steady()) !== (h.unheard.length % 2 === 1)) h.unheard.push(`${minuteOf(s.now) - m}: ${switchSays(h.state, h.known)}`);
+    if (h.step.unheard(steady()) !== (h.unheard.length % 2 === 1)) h.unheard.push(`${minuteOf(s.now) - m}: ${switchSays(h.state, h.known)}`);
   };
   // To minute `to`, in steps of ten seconds: the site's alarm, then the house.
   const run = (to: number, each?: () => void) => { for (; s.now < to * MIN; s.now += 10_000) { each?.(); s.ring(); turn(); } };
   // The link again, as after a change of the switch: all it knows is what the disk has.
-  const restart = (state: State) => { Object.assign(h, { heard: null, holds: false, sent: 0, since: steady(), state, fresh: true, dies: "", last: null, given: [], known: onStart(h.disk.word, h.disk.was) }); };
+  const restart = (state: State) => { Object.assign(h, { holds: false, sent: 0, state, fresh: true, dies: "", given: [], step: begin(state) }); };
   return { s, h, make, hear, got, send, turn, run, restart };
 }
 const A: Moment = [m + 5, m + 35], B: Moment = [m + 5, m + 5];
@@ -122,10 +123,9 @@ describe("which list counts", () => {
     expect([s.held.state, run.s.went]).toEqual(["off", []]);
   });
   test("cold read 1: a refused list is not sent again: what goes instead is what is true by then", () => {
-    const { s, h, make, hear, send, run } = house(true);
-    send("on", [A]); const on = make();                                       // slow on its way; meanwhile, off
-    expect(send("off")).toBe(200);
-    expect(hear(on)).toBe(true);                                              // refused; the house makes another
+    const { s, h, send, run } = house(true); send("on", [A]); s.empty();
+    const { put } = s; s.put = (l) => { s.put = put; h.state = "off"; return put.call(s, l); };   // turned off while an on is out
+    expect([send("on"), h.flight.slice(-2).map((l) => [l.store, l.state])]).toEqual([200, [["store1", "on"], ["store2", "off"]]]);
     expect([s.answers.slice(-2), s.held.state, h.state]).toEqual([[409, 200], "off", "off"]);
     run(m + 30); expect(s.went).toEqual([]);
   });
@@ -275,8 +275,8 @@ describe("a switch the site hasn't heard of", () => {
     const { s, h, send, run, restart } = house(true); send("off"); h.lost = true; send("on", [A]); h.lost = false; h.gate = true;
     restart("off"); run(m + 4); expect([s.held.state, h.disk.word, h.unheard]).toEqual(["on", "?", ["2: Not off yet on your phone"]]);
   });
-  test("review 4: never on, or off already said: a site that can't be reached is no news; on and dry unheard are, in their own words", () => {
-    const { h, run, send, restart } = house(true); h.gate = true; restart("off"); run(m + 90); expect([h.unheard, switchSays("off", h.known)]).toEqual([[], "Off as far as home knows"]);
+  test("review 4: off already said: a site that can't be reached is no news; on and dry unheard are, in their own words", () => {
+    const { h, run, send, restart } = house(true); send("off"); h.gate = true; restart("off"); run(m + 90); expect([h.unheard, switchSays("off", h.known)]).toEqual([[], "Off as far as home knows"]);
     // On and off again before the site was ever reached: only asked, so no list was there to be taken.
     restart("on"); run(m + 91); restart("off"); run(m + 98); expect(h.unheard).toEqual([]);
     send("on", [A]); run(m + 110); expect(h.unheard).toEqual(["100: Not changed yet on your phone"]);
@@ -329,7 +329,7 @@ describe("the kept word, over a restart that finds only the disk", () => {
         const what = pick(13); done.push(`${what}`);
         if (what < 3) restart(STATES[pick(3)]); else if (what === 3) h.dies = POINTS[pick(6)]; else if (what === 4) h.gate = !h.gate; else if (what === 5) h.lost = !h.lost;
         else if (what === 6) h.full = !h.full; else if (what === 7 && h.flight.length) s.put(h.flight[pick(h.flight.length)]); else if (what === 9) h.then = h.then ? null : () => { for (const l of h.flight.slice(-9)) { s.put(l); never(x, done.slice(-12)); } }; else if (what === 8) restart(h.state);
-        else if (what === 10 && h.given.length) { const [l, a] = h.given[pick(h.given.length)]; if (l !== h.last) dropped++; alive(() => got(l, a)); }
+        else if (what === 10 && h.given.length) { const [l, a] = h.given[pick(h.given.length)]; if (!isLast(l, h.step.last)) dropped++; alive(() => got(l, a)); }
         else if (what === 12) h.state = STATES[pick(3)];                    // in the same run, which the App never does
         never(x, done.slice(-12));
         s.now += 1 + pick(40_000); s.ring(); alive(turn);
@@ -346,12 +346,15 @@ describe("the kept word, over a restart that finds only the disk", () => {
     s.put(slow); expect(s.held.state).toBe("on"); send(); expect([s.held.state, switchSays("off", h.known), s.put(slow).error]).toEqual(["off", "Off", "n: not after the last one taken"]);
   });
   test("review 5: the word that can't be written: no list goes that could turn reminders on or dry; an off goes, and the word there isn't off", () => {
-    for (const state of ["on", "dry"] as const) { const { s, h, send } = house(true); h.full = true; send(state, [A]); expect([s.held.state, h.known.word]).toEqual(["off", "off"]); }
+    for (const state of ["on", "dry"] as const) { const { s, h, send } = house(true); h.full = true; send(state, [A]); expect([s.held.state, h.known.word, h.disk.word, h.flight]).toEqual(["off", "?", null, []]); }
     const { s, h, send, restart } = house(true); send("on", [A]); h.full = true; send("off"); expect([s.held.state, h.disk.word, switchSays("off", h.known)]).toEqual(["off", "on", "Off"]);
     restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
   });
-  test("review 5: a word that can't be read, or is gone where there was one, is not known; none ever written: no list ever went", () => {
-    for (const [word, was, is] of [["off", true, "off"], ["on", true, "on"], ["dry", true, "dry"], ["?", true, "?"], ["", true, "?"], ["OFF", true, "?"], ["off\n", true, "?"], ["x", false, "?"], [null, true, "?"], [null, false, "off"]] as const) expect(onStart(word, was)).toEqual({ word: is, sure: false });
+  test("review 5: a word that can't be read, or isn't there, is not known: never off", () => {
+    for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["", "?"], ["OFF", "?"], ["off\n", "?"], ["x", "?"], [null, "?"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
+    // A new house, or one put back without its word, over a site that is on and out of reach: he is told, and it ends with the site's word.
+    const { s, h, run, restart } = house(true); s.held = held({ n: 5, state: "on" }); h.gate = true; restart("off"); run(m + 5);
+    expect([switchSays("off", h.known), h.unheard]).toEqual(["Not off yet on your phone", ["2: Not off yet on your phone"]]); h.gate = false; run(m + 80); expect([s.held.state, h.unheard.length, switchSays("off", h.known)]).toEqual(["off", 2, "Off"]);
   });
   test("review 5: what each answer makes of the word", () => {
     const say = (state: State, more: Partial<Answer> = {}): Answer => ({ store: "store1", n: 9, state, now: NOW, holds: true, fired: [], ...more }), no = { error: "n: not after the last one taken" };
@@ -377,7 +380,7 @@ describe("cold read 3", () => {
     for (const ahead of [false, true]) for (const [first, second] of [["on", "off"], ["off", "on"]] as State[][]) for (const tries of [1, 2, 3]) for (const answered of [0, 1]) for (const restart of [3001, 10_000]) {
       let now = NOW, h = held({ n: ahead ? NOW + 9e6 : NOW - MIN, state: second });
       const begin = () => ({ heard: { ...take(list({ store: "" }), now, true, h).answer, read: now } as Heard, last: null as Moments | null });
-      const next = (run: ReturnType<typeof begin>, state: State) => (run.last = makeList(state, [], run.heard, now, run.last));
+      const next = (run: ReturnType<typeof begin>, state: State) => (run.last = makeList(state, [], run.heard, now, run.last, 0));
       const one = begin(), late: Moments[] = [];
       for (let i = 0; i < answered + tries; i++, now += 5) { const l = next(one, first); if (i < answered) h = take(l, now, true, h).held; else late.push(l); }
       now += restart; const two = begin(), t = take(next(two, second), now, true, h); h = t.held; expect(t.status).toBe(200);
@@ -389,10 +392,10 @@ describe("cold read 3", () => {
   test("what those 6 cost: a late off lands at any time after the on: no reminder is dropped, none comes twice, and each comes in its own minute", () => {
     const all: Moment[] = [[m + 5, m + 35], [m + 12, m + 12], [m + 20, m + 21], [m + 31, m + 40]], lags = new Map<number, number>();
     for (const holds of [true, false]) for (let one = 0; one <= 240; one += 5) for (const two of [one, one + 6, one + 60, 999]) {
-      const { s, h, send, run, restart } = house(holds); s.held = held({ n: NOW + 9e8, state: "on" }); h.disk = { word: "on", was: true }; h.due = all;
+      const { s, h, send, run, restart } = house(holds); s.held = held({ n: NOW + 9e8, state: "on" }); h.disk = { word: "on" }; h.due = all;
       restart("off"); h.dies = ""; h.gate = true; const seen = h.flight.length; h.gate = false;
       // The first run: it asks, and two of its offs leave and don't land.
-      h.heard = { ...s.put(list({ store: "" })), read: s.now - NOW + 4321.5 }; const make = () => (h.last = makeList("off", [], h.heard, 0, h.last)); const late = [make(), make()]; expect(seen).toBe(0);
+      h.heard = { ...s.put(list({ store: "" })), read: s.now - NOW + 4321.5 }; const make = () => (h.step.last = makeList("off", [], h.heard, 0, h.step.last, 0)); const late = [make(), make()]; expect(seen).toBe(0);
       s.now += 10_000; restart("on"); send("on", all); expect(s.held.state).toBe("on");
       let k = 0; run(m + 60, () => { if (k === one) s.put(late[0]); if (k === two) s.put(late[1]); k++; });
       expect([holds, one, two, s.went.map(([, ...p]) => p)]).toEqual([holds, one, two, all]);
@@ -402,9 +405,9 @@ describe("cold read 3", () => {
   });
   test("numberFor: past what was heard by more the less it lets go, or the clock; after a run's first, one more", () => {
     const h = (n: number) => ({ ...take(null, NOW, true, held({ n })).answer, read: 0 });
-    expect(STATES.map((s) => numberFor(s, h(NOW + 9e6), 0, null) - NOW - 9e6)).toEqual([3000, 2000, 1000]);
-    expect(STATES.map((s) => [numberFor(s, h(5), 0, null), numberFor(s, h(NOW + 7), 0, list()), numberFor(s, h(TOP - 9), 0, null)])).toEqual(STATES.map(() => [NOW, NOW + 8, TOP]));
-    expect(numberFor("off", h(NOW + 7), 0, list({ store: "" }))).toBe(NOW + 3007);
+    expect(STATES.map((s) => numberFor(s, h(NOW + 9e6), 0, null, 0)! - NOW - 9e6)).toEqual([3000, 2000, 1000]);
+    expect(STATES.map((s) => [numberFor(s, h(5), 0, null, 0), numberFor(s, h(NOW + 7), 0, list(), 0), numberFor(s, h(TOP - 9), 0, null, 0)])).toEqual(STATES.map(() => [NOW, NOW + 8, TOP]));
+    expect(numberFor("off", h(NOW + 7), 0, list({ store: "" }), 0)).toBe(NOW + 3007);
   });
   test("a list for no store is refused by any store, and no store or answer has an empty id", () => {
     for (const state of STATES) expect(take(list({ store: "", n: 9, state }), NOW, true, { ...held(), store: "" })).toMatchObject({ status: 409, keep: null, due: [], answer: { error: "store: not this one" } });
@@ -424,6 +427,65 @@ describe("cold read 3", () => {
     const { s, h, got, send } = house(true); send("on", [A]); h.lost = true; send("off"); const [late] = h.given; h.lost = false; send("on");
     const before = [structuredClone(h.known), h.heard!.n, h.disk.word]; expect([late[1].state, late[1].error, s.held.state]).toEqual(["off", undefined, "on"]);
     expect(got(...late)).toBe(false); expect([h.known, h.heard!.n, h.disk.word]).toEqual([before[0], before[1], before[2]]);
+  });
+});
+
+describe("the step's limits", () => {
+  const due = [{ at: m + 5, start: m + 35 }], step = (state: State, t = 0, word: string | null = "off") => { const disk = { word, full: false }; return { disk, step: new LinkStep({ read: () => disk.word, write: (w) => { if (disk.full) throw new Error("no write"); disk.word = w; } }, state, t) }; };
+  // Two runs at one site. The first is on and gets no answer for `tries` tries, `every` ms apart, by a steady clock that
+  // runs `fast` times too fast; the second is off, and what the first sent lands after it.
+  const late = (tries: number, every: number, fast: number, ahead: number) => {
+    let h = held({ n: NOW + ahead }), now = NOW; const one = step("on").step, sent: Moments[] = [], t = () => (now - NOW) * fast;
+    one.answered(one.next(due, 0)!, take(null, now, true, h).answer, 0);
+    for (let i = 0; i < tries; i++, now += every) { const l = one.next(due, t()); if (l?.store) sent.push(l); }
+    now += 3000 - every; const { step: two } = step("off", 0, "?"), ask = two.next([], 0)!; two.answered(ask, take(ask, now, true, h).answer, 0);
+    const off = two.next([], 0)!; const taken = take(off, now, true, h); h = taken.held; expect([taken.status, two.answered(off, taken.answer, 0), two.says()]).toEqual([200, true, "Off"]);
+    for (const l of sent) h = take(l, now, true, h).held;
+    return { state: h.state, sent: sent.length, one };
+  };
+  test("however long an on gets no answer, it can't outlast the next run's off: 16 hours and more, a store far ahead, a clock that runs fast", () => {
+    for (const ahead of [-MIN, 9e6, 9e8]) for (const fast of [1, 1.0005]) for (const [tries, every] of [[5, 15_000], [998, 15_000], [2500, 15_000], [2500, 1000], [4000, 15_000], [300, 5 * MIN], [4000, 5 * MIN]]) {
+      const { state, one } = late(tries, every, fast, ahead); expect([ahead, fast, tries, every, state]).toEqual([ahead, fast, tries, every, "off"]); expect(one.known.word).toBe("?");
+    }
+  });
+  test("at the limit an on or a dry only asks, and its word stays not known; an off goes at every try; an answer opens it again", () => {
+    for (const [state, every, max] of [["on", 1000, 999], ["dry", 1000, 999], ["on", 5 * MIN, 18], ["off", 1000, Infinity], ["off", 5 * MIN, Infinity]] as const) {
+      let h = held({ n: NOW + 9e6 }), now = NOW; const { step: one } = step(state), ask = one.next(due, 0)!; one.answered(ask, take(ask, now, true, h).answer, 0);
+      const went = Array.from({ length: 1500 }, (_, i) => { now = NOW + i * every; return one.next(due, i * every)!.store !== ""; });
+      expect([state, every, went.filter(Boolean).length, went.lastIndexOf(true)]).toEqual([state, every, Math.min(max, 1500), Math.min(max, 1500) - 1]); expect(one.known.word).toBe(state === "off" ? "off" : "?");
+      const t = now - NOW, l = one.next(due, t)!; if (state === "off") continue;
+      expect([l.store, l.moments]).toEqual(["", []]); expect(one.answered(l, take(l, now, true, h).answer, t)).toBe(true); expect(one.known.word).toBe("?");
+      const next = one.next(due, t)!, taken = take(next, now, true, h); h = taken.held; expect([next.store, taken.status, h.state, one.answered(next, taken.answer, t), one.known]).toEqual(["store1", 200, state, true, { word: state, sure: true }]);
+    }
+  });
+  test("restarts one after another, however fast: an off is never undone, and only those under 2 seconds apart leave the store ahead", () => {
+    for (const [apart, ahead] of [[200, true], [1000, true], [2000, false], [3001, false], [10_000, false]] as const) {
+      let h = held({ n: NOW }), now = NOW; const flight: Moments[] = [];
+      for (let k = 0; k < 200; k++, now += apart) {
+        const state = k % 2 ? "off" : "on", { step: one } = step(state, 0, "?"), ask = one.next(due, 0)!; one.answered(ask, take(ask, now, true, h).answer, 0);
+        const l = one.next(due, 0)!, t = take(l, now, true, h); h = t.held; flight.push(l); if (state === "on") continue;
+        expect([apart, k, t.status, one.answered(l, t.answer, 0), one.says()]).toEqual([apart, k, 200, true, "Off"]); for (const old of flight) h = take(old, now, true, h).held; expect([apart, k, h.state]).toEqual([apart, k, "off"]);
+      }
+      expect([apart, h.n > now + 3000]).toEqual([apart, ahead]);
+    }
+  });
+  test("the last list is told by what it says, not by being the same object; an answer for another store's, or an older one, touches nothing", () => {
+    const h = held({ n: 5 }), { step: one, disk } = step("on"), ask = one.next(due, 0)!; expect(one.answered(JSON.parse(JSON.stringify(ask)), take(ask, NOW, true, h).answer, 0)).toBe(true);
+    const first = one.next(due, 10)!, second = one.next(due, 20)!; const now = () => ({ known: one.known, heard: one.heard, tries: one.tries, word: disk.word }), before = structuredClone(now());
+    for (const l of [first, ask, { ...second, store: "store2" }, { ...second, n: second.n + 1 }, { ...second, state: "off" as const }, { ...second, moments: [] }]) { expect(isLast(l, second)).toBe(false); expect(one.answered(l, take(l, NOW, true, h).answer, 30)).toBe(false); }
+    expect(now()).toEqual(before); expect(isLast(second, null)).toBe(false);
+    const { moments, state, n, store } = second; expect(one.answered({ moments: moments.map((p) => [...p]), state, n, store, v: 1 }, take(second, NOW, true, h).answer, 30)).toBe(true); expect([one.says(), one.tries, disk.word]).toEqual(["On", 0, "on"]);
+  });
+  test("a try is made for the store last heard: after another store answers, none is for the one before", () => {
+    const { step: one } = step("on"), a = take(null, NOW, true, held({ n: NOW + 9e6 })).answer, b = { ...a, store: "store2", n: 0 };
+    one.answered(one.next(due, 0)!, a, 0); expect(one.next(due, 1)!.store).toBe("store1"); const l = one.next(due, 2)!; one.answered(l, { ...b, error: "store: not this one" }, 2);
+    for (let i = 0; i < 5; i++) { const x = one.next(due, 3 + i)!; expect([x.store, x.n]).toEqual(["store2", NOW + 1 + i]); }
+  });
+  test("what isn't heard counts from the change or the start, not from each turn; an off goes with a disk that can't be written, an on doesn't", () => {
+    const { step: one, disk } = step("on", 100); expect([one.turn("on", 5000), one.since]).toEqual([false, 100]); expect([one.turn("off", 7000), one.since, one.state]).toEqual([true, 7000, "off"]);
+    expect([one.unheard(7000 + 2 * MIN)]).toEqual([false]); one.turn("on", 8000); expect([one.unheard(8000 + 2 * MIN - 1), one.unheard(8000 + 2 * MIN)]).toEqual([false, true]);
+    const h = held({ n: 5 }); one.answered(one.next(due, 8000)!, take(null, NOW, true, h).answer, 8000); disk.full = true;
+    expect([one.next(due, 8000), one.known.word, one.tries]).toEqual([null, "off", 0]); one.turn("off", 9000); expect(one.next(due, 9000)!.state).toBe("off");
   });
 });
 
