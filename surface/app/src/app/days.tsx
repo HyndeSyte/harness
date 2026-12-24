@@ -25,7 +25,7 @@ export default function Days() {
     const { state: why } = calendar;
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (
           <View style={styles.why}>
             {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}

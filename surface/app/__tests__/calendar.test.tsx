@@ -5,7 +5,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { AnsweringProvider, useAnswering, type WebEnv } from "../src/answering";
-import { awayLine, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
+import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -135,13 +135,13 @@ describe("a parcel as days", () => {
     ];
     const day = one(events);
     expect(day.list.map((e) => [e.title, e.his, clash(e, day)])).toEqual([["School drop-off", true, null], ["School", false, null], ["Dentist", true, null], ["School pickup", true, null]]);
-    expect([[7, 50], [10, 5], [14, 20], [15, 30]].map(([h, m]) => dayHeading(day, "today", new Date(2027, 0, 5, h, m)))).toEqual(["School drop-off until 8:15 AM", "Dentist at 11:00 AM", "School pickup at 2:45 PM", "Nothing else on your own calendar or Family today"]);
+    expect([[7, 50], [10, 5], [14, 20], [15, 30]].map(([h, m]) => dayHeading(day, "today", new Date(2027, 0, 5, h, m)))).toEqual(["School drop-off until 8:15 AM", "Next here: Dentist at 11:00 AM", "Next here: School pickup at 2:45 PM", "Nothing else on your own calendar or Family today"]);
   });
 
   test("what he leaves for tonight is on tonight's day, whatever day it starts on", () => {
     const d = daysOf([ev("f", at(6, 0, 30), at(6, 3), { t: "Flight" }), ev("there", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "f" })]);
     const [today, tomorrow] = ["2027-01-05", "2027-01-06"].map((x) => dayOf(d, entries(d), x, now)!);
-    expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Flight at 12:30 AM, Jan 6", ["12:30 AM, Jan 6", "to 3:00"], ["12:30 AM", "to 3:00"]]);
+    expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Next here: Flight at 12:30 AM, Jan 6", ["12:30 AM, Jan 6", "to 3:00"], ["12:30 AM", "to 3:00"]]);
     expect([today, tomorrow].map((x) => leaveLine(x.list[0], now, x))).toEqual(["Leave by 11:15 PM", "Leave by 11:15 PM, Jan 5"]);
     // Two days on, it is still the day he left.
     const stay = daysOf([ev("r", at(5, 15), at(7, 11)), ev("go", at(5, 14), at(5, 15), { c: "drive", o: "r" })]);
@@ -174,10 +174,10 @@ describe("Home's row", () => {
     return homeRow({ state: "open", reason: null, offline: false, days: { ...d, made: n, read: { me: n, family: n, work: d.read.work && n } } }, new Date(2027, 0, 5, h, m));
   };
   test("the page's own title, when to leave, what else is there, and its age", () => {
-    expect(say(9)).toEqual({ title: "Dentist at 10:30 AM", strong: "Leave by 10:05 AM", line: "Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. As of 9:00 AM." });
+    expect(say(9)).toEqual({ title: "Next here: Dentist at 10:30 AM", strong: "Leave by 10:05 AM", line: "Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. As of 9:00 AM." });
     expect(say(10, 10)!.strong).toBe("Time to leave was 10:05 AM");
     expect(say(10, 40)).toEqual({ title: "Dentist until 11:00 AM", strong: null, line: "Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. As of 10:40 AM." });
-    expect(say(12)).toEqual({ title: "Choir at 7:00 PM", strong: null, line: "1 more listed. As of 12:00 PM." });
+    expect(say(12)).toEqual({ title: "Next here: Choir at 7:00 PM", strong: null, line: "1 more listed. As of 12:00 PM." });
   });
   test("with nothing left it says of which calendars, and tomorrow's first with its drive beside it", () => {
     expect(say(21)).toEqual({ title: "Nothing else on your own calendar or Family today", strong: null, line: "Tomorrow: Flight at 6:00 AM. Leave by 4:00 AM. Work times aren't here yet. As of 9:00 PM." });
@@ -195,10 +195,11 @@ describe("Home's row", () => {
       ["Nothing on your own calendar or your work calendar today", "Some of Family may be missing. As of 8:59 AM."],
       ["Some of today may be missing", "Some of your own calendar may be missing. Some of Family may be missing. Work times aren't here yet. As of 8:59 AM."],
     ]);
-    // With something named it never says next, only or then; his own and Family are still said when they may be short.
+    // With something named its title says next only of what is here; his own and Family are still said when they may be short.
+    expect(row([ev("a", at(5, 10), at(5, 11))], {}).title).toBe("Thing a at 10:00 AM");
     for (const read of [{ work: null }, { work: old }, { family: null }]) {
       const r = row([ev("a", at(5, 10), at(5, 11)), ev("b", at(5, 12), at(5, 13))], read);
-      expect([r.title, /next|only|then|nothing|free/i.test(r.line), r.line.includes("Family may be missing")]).toEqual(["Thing a at 10:00 AM", false, "family" in read]);
+      expect([r.title, /next|only|then|nothing|free/i.test(r.line), r.line.includes("Family may be missing")]).toEqual(["Next here: Thing a at 10:00 AM", false, "family" in read]);
     }
   });
   test("away from home it says no today or tomorrow", () => {
@@ -215,7 +216,7 @@ describe("Home's row", () => {
   });
   test("it opens the calendar, and with none here says why", () => {
     show(daysOf(events), {}, now, <Home />);
-    expect(label("calendar-row")).toBe("Calendar. Dentist at 10:30 AM. Leave by 10:05 AM. Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. As of 8:59 AM.");
+    expect(label("calendar-row")).toBe("Calendar. Next here: Dentist at 10:30 AM. Leave by 10:05 AM. Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. As of 8:59 AM.");
     tap("calendar-row");
     expect(mockPush).toHaveBeenCalledWith("/days");
     const add = "Your calendarAdd this device to see it here.";
@@ -223,7 +224,7 @@ describe("Home's row", () => {
       ["off", null, null], ["opening", null, null], ["add", null, add], ["removed", null, add],
       ["none", "signin", "Your calendarYour sign-in ran out."],
       ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
-      ["nokey", null, "Your calendarThis device isn't ready to open your calendar yet. It tries again each time the site opens."],
+      ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
       ["stopped", null, "Your calendarThe site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself."],
     ] as const) {
       cleanup();
@@ -236,7 +237,7 @@ describe("Home's row", () => {
 describe("the page", () => {
   test("today: what is over is folded, the next is raised, Family is the only pill, and no work times is said once", () => {
     show(makeDays(now));
-    expect(text("heading")).toBe("Dentist at 10:30 AM");
+    expect(text("heading")).toBe("Next here: Dentist at 10:30 AM");
     expect(text("sub")).toBe("Tuesday, January 5 · as of 8:56 AM");
     expect(screen.getAllByTestId("missing").map((n) => n.textContent)).toEqual(["Work times aren't here yet."]);
     expect(text("done")).toBe("2 earlier");
@@ -337,6 +338,19 @@ describe("the page", () => {
     expect(word({}, [ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" })])).toBe("Next here");
   });
 
+  test("the title says next by the same rule as the line: plain only when all was read, else next here", () => {
+    const title = (read: Partial<DaysAhead["read"]>, more: DayEvent[] = [], start = at(5, 10)) => {
+      show(daysOf([ev("a", start, at(5, 11)), ...more], { read: { ...all, ...read } }));
+      const [says, line] = [text("heading"), text("event-a")];
+      cleanup();
+      return [says, /Next here/.test(line!)];
+    };
+    expect([title({}), title({ work: null }), title({ work: old }), title({ family: null }), title({ me: old })]).toEqual([["Thing a at 10:00 AM", false], ...Array(4).fill(["Next here: Thing a at 10:00 AM", true])]);
+    expect(title({}, [ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" })])).toEqual(["Next here: Thing a at 10:00 AM", true]);
+    // What is on now is no claim about what is next.
+    expect(title({ work: null }, [], at(5, 8))).toEqual(["Thing a until 11:00 AM", false]);
+  });
+
   test("how lately is counted to now, not to when the copy was made", () => {
     const d = daysOf([], { read: { ...all, work: at(5, 6, 30) } });
     expect(missing(daysOf([], { read: { ...all, me: at(5, 8, 10) } }), now)).toEqual(["Some of your own calendar may be missing."]);
@@ -399,7 +413,7 @@ describe("the page", () => {
 
   test("at home the title says the date of a start after midnight", () => {
     show(daysOf([ev("fly", at(6, 1, 30), at(6, 4), { t: "Flight" }), ev("go", at(5, 23, 45), at(6, 1, 30), { c: "drive", o: "fly" })]));
-    expect([text("heading"), text("sub")]).toEqual(["Flight at 1:30 AM, Jan 6", "Tuesday, January 5 · as of 8:59 AM"]);
+    expect([text("heading"), text("sub")]).toEqual(["Next here: Flight at 1:30 AM, Jan 6", "Tuesday, January 5 · as of 8:59 AM"]);
   });
 
   const again = "It's tried again every few minutes.";
@@ -423,9 +437,15 @@ describe("the page", () => {
     if (minutes > 60) expect(text("heading")).toMatch(/^Your calendar, as of /);
   });
 
+  test("a held copy with a sign-in that ran out says the sign-in, with or without a signal", () => {
+    const d = daysOf([]);
+    for (const offline of [false, true]) expect(calendarNotice(d, "signin", offline, now)).toEqual({ text: "Your sign-in ran out. This is from 8:59 AM.", action: "signin" });
+  });
+
   test.each<[Calendar["state"], Calendar["reason"], string, string, string | null]>([
     ["removed", null, "Your calendar isn't on this device", "This device was removed, so your calendar isn't kept on it.", null],
-    ["nokey", null, "Your calendar isn't on this device", "This device isn't ready to open your calendar yet. It tries again each time the site opens.", null],
+    ["nokey", null, "Your calendar isn't on this device", "This device couldn't make the key that opens your calendar. It tries again each time the site opens.", null],
+    ["nohome", null, "Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.", null],
     ["stopped", null, "Your calendar isn't here right now", "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.", null],
     ["none", null, "Your calendar isn't here right now", "It shows here as soon as it comes.", `Your calendar hasn't come yet. ${again}`],
     ["none", "slow", "Your calendar isn't here right now", "It shows here as soon as it comes.", `The site is taking too long to answer. ${again}`],
@@ -447,13 +467,14 @@ describe("this device's copy", () => {
   afterEach(() => void (globalThis.fetch = real));
   const create = jest.fn(async () => null);
   beforeEach(() => void create.mockClear());
-  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}) {
+  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(BOARD_KEY, board(listed));
     const answer = { now: await first(s) };
+    if (held) client.setQueryData([...CALENDAR_KEY, ID], held());
     const asked: [string, Record<string, string>][] = [];
     globalThis.fetch = jest.fn(async (url: string, init: { headers: Record<string, string> }) => {
       if (url !== "/calendar") throw new Error("no board");
@@ -610,6 +631,18 @@ describe("this device's copy", () => {
     expect([shows("Zebra walk"), screen.queryByTestId("notice")]).toEqual([true, null]);
   });
 
+  test("a fault with no name of its own is said, with a fresh copy held or none", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const fault = async (over: object) => {
+      await act(async () => x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!.setState({ error: new Error("no"), status: "error", fetchStatus: "idle", ...over }));
+      await flush();
+    };
+    await fault({});
+    expect([shows("Zebra walk"), text("notice-text")!.split(" This is")[0]]).toEqual([true, "A new update came but couldn't be read."]);
+    await fault({ data: undefined });
+    expect([shows("Zebra walk"), text("notice-text")]).toEqual([false, "A new update came but couldn't be read. It's tried again every few minutes."]);
+  });
+
   test("told it isn't a device with nothing held, it is never told it is added", async () => {
     const x = await start(async () => ({ status: 410 }));
     for (const a of [{ status: 410 }, { status: 404 }]) {
@@ -620,10 +653,13 @@ describe("this device's copy", () => {
     await waitFor(() => expect(shows("Zebra walk")).toBe(true), { timeout: 10_000 });
   });
 
-  test("a board with no key of home's asks for nothing and promises no retry", async () => {
+  test("a board with no key of home's asks for nothing, says it waits on home, and with no board it only isn't here", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5), true, true, false);
-    expect([text("heading"), text("why")]).toEqual(["Your calendar isn't on this device", "This device isn't ready to open your calendar yet. It tries again each time the site opens."]);
+    expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself."]);
     expect([x.asked.length, screen.queryByTestId("notice")]).toEqual([0, null]);
+    await act(async () => void x.client.getQueryCache().find({ queryKey: BOARD_KEY })!.setState({ data: undefined, status: "pending" }));
+    await flush();
+    expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here right now", "It shows here as soon as it comes."]);
   });
 
   test("the lowest number taken is this device's alone, and goes when set-up starts over", async () => {
@@ -637,5 +673,26 @@ describe("this device's copy", () => {
     cleanup();
     const y = await start((s) => s.seal("Zebra run", 5), true, true, true, { "cain-calendar-floor:feedfeedfeedfeed": String(today.getTime() + 99) });
     expect([shows("Zebra run"), y.ls.getItem(mine)]).toEqual([true, String(today.getTime() + 5)]);
+  });
+
+  test("the lowest number an earlier version kept holds for this device: a copy under it stays hidden, until a newer one comes", async () => {
+    const [plain, mine] = ["cain-calendar-floor", `cain-calendar-floor:${ID}`];
+    const n = (k: number) => String(today.getTime() + k);
+    // It opens with no answer from the site, on the copy it holds.
+    let four: unknown;
+    const x = await start(async (s) => ((four = await s.seal("Zebra walk", 4)), { status: 500 }), true, true, true, { [plain]: n(5) }, () => ({ parcel: four, stopped: false }));
+    expect([shows("Zebra walk"), text("heading"), text("why")]).toEqual([false, "Your calendar isn't here right now", "It shows here as soon as it comes."]);
+    expect([x.ls.getItem(plain), x.ls.getItem(mine)]).toEqual([null, n(5)]);
+    await x.again(four);
+    expect(shows("Zebra walk")).toBe(false);
+    await x.again(await x.s.seal("Zebra run", 6));
+    await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+    // The higher of the two holds, and with no device here the old one is left alone.
+    cleanup();
+    const y = await start((s) => s.seal("Zebra trot", 7), true, true, true, { [plain]: n(3), [mine]: n(6) });
+    expect([y.ls.getItem(plain), y.ls.getItem(mine), shows("Zebra trot")]).toEqual([null, n(7), true]);
+    cleanup();
+    const z = await start((s) => s.seal("Zebra trot", 7), false, false, true, { [plain]: n(5) });
+    expect([...Array(z.ls.length).keys()].map((k) => z.ls.key(k)).filter((k) => k!.includes("floor"))).toEqual([plain]);
   });
 });

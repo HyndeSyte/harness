@@ -141,9 +141,11 @@ export function clash(e: Entry, d: Day): string | null {
   const o = hit.find((x) => x.to > e.from) ?? hit.pop();
   return o ? `${o.to > e.from ? "Starts" : "Time to leave is"} before ${cut(o.title)} ends` : null;
 }
+// Whether "next" may be said plainly: every calendar was read and every event could be shown.
+const sure = (d: Day) => d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN);
 // The word a line carries: on now, on the day it is now; or next, only among what is here when something may be missing.
 export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) =>
-  now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN) ? "Next" : "Next here";
+  now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : sure(d) ? "Next" : "Next here";
 // A line as a screen reader says it, in one go.
 export function spoken(e: Entry, d: Day, next: Entry | null, now: Date | null): string {
   const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now, d), clash(e, d), e.place];
@@ -171,7 +173,7 @@ export function nothing({ read }: Day, when: string, more = false): string {
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
-  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${till(next, day)}`;
+  if (next) return next.from > now.getTime() ? `${sure(day) ? "" : "Next here: "}${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${till(next, day)}`;
   const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
   if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
@@ -191,7 +193,8 @@ export const WHY: Record<Calendar["state"], string | null> = {
   open: null,
   add: null,
   removed: "This device was removed, so your calendar isn't kept on it.",
-  nokey: "This device isn't ready to open your calendar yet. It tries again each time the site opens.",
+  nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
+  nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
   opening: "Opening your calendar…",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",

@@ -1077,6 +1077,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   comes for this device again; the copy is wiped once the signed device list no longer has it.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
+  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
@@ -1085,7 +1086,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   time whose own date isn't the day it is listed under carries that date.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
-- One rule for every line that says nothing, only or next (`Read`): it speaks only for the calendars read whole and lately
+- One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
   (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
   never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
 - It offers no change to an event. "Family" is its only label: the data has no person's name.
