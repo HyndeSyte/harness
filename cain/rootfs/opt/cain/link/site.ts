@@ -39,7 +39,9 @@ import {
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
+import { isMoment } from "../surface/shared/calendar";
 import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
@@ -158,7 +160,21 @@ export class SiteStore {
       return (this.keyCache = k);
     } catch { return null; }
   }
-  devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? d as Device[] : []; }
+  devices(): Device[] { return this.devicesRead().list; }
+  // `known` is false when that list can't be trusted: no file yet, a damaged one, or one with a device in it, or all of
+  // it, that isn't whole. What names no device costs only itself.
+  devicesRead(): { list: Device[]; known: boolean } {
+    const d = readJson<unknown>(this.devicesPath, null), list = Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : [];
+    return { list, known: Array.isArray(d) && (!d.length || list.length > 0) && list.every((x) => Number.isFinite(x.last_used)) };
+  }
+  // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
+  get calendarForPath() { return join(this.dir, "calendar-for.json"); }
+  calendarFor(): CalendarKept | null {
+    if (!existsSync(this.calendarForPath)) return { for: [], n: 0, at: "" };
+    const f = readJson<any>(this.calendarForPath, null);
+    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
+  }
+  saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }
   // A file missing a part (an older link's, or a damaged one) gives the parts it has and empty ones for the rest,
   // so nothing reading it can throw.
@@ -194,13 +210,14 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", full: `${DEVICES_MAX} devices are already added` } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
+  if (detail === SITE_WHYS.full) return SITE_WHYS.full;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -236,6 +253,10 @@ export interface SiteDeps {
   folder?: (dir: string) => void;
   // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
   relay?: (text: string) => void;
+  // His calendar (calendar.ts): told the devices he has added, each with its box key, at the start, at every write and,
+  // through refresh(), after every poll.
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
+  calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
 }
 
 export class SiteAnswers {
@@ -254,6 +275,8 @@ export class SiteAnswers {
   // -- site.json ---------------------------------------------------------------
   // site.json again when its offers, answers, devices or waiting enrollment changed; seq grows on every write.
   private write(change: Partial<Pick<SiteFile, "answers" | "devices">> = {}): void {
+    // First, so nothing below keeps a removed device's parcel up; and whatever it hits, site.json is written.
+    this.tellCalendar();
     const old = this.d.store.site();
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
       answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
@@ -273,6 +296,20 @@ export class SiteAnswers {
   private listedDevices(): Device[] {
     const now = this.d.now();
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
+  }
+  private tellCalendar(): void {
+    // Read once, and what it names chosen as boxes() chooses: only a device with no readable last use stays, when it isn't known.
+    try {
+      const { list, known } = this.d.store.devicesRead(), now = this.d.now();
+      const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
+      this.d.calendar?.devices(known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null, on.map((x) => x.id));
+    }
+    catch { this.log("his calendar couldn't be told his devices"); }
+  }
+  private boxes(): Record<string, string> {
+    const boxes: Record<string, string> = {};
+    for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
+    return boxes;
   }
   // The enrollment waiting on his Add it tap, as his site may show it: its device id and the code the card shows. Null
   // once it is answered, has run out, or (a record from before the code was kept) has no code to show.
@@ -348,7 +385,7 @@ export class SiteAnswers {
     if (yes) {
       const now = this.d.now();
       const devices = this.d.store.devices().filter((x) => x.id !== id);
-      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: `${DEVICES_MAX} devices are already added` }); return { ok: false, why: `${DEVICES_MAX} devices are already added` }; }
+      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: SITE_WHYS.full }); return { ok: false, why: SITE_WHYS.full }; }
       devices.push({ id, label: p.label, device_key: p.device_key, passkey: p.passkey, count: 0, added: now, last_used: now });
       this.d.store.saveDevices(devices);
       this.d.store.saveState(st);
@@ -503,7 +540,7 @@ export class SiteAnswers {
       if (st.enroll.id === id) return "done";                  // the same device asking again: its card is up
       return refuse("refused", "another device is waiting to be added: answer that card in Discord first");
     }
-    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", `${DEVICES_MAX} devices are already added`);
+    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", SITE_WHYS.full);
     const label = deviceLabel(e.browser, e.system);
     const code = await enrollCode(e);
     const codes = Object.fromEntries(Object.entries(st.codes ?? {}).filter(([, c]) => now - c.at < CODE_KEEP_MS));
@@ -1008,9 +1045,7 @@ export class SiteAnswers {
         const f = this.thread();
         const n = f.entries.length;
         pruneTalk(f, this.d.now());
-        const boxes: Record<string, string> = {};
-        for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
-        const r = await sealTalk(k.priv, k.inbox, f, boxes);
+        const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);
         this.sealed = r.talk;
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
@@ -1155,6 +1190,7 @@ export class SiteAnswers {
   // The loop: a poll, then site.json, then the next poll armed, whatever any step threw; stop() ends it for good.
   start(): void {
     this.stopped = false;
+    this.tellCalendar();
     const loop = async () => {
       this.timer = null;
       if (this.stopped) return;

@@ -40,6 +40,7 @@ import {
   type SignedV4,
   type ThemeCount,
 } from "../../shared/v4";
+import { instant } from "../../shared/instant";
 import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting } from "../../shared/v5";
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
@@ -176,13 +177,12 @@ export function verify(raw: unknown, publicKeys: string): boolean {
 }
 
 const str = (v: unknown): v is string => typeof v === "string";
-// A time that can be drawn: any text Date.parse reads, the rule rows have always been kept by. The stricter
-// check (shared/instant.ts: an offset, a real date and clock) is the In motion proof's, not this one's. None of
-// an item's times is needed to draw it, so none ever drops it: a last move that can't be read is can't be checked
-// (model.ts, proofOf); an asked day that can't be read is none, so the item's time on the list says its age; and
-// with that unreadable too it shows with no age. A waiting row's posted time is held to this looser rule too: the
-// stricter one would hide an ask he used to see.
-const isTime = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(v));
+// A time an age can be said from, by the one reader every age uses (shared/instant.ts: an offset, a real date and
+// clock). None of an item's times is needed to draw it, so none ever drops it: a last move that can't be read is can't be
+// checked (model.ts, proofOf); an asked day that can't be read still says he asked, beside the item's time on the list; and
+// with neither it shows with no age. A waiting row is kept by any posted time Date.parse reads, as it always was, so no
+// ask he used to see is hidden; one no age can be said from says none.
+const isTime = (v: unknown): v is string => Number.isFinite(instant(v));
 const MOVE_ORDER: Record<Move, number> = { you: 0, cain: 1, queued: 2, parked: 3 };
 
 // Only the known fields, each checked; an item that doesn't fit is left out and counted. An area this
@@ -222,7 +222,7 @@ export function toBoard(raw: {
       waits: (r.waits as string | null) || null,
       done: r.done,
       move: (MOVES as readonly unknown[]).includes(r.move) ? (r.move as Move) : "queued",
-      asked: isTime(r.asked) ? r.asked : null,
+      asked: str(r.asked) && r.asked ? r.asked : null,
       since: isTime(r.since) ? r.since : "",
       last_moved: str(r.last_moved) ? r.last_moved : "",
       fresh: r.fresh !== false,
@@ -241,7 +241,7 @@ export function toBoard(raw: {
   const waiting: Row[] = [];
   for (const w of Array.isArray(raw.waiting) ? raw.waiting : []) {
     const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
-    if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !isTime(r.posted)) continue;
+    if (!str(r.text) || !r.text.trim() || !isDiscordLink(r.link) || !str(r.posted) || Number.isNaN(Date.parse(r.posted))) continue;
     const row: Row = { text: r.text, link: r.link, posted: r.posted, item: str(r.item) && ids.has(r.item) ? r.item : null };
     // An offer that doesn't fit is dropped, never the row: it stays a link to Discord.
     if (r.offer != null && offerProblem(r.offer, r.link) === null) row.offer = r.offer as Offer;
@@ -311,26 +311,30 @@ type FetchLike = (
 // HTTP answer is "offline". One with no whole answer inside LOAD_LIMIT is "slow": the clock covers the body
 // too, since a stalled connection often gives its headers first. Anything else that fails is unreadable.
 export const LOAD_LIMIT = 20_000;
-export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+type Failed = { ok: false; reason: Reason };
+export const loadSnapshot = (url: string, publicKeys: string, fetchImpl?: FetchLike): Promise<Loaded> =>
+  loadJson<Loaded>(url, (raw) => check(raw, publicKeys), fetchImpl, { "x-surface-reads": "8" });
+// `other`: what an answer that isn't 200 means at this address, where it means more than unreadable.
+export async function loadJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike = (u, init) => fetch(u, init), headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<Loaded>((done) => {
+  const late = new Promise<Failed>((done) => {
     timer = setTimeout(() => {
       done({ ok: false, reason: "slow" });
       stop.abort();
     }, LOAD_LIMIT);
   });
   try {
-    return await Promise.race([readSnapshot(url, publicKeys, fetchImpl, stop.signal), late]);
+    return await Promise.race([readJson(url, take, fetchImpl, stop.signal, headers, other), late]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
+async function readJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike, signal: AbortSignal, headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers: { "x-surface-reads": "8" } });
+    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers });
   } catch {
     return { ok: false, reason: "offline" };
   }
@@ -344,6 +348,7 @@ async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLik
     const fromWorker = !!body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string";
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
+  if (other?.[res.status]) return other[res.status];
   if (!res.ok) return { ok: false, reason: "unreadable" };
   let raw: unknown;
   try {
@@ -351,5 +356,5 @@ async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLik
   } catch {
     return { ok: false, reason: "unreadable" };
   }
-  return check(raw, publicKeys);
+  return take(raw);
 }
