@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
@@ -832,6 +832,36 @@ describe("review round 1, point 4: the box key registered with home", () => {
 });
 
 describe("where the real path can't go yet", () => {
+  test("this device's code is under the message box on a device he added, whatever Send can do there", async () => {
+    const [d, bare] = [await storedDevice(), await storedDevice(false)];
+    const mine = async (x: Dev) => {
+      const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", await crypto.subtle.exportKey("raw", x.pair.publicKey)));
+      return `This device's code: ${[...sum.slice(0, 8)].map((b, i) => (i && i % 2 === 0 ? " " : "") + b.toString(16).padStart(2, "0")).join("")}`;
+    };
+    // Nothing said yet; an older snapshot with no conversation; no box key; a thread not sealed for it yet.
+    for (const [x, talk] of [[d, await talkOf([], {})], [d, undefined], [bare, await talkOf([], {})], [d, await talkOf([entry("cain", "Hi")], {})]] as const) {
+      live({ store: store(x) }, boardOf({ devices: added(x), ...(talk ? { talk } : {}) }));
+      await flush();
+      await open();
+      expect(text("talk-device-code")).toBe(await mine(x));
+      expect(text("talk-device-code")).toMatch(/: [0-9a-f]{4}( [0-9a-f]{4}){3}$/);
+      expect(screen.getByTestId("talk-input").compareDocumentPosition(screen.getByTestId("talk-device-code")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByTestId("talk-device-code").compareDocumentPosition(screen.getByTestId("talk-send")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  test("a device not added shows no code: none set up, one waiting for his OK, one the list doesn't have", async () => {
+    const d = await storedDevice();
+    for (const [x, over] of [[null, {}], [d, { enrolling: { id: d.id, code: d.code } }], [d, { devices: [{ id: OTHER, label: "Safari on iPhone" }] }]] as const) {
+      live({ store: store(x) }, boardOf({ talk: await talkOf([], {}), ...over } as Partial<Board>));
+      await flush();
+      await open();
+      expect(screen.queryByTestId("talk-device-code")).toBeNull();
+      cleanup();
+    }
+  });
+
   test("a device not added: Send offers set-up, and Open Discord instead copies and opens as before", async () => {
     live({ store: store(null) }, boardOf({ talk: await talkOf([], {}) }));
     await flush();

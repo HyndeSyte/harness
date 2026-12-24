@@ -205,7 +205,7 @@ describe("Home's row", () => {
     const t = new Date("2027-01-06T03:00:00Z");
     const m = momentOf(t.getTime() - 60_000);
     const d = daysOf([ev("dinner", "2027-01-06T10:00:00Z", "2027-01-06T11:00:00Z", { t: "Dinner" })], { tz: "America/New_York", made: m, read: { me: m, family: m, work: m } });
-    expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Nothing on your calendar on Tuesday, January 5", strong: null, line: "Wednesday, January 6: Dinner at 10:00 AM. As of 2:59 AM." });
+    expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Nothing on your calendar on Tuesday, January 5, home time", strong: null, line: "Wednesday, January 6, home time: Dinner at 10:00 AM. As of 2:59 AM." });
   });
   test("past an hour old, or with today not in it, it names nothing and says so", () => {
     const row = (now: Date, over = {}) => homeRow({ state: "open", reason: null, offline: false, days: daysOf(events, over) }, now);

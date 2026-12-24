@@ -533,6 +533,9 @@ without one of those devices' box keys, so no word filter runs on it.
   device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
   entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
   `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
+- **This device's code** stands under the message box on every device he added, whatever Send can do there: the device id
+  its messages are signed as (`shared/answer.ts` `deviceIdOf`: the first 16 hex digits of the SHA-256 of its own public
+  key), worked out on the device and never read from the snapshot. A device not added yet shows none.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
@@ -1520,7 +1523,8 @@ The routes:
   out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
-  key yet), and the page then wipes the copy it keeps; 400 without the header.
+  key yet), and the page then hides its copy at once, and wipes it when the signed device list no longer has the
+  device; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held

@@ -1,5 +1,5 @@
 import { StyleSheet, View } from "react-native";
-import { WHY, awayLine, calendarNotice, dayHeading, dayOf, entries, failed, late, longDay, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
+import { WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard } from "../components/Answer";
 import { DayList } from "../components/Days";
@@ -46,7 +46,7 @@ export default function Days() {
   const next = today && live ? nextOf(today, live) : null;
   // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
   const away = awayLine(days, now);
-  const name = (d: string) => (away ? `${longDay(d)}, home time` : longDay(d));
+  const name = (d: string) => dayName(d, !!away);
   const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
     d && (d.list.length || !live || d !== today) ? (
