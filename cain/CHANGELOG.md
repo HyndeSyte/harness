@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.22
+## 0.35.23
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
+- While your site has no calendar yet, nothing is said of a removed device, a dropped connection or a site that isn't ready. If the site answers but refuses it, you hear by day after 10 minutes.
+- A list of your devices that has lost when any of them was last used counts as unreadable: nobody is shut out for it, and you are told. If Cain's own note of who can open your calendar is damaged too, the calendar leaves your site for every device until the list can be read.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When a removed device is shut out, its alarm is over even while that list can't be read: the alarm goes back to the list with no new message, and isn't called over before the list can be read, a restart included. When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
 
 ## 0.35.21
 
