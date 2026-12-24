@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.20
+
+- Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
+- He keeps those days in memory only, never on disk and never in a log. A device you remove is left out at once, not at the next update.
+
 ## 0.35.19
 
 - Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.

@@ -236,6 +236,8 @@ export interface SiteDeps {
   folder?: (dir: string) => void;
   // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
   relay?: (text: string) => void;
+  // His calendar (calendar.ts): told the devices he has added, each with its box key, at every write and after every poll.
+  calendar?: { devices: (boxes: Record<string, string>) => void };
 }
 
 export class SiteAnswers {
@@ -254,6 +256,7 @@ export class SiteAnswers {
   // -- site.json ---------------------------------------------------------------
   // site.json again when its offers, answers, devices or waiting enrollment changed; seq grows on every write.
   private write(change: Partial<Pick<SiteFile, "answers" | "devices">> = {}): void {
+    this.d.calendar?.devices(this.boxes());        // first, so nothing below keeps a removed device's parcel up
     const old = this.d.store.site();
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
       answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
@@ -273,6 +276,11 @@ export class SiteAnswers {
   private listedDevices(): Device[] {
     const now = this.d.now();
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
+  }
+  private boxes(): Record<string, string> {
+    const boxes: Record<string, string> = {};
+    for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
+    return boxes;
   }
   // The enrollment waiting on his Add it tap, as his site may show it: its device id and the code the card shows. Null
   // once it is answered, has run out, or (a record from before the code was kept) has no code to show.
@@ -1008,9 +1016,7 @@ export class SiteAnswers {
         const f = this.thread();
         const n = f.entries.length;
         pruneTalk(f, this.d.now());
-        const boxes: Record<string, string> = {};
-        for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
-        const r = await sealTalk(k.priv, k.inbox, f, boxes);
+        const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);
         this.sealed = r.talk;
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
