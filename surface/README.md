@@ -1043,9 +1043,9 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
 
 - **In motion**: what has its proof (`isMoving`), as one row with the count. It opens In motion's own screen, which
   lists the same items.
-- **Next**: the rest that aren't parked, each with what it waits on and its age. Longest on the list first
-  (`since`, then the number in its code), which is the open list's own order: the snapshot sorts its items
-  by move and last step, so the app sorts them back. Past eight, the rest fold under them with their count.
+- **Next**: the rest that aren't parked, each with what it waits on and its age. Oldest first by that age
+  (`asked`, else `since`, then the number in its code): the snapshot sorts its items
+  by move and last step, so the app sorts them again. Past eight, the rest fold under them with their count.
 - **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
   tiles' order, each area closed to its name and count until tapped. An idea is a title, and when he asked if that day is
   known, with nothing more to open. The day the file was written is not its age, so it is not shown.

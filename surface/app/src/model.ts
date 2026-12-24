@@ -171,11 +171,15 @@ export const nextFromCain = (b: Board) => {
   const his = b.items.filter((i) => i.move === "cain" && i.area !== "dock");
   return [...his.filter((i) => isMoving(b, i)), ...his.filter((i) => !isMoving(b, i))].slice(0, NEXT_ON_HOME);
 };
-// The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run longest on the list
-// first (the open list's own order), a tie by code number, one whose time can't be read last.
+// The Roadmap: every item that isn't his move, each in exactly one of three. Next and Later run oldest first
+// by the age each row shows (ageLine: the day he asked, else since), a tie by code number, one with neither last.
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
   const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
-  const at = (i: Item) => (i.since ? Date.parse(i.since) : Infinity);
+  const at = (i: Item) => {
+    if (!i.asked) return i.since ? Date.parse(i.since) : Infinity;
+    const d = new Date(i.asked);   // midnight UTC of its day: read as that day here, as the row does
+    return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime();
+  };
   const listed = [...b.items].sort((x, y) => at(x) - at(y) || code(x) - code(y));
   return {
     moving: inMotion(b),
