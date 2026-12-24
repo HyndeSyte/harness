@@ -1541,17 +1541,23 @@ for each matter and nothing more:
   unsure, replied to, archived or gone;
 - a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
 
-What never travels: an address, an email's text, an attachment or its name, a mailbox's id. What the shape refuses,
-and no more than this: in every line, a character that hides, reorders or draws as nothing (every format and control
-character, the line and paragraph separators, the variation selectors, the fillers); in the subject and the line,
-anything that reads as a link (a scheme, `mailto:`, `tel:`, `sms:`, `www.`, a bare site name such as `example.com`, so
-a short link too); in the name, an at sign, a scheme, `www.` and a site name with a path, while a bare site name may
-stand as a sender's name. So one odd mail never stops the list, `cleanMail` takes hidden characters out, cuts each line
-to its length, leaves out a subject that still can't be shown, and puts fixed words in place of a name or line that
-can't; `sealMail` runs it and `fitMail` itself. A last day may be before the day the mail came. What is still refused
-is thrown with a field and a place only, for the sender to raise as an alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a problem names a
-field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape itself, and
-`fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list yet.
+What never travels: an address of its own, an email's text, an attachment or its name, a mailbox's id. What the shape
+refuses, and no more than this. In every line: a character that hides, reorders or draws as nothing (all that Unicode
+says to ignore, every format and control character, the line and paragraph separators, half a surrogate pair, the
+empty braille pattern, the object mark), and what leads somewhere: `www.`, a scheme (`://`, a word, a colon and a
+letter or a slash with no space, or a known one such as `tel:` before anything), and a site or IPv4 host followed by a
+path, a query, a fragment or a port. Look-alike dots, slashes and letters are read as a browser reads them. In the
+name also an at sign, and in the judge's line also a bare site name, a file's name or an IPv4 host. A store's name, a
+file's name or an address stays in a subject, because he finds the mail by it. So one odd mail never stops the list,
+`cleanMail` turns breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its
+length, leaves out a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It
+gives back counts by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended
+but refused. `sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may
+be before the day the mail came. What is still refused is thrown with a field and a place only, for the sender to
+raise as an alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an
+error: a problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by
+the shape itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends
+a list yet.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
