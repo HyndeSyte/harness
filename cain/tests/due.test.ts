@@ -29,8 +29,26 @@ test("job(): marks its start, goes on after a crash, and only an end with 0 coun
   expect(Math.abs(statSync(join(ok.dir, "a-job.ran")).mtimeMs - Date.now())).toBeLessThan(MIN);
 });
 
-test("turn(): a script's own answer is a turn done; one that can't run, or was stopped, isn't", () => {
-  expect(bash(`for c in 0 1 5 126 127 143; do turn bash -c "exit $c" && echo $c; done; true`).out.trim().split("\n")).toEqual(["0", "1", "5"]);
+test("turn(): a script's own answer is a turn done; one that can't run, was stopped or got no lock isn't", () => {
+  expect(bash(`for c in 0 1 5 75 126 127 143; do turn bash -c "exit $c" && echo $c; done; true`).out.trim().split("\n")).toEqual(["0", "1", "5"]);
+});
+
+test("alarms that never get their lock count as late, and stopping their loop's work spares the daily upkeep", () => {
+  const part = /\nmark\(\) \{[^]+?\ntick\(\) .+\n/.exec(RUN)![0], dir = mkdtempSync(join(tmpdir(), "job-"));
+  // As a loop sees it: is the upkeep still a child of the shell that ran the tick?
+  const go = (rc: number) => bash(`OPT=.; ${part}\nprintf '#!/bin/sh\\nexit ${rc}\\n' > notice.sh; chmod +x notice.sh; timeout() { command sleep 2; }\n${STOP(3)}( job alarms 3600 600 "" tick )\ntick || true; echo "children: $(jobs -p | wc -l)"`, dir);
+  expect([go(75).out.includes("children: 0"), existsSync(join(dir, "alarms.ran"))]).toEqual([true, false]);
+  go(1);
+  expect(existsSync(join(dir, "alarms.ran"))).toBe(true);
+});
+
+test("the start keeps when the machine started, by the clock its marks are written with", () => {
+  const line = /\n\{ read -r up _ < \/proc\/uptime .+\n/.exec(RUN)![0], dir = mkdtempSync(join(tmpdir(), "job-"));
+  expect(bash(`${line}\ncut -d. -f1 /proc/uptime`, dir).out.trim()).toMatch(/^\d+$/);
+  const up = Number(bash("cut -d. -f1 /proc/uptime").out);
+  expect(Math.abs(Number(readFileSync(join(dir, ".clock"), "utf8")) - (Date.now() / 1000 - up))).toBeLessThan(10);
+  expect(bash(`DUE=./none\n${line}\necho on`).out).toBe("on\n");
+  expect(RUN.indexOf(line)).toBeLessThan(RUN.indexOf("; job alarms 3600"));
 });
 
 test("a mark that can't be written stops no job", () => {
@@ -122,7 +140,9 @@ test("the PC job keeper: a queue out of reach is told by its own notice, so only
     const cfg = { remote: dir + "/r.git", dir: dir + "/copy", queue: dir + "/q", outcomes: dir + "/o", used: dir + "/used", branch: "main", ...${cfg} };
     setTimeout(() => process.exit(0), 4_000); setInterval(() => { t += 60_000; }, 20); void keep(cfg, 20, 0);`);
   const away = go('{ remote: dir + "/none" }');
-  expect([away.ran, away.failing]).toEqual([true, ""]);
+  expect([away.ran, away.failing, away.cain]).toEqual([true, "0 0", []]);   // kept as not working, counted as nothing to tell
+  const back = go("{}", "0 0");
+  expect([back.ran, back.failing, back.cain]).toEqual([true, "", []]);
   const bad = go('{ now: () => { throw new Error("ENOSPC: no space left"); } }');
   expect([bad.ran, parseInt(bad.failing) > 0]).toEqual([true, true]);
   // One he hears of from its own notice is neither a failure to tell nor a round that worked: the count stands.
