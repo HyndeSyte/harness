@@ -172,6 +172,7 @@ class House:
         disk = Path(self.hass.config.config_dir) / ".storage" / "core.restore_state"
         kept = disk.read_bytes()
         old, self.hass = self.hass, None
+        await self.calmly(old.async_block_till_done())  # hours pass here while a slow disk still writes
         await self.calmly(old.async_stop(force=True))
         disk.write_bytes(kept)
         fresh = [*APPS, DISK, GOOD, PHONE]
