@@ -1,5 +1,7 @@
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
-import { WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
+import { WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, eventAt, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard } from "../components/Answer";
 import { DayList } from "../components/Days";
@@ -20,6 +22,15 @@ export default function Days() {
   const { openEvent } = useSheet();
   const { days, reason, offline, busy } = calendar;
   const { now } = board;
+  // Its address can name one event (eventPath): its sheet opens once there are days, once; the same address opens it again.
+  const router = useRouter();
+  const wanted = eventAt(useLocalSearchParams<{ "#"?: string }>()["#"]);
+  const here = !!days;
+  useEffect(() => {
+    if (!wanted || !here) return;
+    openEvent({ k: wanted });
+    router.setParams({ "#": undefined });
+  }, [wanted, here, openEvent, router]);
   const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
   const state = { ...board, refresh, refreshing: board.refreshing || busy };
 
@@ -27,7 +38,7 @@ export default function Days() {
     const { state: why } = calendar;
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" || why === "noboard" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (
           <View style={styles.why}>
             {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}

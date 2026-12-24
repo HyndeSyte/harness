@@ -6,7 +6,7 @@ import { forwardRef, useContext, useEffect, useState } from "react";
 import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
-import { aged, directions, entries, eventDrive, eventWhen, isStreet, late, type Entry } from "../calendar";
+import { aged, directions, entries, eventDrive, eventWhen, isStreet, late, opens } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
@@ -51,7 +51,7 @@ function Fact({ label, children, note }: { label: string; children: string; note
 
 // One event, only as the newest copy has it, so nothing here outlasts days the page has hidden. It only shows: Cain takes no
 // calendar change from the site, so it offers none.
-export function EventSheet({ event }: { event: Entry }) {
+export function EventSheet({ event }: { event: { k: string; title?: string } }) {
   const theme = useTheme();
   const { days } = useCalendar();
   const now = useNow();
@@ -61,7 +61,7 @@ export function EventSheet({ event }: { event: Entry }) {
   return (
     <View testID="event-sheet">
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
-        {days ? (e ?? event).title : "Your calendar isn't here right now"}
+        {days ? (e?.title ?? event.title ?? "This event isn't here") : "Your calendar isn't here right now"}
       </T>
       {days ? (
         <T variant="subhead" color={theme.muted} testID="event-when" {...(e ? null : { role: "status" as const })}>
@@ -77,7 +77,7 @@ export function EventSheet({ event }: { event: Entry }) {
         <View style={[styles.facts, elevate(theme, 2)]}>
           {drive ? <Fact label="The drive">{drive}</Fact> : null}
           {e.place ? <Fact label="Where">{e.place}</Fact> : null}
-          {e.trip ? null : (
+          {e.trip || !opens(e) ? null : (
             <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
               {e.family ? "Family" : "Yours"}
             </Fact>

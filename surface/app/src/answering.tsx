@@ -87,6 +87,13 @@ const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
 const OLD_FLOOR = "cain-calendar-floor";
 const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
+// An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
+// and only rising, so it holds for whichever device is here. Moved once, before the calendar is asked for.
+function moveFloor(ls: Storage | null, id: string) {
+  const old = Number(get(ls, OLD_FLOOR)) || 0;
+  if (old > (Number(get(ls, floorOf(id))) || 0)) put(ls, floorOf(id), String(old));
+  if ((Number(get(ls, floorOf(id))) || 0) >= old) put(ls, OLD_FLOOR, null);
+}
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -177,6 +184,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       // and the Talk sheet says sealed sending isn't available on it (talking.tsx, nobox).
       const full = d && !d.box ? ((await (env.store.addBox?.(d) ?? Promise.resolve(null)).catch(() => null)) ?? d) : d;
       if (!live) return;
+      if (full) moveFloor(env.ls, full.id);
       setDevice(full);
       setLoaded(true);
     });
@@ -248,6 +256,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const startOver = useCallback(() => {
     put(env.ls, floorOf(deviceRef.current?.id), null);
+    put(env.ls, OLD_FLOOR, null);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -324,12 +333,6 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const key = floorOf(device?.id);
     const read = () => Number(get(env.ls, key)) || 0;
     const raise = (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined);
-    // An earlier version kept one for the whole browser.
-    const old = device && get(env.ls, OLD_FLOOR);
-    if (old) {
-      raise(Number(old) || 0);
-      if (read() >= (Number(old) || 0)) put(env.ls, OLD_FLOOR, null);
-    }
     return { get: read, raise };
   }, [env, device?.id]);
   const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox });

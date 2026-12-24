@@ -4,9 +4,8 @@
 // differ. A line that says nothing, only or next speaks just for the calendars read whole and lately (Read), and nothing
 // here ever says he is free.
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
-import type { Calendar } from "./calendar-live";
+import type { Calendar, Trouble } from "./calendar-live";
 import type { NoticeAction } from "./model";
-import type { Reason } from "./snapshot";
 import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;
@@ -83,6 +82,14 @@ export function entries(days: DaysAhead): Entry[] {
       else e.back = Math.max(e.back ?? end, end);
     }
   }
+  // A school run holds the drive there, the bell and the drive home. The bell is the start or the end of the school day it
+  // is for, whichever falls in it: that is its time, and its start is when to leave.
+  for (const r of days.events) {
+    const [run, school] = [out.get(r.k), out.get(r.o ?? "")];
+    if (r.c !== "school" || !run || !school || school.allDay || run.allDay) continue;
+    const bells = [school.from, school.to].filter((t) => t >= run.from && t <= run.to);
+    if (bells.length === 1 && bells[0] > run.from) [run.leave, run.from] = [run.from, bells[0]];
+  }
   let last: Entry | null = null;
   for (const [s, e] of days.work) {
     const [from, to] = [Date.parse(s), Date.parse(e)];
@@ -127,14 +134,13 @@ function dayHere(ms: number): string {
 }
 // A time under a day's name, with its own date when that is another one on this device's clock.
 const stamp = (ms: number, d: Pick<Day, "day">) => (dayHere(ms) === d.day ? full(ms) : dated(ms));
-// Its end, with a date when that is a day away or more.
-const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : dated(e.to));
 const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${stamp(e.to, d)}` : stamp(e.from, d));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
-  const [a, b] = [full(e.from), till(e, d)];
+  // The end has its date when that isn't its start's.
+  const [a, b] = [full(e.from), stamp(e.to, { day: dayHere(e.from) })];
   if (whole(e, d) || e.from < d.from || e.from === e.to) return [from(e, d), null];
-  return [from(e, d), `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
+  return [from(e, d), `to ${a.slice(-2) === b.slice(-2) ? b.slice(0, -3) : b}`];
 }
 // When to leave, still true once it has passed, gone once the event has begun. An old copy (no `now`) says what was planned.
 export function leaveLine(e: Entry, now: Date | null, d?: Pick<Day, "day">): string | null {
@@ -187,7 +193,7 @@ export function nothing({ read }: Day, when: string, more = false): string {
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
-  if (next) return next.from > now.getTime() ? `${sure(day) ? "" : "Next here: "}${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${till(next, day)}`;
+  if (next) return next.from > now.getTime() ? `${sure(day) ? "" : "Next here: "}${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${stamp(next.to, day)}`;
   const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
   if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
@@ -201,11 +207,15 @@ export const dayName = (day: string, away: boolean) => `${longDay(day)}${away ? 
 
 // An event's own day and time in full, on this device's clock, for its sheet.
 export function eventWhen(e: Entry): string {
+  if (e.title === UNSHOWN && e.allDay) return `${longDay(e.allDay[0])}, time not known`;
   if (e.allDay) return e.allDay[0] === e.allDay[1] ? `${longDay(e.allDay[0])}, all day` : e.allDay.map(longDay).join(" to ");
   const [a, z] = [e.from, e.to].map((ms) => new Date(ms).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }));
   return a !== z ? `${a}, ${full(e.from)} to ${z}, ${full(e.to)}` : `${a}, ${full(e.from)}${e.from === e.to ? "" : ` to ${full(e.to)}`}`;
 }
 
+// One event's own address: the page with its sheet open. What follows the # never leaves the device.
+export const eventPath = (k: string) => `/days#event=${k}`;
+export const eventAt = (hash: unknown) => (typeof hash === "string" && /^#?event=([\w-]{1,64})$/.exec(hash)?.[1]) || null;
 // Work is only a time, and what couldn't be shown is only that: neither opens.
 export const opens = (e: Entry) => !e.work && e.title !== UNSHOWN;
 // Its drive, for its sheet. An old copy (no `now`) says what was planned.
@@ -229,6 +239,7 @@ export const WHY: Record<Calendar["state"], string | null> = {
   nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
   nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
   opening: "Opening your calendar…",
+  noboard: "It shows here once the site has loaded.",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
   stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
@@ -272,7 +283,8 @@ export const stale = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(
 export const aged = (days: DaysAhead, now: Date) => `${cap(asOf(days.made, now))}. ${stale(days, now) ? "It may be wrong about today." : "Changes since may be missing."}`;
 
 // Why the newest isn't shown, and that it is tried again: never something for him to do.
-export const FAILED: Record<Exclude<Reason, "signin">, string> = {
+export const FAILED: Record<Exclude<Trouble, "signin">, string> = {
+  fault: "Something went wrong getting your calendar.",
   offline: "No signal.",
   slow: "The site is taking too long to answer.",
   notallowed: "The site didn't let this device's request through.",
@@ -282,7 +294,7 @@ export const FAILED: Record<Exclude<Reason, "signin">, string> = {
 };
 export const AGAIN = "It's tried again every few minutes.";
 
-export function calendarNotice(days: DaysAhead, reason: Reason | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
+export function calendarNotice(days: DaysAhead, reason: Trouble | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
   if (!reason && !offline && !late(days, now)) return null;
   const when = madeWhen(days.made, now).replace(/^(at|on) /, "");
   const of = `This is from ${when}${stale(days, now) ? ", so it may be wrong about today" : late(days, now) ? ", and changes since may be missing" : ""}.`;

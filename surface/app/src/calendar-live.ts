@@ -18,14 +18,16 @@ export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
 
 // off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
-// nohome: the board names no key of home's.
+// nohome: the board names no key of home's. noboard: there is no board to go by.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
 // device yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: days.
+// fault: the site answered with an error, or something failed that has no name of its own.
+export type Trouble = Reason | "fault";
 export interface Calendar {
-  state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "stopped" | "open";
+  state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "stopped" | "open";
   days: DaysAhead | null;
-  reason: Reason | null;
+  reason: Trouble | null;
   offline: boolean;
   busy: boolean;
   refresh: () => Promise<void>;
@@ -59,15 +61,22 @@ export interface Floor {
 }
 export async function fetchParcel(device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
   const held = kept?.parcel ?? null;
+  // Only what came can be unreadable: an error page isn't an update.
+  let came = false;
+  const get: NonNullable<Parameters<typeof loadJson>[2]> = async (u, init) => {
+    const res = await (fetchImpl ?? fetch)(u, init);
+    came = !!res.ok;
+    return res;
+  };
   type Got = { ok: true; kept: Kept } | { ok: false; reason: Reason };
   const got = await loadJson<Got>(
     CALENDAR_PATH,
     (raw) => (parcelProblem(raw) ? { ok: false, reason: "unreadable" } : { ok: true, kept: { parcel: raw as Parcel, stopped: false } }),
-    fetchImpl,
+    get,
     { [DEVICE_HEADER]: device },
     { 404: { ok: true, kept: { parcel: held, stopped: !!kept?.stopped } }, 410: { ok: true, kept: { parcel: held, stopped: true } } },
   );
-  if (!got.ok) throw new LoadError(got.reason);
+  if (!got.ok) throw got.reason === "unreadable" && !came ? new Error("the site answered with an error") : new LoadError(got.reason);
   if (got.kept.stopped && held) floor.raise(held.n + 1);
   const next = got.kept.parcel;
   if (!next || next === held) return got.kept;
@@ -95,8 +104,7 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox }:
   const kept = q.data;
   const stopped = !!kept?.stopped;
   // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
-  const least = useMemo(() => floor.get(), [floor]);
-  const under = !!kept?.parcel && kept.parcel.n < least;
+  const under = !!kept?.parcel && kept.parcel.n < floor.get();
   const parcel = stopped || under ? null : kept?.parcel;
   const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened } | null>(null);
   useEffect(() => {
@@ -129,13 +137,17 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox }:
       setBusy(false);
     }
   }, [refetch, ready]);
+  // Another tab took a newer one: this one asks for it now, not at its next turn.
+  useEffect(() => {
+    if (ready && under) void refetch();
+  }, [ready, under, refetch]);
   // The last one opened stays up while a newer one opens, and only for the keys it was opened with.
   const got = ready && parcel && opened?.box === box ? opened.got : null;
   const days = got && typeof got === "object" ? got : null;
   const state: Calendar["state"] =
     phase === "off" ? "off"
     : phase === "loading" ? "opening"
-    : phase === "waiting" && !board ? "none"
+    : phase === "waiting" && !board ? "noboard"
     : phase !== "ready" ? (removed ? "removed" : "add")
     : !box ? "nokey"
     : !inbox ? "nohome"
@@ -146,6 +158,6 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox }:
     : !q.error && !got ? "opening"
     : "none";
   // A fault kept from an earlier visit is no Error any more, and says nothing of this one.
-  const reason = q.error instanceof LoadError ? q.error.reason : q.error instanceof Error ? "unreadable" : typeof got === "string" ? "unverified" : null;
+  const reason = q.error instanceof LoadError ? q.error.reason : q.error instanceof Error ? "fault" : typeof got === "string" ? "unverified" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }

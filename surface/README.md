@@ -1079,14 +1079,21 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
   It follows the newest copy: an event gone from it says so and offers no directions, one from an old copy says how old, and
   with the days hidden the sheet shows none. Work and what couldn't be shown open nothing.
+- One event's address is `/days#event=<its k>` (`eventPath`): the page opens with that event's sheet up. What follows the `#`
+  never leaves the device.
+- A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
+  (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
-  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id.
+  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
+- Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
+  retry promised.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
   day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
-  time whose own date isn't the day it is listed under carries that date.
+  time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
 - One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
