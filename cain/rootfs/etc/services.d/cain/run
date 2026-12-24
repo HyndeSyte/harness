@@ -270,10 +270,11 @@ bashio::log.info "Cain's start: ${mode/own/as his own user}${held:+, his session
 # that the App keeps restarting. Every start of this script (an s6-only restart too) clears any stop mark
 # and keeps start_id as the last start record. A start after a stop the Supervisor asked for, and the first two
 # within 10 minutes of a version change (the update's own restart), aren't counted there; asked starts
-# are counted in their own window instead (more than 6 in 60 minutes: the App keeps being restarted). An install itself
-# counts in no window, and the asked and combined counts start afresh there.
+# are counted in their own window instead (more than 6 in 60 minutes: the App keeps being restarted). An install's
+# own start, known by start_id, counts in neither the asked nor the combined window but in its own (more than 8 in
+# 60 minutes: the App keeps being reinstalled).
 # Nothing here restores or rolls back anything.
-[ "$version" = unknown ] || timeout 30 bun "$OPT/probe/main.ts" install "$version" 2>&1 || true
+[ "$version" = unknown ] || timeout 30 bun "$OPT/probe/main.ts" install "$version" "${start_id:-}" 2>&1 || true
 timeout 30 bun "$OPT/probe/main.ts" boot "${start_id:-}" 2>&1 || true
 
 # What each way of running reads where. The old way keeps 0.11.0's places; the new one the

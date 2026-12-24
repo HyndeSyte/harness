@@ -33,7 +33,8 @@
 # exit), "boots" (repeated starts of his App's container: more than 3 counted in 30 minutes), "asked"
 # (repeated asked restarts of the App: more than 6 in 60 minutes or more than 12 in 24 hours, each stop
 # requested), "all" (every start together, whatever its kind: more than 8 in 60 minutes or more than 12 in
-# 24 hours, with the counts by kind), "update" (the early-exit, unseen, container, asked-restart or
+# 24 hours, with the counts by kind), "installs" (his App's version changed more than 8 times in 60 minutes or
+# more than 24 in 24 hours), "update" (the early-exit, unseen, container, asked-restart or
 # combined-start loop within a day of a version change: what changed;
 # nothing rolls back by itself; outside that day no alarm names an update), "turn"
 # (a turn of his at work for 2 hours without a break) and "tamper" (the probe's folders aren't the App's
@@ -163,7 +164,7 @@ UNSURE_S="${NOTICE_UNSURE_S:-86400}"   # (0.35.8, round 2, 4) how long a sign-in
 FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minutes) and the minute between ticks
 GROUPS_ALL="stop session switch screen deliver phone probe login restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
-GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
+GROUPS_ALL+=" usage signinend installs"   # probe/ahead.ts; installs: probe/main.ts checkBoots
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM.
 waits() { local h="${NOTICE_HOUR:-$(date +%-H)}"; case "$1" in usage-most|signin-ends|surface-stopped) [ "$h" -lt 9 ] || [ "$h" -ge 21 ] ;; *) return 1 ;; esac; }
 
@@ -191,6 +192,7 @@ group_of() {
     boots) echo boots ;;
     asked-loop) echo asked ;;
     start-loop) echo all ;;
+    install-loop) echo installs ;;
     update-exits|update-unseen|update-boots|update-asked|update-starts) echo update ;;
     unseen-loop) echo unseen ;;
     turn-long) echo turn ;;
@@ -287,6 +289,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App keeps being restarted: it was asked to stop or restart more than 6 times in an hour or more than 12 times in a day${c}, so Cain can't stay up. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     start-loop) T="Cain's App keeps starting"
       M="Cain's App keeps starting: counting every start together, whatever its kind (requested restarts, restarts with no clean stop recorded, restarts of his session after an early or an error exit, and plain starts), it started more than 8 times in an hour or more than 12 times in a day${c}. Each kind is also counted on its own; this count catches a mix of them. Requested ones are named in the Supervisor's log. Nothing rolls back by itself. $DETAILS" ;;
+    install-loop) T="Cain's App keeps being reinstalled"
+      M="Cain's App keeps being reinstalled: its version changed more than 8 times in an hour or more than 24 times in a day${c}, so Cain can't stay up. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-exits) T="Cain keeps exiting early since his update"
       M="Cain's session has exited early several times since the update to ${2:-his last version}. The App keeps starting it by itself, and nothing rolls back by itself. $DETAILS" ;;
     update-unseen) T="Cain's session keeps restarting since his update"
@@ -378,6 +382,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     boots) CT="Cain's App stopped restarting"; CM="Cain's App container has stopped starting again and again." ;;
     asked) CT="Cain's App stopped being restarted"; CM="Cain's App is no longer being restarted again and again." ;;
     all) CT="Cain's App stopped starting again and again"; CM="Cain's App has stopped starting again and again, counting every kind of start." ;;
+    installs) CT="Cain's App stopped being reinstalled"; CM="Cain's App has stopped changing version again and again." ;;
     update) CT="Cain has settled since his update"; CM="Cain has settled since his update: his session and his App stay up." ;;
     unseen) CT="Cain's session stays up"; CM="Cain's session has stopped restarting again and again." ;;
     turn) CT="Cain's long turn ended"; CM="Cain's long turn ended: his screen is free again." ;;
@@ -544,7 +549,7 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
 # one still not through keeps its own alarm, sent again alone by the next tick, as any alarm his bot missed.
 # tells prints "took <alarm>" for each alarm it raised (its tell's exit 0 or 1), so the probe keeps the flag
 # of exactly those.
-RESTART_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop update-exits update-unseen update-boots update-asked update-starts "
+RESTART_KINDS=" restarts self-loop unseen-loop boots asked-loop start-loop install-loop update-exits update-unseen update-boots update-asked update-starts "
 MOMENT_MAX=2000
 hold_text() {   # hold_text <group> <text> <quiet|push>
   local i
@@ -725,7 +730,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0 bad
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
-    usage|signinend) groups="$1" ;;
+    usage|signinend|installs) groups="$1" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;

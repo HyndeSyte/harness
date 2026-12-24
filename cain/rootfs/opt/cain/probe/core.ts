@@ -750,7 +750,7 @@ export function exitCause(count: string, code: string | null, line: string | nul
 }
 // The boots file: one "<epoch seconds> <kind>" line per start of the App's container, in /data:
 // "boot" counts; "asked" (after a stop the Supervisor asked for) and "update" (one of the first two
-// within UPDATE_BOOT_S of a version change) don't.
+// within UPDATE_BOOT_S of a version change) don't. A third word "install" marks the start an install made.
 export type BootKind = "boot" | "asked" | "update";
 export function bootKind(o: { now: number; stopAsked: boolean; install: Install | null; bootsText: string }): BootKind {
   if (o.stopAsked) return "asked";
@@ -768,12 +768,12 @@ export function tooManyBoots(boots: number[], now: number): boolean { return sta
 export function parseAsked(text: string): number[] { return startLines(text, /^asked$/); }
 // Asked starts in two windows: more than 6 in 60 minutes, or (eighth round) more than 12 in 24 hours, so a
 // requested restart every 11 minutes (at most 6 an hour) all day can't stay under them.
-export function tooManyAsked(asked: number[], now: number): boolean {
-  return startsIn(asked, now, 0, ASKED_WINDOW_S) > ASKED_MAX || startsIn(asked, now, 0, ASKED_DAY_S) > ASKED_DAY_MAX;
+export function tooManyAsked(asked: number[], now: number, sinceInstall = asked): boolean {
+  return startsIn(sinceInstall, now, 0, ASKED_WINDOW_S) > ASKED_MAX || startsIn(asked, now, 0, ASKED_DAY_S) > ASKED_DAY_MAX;
 }
 // The count an asked alarm gives, with its window: the tighter window that tripped.
-export function askedCount(asked: number[], now: number): string {
-  const n60 = startsIn(asked, now, 0, ASKED_WINDOW_S);
+export function askedCount(asked: number[], now: number, sinceInstall = asked): string {
+  const n60 = startsIn(sinceInstall, now, 0, ASKED_WINDOW_S);
   return n60 > ASKED_MAX ? `${n60} in 60 minutes` : `${startsIn(asked, now, 0, ASKED_DAY_S)} in 24 hours`;
 }
 
@@ -806,28 +806,55 @@ export function allStarts(bootsText: string, startsText: string): AnyStart[] {
   }
   return out.sort((a, b) => a.at - b.at);
 }
-// An install is not a start that counts, and the count starts afresh there (Dec 24: a morning of installs was
-// told as "Cain's App keeps starting"). The lines of a boots or starts file that still count: those since the
-// last known change of version, and in the boots file (boots) not the install's own start either, the first one,
-// kept moments after it. The same version starting again always counts, so a loop on a bad new version alarms
-// at the same limits. Everything counts with no version known before (a record lost at every start can't hide
-// a loop), or with the clock behind the install.
+// -- installs among the starts -------------------------------------------------------------------------
+// The start an install made doesn't count toward the combined or the asked windows (Dec 24: a day of installs was
+// told as "Cain's App keeps starting"). recordBoot marks it in the boots file by its own id ("update install"). The
+// hour's count starts afresh at the last install; the day's doesn't, so a slow loop across installs still adds up.
 export const INSTALL_START_S = 60;
-export function sinceInstall(fileText: string, i: Install | null, now: number, boots: boolean): string {
-  if (!i || !i.previous || !(i.at > 0) || i.at > now) return fileText;
-  const at = (l: string) => Number(l.trim().split(/\s+/)[0]);
-  const rows = fileText.split("\n").filter((l) => l.trim() && at(l) >= i.at);
-  if (boots && rows.length && at(rows[0]) - i.at <= INSTALL_START_S) rows.shift();
-  return rows.join("\n");
+export interface CountFrom { hour: number; day: number }
+// Where each count starts. day: since, when the App first marked its installs (0 with no version known before).
+// hour: the last install too, but only one with a version known before it (a record lost at every start can't
+// hide a loop), not ahead of the clock, and with a start of the App kept near it or since (INSTALL_START_S).
+export function countFrom(bootsText: string, i: Install | null, now: number): CountFrom {
+  const day = i && Number(i.since) > 0 && i.since! <= now ? i.since! : 0;
+  if (!i || !i.previous || !(i.at > 0) || i.at > now) return { hour: day, day };
+  const newest = Math.max(0, ...startLines(bootsText, /./));
+  return { hour: i.at - newest > INSTALL_START_S ? day : Math.max(day, i.at), day };
 }
-export function tooManyAll(all: AnyStart[], now: number): boolean {
-  const at = all.map((s) => s.at);
-  return startsIn(at, now, 0, ALL_WINDOW_S) > ALL_MAX || startsIn(at, now, 0, ALL_DAY_S) > ALL_DAY_MAX;
+// The lines of a boots or starts file that count from then on: an install's own start isn't one.
+export function countedSince(fileText: string, from: number): string {
+  return fileText.split("\n").filter((l) => { const f = l.trim().split(/\s+/); return Number(f[0]) >= from && !f.slice(2).includes("install"); }).join("\n");
+}
+// The installs in windows of their own, so two versions that alternate can't stay silent. The busiest on record,
+// all wanted, is 5 in an hour and 13 in a day (Dec 24).
+export const INSTALLS_MAX = 8;
+export const INSTALLS_DAY_MAX = 24;
+export function parseInstalls(bootsText: string): number[] {
+  return startLines(bootsText.split("\n").filter((l) => l.trim().split(/\s+/).slice(2).includes("install")).join("\n"), /./);
+}
+export function tooManyInstalls(at: number[], now: number): boolean {
+  return startsIn(at, now, 0, ALL_WINDOW_S) > INSTALLS_MAX || startsIn(at, now, 0, ALL_DAY_S) > INSTALLS_DAY_MAX;
+}
+export function installsCount(at: number[], now: number): string {
+  const n60 = startsIn(at, now, 0, ALL_WINDOW_S);
+  return n60 > INSTALLS_MAX ? `${n60} in 60 minutes` : `${startsIn(at, now, 0, ALL_DAY_S)} in 24 hours`;
+}
+// An alarm that stood at an install isn't taken down because the count started afresh there: it stays until
+// QUIET_S after the install and the last counted start. raised: when it was told.
+export const QUIET_S = 30 * 60;
+export function keptThroughInstall(raised: number, i: Install | null, starts: number[], now: number): boolean {
+  if (!i || !i.previous || !(i.at > raised) || i.at > now) return false;
+  return now - Math.max(i.at, ...starts.filter((t) => t <= now)) < QUIET_S;
+}
+// sinceInstall: the starts the hour counts (countFrom); all of them, when there is no install among them.
+export function tooManyAll(all: AnyStart[], now: number, sinceInstall = all): boolean {
+  const at = (l: AnyStart[]) => l.map((s) => s.at);
+  return startsIn(at(sinceInstall), now, 0, ALL_WINDOW_S) > ALL_MAX || startsIn(at(all), now, 0, ALL_DAY_S) > ALL_DAY_MAX;
 }
 // The cause the combined alarm carries: the count in the tighter window that tripped, then the counts by
 // kind in that window ("9 starts in an hour: 5 asked, 3 with no clean stop recorded, 1 plain").
-export function allCount(all: AnyStart[], now: number): string {
-  const in60 = all.filter((s) => s.at > now - ALL_WINDOW_S && s.at <= now);
+export function allCount(all: AnyStart[], now: number, sinceInstall = all): string {
+  const in60 = sinceInstall.filter((s) => s.at > now - ALL_WINDOW_S && s.at <= now);
   const hour = in60.length > ALL_MAX;
   const inWin = hour ? in60 : all.filter((s) => s.at > now - ALL_DAY_S && s.at <= now);
   const parts = CLASS_WORDS.map(([k, w]) => [inWin.filter((s) => s.kind === k).length, w] as const).filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
@@ -840,7 +867,8 @@ export function pruneStarts(text: string, now: number): string {
 }
 
 // -- installs ---------------------------------------------------------------------------------------
-export interface Install { id: string; version: string; previous: string | null; at: number }
+// start: the id of the start that made it; since: when the App first marked its installs' starts (countFrom).
+export interface Install { id: string; version: string; previous: string | null; at: number; start?: string; since?: number }
 const VERSION = /^\d+\.\d+\.\d+$/;
 // The install record after a start that runs this version. A version that can't be read changes nothing.
 // Cain 0.15.0: a first record (none before) is an install too, at this start, so its day is watched. On

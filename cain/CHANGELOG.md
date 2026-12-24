@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.25
+
+- Installing several updates of Cain in one day no longer tells you that his App keeps starting, or keeps being restarted. A real restart loop still does, at the same limits, a new version's own included.
+- If a loop is going on when an update is installed, its alarm stays up until 30 minutes have passed without another start, so you aren't told it is over too early.
+- If his App's version keeps changing, more than 8 times in an hour or 24 in a day, you hear "Cain's App keeps being reinstalled".
+
 ## 0.35.18
 
 - Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.

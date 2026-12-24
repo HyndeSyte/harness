@@ -62,10 +62,11 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, sinceInstall, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
+import { countFrom, countedSince, installsCount, keptThroughInstall, parseInstalls, tooManyInstalls } from "./core";
 import type { SigninState } from "../c1/signin-facts";
 import { HEAL_PASS_S, STOP_BOUND_S } from "./core";
 import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
@@ -958,6 +959,8 @@ export function recordStart(p: Paths, now: number, end: string, notice: PassDeps
   return checkStarts(p, now, notice);
 }
 const flagOf = (p: Paths, k: string) => `${p.alarmed}-${k}`;
+// When a standing alarm was told, as its flag keeps it.
+const raisedAt = (flag: string) => Number((text(flag) ?? "").trim()) || 0;
 
 // -- one message per moment (Cain 0.27.2) -----------------------------------------------------------------
 // The restart alarms one probe call raises (one container start, one start of his session, or one pass's
@@ -1064,16 +1067,20 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // session's restarts after an early exit, an unseen end or a late error exit, in one window. More than 8
 // in 60 minutes, or more than 12 in 24 hours: "Cain's App keeps starting", with the counts by kind, and
 // within a day of an install the update line; down once both are back under. An install's own start isn't
-// counted, and the count starts afresh there (core.ts sinceInstall).
+// counted, and the hour's count starts afresh there (core.ts countFrom); an alarm standing then stays up until
+// 30 quiet minutes have passed.
 export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
   const i = json<Install>(p.install);
-  const all = allStarts(sinceInstall(text(p.boots) ?? "", i, now, true), sinceInstall(text(p.starts) ?? "", i, now, false));
+  const boots = text(p.boots) ?? "", starts = text(p.starts) ?? "";
+  const from = countFrom(boots, i, now);
+  const since = (at: number) => allStarts(countedSince(boots, at), countedSince(starts, at));
+  const all = since(from.day), hour = since(from.hour);
   const flag = flagOf(p, "all");
-  if (tooManyAll(all, now)) {
-    if (!flagged(notice, flag) && raise(notice, "start-loop", allCount(all, now), flag, now)) {
+  if (tooManyAll(all, now, hour)) {
+    if (!flagged(notice, flag) && raise(notice, "start-loop", allCount(all, now, hour), flag, now)) {
       sayUpdate(p, now, "update-starts", notice);
     }
-  } else if (exists(flag)) {
+  } else if (exists(flag) && !keptThroughInstall(raisedAt(flag), i, all.map((s) => s.at), now)) {
     if (notice("clear", "all") <= 1) rm(flag);
   }
 }
@@ -1091,10 +1098,13 @@ export function recordBoot(p: Paths, now: number, notice: PassDeps["notice"], st
   if (!exists(p.booted)) {
     writeWhole(p.booted, `${now}\n`);
     const self = takeSelfMark(p, now, last);
-    kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install: json<Install>(p.install), bootsText: text(p.boots) ?? "" });
+    const install = json<Install>(p.install);
+    kind = self ? "asked" : bootKind({ now, stopAsked: takeStopMark(p, now, last), install, bootsText: text(p.boots) ?? "" });
+    // The start an install made, known by its id: marked, so the counts leave it out.
+    const made = install?.previous && START_ID.test(start) && install.start === start ? " install" : "";
     if (self) rm(p.stopAsked);
     // A restart the App asked for itself counts as an asked one, its requester and cause named.
-    addLine(p.boots, self ? `${now} asked self:${self}` : `${now} ${kind}`, now);
+    addLine(p.boots, (self ? `${now} asked self:${self}` : `${now} ${kind}`) + made, now);
     checkBoots(p, now, notice);
   } else if (exists(p.stopAsked)) log("a stop mark left by a restart of the run script alone: cleared");
   rm(p.stopAsked); rm(p.term);
@@ -1115,20 +1125,29 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   }
   // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
   // more than 12 in 24 hours is "Cain's App keeps being restarted", each stop requested; within a day of an
-  // install the update line too. An install is a requested stop too: it isn't counted, and the count starts afresh there.
-  const counted = sinceInstall(text(p.boots) ?? "", json<Install>(p.install), now, true);
-  const asked = parseAsked(counted);
+  // install the update line too. An install is a requested stop too: left out, as in checkAll.
+  const all = text(p.boots) ?? "", i = json<Install>(p.install), from = countFrom(all, i, now);
+  const counted = countedSince(all, from.day);
+  const asked = parseAsked(counted), askedHour = parseAsked(countedSince(all, from.hour));
   const aflag = flagOf(p, "asked");
-  if (tooManyAsked(asked, now)) {
+  if (tooManyAsked(asked, now, askedHour)) {
     // The App's own restarts among them are named with their cause (Cain 0.15.0).
     const own = counted.split("\n").map((l) => l.trim().split(/\s+/))
       .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
     const ownWords = own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : "";
-    if (!flagged(notice, aflag) && raise(notice, "asked-loop", `${askedCount(asked, now)}${ownWords}`, aflag, now)) {
+    if (!flagged(notice, aflag) && raise(notice, "asked-loop", `${askedCount(asked, now, askedHour)}${ownWords}`, aflag, now)) {
       sayUpdate(p, now, "update-asked", notice);
     }
-  } else if (exists(aflag)) {
+  } else if (exists(aflag) && !keptThroughInstall(raisedAt(aflag), i, asked, now)) {
     if (notice("clear", "asked") <= 1) rm(aflag);
+  }
+  // The installs themselves: more than 8 in 60 minutes or more than 24 in 24 hours is "Cain's App keeps being reinstalled".
+  const installs = parseInstalls(all);
+  const iflag = flagOf(p, "installs");
+  if (tooManyInstalls(installs, now)) {
+    if (!flagged(notice, iflag)) raise(notice, "install-loop", installsCount(installs, now), iflag, now);
+  } else if (exists(iflag)) {
+    if (notice("clear", "installs") <= 1) rm(iflag);
   }
   checkAll(p, now, notice);
   updateDown(p, notice);
@@ -1170,9 +1189,13 @@ export function selfRestart(p: Paths, now: number, kind: string, sw: Switch, sta
   }
   return d.decision;
 }
-export function recordInstall(p: Paths, version: string, now: number): Install | null {
+// The record moves only on a real change of version. start: the id of the start that made it, for recordBoot. since:
+// the starts before the first install kept this way aren't told apart, so the day's count leaves them out; 0, every
+// start counts, with no version known before.
+export function recordInstall(p: Paths, version: string, now: number, start = ""): Install | null {
   const prev = json<Install>(p.install);
-  const { install, fresh } = afterStart(prev, version, now);
+  const { install: next, fresh } = afterStart(prev, version, now);
+  const install = fresh && next ? { ...next, start, since: prev ? prev.since ?? now : 0 } : next;
   if (install && install !== prev) writeWhole(p.install, JSON.stringify(install));
   if (fresh && install) log(`installed: Cain ${install.version} (${install.previous ? `was ${install.previous}` : "no install on record before"}); the next 24 hours are watched`);
   return install;
@@ -1303,7 +1326,7 @@ if (import.meta.main) {
     } else if (cmd === "self-report") {
       console.log(selfReport(parseSelfRows(text(p.selfRows) ?? ""), now(), tz));
     } else if (cmd === "install") {
-      const i = recordInstall(p, arg ?? "", now());
+      const i = recordInstall(p, arg ?? "", now(), idArg(process.argv[4]));
       console.log(i ? `${i.version} since ${i.at || "before the probe"}` : "no version");
     } else {
       console.error("usage: main.ts loop | pass | install <version> | boot <start id> | session-asked <id> | stop-asked <id> <start id> [t0] | stop-finish <code> <signal> [t0] | fresh-take <id> <mode> | lock-selftest <folder> | fresh-done <id> <pass> | session-gone <id> | session-start <code> <id> | self-restart <kind> <on|off|unknown> <start id> <cause> | self-report | folders");
