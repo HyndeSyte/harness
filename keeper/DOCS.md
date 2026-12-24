@@ -1077,6 +1077,40 @@ messages still owed to the old check are dropped.
   that hangs later than about 5 minutes in among them; the same version installed again; the wrong code under the right
   version number (the build id is logged, not checked); a channel that doesn't reach your phone.
 
+## What Keeper holds about installs (0.4.0)
+
+For installs that may one day go in with no tap. None does today, and Cain's link doesn't
+use this yet.
+
+- **The pause** starts when the install watch (`harness_alert`) finds a bad new Harness version. Only your tap ends it.
+- **What failed** is kept for good: the version, and its head if the link named it before the install. A failed version
+  never counts as well again, even reinstalled and working (its "working again" message still comes). Once named, a version
+  keeps its head for good (`drill-spent/hold-heads`, appended, which backups leave out): the same word again changes
+  nothing, another head for it is refused, and so is a head or version that failed. The list of names Keeper works from holds
+  at most 20: a name makes room once its version was judged, and a name for a version not installed goes after 14 days (its
+  head stays bound). What failed is also appended, one line each, to `drill-spent/hold-failed`, which backups leave out and
+  every start reads back whole. A line there not read whole, or not written, pages you once and shows as `journal_ok` and
+  `journal_error` in `GET /installs`.
+- **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
+- **Stricter or looser.** Cain's App token can stop, switch off or pause. Looser takes a word the link's Ship key signs for
+  your tap, with a challenge from Keeper that works once, for 10 minutes. Every Stop, switch off, pause or bad install voids
+  the open challenge of its own hold, whether a tap was on record or not, so a word asked for before it is refused after it.
+  When Cain's token cancels a tap on its way three times in a day for one hold, you are paged once that day.
+- **Not known is held.** A state that is damaged, an older Keeper's or put back from a backup is held until you tap again. A
+  mark Keeper's backups leave out (`drill-spent/hold-mark`) tells that from a power cut, which costs no tap. It carries a
+  counter that goes up at every hold, every spent challenge and every change of the Ship key or its enrollment (a new pin, a
+  key-confirm, a rotation attested); a state behind it counts as restored. The Ship key counts here only as that mark names
+  it (its enrollment and fingerprint), never the state's own copy, and only while it is confirmed, so a restored,
+  rotated-out key can't loosen anything. With no mark file (0.4.0's first start, or `drill-spent/hold-init` there and the
+  mark gone: a restore) no key counts until you confirm it again.
+- **A failed read is not known.** The first Supervisor read that fails or can't be read makes the installed version "not known".
+- **A mark not written** pages you once (Keeper's own alert check), and `GET /installs` shows `mark_ok` and `mark_error`
+  until one is written again. Until then, the next start holds everything as if restored.
+- **It never says yes yet:** Keeper keeps no record that its watch was drilled.
+- **What it can't do.** A Stop counts here only once the link told Keeper. After this update, a restore, a stop of over 10 minutes or with the mark
+  gone, confirm the Ship key again (key-code, key-confirm) before a tap counts here. A downgrade to an older Keeper keeps no hold: what
+  failed while it ran isn't known, and only `drill-spent/hold-failed` brings back what failed before.
+
 ## Its service
 
 On Home Assistant's internal App network only (port 8097, no host port), each call with the calling
@@ -1105,6 +1139,9 @@ App's token (`Authorization: Bearer <token>`):
 - `POST /rotation/attest` (Cain's token only, 0.1.9): `{attestation}`, your tap on the link's card, signed by the
   link's Ship key and checked against the pinned, confirmed key; (0.1.10) version 2, bound to that enrollment, the old
   key's id and that challenge, which it spends.
+- `GET /installs?app=&version=&head=` (Cain's token only, 0.4.0): what is held and why, the installed version's `state`,
+  whether the one `offered` failed, `mark_ok`, `mark_error`, `journal_ok` and `journal_error`; the enrollment nested under `enrollment`, so it never
+  overrides the answer. `POST /installs`: `{do: stop | ask | pause | challenge | word}` (`hold.ts`).
 
 From inside Keeper's own container only, on its own loopback listener (0.1.6: `127.0.0.1:8096`, never the
 App network's): `drill-record`, `phone-test`, `phone-confirm <code> <check>...`, `key-confirm <fingerprint>

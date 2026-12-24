@@ -431,6 +431,25 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
+// (0.4.0) hold.ts's mark, in a folder Keeper's backups leave out already. An old one left could match a restore. Beside it, what
+// failed and each version's head binding, one line each, only ever appended (synced), so a restore or a downgrade of the state
+// can't lose them (a line not whole reads as null); and hold-init, written once at this disk's first start.
+export function holdMark(dir = DRILL_SPENT_PATH) {
+  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`, failed = join(dir, "hold-failed"), heads = join(dir, "hold-heads"), init = join(dir, "hold-init");
+  const lines = (file: string): unknown[] => {
+    let text = ""; try { text = readFileSync(file, "utf8"); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return [null]; } });
+  };
+  const append = (file: string, v: unknown): void => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(file, FS.O_WRONLY | FS.O_CREAT | FS.O_APPEND, 0o600);
+    try { writeSync(fd, `${JSON.stringify(v)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  };
+  return { read: (): any => readJson(path), write: (v: unknown): void => {
+    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
+  }, failed: () => lines(failed), fail: (f: unknown) => append(failed, f), heads: () => lines(heads), bind: (f: unknown) => append(heads, f),
+  inited: (): boolean => existsSync(init), init: (): void => append(init, { at: Date.now() }) };
+}
 async function serve(): Promise<void> {
   const token = process.env.SUPERVISOR_TOKEN ?? "";
   delete process.env.SUPERVISOR_TOKEN;
@@ -472,6 +491,7 @@ async function serve(): Promise<void> {
   const held = await sup.selfOptions().catch(() => null);
   if (held) k.useOptions(held);
   else k.optionsUnreadable();                     // (0.1.9) counts as the old option present until a read answers
+  k.hold.file = holdMark();
   k.start();
   const o = k.opts;
   log(`Keeper ${version} watching ${o.watch.join(", ") || "nothing"}; Healthchecks ${k.armable() ? "set" : "not all set, so the keeper is not armable"}`);
@@ -497,7 +517,7 @@ async function serve(): Promise<void> {
   readReports();
   setInterval(readReports, POLL_MS);
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
-  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
+  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);

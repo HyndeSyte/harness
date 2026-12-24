@@ -168,6 +168,7 @@ import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as ed
 import { type ArchiveFile, budgetWhy, type Needle, SCAN_VERSION, type ScanResult, scanFile } from "./scan.ts";
 import { NOT_KNOWN, parseReportEntry } from "./report.ts";
 import { type InstallRec, parseInstalls } from "./install.ts";
+import { type Hold, InstallHold, parseHold } from "./hold.ts";
 
 export const PROTOCOL = 1;                       // the verdict protocol version, bound into the armed state
 export const BACKUP_SCOPE = "app-only";          // the backup scope bound into the armed state
@@ -676,6 +677,7 @@ export interface State {
   mhbRec?: MhbRec;                               // (0.1.6) the missed-heartbeat drill, confirmed
   hcRwSaid?: string;                             // (0.1.6) the read-write key already paged (its hash)
   installs?: Record<string, InstallRec>;         // (0.3.0) the install watch's records (install.ts); absent until it is on
+  hold?: Hold;                                   // (0.4.0) hold.ts; absent: all is held
   queue: QueueItem[];
   hcPinged: number;
   hcDelivered: number;                           // the last heartbeat ping Healthchecks answered 2xx
@@ -869,8 +871,13 @@ export class Keeper {
     this.st = loadState(saved);
     if (!this.st.createdAt) { this.st.createdAt = d.now(); d.log(`state created at ${new Date(this.st.createdAt).toISOString()}: Ship tokens issued before it are refused`); }
     try { this.hcKey = s(d.hcKeyStore?.load() ?? ""); } catch { this.hcKey = ""; }
+    const f = saved as any; if (f?.format === 1 && f.hold) this.st.hold = parseHold(f.hold);   // (0.4.0)
   }
 
+  readonly hold = new InstallHold({ now: () => this.now(), st: () => this.st, save: () => this.save(), log: (l) => this.d.log(l),
+    pin: () => { const p = this.st.pinnedKey, key = p?.enrollId && p.key === this.opts.ship_public_key ? shipKey(p.key) : null; return key && { key, enroll: p!.enrollId!, fp: keyFp(p!.key), confirmed: !!p!.confirmed }; },
+    open: () => this.open().map((a) => a.id), fault: (l, kind) => this.holdFault(l, kind) });
+  private holdFault(line: string, kind: string): void { this.owner(this.d.self, kind, line, true); }
   // (0.1.7) Every state write moves the enrollment counter on.
   save(): boolean { this.st.counter++; return this.d.save(this.st) !== false; }
   // (0.1.7) The claim record's lock: claim, cancel and consume (and expiry) run one at a time, in order.
@@ -1152,6 +1159,7 @@ export class Keeper {
     if (!pin) {
       const fp = keyFp(o);
       this.st.pinnedKey = { key: o, fp, at: this.now() };
+      this.hold.keyed();   // (0.4.0)
       this.d.log(`pinned the Ship public key, fingerprint ${fp}, unconfirmed (0.1.5): no registration is accepted until the owner confirms it at the device: key-code for a code (0.1.9: never printed at start), then key-confirm ${fp} <code>`);
       this.notice(this.d.self, "key pinned", `Keeper pinned Cain's link's Ship key, fingerprint ${fp}. It accepts no install until you confirm that fingerprint at the device (key-confirm), checked against cain/SHIP_KEY_FINGERPRINT in the repository.`,
         "Keeper's Ship key notice done.");
@@ -1187,6 +1195,7 @@ export class Keeper {
     const now = this.now();
     this.st.pinnedKey = { key: o, fp: cur, at: p?.key === o ? p.at : now, confirmed: now, enrollId: randomBytes(8).toString("hex") };
     delete this.st.keyChangeSaid; delete this.st.enrollRefused;
+    this.hold.keyed();   // (0.4.0)
     this.d.log(`the owner confirmed the Ship key with fingerprint ${cur} at the device (it replaces ${was}); enrollment ${this.st.pinnedKey.enrollId}, state created ${new Date(this.st.createdAt).toISOString()}`);
     this.save();
     return { ok: true, why: "" };
@@ -1623,6 +1632,7 @@ export class Keeper {
       }
       if (!f.live()) return no("the attestation's step ran out of time");
       this.st.rotation = { id: o.id, attestedAt: now, tried, tok: tid, proof: old ? ROTATION_PROOF_TRIED : ROTATION_PROOF_TAP };
+      this.hold.keyed();   // (0.4.0)
       this.d.log(`the old Healthchecks key ${o.id} is attested as rotated by the owner's tap (the link's signed attestation, enrollment ${pin!.enrollId}; ${old ? `the old key ${tried}` : "no old key was kept: attested by your tap only"})`);
       this.arm();
       this.save();
@@ -1644,6 +1654,7 @@ export class Keeper {
       // (0.1.5) and the Ship key must be confirmed again at the device before any registration counts.
       if (this.st.pinnedKey?.confirmed) { delete this.st.pinnedKey.confirmed; this.d.log("the pinned Ship key needs the owner's key-confirm again (a rewound state)"); }
     }
+    this.hold.start();   // (0.4.0) after the rule above: a rewound key isn't taken as confirmed
     // (0.1.7) a drill that ran when Keeper stopped is interrupted: its code no longer counts
     const running = this.drillRunning(now);
     if (running) this.interruptDrill(running, "Keeper restarted");
