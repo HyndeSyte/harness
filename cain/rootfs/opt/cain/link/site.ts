@@ -95,6 +95,8 @@ export interface Posted { id: string; chat_id: string; user: string; user_id: st
 interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
+// A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
+const tapWaits = (p: Posting | undefined): boolean => !!p?.tap && isPosted(p.posted);
 // The digest of a signed talk envelope, as the posting marker keeps it.
 export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
 // A message that couldn't be delivered is tried again after TALK_RETRY_MS, doubling up to POLL_BACKOFF_MAX_MS, and
@@ -855,14 +857,14 @@ export class SiteAnswers {
       const tries = s.tries + 1;
       // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
       // says it waits, and the alarm stands).
-      // A tap kept there is exempt in its own right: the calendar App may have acted on it, so it is never said as not
-      // delivered, whatever else changes about how messages wait. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
-      const keptTap = !!st.posting?.[key]?.tap && !!st.posting[key].kept;
-      if (tries < TALK_TRIES_MAX || keptTap || st.posting?.[key]?.kept) {
+      const wait = (): void => {
         st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
         this.d.store.saveState(st);
-        continue;
-      }
+      };
+      // A tap whose copy is in his DM is exempt in its own right, kept in his talk yet or not: it is never said as not
+      // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
+      if (tapWaits(st.posting?.[key])) { wait(); continue; }
+      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
       // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
       st.stuck = stuck;
       st.nonces[key] = now;
@@ -882,7 +884,7 @@ export class SiteAnswers {
     // A tap in his DM waits only for the calendar App's word, and may have been acted on: never said as not delivered.
     let tap = false;
     const st = this.d.store.state();
-    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (st.posting?.[k]?.tap && st.posting[k].kept) tap = true; else long = true; }
+    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
     // again because one of them recovered, and clears once none is. All together fit notice.sh's 160 characters.
     // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
