@@ -428,13 +428,19 @@ def test_caldav_update_and_delete_send_if_match(c):
     assert c.fake.family() == {} and not c.store.owned(w.key).live
 
 
-def test_caldav_stale_version_is_a_conflict(c):
+def test_caldav_edited_since_the_read_keeps_the_words_and_during_the_write_is_a_conflict(c):
     w = copy_want()
     c.w.apply(Op(CREATE, FAMILY, w.key, w), c.fence)
     row = c.store.owned(w.key)
-    c.fake.human_edit(path_of(w.key), "SUMMARY:Sam - Dentist", "SUMMARY:Sam - Dentist (moved)")
-    r = c.w.apply(Op(UPDATE, FAMILY, w.key, copy_want(start=T + timedelta(hours=3)), row, row.etag), c.fence)
-    assert r.state == CONFLICT and "(moved)" in c.fake.events[path_of(w.key)][1]
+    c.fake.human_edit(path_of(w.key), "SUMMARY:Sam - Dentist", "SUMMARY:Sam - Dentist (forms)")
+    moved = copy_want(start=T + timedelta(hours=3))
+    c.fake.before_write = lambda: c.fake.human_edit(path_of(w.key), "(forms)", "(two forms)")
+    r = c.w.apply(Op(UPDATE, FAMILY, w.key, moved, row, row.etag), c.fence)
+    assert r.state == CONFLICT and "(two forms)" in c.fake.events[path_of(w.key)][1]
+    assert c.w.apply(Op(UPDATE, FAMILY, w.key, moved, row, row.etag), c.fence).state == ss.READBACK
+    block = caldav_block(c.fake.events[path_of(w.key)][1])
+    assert (block.title, block.start) == ("Sam - Dentist (two forms)", moved.start)
+    assert c.store.owned(w.key).title == "Sam - Dentist"        # what the sync wrote: the next change starts from it
 
 
 def test_caldav_family_copy_deleted_by_hand_is_made_again(c):

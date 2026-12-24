@@ -19,12 +19,14 @@ Only TransportError is caught (inside the clients), as everywhere: the stop sign
 from __future__ import annotations
 
 import hashlib
+import re
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import caldav, google_cal, ical, sync_plan
+from . import caldav, family_copy, google_cal, ical, sync_plan
 from .ledger import iso
 from .sync_model import FAMILY, PERSONAL, Want
 from .sync_store import (CONFIRMED, CREATE, DELETE, FAILED, LIVE, READBACK, UNKNOWN, UPDATE, JournalRow,
@@ -92,6 +94,7 @@ class Block:
     private: bool = True
     free: bool | None = None        # None: as its title says
     wrote: str = ""                 # just written, not read since: the hash it was written with
+    theirs: bool = False            # a Family copy made into an event of their own (caldav_block): never touched
 
     def content_hash(self) -> str:
         return self.wrote or hash_of(self.title, self.start, self.end, self.all_day, self.location,
@@ -173,7 +176,63 @@ def paced(ops: list[Op], limit: int) -> list[Op]:
     return sorted((o for o in ops if o.key not in held), key=lambda o: not hides(o))
 
 
+def _fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) != "Mn").casefold()
+
+
+def merged(ours: str, wrote: str, theirs: str) -> str:
+    """_merged, and when the change hides a trip's place, no word of that place in it, however it was typed: each goes
+    where it stands whole. If part of one may be left, or is in another word, what is whose can't be told: ours alone."""
+    place, away = family_copy.place_of(wrote), family_copy.AWAY
+    if family_copy.place_of(ours) != away or place in ("", away):
+        return _merged(ours, wrote, theirs)
+    words = re.findall(r"\w+", place)
+    if not words:
+        return ours
+    first = iter([] if re.search(rf"\b{away}\b", theirs, re.I) else [away])
+    theirs = re.sub(r"(?<!\w)" + r"\W+".join(map(re.escape, words)) + r"(?!\w)", lambda _: next(first, ""), theirs,
+                    flags=re.I)
+    left, own, words = _fold(theirs), re.findall(r"\w+", _fold(ours)), [_fold(w) for w in words]
+    if "".join(words) in left or any(
+            w not in own and (w in left if len(w) > 3 else re.search(rf"\b{w}\b", left)) for w in words):
+        return ours
+    return " ".join(_merged(ours, wrote.replace(f" - {place}", f" - {away}", 1), theirs).split())
+
+
+def _merged(ours: str, wrote: str, theirs: str) -> str:
+    """What a Family copy is called when both sides may have changed it: `wrote` is what this last called it, `ours`
+    what it is called now, `theirs` what the calendar shows. This's own words follow the event; the words a family
+    member typed stay (ONESYNC.md, "Family copies")."""
+    def at(words: str) -> re.Pattern:       # whole words: "Sam - Dentist" isn't in "Sam - Dentistry"
+        return re.compile(rf"(?<!\w){re.escape(words)}(?!\w)")
+    if not theirs.strip():
+        return ours
+    if not wrote.strip():
+        return theirs                       # no telling which words were this's
+    if at(wrote).search(theirs):
+        if wrote in ours and at(ours).search(theirs):
+            return theirs                   # it says ours already
+        return at(wrote).sub(lambda _: ours, theirs, count=1)
+    # Reworded by hand: only the words of ours that changed, if they are still there, once.
+    old, new = wrote.split(), ours.split()
+    while old and new and old[0] == new[0]:
+        del old[0], new[0]
+    while old and new and old[-1] == new[-1]:
+        del old[-1], new[-1]
+    gone = at(" ".join(old))
+    return gone.sub(lambda _: " ".join(new), theirs) if old and new and len(gone.findall(theirs)) == 1 else theirs
+
+
+def strays(row: OwnedRow, want: Want, block: Block) -> bool:
+    """A Family copy that isn't as it should be. Its times are the event's alone; its name, only while blank or when
+    the event's own words changed: words typed on it are no difference."""
+    return row.written_hash != want_hash(want) or not block.title.strip() or \
+        (_norm(block.start), _norm(block.end)) != (_norm(want.start), _norm(want.end))
+
+
 def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
+    if want.cal == FAMILY and block is not None:
+        return strays(row, want, block)
     if row.written_hash != want_hash(want):         # the want moved on
         return block is None or not (looks_only(row, want) and _his_look(row, block))
     return block is not None and not block.says(row.written_hash)    # a hand edit
@@ -191,8 +250,9 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
     """The ops that bring `cal` to its wants. `actual`: what a read found for our ids (ext_id or href
     -> Block); one not in it wasn't found. `proof(row)`: an owned block with no want may go (its
     source proven gone, or a rule reason). Personal blocks he deleted by hand (a cancelled read of
-    our id) give an exception, never a write; Family copies he deleted are made again. `held(source)`:
-    a source a read couldn't place; every block for it is left exactly as it is (no op at all)."""
+    our id) give an exception, never a write; Family copies he deleted are made again, and one a family
+    member made their own is left. `held(source)`: a source a read couldn't place; every block for it is left exactly as
+    it is (no op at all)."""
     ops: list[Op] = []
     for key in sorted(set(wants) | set(owned)):
         want, row = wants.get(key), owned.get(key)
@@ -207,6 +267,8 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
                 ops.append(Op(CREATE, cal, key, want, row))
             continue
         block = _found(actual, row)
+        if block is not None and block.theirs:
+            continue
         guard = block.etag if block is not None and block.etag else row.etag
         if cal == PERSONAL and block is not None and block.cancelled:
             ops.append(Op(EXCEPTION, cal, key, want, row))
@@ -253,6 +315,7 @@ def _same(after: dict, block: Block) -> bool:
         s, e = when_of(after["start"]), when_of(after["end"])
     except (KeyError, ValueError):
         return False
+    after = {**after, "title": after.get("shown", after.get("title"))}      # with a family member's words (merged)
     if after.get("marked"):
         block = replace(block, private=False)
     return (block.title == after.get("title") and type(s) is type(block.start) and type(e) is type(block.end)
@@ -543,23 +606,26 @@ def _caldav_why(out: caldav.Outcome) -> str:
 
 
 def caldav_block(ics: str, etag: str = "") -> Block | None:
-    """Our one event in a resource, for reconcile's `actual`. None when it can't be read."""
+    """Our event in a resource, for reconcile's `actual`. None when it can't be read. One that now repeats, has people
+    invited or has a day of its own is `theirs`: writing or removing it could change days this knows nothing of, or
+    send mail to the people on it."""
     try:
         _, events = ical.parse_calendar(ics)
-        if len(events) != 1:
-            return None
         ev = events[0]
-        start, end = (ical.parse_when(ev.first(n), timezone.utc) for n in ("DTSTART", "DTEND"))
-    except (ical.Unreadable, AttributeError, TypeError, ValueError):
+        start = ical.parse_when(ev.first("DTSTART"), timezone.utc)
+        end = ical.parse_when(ev.first("DTEND"), timezone.utc) if ev.first("DTEND") else \
+            start + ical.parse_duration(ev.first("DURATION").value)
+    except (ical.Unreadable, AttributeError, IndexError, TypeError, ValueError):
         return None
     summary = ev.first("SUMMARY")
     status = ev.first("STATUS")
     return Block(ical.unescape(summary.value) if summary else "", start, end, not isinstance(start, datetime), etag,
-                 bool(status and status.value.strip().upper() == "CANCELLED"))
+                 bool(status and status.value.strip().upper() == "CANCELLED"), theirs=not caldav._is_plain(ics))
 
 
 class CalDavWriter(_Writer):
-    """Family copies: build_copy_ics's shape (times only), at a fixed href per key."""
+    """Family copies: made in build_copy_ics's shape (times only), at a fixed href per key, and changed where they are,
+    so what a family member added stays (ONESYNC.md, "Family copies")."""
     cal = FAMILY
 
     def __init__(self, client: caldav.FamilyCalDav, store: SyncStore):
@@ -568,23 +634,6 @@ class CalDavWriter(_Writer):
 
     def _href(self, ext_id: str) -> str:
         return ext_id
-
-    def _ics(self, key: str, after: dict) -> str:
-        return caldav.build_sync_ics(after.get("uid") or caldav_uid(key), key, after["title"],
-                                     when_of(after["start"]), when_of(after["end"]), self.store.ledger.now())
-
-    def _uid_at(self, key: str, href: str) -> str:
-        """The uid of the block at this href, as last read. A copy adopted from the old copier keeps the
-        uid it was made with (an href holds one uid for its life); ours otherwise."""
-        src = self.store.source(FAMILY).get(caldav.href_path(href))
-        if src is not None:
-            try:
-                _, events = ical.parse_calendar(src.raw)
-            except (ical.Unreadable, ValueError):
-                events = []
-            if len(events) == 1 and events[0].uid:
-                return events[0].uid
-        return caldav_uid(key)
 
     def _read(self, j: JournalRow) -> tuple[str, str]:
         out, body = self.client.fetch(j.ext_id)
@@ -598,10 +647,10 @@ class CalDavWriter(_Writer):
         except (ical.Unreadable, ValueError):
             return "foreign", etag
         uid = (j.after or {}).get("uid") or caldav_uid(j.key)
-        if len(events) != 1 or events[0].uid != uid or events[0].first(caldav.MARKER) is None:
+        if not events or any(e.uid != uid for e in events) or events[0].first(caldav.MARKER) is None:
             return "foreign", etag
         block = caldav_block(body, etag)
-        if block is None:
+        if block is None or block.theirs:
             return "differs", etag
         if block.cancelled:
             return "gone", etag
@@ -616,7 +665,8 @@ class CalDavWriter(_Writer):
         jid, stop = self._start(op.key, CREATE, href, 0, before, after, fence)
         if stop:
             return stop
-        out = self.client.put_new(href, self._ics(op.key, after))
+        out = self.client.put_new(href, caldav.build_sync_ics(caldav_uid(op.key), op.key, op.want.title, op.want.start,
+                                                              op.want.end, self.store.ledger.now()))
         if out.kind == "ok":
             return self._settle(self.store.journal(jid), landed=True)
         if out.kind in ("unknown", "changed"):
@@ -626,15 +676,27 @@ class CalDavWriter(_Writer):
         return self._fail(jid, href, _caldav_why(out))
 
     def _update(self, op: Op, fence: int) -> Result:
-        row = op.row
-        after = _after(op.want)
-        uid = self._uid_at(op.key, row.ext_id)
+        """Read now and written over that version alone, so a word typed since the last read is kept too."""
+        row, w = op.row, op.want
+        out, body = self.client.fetch(row.ext_id)
+        if out.kind != "ok":
+            why = "it couldn't be read before the change" if out.kind == "failed" else _caldav_why(out)
+            return Result(FAILED, why, None, row.ext_id)
+        block = caldav_block(body, out.etag or "")
+        if block is None or block.theirs:
+            return Result(CONFLICT, "it changed since it was read", None, row.ext_id)
+        after = _after(w)
+        shown = merged(w.title, row.title, block.title)
+        if shown != w.title:
+            after["shown"] = shown
+        uid = ical.parse_calendar(body)[1][0].uid
         if uid != caldav_uid(op.key):
             after["uid"] = uid              # an adopted copy: its uid stays at its href
+        ics = caldav.edit_sync_ics(body, op.key, shown, w.start, w.end, self.store.ledger.now())
         jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
         if stop:
             return stop
-        out = self.client.replace(row.ext_id, op.etag, self._ics(op.key, after))
+        out = self.client.replace(row.ext_id, block.etag or op.etag, ics)
         if out.kind == "ok":
             return self._settle(self.store.journal(jid), landed=True)
         if out.kind == "unknown":

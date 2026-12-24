@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.10
+
+- What your family adds to a copy on Family stays when the copy is renewed or moved: a place, a note, an alert, a link, a color, and words typed into its title.
+- When both changed, the times follow your event, the copy's own words follow it too, and what someone typed is kept. A copy moved by hand goes back to your event's time.
+- A copy someone made to repeat, or invited people to, is left as it is. If it then no longer matches your Gmail, you are told once, with its day. Your family is asked nothing.
+- A copy still comes off Family when you cancel its event, mark it free or move it more than 60 days out, with what was added to it. You get one line about it, with the event and its day. If the copy has to be made again, it comes back without what your family had added.
+- When a trip's place must not show, it leaves the copy's title too, also when someone retyped it.
+
 ## 0.29.9
 
 - Blocks on your Gmail calendar say which event they are for, like "Swim lesson" or "Drive to Swim lesson", and the block over an event has its place.

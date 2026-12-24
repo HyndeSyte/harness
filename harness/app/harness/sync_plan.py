@@ -260,7 +260,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
     sources = [s for s in personal if not s.ours and not s.cancelled and not s.transparent
                and s.partstat.upper() not in _NOT_GOING]
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
-    planned = family_copy.plan([s.occurrence() for s in sources], cfg.name or "x", cfg.tz)
+    planned = family_copy.plan([s.occurrence() for s in sources], cfg.name or "x", cfg.tz, _shared)
     away: set[date] = set()
     stays = []
     for copy_key in sorted(planned):

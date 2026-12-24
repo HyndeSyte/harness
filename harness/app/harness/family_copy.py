@@ -12,7 +12,7 @@ What keeps that safe without a tap:
     there, and a wrong guess only blocks an hour.
   * It changes only its own copies, and copies he made by hand that it took over. Those
     must carry his name, since Family holds everyone's events. A copy someone has since
-    edited is left alone for good.
+    edited is left alone for good (the one sync goes on following it: ONESYNC.md, "Family copies").
   * Nothing is removed, or taken as removed, on one read. It takes two good reads in a
     row. Many going at once is held back for a while as a sign the read is wrong, and the
     hold ends, since visits that really ended have to come off. His own copies stay while
@@ -34,6 +34,7 @@ import os
 import re
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import caldav, calendar_feed, google_cal, ical
@@ -141,6 +142,7 @@ _STAY = re.compile(r"stay at\b(?! home\b)", re.I)
 _FLIGHT = re.compile(r"flight to ((?:[A-Za-z'-]+ ){0,2}[A-Za-z'-]+) \(([A-Z0-9]{2} ?[0-9]{1,4})\)",
                      re.I)
 MAX_CITY = 24
+AWAY = "away"                  # a trip with no place, or with one that may not be shown
 _NAME = re.compile(r"[^\W\d_]+(?:[ '-][^\W\d_]+){0,3}")
 _STOP = frozenset({"with", "and", "the", "at", "to", "for", "from", "of", "in", "on", "my"})
 
@@ -218,12 +220,20 @@ def _flight_words(flight: ical.Occurrence | None, label: str, tz: ZoneInfo) -> s
     return f"{label} {local:%a} {hour}:{local:%M} {'PM' if local.hour >= 12 else 'AM'} {number}"
 
 
+def place_of(title: str) -> str:
+    """The word or the place in a copy's title, as plan() builds it."""
+    m = re.fullmatch(r".*? - (.+?)(?: \(.*\))?", title)
+    return m[1] if m else ""
+
+
 def _his(occ: ical.Occurrence) -> bool:
     return not occ.organizer or occ.organizer == occ.calendar.casefold()
 
 
-def plan(occurrences: list[ical.Occurrence], name: str, tz: str) -> dict[str, Want]:
-    """What Family should hold, from Gmail alone. Every title is built here."""
+def plan(occurrences: list[ical.Occurrence], name: str, tz: str,
+         shown: Callable[[str], str] = str) -> dict[str, Want]:
+    """What Family should hold, from Gmail alone. Every title is built here. `shown`: the one sync's rule for what
+    may be shown (sync_plan._shared), for a trip's place: the only words of his a copy has."""
     local = ZoneInfo(tz)
     gmail = [o for o in occurrences if is_gmail(o) and _his(o) and not google_cal.is_sync(o.uid)]
     flights = sorted((o for o in gmail if _is_flight(o)), key=lambda f: f.start)
@@ -239,10 +249,10 @@ def plan(occurrences: list[ical.Occurrence], name: str, tz: str) -> dict[str, Wa
         back = next((f for f in flights if _first_day(f.start, local) == last
                      and f not in leaving), None)
         last = max(last, first)
-        place = " ".join(_FLIGHT.match(arrive.summary).group(1).split()) if arrive else "away"
+        place = shown(" ".join(_FLIGHT.match(arrive.summary).group(1).split())) if arrive else ""
         legs = ", ".join(x for x in (_flight_words(there, "out", local),
                                      _flight_words(back, "back", local)) if x)
-        title = f"{name} - {place}" + (f" ({legs})" if legs else "")
+        title = f"{name} - {place or AWAY}" + (f" ({legs})" if legs else "")
         away.append((first, last))
         out[_key(stay)] = Want(_key(stay), TRIP, title, first, last + timedelta(days=1))
     for o in gmail:
@@ -625,6 +635,9 @@ class FamilyCopy:
 
     def _move(self, row, item, want: Want) -> str:
         now = self.ledger.now()
+        if row["hand"] and caldav.details(item.data):
+            self._leave(row, "edited")     # it has a place or a note: ours in its place would lose it
+            return ""
         if row["hand"]:
             # Takes over his copy: removed, and ours written in its place.
             out = self.client.remove_hand_copy(item.href, item.etag, item.data)

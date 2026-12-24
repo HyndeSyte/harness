@@ -1646,8 +1646,10 @@ and `/status` says if the Gmail calendar isn't being read.
 - **Yours by hand:** a matching event with your first name in it is taken over, not doubled. It's
   replaced only when the event changes on Gmail. Events with other people, repeating ones and
   anyone else's are never touched.
-- **Removed or edited on Family:** a copy someone edits is left alone. A copy someone removes
-  isn't put back, and two removed of a kind stops that kind.
+- **Added to on Family:** a place, a note or words in the title someone adds to a copy stay, and the
+  copy goes on following your event's times. One someone made to repeat, or invited people to, is left alone.
+  When a copy with something added comes off (you cancel the event, say), you get one line with its name and day.
+- **Removed on Family:** a copy someone removes isn't put back, and two removed of a kind stops that kind.
 - **Many at once:** up to three cancelled together come off after two reads. More than that looks
   like it could be a bad read, so the digest says so and it waits about three hours. Events of yours
   that it took over stay on Family while your Gmail calendar reads as empty or much shorter than usual.
