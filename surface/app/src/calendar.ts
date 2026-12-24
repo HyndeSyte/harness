@@ -17,12 +17,15 @@ export interface Entry {
   title: string;
   from: number;
   to: number;
-  allDay: boolean;
+  allDay: [string, string] | null; // the first day and the last
   family: boolean; // on the Family calendar, not his own
   work: boolean;
   his: boolean; // his to be at: his own, work, or a Family event with a drive of his
   leave: number | null;
+  back: number | null; // when the drive home ends
   place: string | null;
+  series: boolean;
+  guests: boolean;
 }
 
 // What a clock on the wall at home shows then, as if it were UTC. A parcel in a zone this browser doesn't know never
@@ -54,7 +57,7 @@ export function awayLine(days: DaysAhead, now: Date): string | null {
 }
 
 // A drive or a school run names the event it is for (o): one before it says when to leave, one after it
-// adds nothing. One whose event isn't here keeps a line of its own. Work comes only as busy times: a line for each
+// when he is back. One whose event isn't here keeps a line of its own. Work comes only as busy times: a line for each
 // stretch, those that touch joined.
 export function entries(days: DaysAhead): Entry[] {
   const out = new Map<string, Entry>();
@@ -63,8 +66,8 @@ export function entries(days: DaysAhead): Entry[] {
   const trips = new Set(days.events.filter((e) => e.o && (e.c === "drive" || e.c === "school") && !allDay(e)));
   const line = (e: DayEvent) =>
     out.set(e.k, {
-      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e), family: e.c === "family", work: false, his: e.c !== "family",
-      leave: null, place: e.p ?? null,
+      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, plusDays(e.e, -1)] : null, family: e.c === "family", work: false, his: e.c !== "family",
+      leave: null, back: null, place: e.p ?? null, series: !!e.r, guests: !!e.g,
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
   for (const t of trips) {
@@ -73,14 +76,16 @@ export function entries(days: DaysAhead): Entry[] {
     if (!e || e.allDay) line(t);
     else {
       e.his = true;
+      const end = Date.parse(t.e);
       if (s < e.from) e.leave = Math.min(e.leave ?? s, s);
+      else e.back = Math.max(e.back ?? end, end);
     }
   }
   let last: Entry | null = null;
   for (const [s, e] of days.work) {
     const [from, to] = [Date.parse(s), Date.parse(e)];
     if (last && from <= last.to) last.to = Math.max(last.to, to);
-    else out.set(`work:${s}`, (last = { k: `work:${s}`, title: "Work", from, to, allDay: false, family: false, work: true, his: true, leave: null, place: null }));
+    else out.set(`work:${s}`, (last = { k: `work:${s}`, title: "Work", from, to, allDay: null, family: false, work: true, his: true, leave: null, back: null, place: null, series: false, guests: false }));
   }
   return [...out.values()].sort((a, b) => a.from - b.from || a.to - b.to);
 }
@@ -99,10 +104,10 @@ export function dayOf(days: DaysAhead, all: Entry[], day: string): Day | null {
   d.list = all.filter((e) => e.from < d.to && (e.to > d.from || e.from >= d.from)).sort((x, y) => Number(whole(y, d)) - Number(whole(x, d)));
   return d;
 }
-export const whole = (e: Entry, d: Day) => e.allDay || (e.from <= d.from && e.to >= d.to);
+export const whole = (e: Entry, d: Day) => !!e.allDay || (e.from <= d.from && e.to >= d.to);
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
-const full = (ms: number) => clock(new Date(ms).toISOString());
+export const full = (ms: number) => clock(new Date(ms).toISOString());
 const from = (e: Entry, d: Day) => (whole(e, d) ? "All day" : e.from < d.from ? `Until ${full(e.to)}` : full(e.from));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
@@ -120,11 +125,17 @@ export function clash(e: Entry, d: Day): string | null {
   const o = d.list.slice(0, d.list.indexOf(e)).filter((x) => x.his && !whole(x, d) && x.to > go).pop();
   return o ? `${o.to > e.from ? "Starts" : "Time to leave is"} before ${cut(o.title)} ends` : null;
 }
+// Where a day stands in something that lasts several: "Day 2 of 4".
+export function dayCount(e: Entry, d: Day): string | null {
+  if (!e.allDay || e.allDay[0] === e.allDay[1]) return null;
+  const n = (a: string, z: string) => Math.round((utcOf(z) - utcOf(a)) / (24 * HOUR)) + 1;
+  return `Day ${n(e.allDay[0], d.day)} of ${n(...e.allDay)}`;
+}
 // The word a line carries: on now, or the one that is next.
 export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) => (now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) ? "Now" : e === next ? "Next" : null);
 // A line as a screen reader says it, in one go.
 export function spoken(e: Entry, d: Day, next: Entry | null, now: Date | null): string {
-  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now), clash(e, d), e.place];
+  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", dayCount(e, d), leaveLine(e, now), clash(e, d), e.place];
   return [mark(e, d, next, now), ...lines].filter(Boolean).join(". ");
 }
 
@@ -157,6 +168,17 @@ export function dayHeading(days: DaysAhead, day: Day, tomorrow: Day | null, now:
 }
 
 export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+
+// An event's own day and time in full, on this device's clock, for its sheet.
+export function eventWhen(e: Entry): string {
+  if (e.allDay) return e.allDay[0] === e.allDay[1] ? `${longDay(e.allDay[0])}, all day` : e.allDay.map(longDay).join(" to ");
+  const [a, z] = [e.from, e.to].map((ms) => new Date(ms).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }));
+  return a !== z ? `${a}, ${full(e.from)} to ${z}, ${full(e.to)}` : `${a}, ${full(e.from)}${e.from === e.to ? "" : ` to ${full(e.to)}`}`;
+}
+
+// A place a map can find: a house number and a street. A room, a link or a town alone gets no button.
+export const isStreet = (p: string | null): p is string => !!p && !p.includes("://") && /(^|,\s*|\s-\s)\d+[A-Za-z]?\s+[A-Za-z0-9.' ]*[A-Za-z]{2}/.test(p);
+export const directions = (place: string) => `https://maps.apple.com/?daddr=${encodeURIComponent(place)}`;
 
 // --- Home's row -------------------------------------------------------------------------------------------
 

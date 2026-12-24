@@ -7,7 +7,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { DEVICE_HEADER, openCalendar, parcelProblem, replaces, type DaysAhead, type Parcel } from "../../shared/calendar";
 import type { Phase } from "./answering";
-import { BOARD_KEY, LoadError } from "./data";
+import { config } from "./config";
+import { BOARD_KEY, LoadError, useNow } from "./data";
 import type { StoredDevice } from "./device";
 import { loadJson, type Reason } from "./snapshot";
 
@@ -31,7 +32,16 @@ export interface Calendar {
 export const CALENDAR_OFF: Calendar = { state: "off", days: null, reason: null, offline: false, busy: false, refresh: async () => {} };
 export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 
-export const useCalendar = (): Calendar => useContext(CalendarContext);
+export function useCalendar(): Calendar {
+  const live = useContext(CalendarContext);
+  const now = useNow();
+  return useMemo(() => {
+    if (!config.fixture) return live;
+    // Dev only, as fetchBoard's: made-up days.
+    const { makeDays } = require("./dev/fixture") as typeof import("./dev/fixture");
+    return { ...CALENDAR_OFF, state: "open", days: makeDays(now) };
+  }, [live, now]);
+}
 
 type Opened = Awaited<ReturnType<typeof openCalendar>>;
 // What is kept, sealed: the newest parcel, or null when home hasn't sent one. stopped: the Worker said this isn't one

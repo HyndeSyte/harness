@@ -1073,6 +1073,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
+- An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
 - The highest parcel number a device opened is remembered apart from the copy, so a wipe never lets an older one back in.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, work, or a Family event with a drive of his. Two such things that overlap say

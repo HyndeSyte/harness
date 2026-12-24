@@ -1,7 +1,7 @@
 // The calendar's pieces: one day's lines. What is on now, next, clashing or Family is a word, never a look alone.
 import { useContext, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import { clash, leaveLine, mark, over, spoken, times, type Day, type Entry } from "../calendar";
+import { clash, dayCount, leaveLine, mark, over, spoken, times, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -21,20 +21,18 @@ function Family() {
   );
 }
 
-function Row({ e, day, next, now }: { e: Entry; day: Day; next: Entry | null; now: Date | null }) {
+function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | null; now: Date | null; onOpen: (e: Entry) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const [at, to] = times(e, day);
-  const [on, leave, both] = [mark(e, day, next, now), leaveLine(e, now), clash(e, day)];
+  const [on, count, leave, both] = [mark(e, day, next, now), dayCount(e, day), leaveLine(e, now), clash(e, day)];
   const up = e === next;
   // With large text the time stands over the title, so neither is squeezed.
   const tall = scale > 1.2;
-  return (
-    // A screen reader gets one line that says it all, and none of the drawn pieces.
-    <View role="listitem" testID={`event-${e.k}`} style={[up ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }], tall ? styles.tall : null]}>
-      <T style={styles.spoken} testID="spoken">
-        {spoken(e, day, next, now)}
-      </T>
+  const said = spoken(e, day, next, now);
+  const look = [up ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }], tall ? styles.tall : null];
+  const drawn = (
+    <>
       <View {...unread} style={tall ? styles.title : styles.time}>
         <T variant="subheadStrong" style={styles.digits}>
           {at}
@@ -57,6 +55,7 @@ function Row({ e, day, next, now }: { e: Entry; day: Day; next: Entry | null; no
           </T>
           {e.family ? <Family /> : null}
         </View>
+        {count ? <T variant="subhead">{count}</T> : null}
         {leave ? (
           <View style={styles.leave}>
             <Icon name="vehicles" size={18} color={theme.muted} />
@@ -72,18 +71,33 @@ function Row({ e, day, next, now }: { e: Entry; day: Day; next: Entry | null; no
           </T>
         ) : null}
       </View>
+    </>
+  );
+  // One stop and one line for a screen reader, none of the drawn pieces. Work is only a time, so there is nothing to open.
+  return (
+    <View role="listitem">
+      {e.work ? (
+        <View testID={`event-${e.k}`} style={look}>
+          <T style={styles.spoken}>{said}</T>
+          {drawn}
+        </View>
+      ) : (
+        <Press onPress={() => onOpen(e)} label={said} testID={`event-${e.k}`} style={look}>
+          {drawn}
+        </Press>
+      )}
     </View>
   );
 }
 
 // One day: what is over folded to one line, then the rest, the next thing raised. An old copy has no `now`: nothing in it
 // is called over, on now or next.
-export function DayList({ day, now, next }: { day: Day; now: Date | null; next: Entry | null }) {
+export function DayList({ day, now, next, onOpen }: { day: Day; now: Date | null; next: Entry | null; onOpen: (e: Entry) => void }) {
   const theme = useTheme();
   const [open, setOpen] = useState(false);
   const done = now ? day.list.filter((e) => over(e, now)) : [];
   const rest = day.list.filter((e) => !done.includes(e));
-  const row = (e: Entry) => <Row key={e.k} e={e} day={day} next={next} now={now} />;
+  const row = (e: Entry) => <Row key={e.k} e={e} day={day} next={next} now={now} onOpen={onOpen} />;
   return (
     <View testID="day">
       {done.length ? (

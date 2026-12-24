@@ -1,17 +1,17 @@
 import { QueryClient, QueryClientProvider, dehydrate } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
+import { Linking } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
-import { awayLine, clash, dayOf, entries, homeRow, leaveLine, missing, nextOf, times, todayAt } from "../src/calendar";
+import { awayLine, clash, dayCount, dayOf, directions, entries, eventWhen, homeRow, isStreet, leaveLine, missing, nextOf, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
-import { makeFixture } from "../src/dev/fixture";
+import { makeDays, makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
-import { makeDays } from "./fixtures/days";
 
 // His calendar on the site: what a parcel becomes on the page and on Home, what each fault says, and that this
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
@@ -64,7 +64,7 @@ describe("a parcel as days", () => {
     ]);
     const all = entries(d);
     expect(all.map((e) => e.k)).toEqual(["dentist", "lost"]);
-    expect(all[0].leave).toBe(Date.parse(at(5, 10, 5)));
+    expect([all[0].leave, all[0].back]).toEqual([Date.parse(at(5, 10, 5)), Date.parse(at(5, 11, 25))]);
   });
 
   test("an all-day event is on each day it names and no other; one past midnight is on both; one ending at midnight on one", () => {
@@ -197,11 +197,65 @@ describe("the page", () => {
 
   test("a screen reader hears each line once and whole", () => {
     show(makeDays(now));
-    const said = screen.getAllByTestId("spoken").map((n) => n.textContent);
+    const said = screen.getAllByTestId(/^event-/).map((n) => n.getAttribute("aria-label"));
     expect(said).toContain("Next. 10:30 AM to 11:15, Dentist. Leave by 10:05 AM. Mill House Dental, 12 Mill Lane, Appleford");
     expect(said).toContain("3:15 PM to 3:45, Pickup. Family. Maple School");
     // Everything else in a line is hidden from it.
-    for (const row of screen.getAllByTestId(/^event-/)) for (const el of [...row.children].slice(1)) expect(el.getAttribute("aria-hidden")).toBe("true");
+    for (const row of screen.getAllByTestId(/^event-/)) for (const el of row.querySelectorAll("*")) if ([...el.childNodes].some((n) => n.nodeType === 3)) expect(el.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  test("work is a line to read, not one to open", () => {
+    show(daysOf([ev("a", at(5, 10), at(5, 11))], { read: { me: made, family: made, work: made }, work: [[at(5, 13), at(5, 14)]] }));
+    const work = screen.getByTestId(`event-work:${at(5, 13)}`);
+    expect([work.tagName, work.getAttribute("role"), work.firstElementChild!.textContent]).toEqual(["DIV", null, "1:00 PM to 2:00, Work"]);
+    expect(work.textContent).toContain("Work");
+  });
+
+  test("something that lasts days says which day this is", () => {
+    const d = daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" }), ev("one", "2027-01-05", "2027-01-06")]);
+    const day = dayOf(d, entries(d), "2027-01-05")!;
+    expect(day.list.map((e) => dayCount(e, day))).toEqual(["Day 2 of 4", null]);
+    show(d);
+    expect(screen.getAllByTestId("event-trip").map((n) => n.getAttribute("aria-label"))).toEqual(["All day, Lake trip. Day 2 of 4", "All day, Lake trip. Day 3 of 4"]);
+  });
+
+  test("an event opens its own sheet: when, the drive, where, and Directions only for a street; it offers no change", () => {
+    const open = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+    show(makeDays(now));
+    const row = (t: RegExp) => screen.getAllByTestId(/^event-/).find((n) => t.test(n.textContent!))!;
+    act(() => void fireEvent.click(row(/Dentist/)));
+    expect(text("event-when")).toBe("Tuesday, January 5, 10:30 AM to 11:15 AM");
+    expect(text("event-sheet")).toContain("Leave by 10:05 AM");
+    expect(text("event-sheet")).toContain("Other people are on it.");
+    expect(label("directions")).toBe("Directions to Mill House Dental, 12 Mill Lane, Appleford");
+    tap("directions");
+    expect(open).toHaveBeenCalledWith(directions("Mill House Dental, 12 Mill Lane, Appleford"));
+    expect(text("sheet")).not.toMatch(/Cain|change|move/i);
+    tap("sheet-close");
+    act(() => void fireEvent.click(row(/Lunch/)));
+    expect(screen.queryByTestId("directions")).toBeNull();
+    open.mockRestore();
+  });
+
+  test("a sheet left open follows the newest copy, and says when its event is gone", () => {
+    const at10 = ev("a", at(5, 10), at(5, 11), { t: "Vet" });
+    const el = (d: DaysAhead) => <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "open", days: d }}>{page(<Days />)}</CalendarContext.Provider>;
+    setBoard(now);
+    const x = render(el(daysOf([at10])));
+    tap("event-a");
+    x.rerender(el(daysOf([{ ...at10, s: at(5, 12), e: at(5, 13) }])));
+    expect(text("event-when")).toBe("Tuesday, January 5, 12:00 PM to 1:00 PM");
+    x.rerender(el(daysOf([])));
+    expect(text("event-sheet")).toContain("This isn't on your calendar any more.");
+  });
+
+  test("when, in full: across midnight, a moment, a day, several days; and which places are a street", () => {
+    const d = daysOf([ev("a", at(5, 22), at(6, 1)), ev("b", at(5, 9), at(5, 9)), ev("c", "2027-01-05", "2027-01-06"), ev("d", "2027-01-05", "2027-01-08")]);
+    const say = Object.fromEntries(entries(d).map((e) => [e.k, eventWhen(e)]));
+    expect(say).toEqual({ a: "Tuesday, January 5, 10:00 PM to Wednesday, January 6, 1:00 AM", b: "Tuesday, January 5, 9:00 AM", c: "Tuesday, January 5, all day", d: "Tuesday, January 5 to Thursday, January 7" });
+    expect(["12 Mill Lane, Appleford", "Mill House Dental, 12 Mill Lane, Appleford", "Pool, 221B Weir Rd"].map(isStreet)).toEqual([true, true, true]);
+    expect([null, "Maple School", "Room 4", "Appleford", "https://video.example/j/123 abc", "Zoom 555"].map(isStreet)).toEqual([false, false, false, false, false, false]);
+    expect(directions("1 A&B St")).toBe("https://maps.apple.com/?daddr=1%20A%26B%20St");
   });
 
   test("a line on now says so, and an old copy calls nothing now, next or over", () => {

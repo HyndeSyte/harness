@@ -8,6 +8,7 @@ import { Press } from "../components/Press";
 import { Screen } from "../components/Screen";
 import { T } from "../components/Text";
 import { useBoard } from "../data";
+import { useSheet } from "../sheet";
 import { SPACE } from "../theme";
 import { asOf } from "../time";
 
@@ -16,6 +17,7 @@ import { asOf } from "../time";
 export default function Days() {
   const board = useBoard();
   const calendar = useCalendar();
+  const { openEvent } = useSheet();
   const { days, reason, offline, busy } = calendar;
   const { now } = board;
   const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
@@ -64,13 +66,13 @@ export default function Days() {
           {today?.list.length ? (
             <>
               <Section title="Today" testID="sec-today" />
-              <DayList day={today} now={live} next={next} />
+              <DayList day={today} now={live} next={next} onOpen={openEvent} />
             </>
           ) : null}
           {tomorrow ? (
             <>
               <Section title="Tomorrow" testID="sec-tomorrow" />
-              {tomorrow.list.length ? <DayList day={tomorrow} now={live} next={null} /> : <Empty>{live ? `${nothing(days, "tomorrow")}.` : "Nothing on it when this came."}</Empty>}
+              {tomorrow.list.length ? <DayList day={tomorrow} now={live} next={null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(days, "tomorrow")}.` : "Nothing on it when this came."}</Empty>}
             </>
           ) : null}
           {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}

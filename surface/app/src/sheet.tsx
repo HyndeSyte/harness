@@ -8,7 +8,8 @@ import { Platform, StyleSheet, View, useWindowDimensions, type HostInstance } fr
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
+import type { Entry } from "./calendar";
+import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
@@ -18,17 +19,18 @@ import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
 // current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
-export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string };
+export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; event: Entry };
 
 interface SheetApi {
   // Whether the sheet is up: the talk bar steps aside while it is.
   open: boolean;
   openItem: (item: Item, board: Board) => void;
   openTalk: (item: Item | null, prefill?: string) => void;
+  openEvent: (event: Entry) => void;
   close: () => void;
 }
 
-const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, close: () => {} });
+const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, openEvent: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
 // The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
@@ -79,7 +81,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     if (gone && up) closed(up.id);
   }, [gone, up, closed]);
   const api = useMemo<SheetApi>(
-    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
+    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), openEvent: (event) => open({ kind: "event", event }), close }),
     [open, close, isOpen],
   );
   const onSend = useCallback(
@@ -102,6 +104,8 @@ export function SheetProvider({ children }: { children: ReactNode }) {
         <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind}>
           {state.kind === "talk" ? (
             <TalkSheet item={state.item} prefill={state.prefill} onSend={onSend} />
+          ) : state.kind === "event" ? (
+            <EventSheet event={state.event} />
           ) : item ? (
             <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />
           ) : null}
