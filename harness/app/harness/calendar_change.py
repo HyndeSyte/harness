@@ -1575,6 +1575,7 @@ class Preview:
     # 0.26.2: what settled which event it means, as read for this card (_settle_of): the run plans from it, so the
     # card and the write find the same event.
     settle: dict = field(default_factory=dict)
+    titles: list[str] = field(default_factory=list)      # the real titles of the events found (a site request's)
 
 
 @dataclass(frozen=True)
@@ -1607,7 +1608,6 @@ class CalendarChange:
         # only (_pool), and right before its write `site_gate(device, message)` says why it can't go now, or "".
         self._own_only = False
         self.site_gate: Callable[[str, str], str] | None = None
-        self.site_told: Callable[[dict, str], None] | None = None      # this App's own DM line for a site change
         self.write_timeout_s = WRITE_TIMEOUT_S
         self.write_deadline_s = WRITE_DEADLINE_S
         # Writes abandoned at their timeout that answered later: (proposal, fence, calendar, outcome),
@@ -1702,9 +1702,8 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         settle = self._settle_of(job["id"])
-        self._own_only = self.site_of(job["id"]) is not None
         try:
-            parts, _ = self._plan_all(params, "preview", settle=settle)
+            parts, _ = self._plan_all(params, "preview", settle=settle, site=self.site_of(job["id"]))
         except Unclear as why:
             self._ask(job, receipt, f"Nothing changed: {owner_scrubbed(why)}."
                       + (f" {owner_scrubbed(why.ask)}" if why.ask else ""), which=why.which)
@@ -1733,9 +1732,8 @@ class CalendarChange:
         Twentieth round: `keys`, the keys its fixed ids are made from when they're already known (a
         retry's, from its first offer), so the preview reads the very ids the write will."""
         settle = self._settle_of(job["id"])
-        self._own_only = self.site_of(job["id"]) is not None
         try:
-            parts, _ = self._plan_all(params, "preview", keys=keys, settle=settle)
+            parts, _ = self._plan_all(params, "preview", keys=keys, settle=settle, site=self.site_of(job["id"]))
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
             return None
         return self._preview_of(parts, self._checks(job, parts), settle)
@@ -1757,7 +1755,8 @@ class CalendarChange:
                 lines.append(p.loose)
         summary, dated = self._summary(parts)
         return Preview(lines, checks, [b for p in parts for b in p.bound], [p.loose for p in parts if p.loose],
-                       summary, dated, self._runs_listed(parts), dict(settle or {}))
+                       summary, dated, self._runs_listed(parts), dict(settle or {}),
+                       [str(b.get("title") or "") for p in parts for b in p.bound])
 
     def _runs_listed(self, parts: list[Part]) -> list[str]:
         """0.25.0: for each removal of school runs whose dates are too many for the card's line, every block it takes
@@ -5669,8 +5668,34 @@ class CalendarChange:
                        (now, pid))
             self._save_plan(pid, plan, db)
 
-    def _plan_all(self, params: dict, pid: str, *, run: bool = False,
-                  keys: list[str] | None = None, settle: dict | None = None) -> tuple[list[Part], list[str]]:
+    def _plan_all(self, params: dict, pid: str, *, run: bool = False, keys: list[str] | None = None,
+                  settle: dict | None = None, site: dict | None = None) -> tuple[list[Part], list[str]]:
+        """_plan_every with the site rules around it. `site`: the site message a preview's request rests on (site_of);
+        a proposal's is read here. For such a request the plan finds his own events only (_pool), and only for
+        the length of this plan: the next one, from Discord, starts without it. It is one change, and at the
+        moment of the write (`run`) the device his message came from must still be his, asked just now
+        (site_gate), and that message must not have written already (one signed message, one write)."""
+        if pid != "preview":
+            row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
+            site = self.site_of(row["job_id"]) if row is not None else None
+        if site is not None:
+            if len(params.get("changes") or []) != 1:
+                raise Refuse("from your site I change one event at a time")
+            if run:
+                wrote = self.ledger.get_meta(f"site_wrote:{site.get('message', '')}")
+                why = "that message from your site already made its one change" if wrote and wrote != pid else \
+                    self.site_gate(site.get("device", ""), site.get("message", "")) if self.site_gate else \
+                    "changes from your site can't be checked here"
+                if why:
+                    raise Refuse(why)
+        self._own_only = site is not None
+        try:
+            return self._plan_every(params, pid, run=run, keys=keys, settle=settle)
+        finally:
+            self._own_only = False
+
+    def _plan_every(self, params: dict, pid: str, *, run: bool = False,
+                    keys: list[str] | None = None, settle: dict | None = None) -> tuple[list[Part], list[str]]:
         """Every change he asked for, found and decided before anything is written. One event
         named twice for the same thing is one part (Nov 11: a card moved PT on Gmail and its copy
         on Family as two lines); named for two different things, it's unclear. Eighteenth round: each
@@ -5681,16 +5706,6 @@ class CalendarChange:
         notes: list[str] = []
         keys = self.keys_of(pid) if keys is None else [str(k) for k in keys]
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
-        if pid != "preview":
-            row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
-            site = self.site_of(row["job_id"]) if row is not None else None
-            self._own_only = site is not None
-            if site is not None and run:
-                # The moment of the change: the device his message came from must still be his, asked just now.
-                why = self.site_gate(site.get("device", ""), site.get("message", "")) if self.site_gate else \
-                    "changes from your site can't be checked here"
-                if why:
-                    raise Refuse(why)
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
@@ -6129,12 +6144,22 @@ class CalendarChange:
             self._say(db, self.chat_id, p["job_id"], "\n".join(lines), buttons=buttons, binds=binds)
             if weak:
                 self._weak_fence(db, weak)
+            site = self.site_of(p["job_id"])
+            wrote = [part for part in done if not part.already]
+            partly = [x.what for _, landed, _, _ in failed for x in landed]
+            if site is not None and (wrote or partly):
+                # From his site: this message has made its one write, and this App's own line about it is written
+                # down with the write, to go out with its own token until Discord took it (controller._site_tell).
+                from . import site_words
+                what = "; ".join(self.summary_of(wrote, past=True)) if wrote else ""
+                if failed:
+                    what = ("Only part of a change went through" + (f": {what}" if what else "")
+                            + (f" (it went through on {' and '.join(dict.fromkeys(partly))})" if partly else ""))
+                self.ledger.set_meta(f"site_wrote:{site.get('message', '')}", p["id"], db)
+                self.ledger.set_meta(f"site_tell:{p['id']}", json.dumps(
+                    {"text": site_words.told_text(site, render.plain(what) + "."), "at": now}), db)
         log.info("calendar change job %s: %s, %d of %d part(s) done, %d write(s)",
                  render.short(p["job_id"]), kind, len(done), len(results), len(undo))
-        site = self.site_of(p["job_id"])
-        if site is not None and self.site_told and (done or any(landed for _, landed, _, _ in failed)):
-            self.site_told(site, render.plain("; ".join(self.summary_of(done, past=True))) + "." if done
-                           else "A calendar change stopped partway.")
         if stale and capped:
             log.info("calendar change job %s: refused as stale again in its family; no second fresh card",
                      render.short(p["job_id"]))

@@ -4,28 +4,35 @@
 
 - **Nothing looks different yet.** This is the calendar's half of changing your calendar from your site. It does nothing until Cain's update after it is installed.
 - **A change typed on your site counts only when a device you added signed it.** Harness checks that itself and never takes Cain's word for it.
+- **With no card only when the device signed your very words.** Your site's page signs what you typed along with the message, and Harness checks it. If the words were changed on the way, nothing happens. From a page that doesn't sign them yet, every change waits on a card for your tap.
 - **Kept tight.** One event on your own calendar a message, within 5 minutes of your typing it, and the same message never counts twice. Family, a whole repeating series and events with guests stay in Discord. One day of a repeating event can be changed.
 - **Checked again right before the change.** The device must still be added, and your thumbs up must still be on its message in Discord. Take the thumbs up off and that device can change nothing.
-- **Harness tells you itself.** Every change made from your site gets a line in your Discord DM from Harness: which device, what it was sent, what changed. If it wasn't you, say "undo that" there.
+- **Harness tells you itself.** Every change made from your site gets a line in your Discord DM from Harness: which device, what it was sent, what changed. If it wasn't you, say "undo that" there. The line is kept with the change and sent again until Discord has it.
 - **Undo is one history.** "Undo that" in Discord takes back a change made from your site. On your site it takes back only a change made from your site.
 
 ## 0.29.9
 
 - **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
 - **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
-- **Taking your thumbs up off takes the device off the list.**
+- **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
+- **The message leads with the code.** The device's name in it is only what your site says, so the code is what to compare. A device already on the list is never replaced by another key.
+- **Your words can be signed too.** When your site's page signs what you typed along with the message, Harness checks they are the very words. A page that doesn't yet is still read; the next update gives its changes a card.
 
 ## 0.29.8
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
-- **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out. A work meeting that happens to have exactly the same hours as an event of yours isn't shown either; your own event is there at that time, so the time never looks free. Anything else stays.
+- **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out, but only when that event of yours is one that gets copied to work and is really on the page. A work meeting that happens to have exactly the same hours as such an event isn't shown either; your own event is there at that time, so the time never looks free, and the message counts how many were left out. Anything else stays.
 - **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
-- **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day.
+- **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day. After a day of that, or two hours of Google not answering, it is listed under health until an answer comes.
+- **Work times cover the same days as your events.** They are cut to the days on the page by the day at home, at both ends.
 
 ## 0.29.7
 
-- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed.
-- **Nothing comes off because of it.** Google's own view may show such an event in other months too. When Harness has only the calendar's feed to go by, it counts that event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed. On Family this follows what Apple's phones show; another calendar program may show it every month.
+- **Only the plain case is read.** The event must start on that day, and the day must exist in that month every year. With anything else in its rule it stays unread, as before.
+- **Nothing comes off because of it on your Gmail calendar.** Google may show such an event in other months too. Whenever Harness reads that calendar from its feed, it counts the event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+- **On Family, blocks made for such an event in other months come off,** since Apple shows it once a year. The log says so once.
+- **Repairs to the days for your site, from its review.** A Family event that can't be read marks its own day, not the whole calendar, also when iCloud's text carries time zone rules or an alarm; one whose day is already past marks nothing. The health item for days that don't arrive is shut while Harness is paused. No day is sent that the sync didn't read. A web address in a title is cut whatever its capitals.
 
 ## 0.29.6
 

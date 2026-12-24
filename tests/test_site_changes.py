@@ -52,10 +52,16 @@ class Device:
         return {"v": 1, "purpose": "heycain-message", "device": self.id, "box": "Ym94", "iv": "aXY=", "ct": "Y3Q=",
                 "at": sent.isoformat().replace("+00:00", "Z"), "nonce": nonce or f"{self.n:032x}"}
 
-    def proof(self, msg, text, about=None, added=True):
+    def proof(self, msg, text, about=None, added=True, old_page=False):
+        """What the link hands over. A page of today signs its words too (a salt sealed with them, and their
+        digest in what is signed); `old_page`: one from before that."""
+        said = {"about": about, "text": text}
+        if not old_page:
+            said["salt"] = hashlib.sha256(msg["nonce"].encode()).hexdigest()
+            msg = {**msg, "said": site_words.said_digest(said["salt"], about, text)}
         signed = json.dumps(msg, sort_keys=True, separators=(",", ":")).encode()
         return {"message": msg, "sig": self.sign(signed), "key": self.key, "label": self.label,
-                "said": {"about": about, "text": text}, "added": added}
+                "said": said, "added": added}
 
 
 class Site:
@@ -97,14 +103,14 @@ class Site:
         return [x["content"] for x in self.sent if x["content"].startswith("From your site on")]
 
     # -- what he does --------------------------------------------------------------------------------------
-    def types(self, text, *, dev=None, ago=5, about=None, nonce=None, added=True):
+    def types(self, text, *, dev=None, ago=5, about=None, nonce=None, added=True, old_page=False):
         """He types it on his site: the device signs it, the link posts its copy and keeps what was signed."""
         dev = dev or self.pc
         sent = self.m.clock() - timedelta(seconds=ago)
         copy = str(80000 + len(self.m.d.hist))
         self.m.d.hist.insert(0, {"id": copy, "content": f"From your site: {text}", "timestamp": sent.isoformat(),
                                  "author": {"id": BOT}})
-        self.proofs[copy] = dev.proof(dev.message(sent, nonce), text, about, added)
+        self.proofs[copy] = dev.proof(dev.message(sent, nonce), text, about, added, old_page)
         return copy
 
     def asks(self, text, *changes, **kw):
@@ -127,6 +133,11 @@ def m(ledger, tmp_path, clock):
 @pytest.fixture
 def site(m):
     return Site(m)
+
+
+def said(m):
+    """Everything this App has queued to say, newest last, as plain words."""
+    return " ".join(r[0] for r in m.ledger.db.execute("SELECT text FROM outbox ORDER BY id"))
 
 
 def titled(m, title):
@@ -233,9 +244,12 @@ def test_a_device_removed_one_second_before_is_refused(m, site):
     out = site.asks("add the dentist 3 to 4 today", DENTIST, ago=1, added=False)     # removed after he typed
     assert out["status"] == "refused" and "isn't added" in out["said"], out
     assert titled(m, "Dentist") == []
-    # And off this add-on's own list: added again at the link, it needs his thumbs up again.
-    again = site.asks("add the dentist 3 to 4 today", DENTIST)
-    assert again["status"] == "refused" and "thumbs up" in again["said"] and titled(m, "Dentist") == []
+    # The link's word stops a change; it never takes his thumbs up back. Added there again, the device goes on.
+    assert site.asks("add the dentist 3 to 4 today", DENTIST)["status"] == "executed"
+    out = site.asks("move PT to 11:30 today", MOVE_PT, added=False)
+    assert out["status"] == "refused" and m.gmail_times("pt20261111") != ("11:30", "12:30")
+    assert site_words.Devices(m.ledger, m.d, lambda: "1", lambda: OWNER).listed(site.pc.id)
+    assert site.asks("move PT to 11:30 today", MOVE_PT)["status"] == "executed"   # no second thumbs up needed
 
 
 def test_a_device_removed_between_the_card_and_his_tap_writes_nothing(m, site):
@@ -248,7 +262,7 @@ def test_a_device_removed_between_the_card_and_his_tap_writes_nothing(m, site):
     for _ in range(3):
         m.c.tick()
     assert titled(m, "Dentist") == []
-    assert not site_words.Devices(m.ledger, m.d, lambda: "1", lambda: OWNER).listed(site.pc.id)
+    assert "the device it came from is no longer added to your site" in said(m)
 
 
 def test_a_link_that_doesnt_answer_at_the_write_means_no_write(m, site):
@@ -261,6 +275,7 @@ def test_a_link_that_doesnt_answer_at_the_write_means_no_write(m, site):
     for _ in range(3):
         m.c.tick()
     assert titled(m, "Dentist") == []
+    assert "I couldn't check that the device it came from is still added to your site" in said(m)
     devices = site_words.Devices(m.ledger, m.d, lambda: "1", lambda: OWNER)
     assert devices.listed(site.pc.id)                                     # not being able to ask unlists nothing
     site.down = False                                                     # and with the link back, his tap is good
@@ -356,7 +371,7 @@ def test_the_message_he_gives_a_thumbs_up_shows_the_whole_code_of_the_key_that_s
     site.asks("add the dentist 3 to 4 today", DENTIST, dev=thief)
     shown = site.sent[0]["content"]
     assert site_words.code(thief.id) in shown and site_words.code(site.pc.id) not in shown
-    assert len(site_words.code(thief.id).replace(" ", "")) == 16 and "Same code here?" in shown
+    assert len(site_words.code(thief.id).replace(" ", "")) == 16 and shown.startswith("Code " + site_words.code(thief.id)) and "your site says it is" in shown
 
 
 def test_every_change_from_his_site_gets_the_apps_own_line_in_his_dm(m, site):
@@ -399,7 +414,7 @@ def test_a_crash_while_the_request_is_made_never_leaves_a_discord_request(m, sit
         pass
     (job,) = [r["id"] for r in m.ledger.db.execute("SELECT id FROM jobs WHERE message_id=?", (int(copy),))]
     assert m.cc.site_of(job) == {"device": site.pc.id, "message": copy, "label": "Chrome on Windows",
-                                 "text": "add the dentist 3 to 4 today"}
+                                 "text": "add the dentist 3 to 4 today", "bound": True}
 
 
 def test_a_new_event_cain_titled_with_words_he_didnt_type_waits_for_his_tap(m, site):
@@ -409,3 +424,106 @@ def test_a_new_event_cain_titled_with_words_he_didnt_type_waits_for_his_tap(m, s
     assert out["status"] == "waiting for his tap" and titled(m, "Dentist wire money") == [], out
     site.proofs[next(iter(site.proofs))]["message"] = "not a message"    # and a link's odd answer breaks nothing
     assert m.c._site_stands(site.pc.id, next(iter(site.proofs)))
+
+
+# -- the first review of Dec 24 ------------------------------------------------------------------------------------
+
+def test_words_the_link_changed_after_the_device_signed_them_change_nothing(m, site):
+    site.cleared()
+    copy = site.types("when is the dentist?")
+    site.proofs[copy]["said"]["text"] = "add the dentist 3 to 4 today"   # the link puts in words of its own
+    out = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert out["status"] == "refused" and "aren't the ones his device signed" in out["said"], out
+    copy = site.types("add the dentist 3 to 4 today", about="Dentist")
+    site.proofs[copy]["said"]["about"] = None                             # or changes what he had open
+    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "refused"
+    copy = site.types("add the dentist 3 to 4 today")
+    del site.proofs[copy]["said"]["salt"]                                 # or drops the salt of a signed digest
+    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "refused"
+    assert titled(m, "Dentist") == [] and site.told() == []
+
+
+def test_a_message_from_a_page_that_doesnt_sign_its_words_gets_a_card_never_an_error(m, site):
+    site.cleared()
+    copy = site.types("add the dentist 3 to 4 today", old_page=True)
+    assert "said" not in site.proofs[copy]["message"]
+    out = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert out["status"] == "waiting for his tap" and titled(m, "Dentist") == [], out
+    m.c.outbox.flush()
+    assert "can't yet show me these were your own words" in said(m)
+    m.tap("Apply")
+    for _ in range(3):
+        m.c.tick()
+    assert len(titled(m, "Dentist")) == 1
+
+
+def test_the_apps_own_line_is_kept_until_discord_took_it(m, site):
+    from harness.discord_api import DiscordError
+    site.cleared()
+    real, fails = m.d.send, [2]
+
+    def send(channel, text, rows=None, **kw):
+        if text.startswith("From your site on") and fails[0]:
+            fails[0] -= 1
+            raise DiscordError(503, "down")
+        return real(channel, text, rows, **kw)
+    m.d.send = send
+    assert site.asks("add the dentist 3 to 4 today", DENTIST)["status"] == "executed"
+    assert site.told() == []
+    assert m.ledger.db.execute("SELECT count(*) FROM meta WHERE key LIKE 'site_tell:%'").fetchone()[0] == 1
+    for _ in range(4):                                                   # tried again, never dropped
+        m.clock.advance(seconds=31)
+        m.c.tick()
+    (line,) = site.told()
+    assert "Added Dentist" in line
+    assert m.ledger.db.execute("SELECT count(*) FROM meta WHERE key LIKE 'site_tell:%'").fetchone()[0] == 0
+
+
+def test_one_signed_message_makes_one_write(m, site):
+    site.cleared()
+    copy = site.types("add the dentist 3 to 4 today and move pt to 11:30")
+    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "executed"
+    again = m.handover(paired=OWNER, message=copy, change=built(MOVE_PT))   # the same copy, a second change
+    assert again["status"] != "executed" or again == m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert m.gmail_times("pt20261111") != ("11:30", "12:30") and len(titled(m, "Dentist")) == 1
+    assert len(site.told()) == 1
+    (pid,) = [r[0] for r in m.ledger.db.execute("SELECT id FROM proposals")]
+    assert m.ledger.get_meta(f"site_wrote:{copy}") == pid
+    # And at the write itself: a message that has made its write never makes another, whatever asks for it.
+    card = site.types("put that thing in at 3")
+    assert m.handover(paired=OWNER, message=card, change=built(DENTIST))["status"] == "waiting for his tap"
+    m.c.outbox.flush()
+    m.ledger.set_meta(f"site_wrote:{card}", "an-earlier-write")
+    m.tap("Apply")
+    for _ in range(3):
+        m.c.tick()
+    assert len(titled(m, "Dentist")) == 1 and "already made its one change" in said(m)
+
+
+def test_his_own_event_with_a_guest_is_never_moved_or_removed_from_his_site(m, site):
+    site.cleared()
+    m.gmail.events["dinner"] = {
+        "id": "dinner", "summary": "Dinner with Kim", "status": "confirmed", "etag": '"5"',
+        "organizer": {"email": GMAIL, "self": True},
+        "attendees": [{"email": GMAIL, "self": True}, {"email": "kim@example.com"}],
+        "start": {"dateTime": at(18, day=13).isoformat(), "timeZone": TZ},
+        "end": {"dateTime": at(19, day=13).isoformat(), "timeZone": TZ}}
+    gone = site.asks("cancel dinner with kim on the 13th", change("gmail", "remove", "Dinner with Kim",
+                                                                    dates="2026-11-13"))
+    moved = site.asks("move dinner with kim to 7 on the 13th", change(
+        "gmail", "move", "Dinner with Kim", dates="2026-11-13", start=at(19, day=13).isoformat(),
+        end=at(20, day=13).isoformat()))
+    assert gone["status"] != "executed" and moved["status"] != "executed", (gone, moved)
+    assert gone["buttons"] == [] and moved["buttons"] == []
+    assert m.gmail.events["dinner"]["status"] == "confirmed"
+    assert m.gmail.events["dinner"]["start"]["dateTime"] == at(18, day=13).isoformat()
+
+
+def test_the_undo_line_says_how_the_undo_went(m, site):
+    site.cleared().asks("add the dentist 3 to 4 today", DENTIST)
+    out = m.send(Handover(paired=OWNER, undo="last", message=site.types("undo that")))
+    assert out["status"] == "undone"
+    for _ in range(3):
+        m.c.tick()
+    assert len(site.told()) == 2 and "): Undone: \u201cAdded Dentist" in site.told()[1], site.told()
+    assert "If that wasn't you" not in site.told()[1]

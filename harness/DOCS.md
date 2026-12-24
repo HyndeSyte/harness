@@ -1928,9 +1928,11 @@ addresses, events you declined, and everything Harness made itself, known by its
 title. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
 and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
 was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
-repeats, runs over several days, began before today, or has no day to be read makes its calendar count as not read
-whole. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
-starts; with a fixed number of repeats it stays unread. Over 64 KB, the farthest
+repeats, runs over several days, or has no day to be read makes its calendar count as not read whole; one whose single
+day is already past marks nothing. No day is sent that the sync didn't read. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
+starts; with a fixed number of repeats, or anything else in its rule, it stays unread. On Family that follows what
+Apple's phones and computers show; someone looking at Family in another program may see it every month. On a calendar
+read from its feed, such an event always counts as one not read whole, so nothing is removed for seeming gone. Over 64 KB, the farthest
 days are dropped and it says where it ends; if today alone is over, its latest events are left out and one line on
 today says so.
 
@@ -1951,12 +1953,21 @@ Work's times are in the message only after an answer that was whole. If Google s
 (it isn't shared with the service account), or answers with no busy time at all in 42 days, the page says work times
 aren't there, the log says which of the two it was, and Harness asks again in a day. If Google can't be reached or
 answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
-free because Google didn't answer.
+free because Google didn't answer. Two hours of errors, or a day of Google showing nothing of the calendar, opens one
+health item (`site|work`), which closes on the next whole answer. An empty answer or no work address opens none. An
+ask that hasn't come back after 80 seconds is given up on and asked again; its answer, if it comes, is not used.
 
 Your work calendar also holds copies of your own events and drives, as Busy. Those are left out so each thing shows
 once: a work time whose start and end, to the minute, are exactly those of one of your own timed events or blocks, or of
 several of yours that touch, is taken as the copy. A work meeting with exactly the same hours as an event of yours is
 left out with it; your own event shows at that time, so the time never looks free. Anything else stays whole.
+
+Only an event that is both copied to work and shown in the same message can be the match. Copied to work: a timed
+event on your own calendar, Harness's blocks there among them, that isn't cancelled, declined, marked free or one
+with your work address as a guest (work has that one itself). Shown: in the message as it is sent, so not the
+sync's own test event, not a drive that is only planned, and not an event cut for size. `read.work_same` counts the
+stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
+when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
 
 ## What a new version must do before it is installed (0.29.5)
 

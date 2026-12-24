@@ -353,12 +353,18 @@ class Runner:
         loose_labels = None
         # From his site (site_words.py): an event his own typed words don't name is his choice, on the one card. What
         # he had open when he typed is never among his words, so a title someone else wrote can't name it for him.
-        unnamed = bool(run) and not decide and cc.site_of(job["id"]) is not None \
-            and not site_words.names(run[0]["title"], his, whole=run[0].get("op") == "add")
+        site = cc.site_of(job["id"]) if run and not decide else None
+        # His words count only when his device signed them (site_words.read: bound). From a page that doesn't yet,
+        # every change waits on the card.
+        unnamed = site is not None and not (site.get("bound") is True and site_words.names(
+            run[0]["title"], his, whole=run[0].get("op") == "add"))
+        unsigned = site is not None and site.get("bound") is not True
         if run:
             seen = cc.preview(job, receipt, {"changes": run})
             if seen is None:
                 return                       # asked which event, or not possible: said in words, nothing more
+            # The event found is named by its real title too, not only by the title Cain searched with.
+            unnamed = unnamed or (site is not None and not all(site_words.names(t, his) for t in seen.titles))
             if unnamed and not seen.loose:
                 decide, run = run, []
             elif seen.loose:
@@ -393,6 +399,9 @@ class Runner:
             shown = cc.preview_quiet(card_job, sub)
             why = ("an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
+                   "this came from your site, and that page can't yet show me these were your own words, so "
+                   "it's your choice."
+                   if unnamed and unsigned else
                    "what you typed on your site doesn't name this event, so it's your choice."
                    if unnamed else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "

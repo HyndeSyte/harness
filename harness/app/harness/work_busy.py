@@ -44,6 +44,8 @@ DAILY = timedelta(hours=24)              # after refused, empty or no address: s
 STALE = timedelta(hours=2)               # how long the last whole answer stands while none comes
 SPANS_MAX = 1000
 TIMEOUT_S = 20
+DEAD = timedelta(seconds=4 * TIMEOUT_S)  # an ask still out after twice its two requests' time is given up on
+LASTS = {"failed": STALE, "refused": DAILY}      # how long of each is a health item; empty and no address never are
 SAID = {
     "none": "work's busy times aren't asked for: his settings name no work calendar",
     "refused": "work's busy times aren't on his site: Google shows the App nothing of that calendar (not shared with it); asked again in a day",
@@ -95,9 +97,26 @@ def _minute(when: datetime) -> int:
     return round(when.timestamp() / 60)
 
 
+def hours(start, end) -> tuple[int, int]:
+    """A start and an end, as datetimes or moments, to the minute: what `not_his` matches by."""
+    return tuple(_minute(x if isinstance(x, datetime) else _when(x)) for x in (start, end))
+
+
+def in_days(stretches: list, first, last, zone) -> list:
+    """The stretches that touch the days `first`..`last` at home, as the events of those days are chosen.
+    ValueError when one can't be read: then nothing says which days it covers."""
+    out = []
+    for s, e in stretches:
+        a, b = _when(s).astimezone(zone).date(), (_when(e) - timedelta(microseconds=1)).astimezone(zone).date()
+        if a <= last and b >= first:
+            out.append([s, e])
+    return out
+
+
 def not_his(stretches: list, own) -> list:
     """The work stretches that aren't copies of his own events. His work calendar holds his own timed events and
-    drives as Busy, so each would show twice. `own`: (start, end) of each of his timed blocks over the same weeks.
+    drives as Busy, so each would show twice. `own`: (start, end) of each of his timed blocks that the script copies
+    there and the page shows (site_days chooses them).
     A stretch is a copy when, to the minute, it is exactly one of them, or exactly an unbroken run of several that
     touch or overlap (Google joins those into one). Anything else stays whole: a meeting hidden is worse than a line
     said twice. A real meeting with exactly his event's hours goes too; his own event shows at that time, so the
@@ -129,7 +148,9 @@ class WorkBusy:
 
     def __init__(self, transport, key: Callable[[], str], settings: Callable[[], str], *, spawn: Callable = _thread):
         self.transport, self.key, self.settings, self.spawn = transport, key, settings, spawn
-        self._going = False
+        self._lock = threading.Lock()                       # what the sync's thread and the asking one both touch
+        self._going: datetime | None = None                 # when the ask now out began
+        self._since: tuple[str, datetime] | None = None     # the kind of answer since the last whole one, and from when
         self._next: datetime | None = None
         self._held: tuple[datetime, list] | None = None     # the last whole answer, and when it came
         self._kind = ""                                     # what the last try was, for one log line per change
@@ -138,15 +159,21 @@ class WorkBusy:
     def latest(self, now: datetime, tz: str, days: int) -> tuple[str | None, list]:
         """(when work's times were last read whole, the stretches), or (None, []). Never waits and never raises."""
         try:
-            if not self._going and (self._next is None or not timedelta(0) < self._next - now <= DAILY):
-                self._going = True
+            with self._lock:
+                out = self._going is not None and timedelta(0) <= now - self._going < DEAD
+                ask = not out and (self._next is None or not timedelta(0) < self._next - now <= DAILY)
+                if ask:
+                    self._going = now
+            if ask:
                 first = now.astimezone(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
                 try:
                     self.spawn(lambda: self._ask(now, first.astimezone(timezone.utc), first + timedelta(days=days)))
                 except BaseException:
-                    self._going = False
+                    with self._lock:
+                        self._going = None
                     raise
-            held = self._held
+            with self._lock:
+                held = self._held
             if held and timedelta(0) <= now - held[0] < STALE:
                 return held[0].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), held[1]
         except Exception as e:           # noqa: BLE001: his days go to his site whatever happens here
@@ -160,25 +187,43 @@ class WorkBusy:
         except Exception as e:           # noqa: BLE001: the kind of error only; its words could hold the address
             log.debug("work's busy times: %s", type(e).__name__)
         finally:
-            if kind == "ok":
-                self._held = (now, found)
-            elif kind != "failed":
-                self._held = None        # Google said there is nothing to show: the old times don't stand
-            self._next = now + (EVERY if kind == "ok" else AGAIN if kind == "failed" else DAILY)
-            if kind != self._kind:
+            with self._lock:
+                heard = self._going is now       # not when this ask was given up on and another went after it
+                if heard:
+                    if kind == "ok":
+                        self._held = (now, found)
+                    elif kind != "failed":
+                        self._held = None        # Google said there is nothing to show: the old times don't stand
+                    self._since = None if kind == "ok" else (kind, self._since[1] if self._since else now)
+                    self._next = now + (EVERY if kind == "ok" else AGAIN if kind == "failed" else DAILY)
+                    said, self._kind, self._going = kind != self._kind, kind, None
+            if heard and said:
                 if kind == "ok":
                     log.info("work's busy times are read: %d stretches", len(found))
                 else:
                     log.warning(SAID[kind])
-                self._kind = kind
-            self._going = False
+
+    def trouble(self, now: datetime) -> str | None:
+        """"failed" or "refused" once that has gone on for its time in LASTS with no whole answer between; else None."""
+        with self._lock:
+            since = self._since
+        return since[0] if since and since[0] in LASTS and now - since[1] >= LASTS[since[0]] else None
+
+    def address(self) -> str:
+        """The work calendar's address, lower-cased, or "": for telling which of his events have work as a guest."""
+        try:
+            return address_of(self.settings())
+        except Exception:                # noqa: BLE001: settings that can't be read name no guest
+            return ""
 
     def _access(self, now: datetime) -> str | None:
         stored = self.key()
         if not stored:
             return None
-        if self._token and self._token[0] == stored and self._token[2] > now:
-            return self._token[1]
+        with self._lock:
+            token = self._token
+        if token and token[0] == stored and token[2] > now:
+            return token[1]
         data = json.loads(stored)
         REDACT.register(data["private_key"])
         jwt = google_cal.assertion(data["client_email"], data["private_key"], now, SCOPE)
@@ -193,7 +238,8 @@ class WorkBusy:
         if not isinstance(token, str) or not token:
             return None
         REDACT.register(token)
-        self._token = (stored, token, now + timedelta(seconds=max(int(answer.get("expires_in", 3600)) - 60, 0)))
+        with self._lock:
+            self._token = (stored, token, now + timedelta(seconds=max(int(answer.get("expires_in", 3600)) - 60, 0)))
         return token
 
     def _query(self, now: datetime, start: datetime, end: datetime) -> tuple[str, list | None]:
@@ -213,6 +259,9 @@ class WorkBusy:
                                  "items": [{"id": address}]}).encode("utf-8"))
         except TransportError:
             return "failed", None
+        if r.status == 401:
+            with self._lock:
+                self._token = None       # Google no longer takes it: the next ask signs in again
         if r.status != 200:
             return "failed", None
         calendars = r.json().get("calendars")
