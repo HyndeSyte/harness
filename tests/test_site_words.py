@@ -91,14 +91,6 @@ class Discord:
 
 
 @pytest.fixture
-def as_read(monkeypatch):
-    """The reader of a typed message is out of the App. One test below still spells its record the old way, so that
-    its lines stay exactly as they were reviewed: here that spelling gives the same record `signed` does."""
-    monkeypatch.setattr(site_words, "read", lambda record, now: record, raising=False)
-    monkeypatch.setattr(Device, "proof", Device.signed, raising=False)
-
-
-@pytest.fixture
 def rig():
     ledger, d = Ledger(), Discord()
     return ledger, d, site_words.Devices(ledger, d, lambda: "1", lambda: OWNER)
@@ -130,9 +122,9 @@ def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
     assert devices.cleared(s) and devices.stands(dev.id, dev.key) and not devices.stands(dev.id, "other")
 
 
-def test_a_thumbs_up_on_an_edited_message_lists_nothing(rig, as_read):
+def test_a_thumbs_up_on_an_edited_message_lists_nothing(rig):
     ledger, d, devices = rig
-    s = site_words.read(Device(0x1D0C5).proof(), NOW)
+    s = Device(0x1D0C5).signed()
     devices.cleared(s)
     d.thumbs_up()
     d.sent[-1]["edited_timestamp"] = "2026-11-11T14:59:00+00:00"        # the bot's token can edit its own message
