@@ -1111,6 +1111,8 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   why and shows no button: not set up, blocked in the device's settings, a browser without them, or an iPhone
   or iPad outside the Home Screen app (Apple allows them nowhere else). Alerts the browser or its push service ended
   are turned back on the next time he opens the site there, at a new push address, and the site says they had stopped.
+  Refused in the device's settings after he turned them on, the Worker lets go of that device the next time the site is
+  opened there, and allowing them again puts them back the same way.
   Where the browser doesn't allow that, or the sending key is gone, it says they stopped. His own tap is always the last
   word: a check still running then changes nothing.
 - **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
