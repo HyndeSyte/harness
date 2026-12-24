@@ -244,6 +244,7 @@ export interface LinkSide {
 }
 // A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
 export const TAP_KEEP_MS = 24 * 3600_000;
+export const TAP_NOT_SENDER = "that tap was signed for another device than the one that sent it";
 export const TAP_UNKNOWN = "Your calendar App never said whether that tap went through. Your calendar shows how it is now.";
 export interface SiteDeps {
   link: LinkSide;
@@ -703,6 +704,8 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
+    // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
+    if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
     if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
     // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
     // marked as posting (with its envelope's digest): a crash before Discord answers posts it again, under the same
@@ -805,7 +808,11 @@ export class SiteAnswers {
   // have acted; it says the same of a tap it knows, so asking again never acts twice. `replied` notes that the words are out.
   private async handTap(p: Posted, key: string, since: number, replied: () => void): Promise<boolean> {
     this.failWhy = "the calendar App hasn't said what became of it";
-    const r = await this.d.handTap?.(p.id, p.user_id), said = !!r && tapSettled(r.status, r.him);
+    // An asking that throws is one that got no word: the entry waits and is asked again, never dropped as an error.
+    let r: { status: string; him: string } | null = null;
+    try { r = (await this.d.handTap?.(p.id, p.user_id)) ?? null; }
+    catch (e) { this.log(`the calendar App couldn't be asked about his tap (${String(e).slice(0, 80)}); asked again later`); }
+    const said = !!r && tapSettled(r.status, r.him);
     if (!said && this.d.now() - since < TAP_KEEP_MS) return false;
     if (said && (TAP_WORDS.took as readonly string[]).includes(r!.status)) return true;
     this.failWhy = "why it wasn't taken couldn't be posted";
@@ -843,7 +850,10 @@ export class SiteAnswers {
       const tries = s.tries + 1;
       // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
       // says it waits, and the alarm stands).
-      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) {
+      // A tap kept there is exempt in its own right: the calendar App may have acted on it, so it is never said as not
+      // delivered, whatever else changes about how messages wait. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
+      const keptTap = !!st.posting?.[key]?.tap && !!st.posting[key].kept;
+      if (tries < TALK_TRIES_MAX || keptTap || st.posting?.[key]?.kept) {
         st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
         this.d.store.saveState(st);
         continue;

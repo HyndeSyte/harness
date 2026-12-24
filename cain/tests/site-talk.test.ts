@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_UNKNOWN, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { shownOf, signTap, TAP_WORDS } from "../rootfs/opt/cain/surface/shared/tap";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
@@ -1668,6 +1668,39 @@ describe("his tap on his site", () => {
     for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
     expect(fails).toBeGreaterThan(1);
     expect([t.asked.length, t.replies().length, t.thread()[0].got]).toEqual([1, 1, true]);
+  });
+
+  test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
+    const t = await tapped([null]);
+    let broken = true;
+    const ask = (t.site as any).d.handTap;
+    (t.site as any).d.handTap = async (id: string, user: string) => { if (broken) { t.asked.push([id, user]); throw new Error("ECONNREFUSED"); } return ask(id, user); };
+    const { m } = await t.send();
+    const key = talkKey(t.d.id, "message", m.nonce);
+    for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+    const st = t.store.state();
+    expect(st.stuck![key].tries).toBeGreaterThan(TALK_TRIES_MAX);          // past the last try of a message, and still waiting
+    expect([!!st.posting![key].tap, st.posting![key].kept, st.nonces[key]]).toEqual([true, true, undefined]);
+    expect([t.store.site().answers, t.replies(), t.thread()[0].got]).toEqual([[], [], undefined]);
+    broken = false;
+    (t.site as any).d.handTap = async () => ({ status: "sending", him: "" });
+    t.r.later(2 * ANSWER_WAIT_MS + 1000);
+    await t.site.tick();
+    expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
+    // The rule is the tap's own, in so many words: not a side effect of how a message waits for Cain's session.
+    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/site.ts"), "utf8")).toContain("const keptTap = ");
+  });
+
+  test("a tap signed for another device than the one that sent it is refused: no copy in his DM, nothing asked of the App", async () => {
+    const t = await tapped([{ status: "sending", him: "" }]);
+    const other = await device();
+    t.pin(other);
+    const tap = await signTap(t.d.key, other.id, { kind: "invitation", id: "abc", answer: "yes" }, ["Team dinner", "one"], new Date(t.r.t.now));
+    const m = await t.say({ about: null, text: TEXT, tap });
+    expect([t.asked.length, t.thread().length, t.drops().length]).toEqual([0, 0, 0]);
+    expect(t.r.calls.some((c) => String(c.body?.content).startsWith("Tapped on your site"))).toBe(false);
+    expect(t.store.site().answers.map((a: any) => [a.nonce, a.state, a.why])).toEqual([[m.nonce, "refused", "Not applied"]]);
+    expect(t.logs.some((l) => l.includes(TAP_NOT_SENDER))).toBe(true);
   });
 
   test("words never make a tap, and a broken one doesn't open", async () => {
