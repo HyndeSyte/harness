@@ -316,9 +316,12 @@ restart too. Late is told of it only once the site has answered, in this run, as
 (taken, older than the one held, or a field refused, in the Worker's own words: the same number from anything in front
 of the site doesn't count); an error of the site's own every time (a 500, or a 5xx in the Worker's words) is told by
 day all the same. A note Cain 0.35.21 left (who it was for, no number) counts as maybe there once the site has answered
-so. An answer that the site takes no calendar empties a note, unless it was written as maybe there at a site heard to
-take one (a site put back to an older version still holds it), and while that was its last answer (until a send may have reached it again) nothing it never
-took is late; a removal is told all the same, and taken back if the site then says it never had one. The log says each reason once. (surface/README.md, His calendar.)
+so. An answer that the site takes no calendar empties a note, unless it was written as maybe there (a send whose answer
+was lost may have landed, and a site put back to an older version still holds it), and while that was its last answer
+(until a send may have reached it again) nothing it never took is late. A removal is told all the same once the next
+send fails any other way, and telling you comes before taking it back: the message stands until the site has said for a
+whole day, every time it answered, that it takes no calendar. Then the note is emptied and the message taken back (the
+log says "for a day"). At a site heard to take a calendar in this run that end never comes. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in

@@ -19,6 +19,7 @@ import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
+const GONE_MS = 24 * 3_600_000;                    // a day of 404 and no other answer ends a note of one that may be there
 const days = (made = "2027-01-05T14:00:00Z", t = "Zebra haircut"): DaysAhead => ({
   v: 1, made, tz: "America/New_York", from: "2027-01-05", to: "2027-02-08", read: { me: made, family: made, work: null },
   events: [{ k: "a", t, s: "2027-01-05T19:30:00Z", e: "2027-01-05T20:15:00Z", c: "me", p: "12 Elm Street" }], work: [],
@@ -63,8 +64,9 @@ async function setup() {
   };
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const log = (l: string) => { logs.push(l); };
-  const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: async () => { await w.keyGate; return store.talk.key(store.talkLive()); }, store,
-    alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later,
+  // `own`: timers of its own, for a run after a restart that must not be mixed with the one before it.
+  const make = (own = later) => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: async () => { await w.keyGate; return store.talk.key(store.talkLive()); }, store,
+    alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later: own,
     signer: () => (w.signer ? { key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") } : null) });
   const calendar = make();
   const answers = (c: SiteCalendar) => new SiteAnswers({ link: r.link as any, load: () => r.state(), store, now: () => t.now, fetch: fetch as any, tokens, log, calendar: c });
@@ -627,6 +629,11 @@ test("a site that never took a calendar raises nothing, whatever its answers and
   // An error of the site's own for a moment, long before the next look at the time.
   s.w.down = 500; await s.fire(c); s.w.down = 404; await s.fire(c); s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c);
   expect([s.alarms.raised, s.w.held]).toEqual([[], null]);
+  // That error came once the whole of it had gone, so one may be there: until the site has said 404 for a day.
+  expect(s.store.calendarFor()!.maybe).toBe(true);
+  s.t.now += GONE_MS; await s.fire(c);
+  // The note ends there, and with it whatever alarm may stand from before the restart: taken back once, unseen if none did.
+  expect([s.alarms, s.store.calendarFor()]).toEqual([{ raised: [], cleared: 1 }, { for: [], n: 0, at: "" }]);
   // One removed, then no key for sealed text, then a list that can't be read, then refusals.
   site.remove(B); await idle(c);
   const key = s.store.talk.key; s.store.talk.key = async () => null; await s.fire(c);
@@ -635,7 +642,7 @@ test("a site that never took a calendar raises nothing, whatever its answers and
   s.w.down = 404; await s.fire(c);
   writeFileSync(s.store.devicesPath, ""); site.refresh(); s.t.now += 2 * ALARM_AFTER_MS; site.refresh(); await idle(c);
   writeFileSync(s.store.devicesPath, good); site.refresh(); await idle(c);
-  expect([s.alarms, s.store.calendarFor()]).toEqual([{ raised: [], cleared: 0 }, { for: [], n: 0, at: "" }]);
+  expect([s.alarms, s.store.calendarFor()]).toEqual([{ raised: [], cleared: 1 }, { for: [], n: 0, at: "" }]);
   // Restarted meanwhile, and the site updated: the next post is its first calendar.
   const last = s.make(); s.answers(last).refresh(); await idle(last);
   s.w.down = 0; s.take(days("2027-01-05T15:10:00Z"), last); await idle(last);
@@ -756,15 +763,38 @@ test("one that may be there, at a site that then says it takes no calendar: noth
   expect([s.alarms.raised, s.store.calendarFor()!.maybe]).toEqual([[], true]);
   s.site.remove(B); await s.fire(s.calendar);
   expect(s.alarms.raised).toEqual([REMOVED]);
-  // Never heard to take one (the site as it is today): a send lost on its way is forgotten at the site's next 404.
+  // Never heard to take one (the site as it is today): the same, since the send that was lost may have landed.
   const q = await setup();
   await q.add(A); await q.add(B); q.w.mute = true; q.take(days()); await idle(q.calendar);
-  expect(q.store.calendarFor()!.maybe).toBe(true);
   q.w.held = null; q.w.mute = false; q.w.down = 404; await q.fire(q.calendar);
-  expect(q.store.calendarFor()).toEqual({ for: [], n: 0, at: "" });
-  q.w.down = 522; q.w.bare = true; q.site.remove(B); await q.fire(q.calendar);
   q.t.now += 2 * ALARM_AFTER_MS; await q.fire(q.calendar);
-  expect(q.alarms.raised).toEqual([]);
+  expect([q.alarms.raised, q.store.calendarFor()]).toEqual([[], { for: [A, B], n: 0, at: "", maybe: true }]);
+  q.w.down = 522; q.w.bare = true; q.site.remove(B); await q.fire(q.calendar);
+  expect(q.alarms.raised).toEqual([REMOVED]);
+});
+
+test("the first calendar ever landed with its answer lost, then the site says it takes none: who it may be for is not forgotten, and a device removed then is shut out or told when the route is back, over a restart too", async () => {
+  for (const back of ["stored", "lost", "503"]) for (const restart of [false, true]) {
+    const s = await setup();
+    const one = await s.add(A), two = await s.add(B);
+    s.w.mute = true; s.take(days()); await idle(s.calendar);
+    s.w.mute = false; s.w.down = 404; await s.fire(s.calendar);
+    expect(s.store.calendarFor()).toEqual({ for: [A, B], n: 0, at: "", maybe: true });
+    const c = restart ? s.make() : s.calendar, site = restart ? s.answers(c) : s.site;
+    site.refresh(); await idle(c);
+    // Removed while the site says it takes none: nothing opens there now, so nothing is told yet, and the parcel for
+    // fewer devices keeps being tried.
+    const puts = s.w.puts.length;
+    site.remove(B); await idle(c); await s.fire(c);
+    expect([back, restart, s.alarms.raised, s.store.calendarFor()!.maybe, s.w.puts.length > puts]).toEqual([back, restart, [], true, true]);
+    // The route is back, and the parcel sent before it went is still there.
+    expect(await s.open(two)).toEqual(days());
+    s.w.down = back === "503" ? 503 : 0; s.w.mute = back === "lost";
+    await s.fire(c);
+    if (back === "stored") expect([restart, s.alarms.raised, await s.open(two), Object.keys(s.w.held!.keys), s.store.calendarFor()!.for]).toEqual([restart, [], "not-for-this-device", restart ? [] : [A], restart ? [] : [A]]);
+    else expect([back, restart, s.alarms.raised]).toEqual([back, restart, [REMOVED]]);
+    void one;
+  }
 });
 
 test("after a restart with the device list still unreadable, a parcel that goes up is no all-clear", async () => {
@@ -965,14 +995,45 @@ test("the site answered 404, then its route went live and the first calendar lan
   }
 });
 
-test("a removal told of a calendar the site then says it never had is taken back at that answer", async () => {
-  const s = await setup();
-  await s.add(A); await s.add(B);
-  s.w.mute = true; s.take(days()); await idle(s.calendar);
-  s.site.remove(B); await idle(s.calendar);
-  expect([s.alarms.raised, s.alarms.cleared]).toEqual([[REMOVED], 0]);
-  s.w.held = null; s.w.mute = false; s.w.down = 404; await s.fire(s.calendar);
-  expect([s.alarms.raised, s.alarms.cleared, s.store.calendarFor()]).toEqual([[REMOVED], 1, { for: [], n: 0, at: "" }]);
+test("a removal told of a calendar that may be there stands when the site says it takes none, and is taken back once that has been its only answer for a day, over a restart too", async () => {
+  // `again`: a send that may have reached a route, part of the way through the day.
+  for (const restart of [false, true]) for (const again of [false, true]) {
+    const s = await setup();
+    await s.add(A); await s.add(B);
+    s.w.mute = true; s.take(days()); await idle(s.calendar);
+    s.site.remove(B); await idle(s.calendar);
+    expect([s.alarms.raised, s.alarms.cleared]).toEqual([[REMOVED], 0]);
+    // The site as it is today: it took nothing, and says 404 every time.
+    s.w.held = null; s.w.mute = false; s.w.down = 404; await s.fire(s.calendar);
+    expect([s.alarms.raised, s.alarms.cleared, s.store.calendarFor()]).toEqual([[REMOVED], 0, { for: [A, B], n: 0, at: "", maybe: true }]);
+    // After a restart only the new run goes on: the one before it is gone, timers and all.
+    let mine: (() => void)[] = [];
+    const c = restart ? s.make((run) => { mine.push(run); return () => { mine = mine.filter((x) => x !== run); }; }) : s.calendar;
+    const fire = async () => { if (!restart) return s.fire(c); const due = mine; mine = []; for (const run of due) run(); await idle(c); };
+    if (restart) { s.answers(c).refresh(); await idle(c); }
+    s.t.now += GONE_MS - 60_000; await fire();
+    expect([restart, again, s.alarms.cleared, s.store.calendarFor()!.maybe]).toEqual([restart, again, 0, true]);
+    if (again) {
+      s.w.down = 0; s.w.mute = true; await fire(); s.w.held = null;
+      s.w.mute = false; s.w.down = 404; await fire();
+      s.t.now += GONE_MS - 60_000; await fire();
+      expect([restart, s.alarms.cleared, s.store.calendarFor()!.maybe]).toEqual([restart, 0, true]);
+    }
+    s.t.now += 60_000; await fire();
+    // After a restart the lost send tells it once more: what stood before isn't known.
+    const told = restart && again ? [REMOVED, REMOVED] : [REMOVED];
+    expect([restart, again, s.alarms.raised, s.alarms.cleared, s.store.calendarFor()]).toEqual([restart, again, told, 1, { for: [], n: 0, at: "" }]);
+    expect(s.logs.filter((l) => /for a day/.test(l))).toHaveLength(1);
+    // Over: nothing more is told or taken back.
+    await fire(); s.t.now += GONE_MS; await fire();
+    expect([s.alarms.raised, s.alarms.cleared]).toEqual([told, 1]);
+  }
+  // A site heard to take a calendar in this run is one put back to an older version: it holds it still, however long.
+  const h = await setup();
+  await h.add(A); await h.add(B); await heard(h); h.w.mute = true; h.take(days()); await idle(h.calendar);
+  h.site.remove(B); await idle(h.calendar);
+  h.w.mute = false; h.w.down = 404; await h.fire(h.calendar); h.t.now += 2 * GONE_MS; await h.fire(h.calendar);
+  expect([h.alarms.raised, h.alarms.cleared, h.store.calendarFor()!.maybe]).toEqual([[REMOVED], 0, true]);
   // Not one of a site that took a calendar: its 404 leaves the removal standing.
   const q = await setup();
   await q.add(A); await q.add(B); q.take(days()); await idle(q.calendar);
@@ -1005,6 +1066,7 @@ test("the last answer and what comes next: what he is told, pair by pair", async
     "5xx": { "404": [], stored: [], lost: [LATE], never: [LATE], removal: [REMOVED], restart: [REMOVED] },
     lost: { "404": [], stored: [], lost: [], never: [], removal: [REMOVED], restart: [REMOVED] },
   };
+  const maybe: string[] = [], MAYBE = ["404 lost", "404 removal", "none lost", "5xx 404", "5xx lost", "5xx never", "5xx removal", "5xx restart", "lost 404", "lost lost", "lost never", "lost removal", "lost restart"];
   for (const last of Object.keys(T)) for (const next of Object.keys(T[last])) {
     const s = await setup();
     await s.add(A); await s.add(B);
@@ -1020,5 +1082,8 @@ test("the last answer and what comes next: what he is told, pair by pair", async
     } else { be(next); await post(); }
     s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c);
     expect([last, next, s.alarms.raised]).toEqual([last, next, T[last][next]]);
+    if (s.store.calendarFor()!.maybe) maybe.push(`${last} ${next}`);
   }
+  // Where one may be there with no number known. "5xx 404" and "lost 404" are here since a 404 no longer forgets it.
+  expect(maybe).toEqual(MAYBE);
 }, 60_000);
