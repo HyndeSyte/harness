@@ -30,7 +30,7 @@ export interface LiveArgs {
   device: StoredDevice | null;
   phase: Phase;
   removed: boolean;
-  floor: Floor;
+  ls: Storage | null; // the browser's own store, where each page's floor is kept
   inbox: string | undefined;
 }
 type Opened<B> = B | "not-for-this-device" | "unreadable";
@@ -46,11 +46,29 @@ export interface Floor {
   get: () => number;
   raise: (n: number) => void;
 }
-// A page's floor in the browser's own store, for one device: put(null) forgets it when the device starts over.
-export const floorIn = (get: () => string | null, put: (v: string) => void): Floor => {
-  const read = () => Number(get()) || 0;
-  return { get: read, raise: (n) => (n > read() ? put(String(n)) : undefined) };
-};
+// One floor for each page and device, so one page's parcel never holds back another's.
+export function floorOf(ls: Storage | null, road: Pick<Names, "path">, device: string): Floor {
+  const key = `cain-${road.path.slice(1)}-floor:${device}`;
+  const get = () => {
+    try {
+      return Number(ls?.getItem(key)) || 0;
+    } catch {
+      return 0;
+    }
+  };
+  const raise = (n: number) => {
+    try {
+      if (n > get()) ls?.setItem(key, String(n));
+    } catch {}
+  };
+  return { get, raise };
+}
+// The device starts over: its floor on every page goes.
+export function forgetFloors(ls: Storage | null, device: string): void {
+  try {
+    if (ls) for (const k of Array.from({ length: ls.length }, (_, i) => ls.key(i))) if (k?.startsWith("cain-") && k.endsWith(`-floor:${device}`)) ls.removeItem(k);
+  } catch {}
+}
 export async function fetchSealed<P extends string>(road: Names<P>, device: string, floor: Floor, kept: Kept<P> | undefined, opens: (p: Sealed<P>) => Promise<unknown>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept<P>> {
   const held = kept?.parcel ?? null;
   type Got = { ok: true; kept: Kept<P> } | { ok: false; reason: Reason };
@@ -72,7 +90,7 @@ export async function fetchSealed<P extends string>(road: Names<P>, device: stri
   return got.kept;
 }
 
-export function useSealedLive<B, P extends string>(road: Road<B, P>, name: readonly string[], { device, phase, removed, floor, inbox }: LiveArgs): Live<B> {
+export function useSealedLive<B, P extends string>(road: Road<B, P>, name: readonly string[], { device, phase, removed, ls, inbox }: LiveArgs): Live<B> {
   const client = useQueryClient();
   const offline = useNetInfo().isConnected === false;
   const box = device?.box?.privateKey;
@@ -81,7 +99,7 @@ export function useSealedLive<B, P extends string>(road: Road<B, P>, name: reado
   const ready = phase === "ready" && !!box && !!id && !!inbox;
   const q = useQuery({
     queryKey: key,
-    queryFn: () => fetchSealed(road, id!, floor, client.getQueryData<Kept<P>>(key), (p) => open(road, box!, inbox!, id!, p)),
+    queryFn: () => fetchSealed(road, id!, floorOf(ls, road, id!), client.getQueryData<Kept<P>>(key), (p) => open(road, box!, inbox!, id!, p)),
     enabled: ready,
     // On its way: it asks again by itself, so there is nothing to tap.
     refetchInterval: ({ state: { data } }) => (data && (data.stopped || !data.parcel) ? SOON_MS : 5 * 60_000),
