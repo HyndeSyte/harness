@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.29.9
+
+- **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
+- **The hours you have the kids are on your site's calendar.** When Harness has blocked your calendar because you have the kids during a Family event, the page lists "You have the kids" as a line of yours, with the hours that are blocked. It is listed only while that block is really on your calendar. A block Harness made because it couldn't tell what a Family event means is not listed.
+- **A calendar with an event that can't be placed says so at once.** When an event that repeats, runs over several days or names no day can't be read, that calendar counts as not read whole from the moment the event comes until it reads again. Before, the page could go up to 45 minutes without saying some of it may be missing.
+- **Work times: smaller fixes.** A health item that is open stays one item when the reason changes, with the new words in it, and closes when an answer comes. A question to Google is not given up early when the clock is set back, and one that never comes back counts as failing from when it was asked. The log says again that a work time couldn't be read if that comes back after a good answer. The hours of a drive, a school run or "You have the kids" are the ones really on your calendar, not a newer plan that isn't written yet, and a work time is taken for your own copy only against those. When the reason work's times can't be read changes, you are told once in the new words; a restart never tells you the same reason again. The log counts events left out only because they carry Harness's mark with no record of them, as a number and never a title.
+
+## 0.29.8
+
+- **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
+- **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out, but only when that event of yours is one that gets copied to work and is really on the page. A work meeting that happens to have exactly the same hours as such an event isn't shown either; your own event is there at that time, so the time never looks free, and the message counts how many were left out. Anything else stays.
+- **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
+- **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day. After a day of that, or two hours of Google not answering, it is listed under health until an answer comes.
+- **Work times cover the same days as your events.** They are cut to the days on the page by the day at home, at both ends. An answer from Google counts only for the days it was asked about: after midnight, the new last day is never shown as clear at work from an older answer. Harness asks for one day more than the page shows, and asks again at once if that still isn't enough.
+
+## 0.29.7
+
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed. On Family this follows what Apple's phones show; another calendar program may show it every month.
+- **Only the plain case is read.** The event must start on that day, and the day must exist in that month every year. With anything else in its rule it stays unread, as before.
+- **Nothing comes off because of it on your Gmail calendar.** Google may show such an event in other months too. Whenever Harness reads that calendar from its feed, it counts the event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+- **On Family, blocks made for such an event in other months come off,** since Apple shows it once a year. The log says so once.
+- **Repairs to the days for your site, from its review.** A Family event that can't be read marks its own day, not the whole calendar, also when iCloud's text carries time zone rules or an alarm; one whose day is already past marks nothing. The health item for days that don't arrive is shut while Harness is paused. No day is sent that the sync didn't read. A web address in a title is cut whatever its capitals.
+
+## 0.29.6
+
+- **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.
+- **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
+- **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
+- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If its day isn't known, or it repeats, runs over several days or began before today, that calendar counts as not read whole. A yearly event that names no month is one of those for now.
+- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly. After half an hour it shows in Harness's health.
+
 ## 0.29.5
 
 - **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.

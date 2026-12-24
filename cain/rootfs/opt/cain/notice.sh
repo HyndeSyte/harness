@@ -79,6 +79,9 @@
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
 # Since 0.28.0 (review round 2), "siteanswers" (kind "site-answers": the link couldn't fetch the answers he sends from
 # his site for 10 minutes, link/site.ts; cleared once a poll works, "clear siteanswers").
+# Since 0.35.20, "sitecalendar" (kind "site-calendar": his calendar on his site isn't updating, link/calendar.ts;
+# cleared by the next upload the site takes, "clear sitecalendar"). While it stands it is said once in each place, whatever
+# its later causes; only a removed device that is still let in is said again over another cause, and at night.
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -164,8 +167,16 @@ FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minute
 GROUPS_ALL="stop session switch screen deliver phone probe login restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
-# What can wait for the morning is neither raised nor retried from 9 PM to 9 AM.
-waits() { local h="${NOTICE_HOUR:-$(date +%-H)}"; case "$1" in usage-most|signin-ends|surface-stopped) [ "$h" -lt 9 ] || [ "$h" -ge 21 ] ;; *) return 1 ;; esac; }
+# (0.35.21) A group in this list is one the tick tries again: an alarm not yet through, held for the morning, or whose
+# notification is still to come down. One left out is tried once, at its raise. siteanswers had been left out.
+GROUPS_ALL+=" siteanswers sitecalendar"
+# What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
+# that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
+let_in() { [ "$1" = site-calendar ] && [[ "$2" = *"still open the last calendar"* ]]; }   # link/calendar.ts REMOVED
+waits() {   # waits <kind> [cause]
+  local h="${NOTICE_HOUR:-$(date +%-H)}"
+  case "$1" in usage-most|signin-ends|surface-stopped|site-calendar) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
+}
 
 # What every alarm says (Cain 0.15.0): the real cause and the step the App takes itself, never a step
 # of his (no restart, no settings, no switch), with one exception: the Supervisor's Watchdog switch
@@ -212,6 +223,7 @@ group_of() {
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
     site-answers) echo siteanswers ;;
+    site-calendar) echo sitecalendar ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -340,6 +352,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="The site feed's keys aren't right${c}. Nothing is uploaded until they are. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     surface-setup) T="Your site's feed is waiting on its setup"
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
+    site-calendar) T="Your site's calendar isn't updating"
+      M="It still shows the days as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -396,6 +410,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     # While the sign-in alarm stands, its end is the one he hears.
     signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
+    sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -502,7 +517,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -510,6 +525,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
 }
 deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or when its hook changed
   alarm "$kind" "$cause" || return 1
+  if waits "$kind" "$cause"; then save; return; fi   # kept for the morning's tick
   local now h said="" missed="" held="" dm q=""
   dm="$(dm_text "$kind" "$T" "$M" "$cause")"; quiet "$kind" && q=quiet
   if [ "$discord" != 1 ]; then
@@ -667,8 +683,8 @@ rank() {
 tell() {   # tell <kind> [cause] [ref]
   local g c r=""
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
-  if waits "$1"; then return 4; fi
   c="$(plain "${2:-}")"
+  if waits "$1" "$c" && [ "$1" != site-calendar ]; then return 4; fi
   # A raise's own ref (heals-unsaid only): a new one is a new raise, whatever its words (round 3, 1).
   if [ "$1" = heals-unsaid ]; then
     r="$(printf '%s' "${3:-}" | tr -cd '0-9a-f' | cut -c1-32)"
@@ -676,7 +692,9 @@ tell() {   # tell <kind> [cause] [ref]
     tell_heals "$g" "$c" "$r"; return
   fi
   if load "$g" && [ "$clear" != 1 ]; then
-    if [ "$kind" = "$1" ] && [ "$cause" = "$c" ]; then
+    if [ "$kind" = "$1" ] && { [ "$cause" = "$c" ] || { [ "$1" = site-calendar ] && { let_in "$1" "$cause" || ! let_in "$1" "$c"; }; }; }; then
+      # (0.35.22) The removed device is shut out and the other cause goes on: kept as that, with no new message.
+      [ "$1" != site-calendar ] || ! let_in "$1" "$cause" || cause="$c"
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
@@ -730,8 +748,8 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar) groups="$1" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers or sitecalendar" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
     # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
@@ -883,7 +901,7 @@ tick() {
         discord=1; if [ "$sent" = 0 ]; then sent="$now"; if h="$(hook)"; then fp="$(hash16 "$h")"; fi; fi
         save || rc=1
       fi
-    elif ! waits "$kind" && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
+    elif ! waits "$kind" "$cause" && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
   done
   return "$rc"
 }

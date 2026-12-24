@@ -27,6 +27,7 @@ import {
   type Pending,
   type Posted,
 } from "./answers";
+import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import type { Board, Row } from "./snapshot";
@@ -45,6 +46,9 @@ export interface Answering {
   // otherwise. The code is this device's own, and only while the Pi holds this very device ("yours").
   enrollment: Enrollment | null;
   code: string | null;
+  // This device's id (shared/answer.ts deviceIdOf), worked out here from its own signing key when it was made and in every
+  // message it signs. Only while it is added: never the snapshot's word for it.
+  id: string | null;
   homeTip: boolean;
   error: string | null;
   pending: Pending[];
@@ -60,6 +64,7 @@ export const ANSWERING_OFF: Answering = {
   note: null,
   enrollment: null,
   code: null,
+  id: null,
   homeTip: false,
   error: null,
   pending: [],
@@ -80,6 +85,8 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
+const OLD_FLOOR = "cain-calendar-floor";
+const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -216,9 +223,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
   const settle = useCallback((nonces: string[], posted: Posted) => {
     setPending((list) =>
-      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok ? { ...p, state: "sent", failure: undefined } : { ...p, state: "failed", failure: posted.failure }) : p)),
+      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
-    if (posted.ok) void q.refetch();
+    if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
 
   const setUp = useCallback(() => {
@@ -240,6 +247,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
+    put(env.ls, floorOf(deviceRef.current?.id), null);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -310,11 +318,26 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const homeTip = phase !== "ready" && isAppleTouch(env.ua, env.touchPoints) && !env.standalone && flags.tip !== "shown";
   const code = device && enrollment === "yours" ? device.code : null;
-  const value: Answering = { phase, note, enrollment, code, homeTip, error, pending, setUp, startOver, choose, clear };
+  const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
+  const floor = useMemo(() => {
+    const key = floorOf(device?.id);
+    const read = () => Number(get(env.ls, key)) || 0;
+    const raise = (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined);
+    // An earlier version kept one for the whole browser.
+    const old = device && get(env.ls, OLD_FLOOR);
+    if (old) {
+      raise(Number(old) || 0);
+      if (read() >= (Number(old) || 0)) put(env.ls, OLD_FLOOR, null);
+    }
+    return { get: read, raise };
+  }, [env, device?.id]);
+  const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox, now });
   return (
     <AnsweringContext.Provider value={value}>
-      <TalkingContext.Provider value={talking}>{children}</TalkingContext.Provider>
+      <TalkingContext.Provider value={talking}>
+        <CalendarContext.Provider value={calendar}>{children}</CalendarContext.Provider>
+      </TalkingContext.Provider>
     </AnsweringContext.Provider>
   );
 }
