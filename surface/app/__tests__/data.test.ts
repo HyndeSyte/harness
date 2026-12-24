@@ -78,7 +78,7 @@ test("a cache dropped for good stays dropped: a save still waiting doesn't bring
   // One with a copy past its time in it, read back and then dropped (too old, or of an older version).
   const spent = { parcel: { n: 1, at: "2020-01-05T09:00:00Z" }, stopped: false };
   await AsyncStorage.setItem("cain-app-cache", JSON.stringify({ timestamp: 0, buster: "b", clientState: { mutations: [], queries: [{ queryKey: ["calendar", "x"], state: { data: spent } }] } }));
-  const got = (await p.restoreClient()) as unknown as { clientState: { queries: { state: { data: { parcel: unknown } } }[] } };
+  const got = (await p.restoreClient()) as { clientState: { queries: { state: { data: { parcel: unknown } } }[] } };
   expect(got.clientState.queries[0].state.data.parcel).toBeNull();
   await p.removeClient();
   await saving();

@@ -10,7 +10,7 @@ import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type 
 import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, plusDays, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY } from "../src/calendar-keep";
 import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
-import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, savedOnOpening, wireDevice, type BoardState } from "../src/data";
+import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
@@ -792,12 +792,13 @@ describe("this device's copy", () => {
           if (url !== "/calendar" || !a) throw new TypeError("Failed to fetch");
           return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a, headers: new Headers({ "cache-control": cache, date: new Date(clock() + site * HOUR).toUTCString() }) };
         }) as never;
-        const persister = makePersister();
-        render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister }} onSuccess={savedOnOpening(client, { persister })}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
+        render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister: makePersister() }}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
         await flush();
         await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
         await flush();
-        // Past the moment the app waits before it saves.
+        // The board's own read, which every opening makes and this test's board doesn't, then past the moment the app waits
+        // before it saves.
+        act(() => void client.setQueryData(BOARD_KEY, { ...board }));
         await act(async () => void (await new Promise((r) => setTimeout(r, 500))));
         client.unmount();
         return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };

@@ -163,9 +163,8 @@ export type Posted = { ok: true } | { ok: false; failure: Failure | "unconfirmed
 type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean }>;
 
 // One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
-// followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering. Once it is handed
-// over, a failure never says it didn't go. While the browser says there is no signal (an iPhone's Home Screen app can go on
-// saying so once it is back) a small read goes first, and only when that fails is he offline, with nothing sent.
+// followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
+// While the browser says there is no signal, a small read goes first, since that can be wrong: offline is when it fails.
 export const ASK_MS = 5000;
 export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Posted> {
   const body = JSON.stringify(env);
@@ -277,10 +276,8 @@ export function statusOf(p: Pending, results: readonly AnswerResult[] | undefine
   if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= GIVE_BACK_MS) return { text: "No word from home on it. Check Discord before you answer again.", done: false, open: true, waiting: false };
-  if (p.unconfirmed)
-    return age >= WAIT_ALARM_MS
-      ? { text: "No word from home, so it may not have gone. You can answer again.", done: false, open: true, waiting: false }
-      : { text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true };
+  if (p.unconfirmed && age < WAIT_ALARM_MS) return { text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true };
+  if (p.unconfirmed) return { text: "No word from home, so it may not have gone. You can answer again.", done: false, open: true, waiting: false };
   if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
   return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
 }

@@ -5,9 +5,10 @@
 // the site (src/talking.tsx) runs here too, with the same keys and board; the Talk sheet reads it with
 // useTalking, and with no provider Send copies and opens Discord as before.
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import {
+  ANSWERS_PATH,
   answerEnvelope,
   batchEnvelope,
   batchOf,
@@ -30,7 +31,7 @@ import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import type { Board, Row } from "./snapshot";
-import { postTimed, TalkingContext, useTalkingLive } from "./talking";
+import { TalkingContext, useTalkingLive } from "./talking";
 
 // off: this browser can't answer here (or it isn't the web). loading: reading this device's key. none: not
 // set up (note says why it is offered again). busy: set-up running. waiting: set up here, waiting for his
@@ -222,7 +223,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
   const settle = useCallback((nonces: string[], posted: Posted) => {
     setPending((list) =>
-      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok || undefined } : { ...p, state: "failed", failure: posted.failure }) : p)),
+      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
     if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
@@ -278,7 +279,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
               const envelope = strongEnvelope(a, cred);
               if (!envelope) throw new Error("no passkey");
               add([entry]);
-              return postTimed(postEnvelope, envelope);
+              return postEnvelope(ANSWERS_PATH, envelope);
             },
             () => {
               throw new Error("cancelled");
@@ -292,7 +293,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       }
       add([entry]);
       void answerEnvelope(a, d.pair.privateKey)
-        .then((e) => postTimed(postEnvelope, e))
+        .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
         .then((p) => settle([a.nonce], p));
     },
@@ -308,7 +309,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       add(answers.map((a, i) => ({ nonce: a.nonce, card: a.card, label: a.label, text: group.members[i].row.text, sent: a.at, state: "sending" })));
       const nonces = answers.map((a) => a.nonce);
       void batchEnvelope(batchOf(d.id, answers), d.pair.privateKey)
-        .then((e) => postTimed(postEnvelope, e))
+        .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
         .then((p) => settle(nonces, p));
     },
@@ -331,14 +332,6 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     }
     return { get: read, raise };
   }, [env, device?.id]);
-  // Another tab raised it: read again now, not at the next tick of the clock.
-  const [, look] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => {
-    if (Platform.OS !== "web") return;
-    const on = (e: StorageEvent) => (e.key === floorOf(device?.id) ? look() : undefined);
-    window.addEventListener("storage", on);
-    return () => window.removeEventListener("storage", on);
-  }, [device?.id]);
   const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox, now });
   return (
     <AnsweringContext.Provider value={value}>

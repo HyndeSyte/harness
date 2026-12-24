@@ -18,8 +18,7 @@ const JOIN_MS = 3 * 60_000; // how long a device counts as just added
 // nohome: the board names no key of home's.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
 // device yet. old: the copy here was over three days old, so it is gone. clock: this device's clock is wrong, so a copy
-// just made looks too old or not made yet. joining: added while this page was open, and
-// home hasn't sealed one for it yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
+// just made looks too old or not made yet. joining: just added, and home hasn't sealed one for it yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: days.
 export interface Calendar {
   state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
@@ -44,10 +43,9 @@ export interface Floor {
 export async function fetchParcel(device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
   const held = kept?.parcel ?? null;
   const same = (stopped: boolean): Kept => ({ parcel: held, stopped, gone: kept?.gone });
-  let site = NaN; // the site's own time, from the answer (Date)
+  let site = NaN; // the site's own time (Date), only from an answer nothing on the way may keep
   const ask: typeof fetchImpl = async (url, init) => {
     const res: { headers?: Headers } & Awaited<ReturnType<NonNullable<typeof fetchImpl>>> = await (fetchImpl ?? fetch)(url, init);
-    // Only from an answer nothing on the way may keep: a kept one's time is when it was made, not now.
     site = /\bno-store\b/i.test(res.headers?.get("cache-control") ?? "") ? Date.parse(res.headers?.get("date") ?? "") : NaN;
     return res;
   };
@@ -60,7 +58,6 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
     { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
   );
   if (!got.ok) throw new LoadError(got.reason);
-  // Not for this device: what it held goes at once, and is never taken again.
   const notFor = (): Kept => {
     if (held) floor.raise(held.n + 1);
     return { parcel: null, stopped: true };
@@ -88,14 +85,10 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   const key = [...CALENDAR_KEY, id ?? ""];
   const ready = phase === "ready" && !!box && !!id && !!inbox;
   // Just added: this page saw home's list take it. Timed by the page, since this device's clock may be wrong.
-  const phaseWas = useRef("");
-  const joinedAt = useRef(-Infinity);
-  const on = phase === "waiting" && !board ? "" : phase;
-  if (phaseWas.current !== on) {
-    if (phaseWas.current === "waiting" && on === "ready") joinedAt.current = performance.now();
-    phaseWas.current = on;
-  }
-  const joining = () => performance.now() - joinedAt.current < JOIN_MS;
+  const added = useRef({ waiting: false, at: -Infinity });
+  if (phase === "waiting" && board) added.current.waiting = true;
+  else if (phase === "ready" && added.current.waiting) added.current = { waiting: false, at: performance.now() };
+  const joining = () => performance.now() - added.current.at < JOIN_MS;
   const q = useQuery({
     queryKey: key,
     queryFn: () => fetchParcel(id!, floor, client.getQueryData<Kept>(key), (p) => openCalendar(box!, inbox!, id!, p)),
@@ -152,15 +145,14 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   // The last one opened stays up while a newer one opens, and only for the keys it was opened with.
   const got = ready && parcel && opened?.box === box ? opened.got : null;
   const days = got && typeof got === "object" ? got : null;
-  // A kept one that can't be shown is no fresh answer, however lately it came, so the site is asked at once, once
-  // each time that comes about. One is under the lowest number when the app was closed before its cache took the last one, or
-  // when another tab took a newer one.
+  // A kept one that can't be shown is no fresh answer, however lately it came, so the site is asked at once, once. One is
+  // under the lowest number when the app was closed before its cache took the last one.
   const useless = ready && (under || !!kept?.gone || typeof got === "string");
   const asked = useRef(false);
   useEffect(() => {
-    const was = asked.current;
-    asked.current = useless;
-    if (!useless || was) return;
+    if (!useless) asked.current = false;
+    if (!useless || asked.current) return;
+    asked.current = true;
     void refetch({ cancelRefetch: false });
   }, [useless, refetch]);
   const state: Calendar["state"] =

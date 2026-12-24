@@ -207,7 +207,7 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   const envelope: Envelope = { kind: "enroll", enroll, sig: await signWithDevice(pair.privateKey, bytesOf(enroll)) };
   if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
   const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
-  // With no answer back the request may be with home already, so the device is kept and its card says where that stands.
+  // With no answer home may have it: the device is kept, and its card says where that stands.
   if (!posted.ok && posted.failure !== "unconfirmed") throw new SetUpError(posted.failure);
   return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box };
 }

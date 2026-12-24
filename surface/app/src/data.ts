@@ -4,11 +4,11 @@
 // one calm line with one Retry.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
-import { persistQueryClientSave, type PersistedClient, type Persister } from "@tanstack/react-query-persist-client";
+import type { PersistedClient, Persister } from "@tanstack/react-query-persist-client";
 import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
-import { cacheWithoutCalendar, cacheWithoutSpent } from "./calendar-keep";
+import { CALENDAR_KEY, cacheWithoutSpent } from "./calendar-keep";
 import { config } from "./config";
 import { loadSnapshot, toBoard, type Board, type Reason } from "./snapshot";
 import { isStale } from "./time";
@@ -52,8 +52,7 @@ export function makeQueryClient() {
         staleTime: 60_000,
         refetchInterval: 5 * 60_000,
         refetchOnMount: again,
-        // Always, however lately it answered: a device he has taken off his list hears it from the next answer.
-        refetchOnWindowFocus: "always",
+        refetchOnWindowFocus: "always", // a device he has taken off his list hears it from the next answer
         refetchOnReconnect: true,
         // Always run the fetch, so an offline device gets the offline line rather than a paused query.
         networkMode: "always",
@@ -65,20 +64,19 @@ export function makeQueryClient() {
 
 // The app's cache in the device's storage, saved a quarter second after a change. The library's own saver spaces its saves
 // by the device's clock, so once that is set back it holds every save until the old time comes round. A copy of his
-// calendar past its time never comes back out of it, and is gone from it with the save every opening makes (savedOnOpening).
+// calendar past its time never comes back out of it, and is gone from it with the next save.
 export function makePersister(): Persister {
   const at = "cain-app-cache";
   let next: PersistedClient | null = null;
-  let turn = 0; // counts the saves and the removals, so a second try never writes over a later one
+  let turn = 0; // so a second try never writes over a later save or a removal
   const save = () => {
     if (!next) return; // removed since
-    const c = next;
-    const mine = ++turn;
+    const [c, mine] = [next, ++turn];
     next = null;
     const write = async (x: PersistedClient) => AsyncStorage.setItem(at, JSON.stringify(x));
-    // Full or refused: once more without his calendar, or the last save would stay with days dropped since. Then the next
-    // change tries again.
-    void write(c).catch(() => (mine === turn ? write(cacheWithoutCalendar(c)) : undefined)).catch(() => {});
+    // Full: once more without his calendar, or days dropped since would stay. Then the next change tries again.
+    const queries = c.clientState.queries.filter((q) => q.queryKey[0] !== CALENDAR_KEY[0]);
+    void write(c).catch(() => (mine === turn ? write({ ...c, clientState: { ...c.clientState, queries } }) : undefined)).catch(() => {});
   };
   const persistClient = (c: PersistedClient) => {
     if (!next) setTimeout(save, 250);
@@ -88,12 +86,8 @@ export function makePersister(): Persister {
     const had = JSON.parse((await AsyncStorage.getItem(at)) ?? "null") as PersistedClient | null;
     return had ? cacheWithoutSpent(had) : undefined;
   };
-  // Dropped for good: a save still waiting would bring it back.
-  const removeClient = () => {
-    next = null;
-    turn++;
-    return AsyncStorage.removeItem(at);
-  };
+  // A save still waiting would bring it back.
+  const removeClient = () => ((next = null), turn++, AsyncStorage.removeItem(at));
   return { persistClient, restoreClient, removeClient };
 }
 export const persister = makePersister();
@@ -105,9 +99,6 @@ export const persistOptions = {
   buster: CACHE_BUSTER,
   dehydrateOptions: { shouldDehydrateQuery: (q: Query) => q.state.data !== undefined },
 };
-
-// Once the cache is read back (and dropped, when it was too old), what is left of it is saved, whatever screen is open.
-export const savedOnOpening = (client: QueryClient, options: { persister: Persister } = persistOptions) => () => persistQueryClientSave({ ...persistOptions, ...options, queryClient: client });
 
 // Online and focus come from the device: NetInfo (navigator.onLine on web) and the app's state on native.
 let wired = false;
