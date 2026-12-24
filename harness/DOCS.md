@@ -1932,7 +1932,7 @@ repeats, runs over several days, or has no day to be read makes its calendar cou
 day is already past marks nothing. No day is sent that the sync didn't read. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
 starts; with a fixed number of repeats, or anything else in its rule, it stays unread. On Family that follows what
 Apple's phones and computers show; someone looking at Family in another program may see it every month. On a calendar
-read from its feed, such an event always counts as one not read whole, so nothing is removed for seeming gone. Work times aren't in it yet. Over 64 KB, the farthest
+read from its feed, such an event always counts as one not read whole, so nothing is removed for seeming gone. Over 64 KB, the farthest
 days are dropped and it says where it ends; if today alone is over, its latest events are left out and one line on
 today says so.
 
@@ -1941,6 +1941,39 @@ After half an hour of that, it is an item in Harness's health, which clears when
 It is put together after the sync's own turn and sent apart from it, so it can't hold up or stop the sync. While
 Harness is paused, or after the sync handed back to the old copiers, nothing is sent and the page shows how old its
 days are.
+
+### When work is busy (0.29.8)
+
+Harness asks Google's free/busy service about the work address in your work settings (the "work:" line), for the same
+42 days, with a sign-in of its own that can only see when calendars are busy (`calendar.freebusy`). The sign-in for
+your events is not widened. The answer has a start and an end for each busy stretch and nothing else. The address goes
+to Google only: it is in no log line and not in the message to Cain.
+
+Work's times are in the message only after an answer that was whole. If Google shows Harness nothing of that calendar
+(it isn't shared with the service account), or answers with no busy time at all in 42 days, the page says work times
+aren't there, the log says which of the two it was, and Harness asks again in a day. If Google can't be reached or
+answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
+free because Google didn't answer. Two hours of errors, or a day of Google showing nothing of the calendar, opens one
+health item (`site|work`), which closes on the next whole answer. An empty answer or no work address opens none. An
+ask that hasn't come back after 80 seconds is given up on and counts as a failure; its answer, if it comes, is not
+used. The two hours or the day start again when the kind of trouble changes.
+
+An answer stands only for the days it was asked about. Each question covers the days in the message and one more, so
+the answer held at midnight covers the new last day. If the days in the message ever reach past what was asked, work
+counts as unread (the page says work times aren't there) and Harness asks again at once, not at the next quarter
+hour. The days are whole days at home, through the nights the clocks change too.
+
+Your work calendar also holds copies of your own events and drives, as Busy. Those are left out so each thing shows
+once: a work time whose start and end, to the minute, are exactly those of one of your own timed events or blocks, or of
+several of yours that touch, is taken as the copy. A work meeting with exactly the same hours as an event of yours is
+left out with it; your own event shows at that time, so the time never looks free. Anything else stays whole.
+
+Only an event that is both copied to work and shown in the same message can be the match. Copied to work: a timed
+event on your own calendar, Harness's blocks there among them, that isn't cancelled, declined, marked free or one
+with your work address as a guest, in capitals or not (work has that one itself). Shown: in the message as it is sent, so not the
+sync's own test event, not a drive that is only planned, and not an event cut for size. `read.work_same` counts the
+stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
+when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
 
 ## What a new version must do before it is installed (0.29.5)
 

@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.22)
+## What Cain keeps, and for how long (since 0.35.23)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -313,15 +313,21 @@ them in memory only, seals them for the devices you added, signs the parcel with
 sends it to the site. Nothing of it is written to disk or to a log. A device added, removed or lapsed gets a new parcel
 at once. After a restart there are none until the calendar App's next post; the site keeps the last one meanwhile,
 unless a device it may be sealed for isn't added any more: then a parcel with no days, for no device, takes its place at
-once. While the device list can't be read, nothing new is sealed. `/data/link/calendar-for.json` keeps those ids and the
-number and time of the last parcel the site took, so the next goes past them after a restart or a clock set back.
+once. While the device list can't be read, or has no last use for one of its devices, nothing new is sealed.
+`/data/link/calendar-for.json` keeps those ids and the number and time of the last parcel the site took, so the next goes
+past them after a restart or a clock set back. If that note can't be read while the list can't be either, the
+parcel for no device goes up, since a removed one could not be told from the rest.
 
 An upload that fails is tried again after 30 seconds, then less often, up to every 5 minutes, and at once when something
 changes. One message reaches you, and one line Cain, when none has gone through for 10 minutes or the device list can't
 be read for that long; from 9 PM to 9 AM yours waits for the morning. When the one that failed leaves out a device the
-site's parcel is sealed for, it comes at once, at night too, and over an earlier one. It
-clears with the next upload the site takes. Until the site has taken its first calendar, a site that isn't ready for one
-raises nothing. The log says each reason once. (surface/README.md, His calendar.)
+site's parcel is, or may be, sealed for, it comes at once, at night too, and over an earlier
+one. With that note damaged it comes for a device removed or lapsed since the link started, and whenever the parcel for
+no device is the one that failed, since a device may have gone while Cain was down. It clears with the next upload
+the site takes; while the device list can't be read, only the removal is over then, and no new message comes. Until the
+site has taken its first calendar, a removed device, no answer, or a site that isn't ready raises nothing; one that
+refuses it, or answers with an error of its own, is told by day. A first one that may have landed, its answer lost,
+counts as taken for a removed device. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in

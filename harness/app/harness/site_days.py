@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import scrub, sync_engine
+from . import scrub, sync_engine, work_busy
 from .cain_relay import LinkError
 from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
 from .sync_store import ACTIVE, SHADOW
@@ -35,6 +35,9 @@ EVERY = timedelta(minutes=15)
 AGAIN = timedelta(minutes=1)             # after one that failed or was refused, for good
 LASTING = timedelta(minutes=30)          # failing this long: one health item, cleared by the next that goes
 HEALTH = "site|days"
+WORK_HEALTH = "site|work"                # work's busy times failing or refused for long (work_busy.LASTS)
+WORK_SAID = {"failed": "Work's busy times haven't been read for over two hours, so his site shows none.",
+             "refused": "Google has shown the App nothing of the work calendar for over a day: it isn't shared with the App."}
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
 UNSHOWN = "Something here couldn't be shown"
@@ -79,6 +82,11 @@ def _others(src, me=frozenset()) -> bool:
                for p in people)
 
 
+def _guests(src) -> set:
+    """The addresses on an event, lower-cased. The sync stores each as text; one still in Google's form is read too."""
+    return {str(p.get("email", "") if isinstance(p, dict) else p).strip().lower() for p in src.attendees}
+
+
 def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
     """The one day of a single event the sync couldn't read whole. None when it repeats, runs past that day, names a
     time zone that isn't one, or says no day: then nothing can say which days it covers."""
@@ -113,11 +121,13 @@ def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
 
 
 def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime, mine: Callable, test: Callable,
-          lost=(), days: int = DAYS, me=frozenset(), on: Callable = lambda key: True) -> tuple[dict, int]:
+          lost=(), days: int = DAYS, me=frozenset(), on: Callable = lambda key: True,
+          work=(None, []), guest: str = "") -> tuple[dict, int]:
     """The message, and how many events it couldn't show. `mine(src)`: a block the App made. `test(key)`: the sync's own
     test. `lost`: (calendar, id, day or None) of each event the sync couldn't read. `read(cals)`: when each calendar was
     last read whole, given those with an event that has no one day. `me`: his own addresses. `on(key)`: whether that
-    block is really on his calendar; one only planned is not listed."""
+    block is really on his calendar; one only planned is not listed. `work`: (when work's busy times were read, the
+    stretches). `guest`: the work calendar's address; an event with it as a guest is on work already, never copied."""
     zone = ZoneInfo(tz)
     first = now.astimezone(zone).date()
     rows: list[tuple[date, date, dict]] = []             # its first and last day at home, and the event
@@ -152,6 +162,14 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
     for cal, rid, day in lost:
         unshown(f"lost|{cal}|{rid}", day, cal)
+    # What the script that fills his work calendar copies there: the timed events on his own calendar, the App's blocks
+    # among them, but none cancelled, declined, marked free or with work as a guest; and no block only planned.
+    copied = {}
+    for x in [*(s for s in sources.values() if s.cal == PERSONAL and not s.cancelled and not s.transparent
+                and s.partstat.upper() != "DECLINED" and not (guest and guest.strip().lower() in _guests(s))),
+              *(x for key, x in wants.items() if x.cal == PERSONAL and on(key))]:
+        if isinstance(x.start, datetime) and isinstance(x.end, datetime):
+            copied[work_busy.hours(x.start, x.end)] = (x.start, x.end)
     for key, src in sources.items():
         if src.cancelled or src.partstat.upper() == "DECLINED" or test(key) or mine(src):
             continue
@@ -165,13 +183,28 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
     rows.sort(key=lambda r: (r[2]["s"] + "\n" + r[2]["k"]))
     whole = {NAMES[c]: _moment(t) if t else None for c, t in read(nowhere).items()}
+
+    def made(last: date, events: list) -> dict:
+        """The message with these events. Work's stretches go by them: one is his own copy, and left out, only when
+        its hours are those of events the script copies to work and this message shows. `work_same` counts those, as
+        a meeting of work's own with exactly such hours can't be told from the copy."""
+        keys = {e["k"] for e in events}
+        shown = {work_busy.hours(e["s"], e["e"]) for e in events if len(e["s"]) > 10}
+        try:
+            at, near = work[0], work_busy.in_days(work[1] if work[0] else [], first, last, zone)
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError) as e:
+            at, near = None, []              # a stretch that can't be read: work's times weren't read whole
+            work_busy.unreadable(type(e).__name__)
+        left = work_busy.not_his(near, [copied[h] for h in shown if h in copied])
+        return {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
+                "read": {**whole, "work": at, **({"work_same": len(near) - len(left)} if len(near) > len(left) else {})},
+                "events": [{f: v for f, v in e.items() if f != "o" or v in keys} for e in events],
+                "work": left}
+
     while True:
         last = first + timedelta(days=days - 1)
         events = [e for a, _, e in rows if a <= last]
-        held = {e["k"] for e in events}
-        body = {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
-                "read": {**whole, "work": None},
-                "events": [{f: v for f, v in e.items() if f != "o" or v in held} for e in events], "work": []}
+        body = made(last, events)
         # As it is sent, every character beyond ASCII written out: never less than the size the link counts.
         if len(events) <= EVENTS_MAX and len(json.dumps(body)) <= BYTES_MAX:
             return body, bad
@@ -181,10 +214,10 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         # One day holds more than fits: its latest go, and one line on that day says something isn't shown.
         cut = {"k": _name(f"cut|{first}"), "t": UNSHOWN, "s": first.isoformat(), "e": (first + timedelta(days=1)).isoformat(),
                "c": NAMES[PERSONAL]}
-        listed, fits, over = body["events"], 0, min(len(events), EVENTS_MAX)     # `fits` of them go, `over` don't
+        fits, over = 0, min(len(events), EVENTS_MAX)     # `fits` of them go, `over` don't
         while True:
             keep = (fits + over) // 2
-            body["events"] = sorted([cut, *listed[:keep]], key=lambda e: e["s"] + "\n" + e["k"])
+            body = made(last, sorted([cut, *events[:keep]], key=lambda e: e["s"] + "\n" + e["k"]))
             fits, over = (keep, over) if len(json.dumps(body)) <= BYTES_MAX else (fits, keep)
             if over - fits <= 1 and keep == fits:
                 return body, bad + len(events) - keep
@@ -221,6 +254,9 @@ class SiteDays:
         self._ill: bool | None = None            # whether its health item is open; None until looked at once
         self.me: Callable[[], set] = lambda: set()       # his own addresses, set by the caller
         self._off = 0                            # drives and school runs planned and not listed, logged when it changes
+        self.work = None                         # work_busy.WorkBusy, set by the caller: when work is busy
+        self._work = None                        # work's answer as last put together
+        self._work_ill: str | bool | None = None # the kind work's health item is open for, or False; None until looked at
 
     def look(self, now: datetime) -> None:
         try:
@@ -246,12 +282,25 @@ class SiteDays:
         elif self._since is not None and now - self._since >= LASTING and not self._ill:
             sync._raise_once(Issue(HEALTH, "site", "His days ahead haven't reached his site for over half an hour.", now))
             self._ill = True
+        trouble = self.work.trouble(now) if self.work and meant else None
+        if trouble and trouble != self._work_ill:
+            if self._work_ill:
+                store.clear_health(WORK_HEALTH)      # its kind changed: the item says the new one
+            sync._raise_once(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
+            self._work_ill = trouble
+        elif not trouble and self._work_ill is not False:
+            store.clear_health(WORK_HEALTH)
+            self._work_ill = False
         if self._going or _within(now, self._failed_at, AGAIN) or not meant:
             return
         late = not _within(now, self._sent_at, EVERY)
         plan, sources = sync.last_plan, sync.last_sources
-        day = now.astimezone(ZoneInfo(sync.tz)).date()
-        if plan is self._plan and day == self._day and not late:
+        zone = ZoneInfo(sync.tz)
+        day = now.astimezone(zone).date()
+        # No day the sync didn't read: its read ends AHEAD from now, whatever DAYS says.
+        days = max(1, min(DAYS, ((now + sync_engine.AHEAD).astimezone(zone).date() - day).days))
+        work = self.work.latest(now, sync.tz, days) if self.work else (None, [])
+        if plan is self._plan and day == self._day and not late and work == self._work:
             return
         cursors = {c: store.cursor(c) for c in CALENDARS}
         if plan is None:
@@ -261,7 +310,7 @@ class SiteDays:
             plan, sources = sync.plan_now(now)
         read = {c: sync._read_at.get(c) or (datetime.fromisoformat(r.full_at) if r and r.full_at else None)
                 for c, r in cursors.items()}
-        zone, raws = ZoneInfo(sync.tz), {c: store.source(c) for c in {c for c, _, _ in sync._unread_said}}
+        raws = {c: store.source(c) for c in {c for c, _, _ in sync._unread_said}}
         lost = [(c, rid, _day_of(c, raws[c][rid].raw, zone) if rid in raws[c] else None)
                 for c, rid, _ in sorted(sync._unread_said)]
         live = {k for c in CALENDARS for k in store.owned_in(c, live_only=True)}
@@ -269,14 +318,13 @@ class SiteDays:
         if off != self._off:
             log.info("his days ahead: %d drives or school runs are planned and not on his calendar, so not listed", off)
             self._off = off
-        # No day the sync didn't read: its read ends AHEAD from now, whatever DAYS says.
-        days = max(1, min(DAYS, ((now + sync_engine.AHEAD).astimezone(zone).date() - now.astimezone(zone).date()).days))
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
                           mine=self._mine(), me=self._me(), on=live.__contains__, days=days,
+                          work=work, guest=self.work.address() if self.work else "",
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
-        same = json.dumps({**body, "made": "", "read": [v is not None for v in body["read"].values()]})
+        same = json.dumps({**body, "made": "", "read": [v if type(v) is int else v is not None for v in body["read"].values()]})
         if same == self._sent and not late:
-            self._plan, self._day = plan, day
+            self._plan, self._day, self._work = plan, day, work
             return
         self._going = True
 
@@ -285,7 +333,7 @@ class SiteDays:
                 self.send(body)
                 if self._said or self._sent_at is None or bad != self._bad:
                     log.info("his days ahead went to his site: %d events, %d couldn't be shown", len(body["events"]), bad)
-                self._plan, self._day, self._sent = plan, day, same
+                self._plan, self._day, self._sent, self._work = plan, day, same, work
                 self._sent_at, self._failed_at, self._said, self._bad, self._since = now, None, False, bad, None
             except LinkError as e:
                 self._failed(now, scrub.scrub(f"the link answered {e.code}") if e.code else "no answer")

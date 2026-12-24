@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.35.22
+## 0.35.23
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
+- While your site has no calendar yet, nothing is said of a removed device, a dropped connection or a site that isn't ready. If the site answers but refuses it, you hear by day after 10 minutes.
+- A list of your devices that has lost when any of them was last used counts as unreadable: nobody is shut out for it, and you are told. If Cain's own note of who can open your calendar is damaged too, the calendar leaves your site for every device until the list can be read.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When a removed device is shut out, its alarm is over even while that list can't be read: the alarm goes back to the list with no new message, and isn't called over before the list can be read, a restart included. When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
 
 ## 0.35.21
 

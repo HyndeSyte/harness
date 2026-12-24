@@ -216,7 +216,7 @@ attach_file() {
   for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.2; done
   bun /t/fake-claude.ts "$sock" 100000000000000001 $D/work/attach.txt > "$g/answer" 2> "$g/client.err" &
   client=$!
-  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.22),
+  # The server makes $opened once it has opened the file (the broker's log never shows a plugin's text, Cain 0.35.23),
   # then holds its answer until $go.
   for i in $(seq 1 100); do [ -e "$opened" ] && break; kill -0 "$client" 2>/dev/null || break; sleep 0.2; done
   [ -e "$opened" ] || fail "the discord user couldn't open a staged file: $(tail -n 2 "$g/client.err" "$g/broker.log" | tr '\n' ' ')"
@@ -710,7 +710,7 @@ ship-card)
   # His days ahead (0.35.21), on the running link: taken when signed, only on their own route at that size, and
   # nowhere on disk or in the log after it, by a marked title.
   r="$(bun /t/post-days.ts "$OPT" "made-up-bot-token-for-the-image-test" MarkedZebra)"
-  [ "$r" = "200, 413, 403" ] || fail "the days ahead, the same size elsewhere and an unsigned post got $r, not 200, 413, 403"
+  [ "$r" = "200, 413, 403, 403, 413" ] || fail "the days ahead, the same size elsewhere, an unsigned post, a wrong signature and one too big got $r"
   sleep 2   # past the link's half-second writes
   ! grep -rqs MarkedZebra $D /run /tmp /fp/link.log || fail "his days ahead reached the disk or the log: $(grep -rls MarkedZebra $D /run /tmp /fp/link.log | tr '\n' ' ')"
   kill "$link" "$stub" 2>/dev/null
