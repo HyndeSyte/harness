@@ -114,15 +114,37 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
 // Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
 // warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
-// a key to know it by; never its text. Null when the report has no such part.
+// a key to know it by; never its text. Null when the report has no such part. The rows with no id are one thing between
+// them (NO_ID): a line moves with every row added above it, so no row is known by its line. The lines are only what
+// the message shows; what tells a new row from the ones already told is the short digests of the rows' own text
+// (sigs: digests only, sorted, the first 20, with the rows past them known by their count).
 export const ROW_WARNINGS = "row warnings (fix the row in the record):";
-export interface Unread { key: string; name: string }
+export interface Unread { key: string; name: string; rows?: number; sigs?: string[] }
+export const NO_ID = "no id", SIGS = 20;
+// What a telling covered: the digests then, and how many rows stood past the ones kept.
+export interface Seen { sigs: string[]; more: number }
+export const seenOf = (x: { sigs?: string[]; rows?: number }): Seen => ({ sigs: x.sigs ?? [], more: Math.max(0, (x.rows ?? 0) - (x.sigs ?? []).length) });
+// True when a row stands that the last telling didn't cover: a digest more than it held (two rows alike are two), or
+// more rows past the bound. A state saved before the digests has no telling to compare: nothing was told yet.
+export function unreadNews(x: { sigs?: string[]; rows?: number }, seen?: Seen): boolean {
+  if (!Array.isArray(seen?.sigs)) return true;
+  const left = [...seen!.sigs], now = seenOf(x);
+  return now.more > (seen!.more ?? 0) || now.sigs.some((s) => { const i = left.indexOf(s); return i < 0 || (left.splice(i, 1), false); });
+}
+// At most once a day; a last time ahead of the clock (the clock was set back) is no wait at all.
+export const unreadLate = (last: number, now: number) => last > now || now - last >= DAY;
 export function unreadOf(report: string, pending: string): Unread[] | null {
   const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
-  return part === undefined ? null : [...part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)].map(([, n]) => {
+  if (part === undefined) return null;
+  const out: Unread[] = [], lines: string[] = [], sigs: string[] = [];
+  for (const [, n] of part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)) {
     const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();
-    return { key: id ?? createHash("sha256").update(raw).digest("hex").slice(0, 16), name: id ?? `line ${n}` };
-  });
+    if (id) out.push({ key: id, name: id });
+    else lines.push(`line ${n}`), sigs.push(createHash("sha256").update(raw).digest("hex").slice(0, 16));
+  }
+  // 10 lines named at most: the line he reads is cut at 400 characters.
+  if (lines.length) out.push({ key: NO_ID, name: lines.slice(0, 10).join(", ") + (lines.length > 10 ? ` and ${lines.length - 10} more` : ""), rows: lines.length, sigs: sigs.sort().slice(0, SIGS) });
+  return out;
 }
 // The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
 // report has no such line (an exporter from before 0.24.0).

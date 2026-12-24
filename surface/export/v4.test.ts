@@ -777,7 +777,8 @@ describe("the times the exporter writes are ones the app reads", () => {
     const b = buildSnapshot(dir, policy, NOW), s = signSnapshot(b.snapshot, pk, policy);
     expect([s.items.map((i) => i.id).sort(), s.skipped_rows, s.excluded_rows, s.unwritten_rows]).toEqual([["P301", "P306"], 3, 2, 1]);
     const named = unreadOf(reportText(b), readFileSync(join(dir, "state", "PENDING.md"), "utf8"))!.map((x) => x.name);
-    expect(named).toEqual(["P302", "P305", expect.stringMatching(/^line \d+$/), "P307"]);
+    // The row with no id comes last: such rows are one thing between them, named by their lines.
+    expect(named).toEqual(["P302", "P305", "P307", expect.stringMatching(/^line \d+$/)]);
   });
 
   // Dec 20. The rule when a time is missing: an item with no recorded step (no note, no hold, no change

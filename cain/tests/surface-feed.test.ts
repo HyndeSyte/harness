@@ -57,8 +57,27 @@ describe("the rules", () => {
     const list = "| Id | Item |\n|--|--|\n| p8 | Fence |\n| Juniper | Fence |\n| P9 | Fence |\n";
     const row = (n: number, why = "row skipped, no valid Since time") => `/r/state/PENDING.md:${n}: ${why}\n`;
     const got = C.unreadOf(`a\n${C.ROW_WARNINGS}\n${row(3)}${row(4)}${row(5, "row left out, a cell longer than 4000 characters")}\nmore:\n${row(5)}`, list)!;
-    expect(got.map((x) => x.name)).toEqual(["P8", "line 4", "P9"]);
+    // The rows with no id are one thing, named by their lines, with the rows' digests; nothing of a row's text.
+    const sig = /^[0-9a-f]{16}$/;
+    expect(got).toEqual([{ key: "P8", name: "P8" }, { key: "P9", name: "P9" }, { key: C.NO_ID, name: "line 4", rows: 1, sigs: [expect.stringMatching(sig)] }]);
     expect(JSON.stringify(got)).not.toMatch(/Juniper|Fence/);
+    const many = C.unreadOf(`a\n${C.ROW_WARNINGS}\n${Array.from({ length: 12 }, (_, i) => row(40 + i)).join("")}`, list)!;
+    expect(many).toEqual([{ key: C.NO_ID, name: `${Array.from({ length: 10 }, (_, i) => `line ${40 + i}`).join(", ")} and 2 more`, rows: 12, sigs: expect.any(Array) }]);
+    // The digests: of the row itself, so the same wherever it stands; sorted; 20 at most, the rest a count.
+    const bad = (n: number) => Array.from({ length: n }, (_, i) => `| Gate ${i} |\n`).join(""), warned = (from: number, n: number) => `a\n${C.ROW_WARNINGS}\n${Array.from({ length: n }, (_, i) => row(from + i)).join("")}`;
+    const at = (n: number, above = "") => C.unreadOf(warned(1 + above.split("\n").length - 1, n), above + bad(n))!.at(-1)!;
+    expect(at(3, "| P1 |\n| P2 |\n").sigs).toEqual(at(3).sigs);
+    expect(at(3).sigs).toEqual([...at(3).sigs!].sort());
+    expect([at(25).sigs!.length, C.seenOf(at(25)).more, C.seenOf(at(3)).more]).toEqual([C.SIGS, 5, 0]);
+    // News: a row the last telling didn't cover. A row gone, or the same rows, is none; one more alike is; one more
+    // past the 20 is; and a state saved before the digests was told nothing.
+    const seen = C.seenOf(at(3));
+    expect([C.unreadNews(at(3), seen), C.unreadNews(at(2), seen), C.unreadNews(at(4), seen), C.unreadNews(at(3), undefined), C.unreadNews(at(3), {} as never)]).toEqual([false, false, true, true, true]);
+    const alike = (n: number) => C.unreadOf(warned(1, n), "| Fence |\n".repeat(n))!.at(-1)!;
+    expect([C.unreadNews(alike(2), C.seenOf(alike(1))), C.unreadNews(alike(2), C.seenOf(alike(2)))]).toEqual([true, false]);
+    expect([C.unreadNews(at(26), C.seenOf(at(25))), C.unreadNews({ sigs: at(25).sigs, rows: 26 }, C.seenOf(at(25))), C.unreadNews({ sigs: at(25).sigs, rows: 24 }, C.seenOf(at(25)))]).toEqual([true, true, false]);
+    // Once a day, and no wait when the last time is ahead of the clock.
+    expect([C.unreadLate(100, 100 + C.DAY - 1), C.unreadLate(100, 100 + C.DAY), C.unreadLate(100, 99), C.unreadLate(0, 0)]).toEqual([false, true, true, false]);
     expect([C.unreadOf(`a\n${C.ROW_WARNINGS}\n\nmore:\n${row(5)}`, list), C.unreadOf(row(3), list)]).toEqual([[], null]);
     expect(X.reportText({ areas: {}, warnings: [], leftovers: [], unknowns: [], nameLike: [] })).toContain(`\n${C.ROW_WARNINGS}\n\n`);
     expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
@@ -2824,7 +2843,7 @@ describe("rows that can't be read", () => {
     return r.tick();
   };
   const upTo = (k: number) => Array.from({ length: k }, (_, i) => i);
-  const told = (r: R) => r.notices().filter((x) => x.startsWith("say ")).map((x) => /^say Cain can't read (.*) on your list, so your site leaves (?:it|them) out until that is fixed\. quiet$/.exec(x)?.[1]);
+  const told = (r: R) => r.notices().filter((x) => x.startsWith("say ")).map((x) => /^say Cain can't read (.*) on your list, so your site leaves (?:it|them) out from its next update until that is fixed\. quiet$/.exec(x)?.[1]);
   // What Cain was told of, through the link's relay.
   const cain = (r: R) => r.relay.took.map((x) => /^His site leaves out what can't be read on his list: (.*?)\. Fix each in the record: /.exec(x)?.[1]).filter(Boolean);
   const approve = (r: R) => writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
@@ -2931,15 +2950,109 @@ describe("rows that can't be read", () => {
     expect(cain(r)).toEqual(told(r));
   });
 
-  test("a row with no id is told by its line, and not again because the line moved", async () => {
+  // The list with rows that have no id at these lines (3 is the first row), the rest readable; each such row says
+  // "Fence" unless given other words.
+  const noId = (r: R, at: number[], words: Record<number, string> = {}) => {
+    const last = Math.max(2, ...at);
+    r.ctl({ counts: [10, 1, 0, 2, 7], unread: at });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${Array.from({ length: last - 2 }, (_, i) => (at.includes(i + 3) ? `| ${words[i + 3] ?? "Fence"} |\n` : `| P${++n} |\n`)).join("")}| P${++n} |\n`);
+    return r.tick();
+  };
+  test("rows with no id are one thing: a row that only shifts, all day and over three days, is told once", async () => {
     const r = await enabled();
-    for (const above of [0, 1, 3]) {
-      r.ctl({ counts: [10, 1, 0, 2, 7], unread: [3 + above] });
-      r.commit("state/PENDING.md", `| ID |\n|--|\n${"| P1 |\n".repeat(above)}| Fence |\n| P2 |\n`);
-      expect(await r.tick()).toBe("uploaded");
-      r.advance(C.DAY);
+    for (const line of [3, 4, 5, 6, 7]) {
+      expect(await noId(r, [line])).toBe("uploaded");
+      r.advance(C.MIN);
     }
     expect(told(r)).toEqual(["line 3"]);
+    for (const line of [8, 9, 10]) {
+      r.advance(C.DAY);
+      expect(await noId(r, [line])).toBe("uploaded");
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3"]);
+    expect(cain(r)).toEqual(told(r));
+    // No text of the row in what is saved, only its digest.
+    const saved = readFileSync(join(r.e.feed, "state.json"), "utf8");
+    expect(saved).not.toContain("Fence");
+    expect(JSON.parse(saved).unread[C.NO_ID].sigs).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/)]);
+  });
+  test("a second row with no id on the same day waits for the next day's line; none left, then a new one, is told again", async () => {
+    const r = await enabled();
+    expect(await noId(r, [3])).toBe("uploaded");
+    r.advance(C.MIN);
+    expect(await noId(r, [3, 5])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toEqual(["line 3", "line 3, line 5"]);
+    expect(r.notices().filter((x) => x.startsWith("say ")).at(-1)).toContain("leaves them out");
+    // None left: nothing more is said, and the next one is new.
+    expect(await noId(r, [])).toBe("uploaded");
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toHaveLength(2);
+    expect(await noId(r, [4])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3", "line 3, line 5", "line 4"]);
+  });
+  test("another row at the same line is new, though the line he reads is the same: told the next day, once", async () => {
+    const r = await enabled();
+    expect(await noId(r, [3])).toBe("uploaded");
+    r.advance(C.MIN);
+    expect(await noId(r, [3], { 3: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    for (let day = 0; day < 3; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+  test("an eleventh row with no id is told the next day, though only ten lines are named", async () => {
+    const r = await enabled(), ten = Array.from({ length: 10 }, (_, i) => 3 + i), named = ten.map((i) => `line ${i}`).join(", ");
+    expect(await noId(r, ten)).toBe("uploaded");
+    r.advance(C.DAY);
+    expect(await noId(r, [...ten, 13])).toBe("uploaded");
+    expect(told(r)).toEqual([named, `${named} and 1 more`]);
+    // A twelfth, which leaves ten lines and "more" in the line: still new.
+    r.advance(C.DAY);
+    expect(await noId(r, [...ten, 13, 14], { 14: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual([named, `${named} and 1 more`, `${named} and 2 more`]);
+  });
+  test("the clock set back a day: a new row with no id is still told, and the ones told are not said again", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    expect(await noId(r, [3])).toBe("uploaded");
+    // As the state reads once the clock is a day behind: the last line is a day ahead of now.
+    const st = JSON.parse(readFileSync(f, "utf8")), x = st.unread[C.NO_ID];
+    Object.assign(x, { told: x.told + C.DAY, cain: x.cain + C.DAY });
+    writeFileSync(f, JSON.stringify(st));
+    r.advance(C.MIN);
+    expect(await noId(r, [3])).toBe("uploaded");
+    await r.tick();
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.MIN);
+    expect(await noId(r, [3, 5], { 5: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3", "line 3, line 5"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+  test("a state saved before the digests: the rows with no id count as not told yet, a day after the last line at the soonest", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    expect(await noId(r, [3])).toBe("uploaded");
+    const st = JSON.parse(readFileSync(f, "utf8")), { told: at, cain: by } = st.unread[C.NO_ID];
+    st.unread[C.NO_ID] = { name: "line 3", rows: 1, told: at, cain: by, gone: false };
+    writeFileSync(f, JSON.stringify(st));
+    r.advance(C.MIN);
+    expect(await noId(r, [3])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    for (let day = 0; day < 2; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    expect(cain(r)).toEqual(told(r));
   });
 
   test("a line his bot didn't take is tried again with nothing new to upload; many rows go in lines of 20", async () => {

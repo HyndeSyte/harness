@@ -245,7 +245,7 @@ export interface State {
   wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry & { unread?: number }>;
   // Cain 0.35.13: the rows that can't be read (C.unreadOf), each with when he and Cain were last told, when it broke again
   // (back) and whether it can be read now (gone, kept a day); and the last try to tell.
-  unread?: Record<string, { name: string; told?: number; cain?: number; back?: number; gone?: boolean }>; unreadTried?: number;
+  unread?: Record<string, { name: string; rows?: number; sigs?: string[]; seen?: { told?: C.Seen; cain?: C.Seen }; told?: number; cain?: number; back?: number; gone?: boolean }>; unreadTried?: number;
   // What their count is held against, since the last upload's moves with every one: the dry run he last turned on, or
   // the fewest since. A state from before has none: such a row refused every upload then.
   good?: { unread: number };
@@ -392,22 +392,27 @@ export function makeFeed(e: Env) {
     if (kind in st.raised && notice("clear", C.GROUPS[kind]) === 0) delete st.raised[kind];
   };
   // Cain 0.35.13: each row that can't be read is told to him, and to Cain, who keeps the list, by its item's id: once
-  // each, and again only once it was readable between (back), a day after the last time at the soonest. One not taken is
+  // each, and again only once it was readable between (back), a day after the last time at the soonest. The rows with
+  // no id are told as one (C.NO_ID), by their lines, when a row stands that the last telling didn't cover (by the
+  // rows' digests, so a row that only moves is not told again, and a new one is in the next day's line, never a line
+  // of its own that day); with none left, the next one is new. What it says holds while uploads are held too:
+  // the site leaves the rows out from its next update. One not taken is
   // tried again after 5 minutes. With no rows given, only what is owed.
   const tellUnread = (rows?: C.Unread[]) => {
     const now = e.now(), was = st.unread ?? {};
     if (rows) st.unread = { ...Object.fromEntries(Object.entries(was).filter(([, x]) => now - Math.max(x.told ?? 0, x.cain ?? 0) < C.DAY).map(([k, x]) => [k, { ...x, gone: true }])),
-      ...Object.fromEntries(rows.map((r) => [r.key, { ...was[r.key], name: r.name, gone: false, ...(was[r.key]?.gone ? { back: now } : {}) }])) };
+      ...Object.fromEntries(rows.map((r) => [r.key, { ...was[r.key], name: r.name, rows: r.rows, sigs: r.sigs, gone: false, ...(was[r.key]?.gone ? { back: now, seen: {} } : {}) }])) };
     else if (now - (st.unreadTried ?? 0) < 5 * C.MIN) return;
     for (const who of ["told", "cain"] as const) {
-      const fresh = Object.values(st.unread ?? {}).filter((x) => !x.gone && now - (x[who] ?? 0) >= C.DAY && (x.back ?? 1) > (x[who] ?? 0));
+      const fresh = Object.values(st.unread ?? {}).filter((x) => !x.gone && (x.sigs ? C.unreadLate(x[who] ?? 0, now) && C.unreadNews(x, x.seen?.[who])
+        : now - (x[who] ?? 0) >= C.DAY && (x.back ?? 1) > (x[who] ?? 0)));
       // 20 to a line, which notice.sh cuts at 400 characters.
       while (fresh.length) {
         const some = fresh.splice(0, 20), names = some.map((x) => x.name).join(", ");
         st.unreadTried = now;
-        if (who === "told" ? notice("say", `Cain can't read ${names} on your list, so your site leaves ${some.length > 1 ? "them" : "it"} out until that is fixed.`, "quiet") !== 0
+        if (who === "told" ? notice("say", `Cain can't read ${names} on your list, so your site leaves ${some.reduce((a, x) => a + (x.rows ?? 1), 0) > 1 ? "them" : "it"} out from its next update until that is fixed.`, "quiet") !== 0
           : !(e.relay ?? linkRelay)(`His site leaves out what can't be read on his list: ${names}. Fix each in the record: its row in state/PENDING.md, its line in state/surface.md or its hold. The App tells him itself.`)) break;
-        for (const x of some) x[who] = now;
+        for (const x of some) x[who] = now, x.sigs && (x.seen = { ...x.seen, [who]: C.seenOf(x) });
       }
     }
   };
