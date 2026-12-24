@@ -30,6 +30,13 @@ describe("the days ahead", () => {
   test("a good body passes; each broken one is named by its place, never by its words", () => {
     expect(daysProblem(days())).toBeNull();
     expect(daysProblem(days({ read: { me: MADE, family: null, work: MADE }, work: [["2027-01-05T14:00:00Z", "2027-01-05T17:00:00Z"]] }))).toBeNull();
+    // How long before it he is alerted: minutes, none (null), or not known (left out); and when that was last read.
+    for (const a of [0, 30, 40320, null]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = MADE; })).toBeNull();
+    expect(edit((d) => (d.read.alerts = null))).toBeNull();
+    for (const a of [-1, 1.5, 40321, "30"]) expect(edit((d) => (d.events[2].a = a))).toStartWith("events[2]: a:");
+    expect(edit((d) => (d.read.alerts = "today"))).toStartWith("read:");
+    const known = loose(); known.events[2].a = null; known.read.alerts = MADE;
+    expect(onlyKnown(known)).toEqual(known);
     const bad: [string, (d: ReturnType<typeof loose>) => void][] = [
       ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "2027-01-05T14:00:00.000Z")], ["made:", (d) => (d.made = "2027-02-30T14:00:00Z")],
       ["tz:", (d) => (d.tz = "")], ["tz:", (d) => (d.tz = "Not/AZone")], ["from, to:", (d) => (d.to = "2027-02-30")],
