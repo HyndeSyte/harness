@@ -1925,7 +1925,8 @@ after Cain restarts it is there again within 15 minutes. Each event has its titl
 repeats or has other people on it (your own addresses never count as other people); each drive and school run names
 its event, and is listed only once it is really on your calendar. Left out: notes, who is on an event, links, mail
 addresses, events you declined, and everything Harness made itself, known by its own records and mark, never by a
-title. A date or an appointment Harness wrote from your mail is yours and is listed (0.29.9). The hours Harness blocked because you have the kids are listed as "You have the kids", a line of yours with the blocked hours, while that block is on your calendar (0.29.9). The same event on both calendars is two events and is listed twice: nothing is joined by its title or its hours. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
+title. For an invitation, once Harness can answer invitations, it also has who sent it, by name only (see Answering an
+invitation). A date or an appointment Harness wrote from your mail is yours and is listed (0.29.9). The hours Harness blocked because you have the kids are listed as "You have the kids", a line of yours with the blocked hours, while that block is on your calendar (0.29.9). The same event on both calendars is two events and is listed twice: nothing is joined by its title or its hours. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
 and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
 was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
 repeats, runs over several days, or has no day to be read makes its calendar count as not read whole from the moment it comes until it reads again; one whose single
@@ -1974,6 +1975,49 @@ with your work address as a guest, in capitals or not (work has that one itself)
 sync's own test event, not a drive that is only planned, and not an event cut for size. `read.work_same` counts the
 stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
 when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
+
+## Answering an invitation from your site (0.29.12)
+
+An event someone else invited you to carries what your site needs for Yes, Maybe and No: your answer now, who sent it,
+and how your last tap went. It does so only once one of two ways is proven, and until then your site shows invitations
+without buttons. The `invitations` option says which may be used: `auto` (as shipped) only the first, `script` also the
+second, `off` neither.
+
+**Harness by itself.** Google says a program's own account may change a guest's answer, but not plainly that whoever
+invited you is then told. So one live test has to settle it first; that test comes with the next version.
+
+Then a tap on your site changes only your own answer on the event, only if the event is still as Harness read it, and
+Google emails whoever invited you. 20 answers a day at most. Someone who has the Google key could then answer your
+invitations too.
+
+**Through the script.** When Google lets only your own account answer, Harness leaves a private mark on your copy of the event, and the small
+script in your Google account, which looks every minute, sets your answer and takes the mark off. Google then emails
+the organizer. Each mark is signed with a secret Harness makes once, in a file of its own (`/data/invite-secret`), and
+the script takes no other: someone who only has the Google key can't make it answer. It is no help if this whole
+computer is taken, so the script also sends 5 answers a day at most for one event and 20 in all. An event that a
+program's Google account put on your calendar, Harness's own included, can't be answered from your site, nor can one that comes
+from a calendar or a group instead of a person, or that doesn't say who made it.
+
+Both ways are the same from here on; "mark" is only the script's.
+
+One tap is one answer to one event. Your device's signature covers the event, your answer and what the page showed of
+it (title, hours, place, who sent it, "This one" or "Every one"), so nothing on the way can turn a No into a Yes or put
+another title over it. The tap is written down before Google is asked, and a mark is never written twice. While
+an answer to an event, or to any day of its series, is still on its way, another tap for it isn't taken. A tap over 5
+minutes old isn't taken. A repeating event asks "This one" or "Every one", and only what you chose is answered. Harness
+reads the event again right before: if it moved, was called off, or already has that answer, nothing is sent.
+
+It says "sent" only after reading your answer back from the event. It says it didn't go through only once it has read
+that the mark is off. If the script hasn't come within 5 minutes, Harness takes the mark back, and says it didn't go once
+the script's whole time for it, 13 minutes, is over too; should your answer turn up within an hour after that, it says
+sent after all. Until then it says it is checking, also while Google can't be read. When another answer stands on the event
+after that time, or Harness wrote yours itself and can't see it there, it says only that yours isn't confirmed. When the script never came or wouldn't send it, your site says so: answer that one in Outlook. How an answer
+went stays on your site for a day. Nothing in the log names the event or the sender.
+
+A tap counts only from a device on Harness's own list with your thumbs up still on its message, and only once. It is
+never taken as a go for a change or an undo.
+For each answer on its way Harness posts its own line in your DM. When one isn't taken, the reason comes back as an
+answer in your talk with Cain on your site.
 
 ## What a new version must do before it is installed (0.29.5)
 
