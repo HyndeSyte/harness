@@ -363,7 +363,8 @@ def main() -> int:
     port = int(os.environ.get("HARNESS_PORT", "8099"))
     while True:
         try:
-            controller, web, listener = build(data_dir, port=port)
+            controller, web, listener = build(data_dir, port=port, family_port=int(
+                os.environ.get("HARNESS_FAMILY_PORT", family.FAMILY_PORT)))
             break
         except Exception as e:                 # noqa: BLE001: thirteenth round, never a start that can't recover
             log.error("the specialist couldn't start (%s): serving the status page and health only", type(e).__name__)

@@ -11,7 +11,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, ut
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ANSWER_S, ASK_EVERY_S, askStale, FRESH_GAP_S, FRESH_WAIT_S, HEAL_MAX_S, HEAL_PASS_S, HEALS_DAY_S, healsLine, HOLD_MAX_S, LIMIT_PATTERNS, SAY_TRIES, TAKE_WORST_S, TAKEN_EXPIRE_S, TAKEN_NOSTART_S, SLACK_S, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
+  ANSWER_S, ASK_EVERY_S, askStale, FRESH_GAP_S, FRESH_WAIT_S, HEAL_MAX_S, HEAL_PASS_S, HEALS_DAY_S, healsLine, HOLD_MAX_S, LIMIT_PATTERNS, limitHint, SAY_TRIES, TAKE_WORST_S, TAKEN_EXPIRE_S, TAKEN_NOSTART_S, SLACK_S, limitInTranscript, limitOnScreen, localTime, PASS_EVERY_S, stopExcused, stopJudge, STOP_BOUND_S, toolLive,
 } from "../rootfs/opt/cain/probe/core";
 import { type Faults, flockCheck, flockLoad, freshDone, freshLockTry, freshTake, markAsked, ownLibcs, paths, readStuck, restOf, runPass, transcriptTail, TX_ENTRIES, TX_MS, withFreshLock, type PassDeps } from "../rootfs/opt/cain/probe/main";
 
@@ -42,7 +42,7 @@ function world() {
     // the fresh mark, and for "end" ends the run, confirms it, and starts a new run 20 seconds later.
     // takes: what each take said; runs: how many runs started (the first included).
     toldAt: null as number | null, runner: true, takes: [] as string[], runs: 1, nextRun: 0, between: undefined as undefined | (() => void),
-    usage: undefined as undefined | PassDeps["usage"], fails: 0, say: undefined as undefined | ((line: string) => number),
+    typed: undefined as number | undefined, usage: undefined as undefined | PassDeps["usage"], fails: 0, say: undefined as undefined | ((line: string) => number),
     // Round 3: notice.sh itself (a real run of it) in place of the fake, and a ping the test settles.
     real: undefined as undefined | ((...a: string[]) => number), ping: undefined as undefined | (() => Promise<boolean>),
     // A removal or a write made to fail, handed in through the pass's and the take's own dependencies.
@@ -51,7 +51,7 @@ function world() {
     // quick: the look between two of them while a fresh start is under way (restOf).
     async pass(at = w.now, quick = false) {
       w.now = at;
-      writeFileSync(join(dir, "delivered"), `${at - 60}\n`);
+      writeFileSync(join(dir, "delivered"), `${w.typed ?? at - 60}\n`);
       writeFileSync(join(dir, "gw"), `connected ${at - 20}\n`);
       const d: PassDeps = {
         p, now: at, quick, usage: w.usage, tz: TZ, mode: w.mode, plugin: () => true, tmux: () => w.tmux, screen: () => w.capture ? w.view.screen as any : "other",
@@ -255,13 +255,70 @@ describe("a usage limit (point 2: only Claude Code's own line, or corroborated)"
       expect([capture.slice(0, 20), w.tells()]).toEqual([capture.slice(0, 20), []]);
     }
   });
-  test("the words elsewhere on his screen and the next ask unanswered: told as the limit", async () => {
+  test("the words on a line of their own without Claude Code's mark, and the next ask unanswered: told as the limit", async () => {
     const w = world();
     await w.pass(T);
     w.answers = false;
-    w.view = { capture: `> are we near the 5-hour limit reached ∙ resets thing\n${box}\n> \n${box}\n`, prompt: "ready", screen: "ready" };
+    w.view = { capture: `  5-hour limit reached ∙ resets 3pm\n${box}\n> \n${box}\n`, prompt: "ready", screen: "ready" };
     await run(w, T + 300, T + 1800);
-    expect(w.tells().map((n) => n[1])).toEqual(["usage-limit"]);
+    expect([w.tells().map((n) => n[1]), w.runs]).toEqual([["usage-limit"], 1]);
+  });
+  // (0.35.11) What Claude Code 2.1.317 says. HARD: he can't work on; SOFT: another model, or paid use, may.
+  const HARD = ["You've hit your 5-hour limit · resets 3pm (America/New_York)", "You’ve hit your 5-hour limit · resets 3pm · progress saved", "You've hit your weekly limit · resets Mon at 9am"];
+  const SOFT = ["You've hit your Opus limit · resets Mon at 9am", "You've hit your Sonnet limit · resets 3pm", "You've reached your Fable limit.", "You've hit your monthly spend limit.",
+    "You've hit your channel's monthly spend limit.", "You’ve hit your team’s shared budget. /model to switch models.", "You're out of usage credits. /model to switch models.", "Usage limit reached · limit resets 3pm"];
+  const NEITHER = ["You've hit your fast limit · resets in 5m", "Fable limit reached · continuing on Opus uses usage credits", "Now using usage credits for Opus · Your Opus limit resets 3pm",
+    "5-hour limit reset · next reset available Mon", "Fast mode disabled · Out of usage credits"];
+  const QUOTED = ["← discord · owner: it said You've hit your 5-hour limit · resets 3pm", "> You've hit your 5-hour limit · resets 3pm", "❯ You've hit your 5-hour limit · resets 3pm", "│ > You've hit your 5-hour limit · resets 3pm │", "● You've hit your Opus limit · resets 3pm, says the mail.",
+    "● The mail says \"You've hit your 5-hour limit · resets 3pm\" and \"You're out of usage credits\".", "  ⎿  Read mail.txt: You've hit your 5-hour limit · resets 3pm",
+    "  ⎿  Read mail.txt: You've reached your Fable limit.", "     You've reached your Fable limit."];
+  const under = (s: string) => `● Working on it.\n  ⎿  ${s}\n${box}\n> \n${box}\n`;
+  const plain = (s: string) => `${s}\n${box}\n> \n${box}\n`;
+  const entry = (text: string, error = true) => JSON.stringify({ type: "assistant", uuid: "u-x", ...(error ? { isApiErrorMessage: true } : {}), message: { model: error ? "<synthetic>" : "claude", content: [{ type: "text", text }] } });
+  test("0.35.11. the program's own words: the 5-hour limit raises, a limit another model may work past only hints, the rest and quotes are nothing", () => {
+    const reads = (s: string) => [s, limitOnScreen(under(s)) !== null, limitInTranscript(entry(s)) !== null, limitHint(under(s)), limitHint(plain(""), entry(s))];
+    for (const s of HARD) expect(reads(s)).toEqual([s, true, true, true, false]);
+    for (const s of SOFT) expect(reads(s)).toEqual([s, false, false, true, true]);
+    for (const s of NEITHER) expect(reads(s)).toEqual([s, false, false, false, false]);
+    for (const s of QUOTED) expect([s, limitOnScreen(plain(s)), limitHint(plain(s))]).toEqual([s, null, false]);
+    // Drawn another way, without its mark: a hint, no raise.
+    for (const m of ["", "│ ", "● ", "• ", "│ ● "]) expect([m, limitOnScreen(plain(`${m}${HARD[0]}`)), limitHint(plain(`${m}${HARD[0]}`))]).toEqual([m, null, true]);
+    for (const s of [...HARD, ...SOFT]) {                               // his own words, no error entry; an error entry he worked past
+      expect([s, limitInTranscript(entry(s, false)), limitHint("", entry(s, false))]).toEqual([s, null, false]);
+      expect([s, limitInTranscript(`${entry(s)}\n${REAL_ENTRY(2)}`), limitHint("", `${entry(s)}\n${REAL_ENTRY(2)}`)]).toEqual([s, null, false]);
+    }
+  });
+  test("0.35.11. the 5-hour limit is told on the pass that sees it, on his screen or in his transcript, with no fresh start", async () => {
+    for (const where of ["screen", "transcript"]) {
+      const w = world();
+      await w.pass(T);
+      w.answers = false;
+      if (where === "screen") w.view = { capture: under(HARD[0]), prompt: "ready", screen: "ready" }; else w.transcript = `${entry(HARD[0])}\n`;
+      await w.pass(T + 300);
+      expect([where, w.tells().map((n) => n[1])]).toEqual([where, ["usage-limit"]]);
+      await run(w, T + 600, T + 3600);
+      expect([where, w.tells().length, w.runs]).toEqual([where, 1, 1]);
+    }
+  });
+  test("0.35.11. one model's limit: nothing while he answers on another; unanswered, told as the limit with no fresh start", async () => {
+    for (const where of ["screen", "transcript"]) for (const answers of [true, false]) {
+      const w = world();
+      await w.pass(T);
+      w.answers = answers;
+      if (where === "screen") w.view = { capture: under(SOFT[0]), prompt: "ready", screen: "ready" }; else w.transcript = `${entry(SOFT[0])}\n`;
+      const told = await toldAt(w, T + 300, T + 3600);
+      expect([where, answers, w.tells().map((n) => n[1]), w.runs, told]).toEqual([where, answers, answers ? [] : ["usage-limit"], 1, answers ? null : T + 1500]);
+    }
+  });
+  test("0.35.11. a quoted limit and an unanswered ask: a freeze, started fresh, never told as the limit", async () => {
+    for (const s of QUOTED) {
+      const w = world();
+      await w.pass(T);
+      w.answers = false;
+      w.view = { capture: plain(s), prompt: "ready", screen: "ready" };
+      await run(w, T + 300, T + 3600);
+      expect([s, w.runs, w.tells().map((n) => n[1])]).toEqual([s, 2, ["frozen-unhealed"]]);
+    }
   });
   test("in the active session's transcript: Claude Code's own error entry as the last assistant entry raises it", async () => {
     const w = world();
@@ -897,6 +954,44 @@ describe("a frozen session is healed first, and he hears only if that fails (0.2
     w.tmux = false;
     await run(w, at + PASS_EVERY_S, at + 3 * 3600);
     expect([w.tells().map((n) => n[1]), w.toldAt! - at <= 2 * STOP_BOUND_S + PASS_EVERY_S]).toEqual([["frozen"], true]);
+  });
+  test("a probe alarm of this outage holds the freeze while a part still fails, raised before the freeze or after; his parts back, for an hour more at most", async () => {
+    for (const raised of [-10 * 60, 0, 60]) {
+      const w = world();
+      w.runner = false;
+      const at = await frozen(w), back = at + 3 * 3600;
+      writeFileSync(w.p.alarmed, `${at + raised} probe\n`);
+      w.tmux = false;
+      await run(w, at + PASS_EVERY_S, back);
+      expect([raised, w.tells()]).toEqual([raised, []]);
+      w.tmux = true;                                                 // his parts work again, he still doesn't answer, and
+      w.real = (...a) => a[0] === "clear" && a[1] === "probe" ? 6 : 0;   // the alarm can't be taken down: it stays up
+      await run(w, back + PASS_EVERY_S, back + 2 * 3600);
+      expect([raised, existsSync(w.p.alarmed), w.tells().map((n) => n[1])]).toEqual([raised, true, ["frozen"]]);
+      expect([raised, w.toldAt! - back > STOP_BOUND_S, w.toldAt! - back <= 2 * STOP_BOUND_S + PASS_EVERY_S]).toEqual([raised, true, true]);
+    }
+  });
+  test("an alarm for nothing typed going in, raised just before the freeze: the freeze is told all the same, within the hour", async () => {
+    const w = world();
+    w.runner = false;
+    const at = await frozen(w);
+    writeFileSync(w.p.alarmed, `${at - 600} probe\n`);
+    w.typed = T - 3 * 86400;
+    await run(w, at + PASS_EVERY_S, at + 3 * 3600);
+    expect([existsSync(w.p.alarmed), w.tells().map((n) => n[1]), w.toldAt! - at <= 2 * STOP_BOUND_S + PASS_EVERY_S]).toEqual([true, ["frozen"], true]);
+  });
+  test("a freeze first judged by a late pass, the passes before it on time: told at the next look, for the last judged pass is kept", async () => {
+    const w = world();
+    w.runner = false;
+    await w.pass(T);                                                 // asked, and answered 30 seconds on
+    w.answers = false;
+    for (let t = T + PASS_EVERY_S; t <= T + 4 * PASS_EVERY_S; t += PASS_EVERY_S) await w.pass(t);
+    expect([w.raised(), JSON.parse(readFileSync(w.p.hourly, "utf8")).judged]).toEqual([false, T + 4 * PASS_EVERY_S]);
+    const late = T + STOP_BOUND_S + 90;                              // 11.5 minutes after the last pass
+    await w.pass(late);
+    expect([w.stuck().raised, w.stuck().life, w.tells()]).toEqual(["frozen", T, []]);   // the answer went with the next ask
+    await w.pass(late + 2 * HEAL_PASS_S, true);
+    expect(w.tells().map((n) => n[1])).toEqual(["frozen"]);
   });
   test("a long stretch of passes that didn't judge: a freeze then found runs its bound from now", async () => {
     const w = world();
