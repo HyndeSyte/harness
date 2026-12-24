@@ -19,7 +19,6 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
-import { READS_HEADER } from "../../shared/v8";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
 import { countVisit, type Visit, visitOf } from "./counts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
@@ -581,6 +580,10 @@ const json = (status: number, body: unknown, extra: Record<string, string> = {})
     status,
     headers: { "content-type": "application/json; charset=utf-8", ...extra },
   });
+// Cain 0.29.0: the snapshot versions this Worker reads, on its answer to the link's queue read, so the link makes its
+// inbox key (and the feed builds version 7) only once the Worker deployed takes version 7. A Worker from before
+// sends no such header, and an App installed ahead of it keeps uploading version 6.
+export const READS_HEADER = "x-surface-reads";
 
 class Unavailable extends Error {}
 

@@ -44,7 +44,7 @@ import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting 
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
 import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
-import { READS_HEADER, SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../../shared/v8";
+import { SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../../shared/v8";
 
 ed.hashes.sha512 = sha512;
 
@@ -330,7 +330,7 @@ export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: F
 async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers: { [READS_HEADER]: String(SNAPSHOT_VERSION_8) } });
+    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers: { "x-surface-reads": "8" } });
   } catch {
     return { ok: false, reason: "offline" };
   }

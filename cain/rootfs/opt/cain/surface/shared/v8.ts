@@ -11,10 +11,6 @@ import { SIGNED_FIELDS_V7 } from "./v7";
 import type { Area } from "./v4";
 
 export const SNAPSHOT_VERSION_8 = 8;
-// On GET /snapshot, the newest version the page reads. On the Worker's answer to the link's queue read (Cain 0.29.0), the
-// versions it takes, so the link makes its inbox key, and the feed a version 7 or 8, only once the Worker deployed takes
-// it. A Worker from before sends no such header, and an App installed ahead of it keeps uploading version 6.
-export const READS_HEADER = "x-surface-reads";
 export const SIGNED_FIELDS_V8 = [...SIGNED_FIELDS_V7, "overdue", "later"] as const;
 export const OVERDUE_FIELDS = ["count", "list"] as const;
 export const LATE_FIELDS = ["item", "days"] as const;

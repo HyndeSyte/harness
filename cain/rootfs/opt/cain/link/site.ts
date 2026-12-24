@@ -117,7 +117,7 @@ function writeSecret(path: string, text: string | Uint8Array): void {
 }
 const readJson = <T>(path: string, d: T): T => { try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return d; } };
 
-// The Worker's x-surface-reads header (surface/shared/v8.ts READS_HEADER): the snapshot versions it reads.
+// The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
 export const readsVersion = (h: string | null, n: number): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === String(n));
 export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
