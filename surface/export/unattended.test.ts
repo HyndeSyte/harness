@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotId } from "../shared/snapshot";
 import { EXIT_DRY_REFUSED, lastUploadFile, main, ROW_PRINTS, type IO } from "./index";
+import { unreadOf } from "../../cain/rootfs/opt/cain/feed/core";
 import { policyDigest, rowPrint } from "./lib";
 import { gitIn, gitRecordFrom } from "./fixtures/temp-record";
 
@@ -53,7 +54,7 @@ async function setup(extraRow = "", extraLines: string[] = []) {
     const m = /--approved (\S+) --approve ([0-9a-f]{64})/.exec(r.err)!;
     return run([...base, "--put", "https://surface.example.com/snapshot", "--approved", m[1], "--approve", m[2], ...more], io);
   };
-  return { check, put, report, policy, keyDir, base };
+  return { record, check, put, report, policy, keyDir, base };
 }
 
 // Version 4: the plain lines skip the word lists, so "word", "by the vocabulary" and "by the allow list"
@@ -88,12 +89,28 @@ test("a policy change after the check sends nothing; with no last upload here a 
   expect(h.puts.length).toBe(0);
 });
 
-// Cain 0.27.1, review round 1: exit 5 only when the bytes themselves are refused (here, a row the policy blocks:
-// a row warning, which --strict refuses), after its counts line. No key to sign with, no report, a missing or
+// One odd row is left out alone, warned of and counted, so the feed's hold on a jump in rows left out still sees it.
+test("unattended: a row with no readable Since, or a text no snapshot can hold, is left out and the rest goes up; attended it is refused", async () => {
+  const t = await setup("| S3 | A row. | Cain | Do it. | | Done. | not a date |\n| S4 | A row. | Cain | Do it. | | Done. | 2026-11-18 |", ["| S4 | home | | Cafe\u200d\u0301 plan | Ok. | | Done. | cain | | 2026-12-01T10:00:00Z |"]);
+  const c = await t.check();
+  expect([c.code, c.err.match(/^unattended: .* up,/m)?.[0]]).toEqual([0, "unattended: 4 in, 0 term, 0 word, 2 other, 2 up,"]);
+  expect(c.err.match(/row skipped, .*/g)).toEqual(["row skipped, no valid Since time", "row skipped, it can't be sent as written"]);
+  expect(unreadOf(readFileSync(t.report, "utf8"), readFileSync(join(t.record, "state", "PENDING.md"), "utf8"))!.map((x) => x.name)).toEqual(["S3", "S4"]);
+  const w = worker();
+  expect((await t.put(c, { fetch: w.f })).code).toBe(0);
+  expect([JSON.parse(w.puts[0]).items.length, JSON.parse(w.puts[0]).skipped_rows]).toEqual([2, 2]);
+  const attended = t.base.filter((x) => x !== "--unattended");
+  expect((await run([...attended, "--dry-run", "--strict"])).code).toBe(1);
+});
+
+// Cain 0.27.1, review round 1: exit 5 only when the bytes themselves are refused (here, by the signing gate: a
+// waiting row dated past the last time it takes), after its counts line. No key to sign with, no report, a missing or
 // unreadable key or config is the machine, not the record: another code, so the feed retries it.
 test("unattended: the check's own refusal of the bytes is exit 5, after its counts; nothing else is", async () => {
   expect(EXIT_DRY_REFUSED).toBe(5);
-  const bad = await setup("| S3 | A row. | Cain | Do it. | | Done. | not a date |");
+  const bad = await setup(), late = join(bad.policy, "..", `waiting-${process.pid}.json`);
+  writeFileSync(late, JSON.stringify({ live: 1, dm: "100000000000000001", rows: [{ message: "100000000000000002", text: null, posted: 8.64e15, item: null }] }));
+  bad.base.push("--waiting", late);
   const r = await bad.check();
   expect(r.code).toBe(EXIT_DRY_REFUSED);
   expect(r.err).toMatch(/^unattended: \d+ in, /m);

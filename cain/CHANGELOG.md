@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.35.19
+
+- Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.
+
+## 0.35.18
+
+- Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.
+- Needs you puts what has an overdue promise first, most days late first. When Cain has no current count, the site says it can't tell instead of showing none.
+
+## 0.35.17
+
+- Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
+- An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
+- When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
+- An edit to your list of saved ideas reaches the site by itself, like the other lists do.
+
+## 0.35.16
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
+
+## 0.35.15
+
+- A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM, and never more than one such line an hour. One that finishes in the meantime is never mentioned.
+
+## 0.35.14
+
+- Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
+- A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
+
+## 0.35.13
+
+- When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
+- Claude's note that a sign-in renewal is due is no longer taken for a sign-out on a tall window either, however many empty rows are below it.
+- "Cain is waiting at a sign-in", with the steps to sign him in, now comes only when his saved sign-in is gone or can't be read. If his screen shows a sign-in while the saved one is still there, the message says just that, so you aren't sent to sign him in for nothing.
+- If an earlier alarm about Cain's parts is still up after they work again, or only says that nothing typed has reached him, it can no longer hide that he is frozen: you hear it within about an hour.
+- If only your phone or only his bot had the 80 percent notice about the week's Claude allowance when it runs out, the other no longer gets it late. The one exception: the allowance runs out and is back within 10 minutes.
+- The warning that his sign-in ends soon waits while the App itself holds his session.
+- When it isn't known whether "Cain is signed in again" reached you, the note about that on your phone now goes after a day.
+- A correction to the notes of 0.35.8: "Cain is signed in again" can still come twice, if his bot takes it but answers too late, or be lost, if the App stops while sending it or can't save that it is still to be said. The App log warns when it may be lost.
+
 ## 0.35.12
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.

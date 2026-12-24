@@ -260,7 +260,9 @@ def test_stopping_shuts_the_mail_trials_own_worker_down_with_the_main_one(monkey
             pass
 
     built = Built()
-    monkeypatch.setattr(main, "build", lambda data_dir, port=8099: (built, Web(), None))
+    monkeypatch.setattr(main, "build", lambda data_dir, **ports: (built, Web(), None))
+    # A build that fails is served by degraded() until the App is stopped, and nothing stops it here: fail at once.
+    monkeypatch.setattr(main, "degraded", lambda data_dir, port, why, **kw: pytest.fail(f"started degraded: {why}"))
     monkeypatch.setattr(main, "scrub_environment", lambda: None)
     monkeypatch.setattr(main, "configure_logging", lambda: None)
     monkeypatch.setattr(main.signal, "signal", lambda *a: None)

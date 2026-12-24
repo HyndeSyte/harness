@@ -190,7 +190,7 @@ def test_main_hands_the_refusals_files_to_the_degraded_start(tmp_path, monkeypat
     monkeypatch.setenv("HARNESS_DATA", str(tmp_path))
     monkeypatch.setattr(main_mod, "configure_logging", lambda: None)
     monkeypatch.setattr(main_mod, "scrub_environment", lambda: None)
-    monkeypatch.setattr(main_mod, "build", lambda data_dir, port: (_ for _ in ()).throw(
+    monkeypatch.setattr(main_mod, "build", lambda data_dir, **ports: (_ for _ in ()).throw(
         migrate.SwapRefused("a test refusal", files=["harness.sqlite-wal (5 bytes)"], marker_unwritten="EIO")))
     monkeypatch.setattr(main_mod, "degraded", lambda *a, **kw: calls.append((a, kw)) or 3)
     assert main_mod.main() == 3
@@ -206,7 +206,7 @@ def test_main_starts_again_once_the_lock_comes_free(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "configure_logging", lambda: None)
     monkeypatch.setattr(main_mod, "scrub_environment", lambda: None)
 
-    def build(data_dir, port):
+    def build(data_dir, **ports):
         builds.append(1)
         if len(builds) == 1:
             raise migrate.LockBusy("a restore is being staged")
