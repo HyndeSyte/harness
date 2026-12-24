@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.10
+## 0.29.11
 
 - **Nothing looks different yet.** This is the calendar's half of changing your calendar from your site. It does nothing until Cain's update after it is installed.
 - **A change typed on your site counts only when a device you added signed it.** Harness checks that itself and never takes Cain's word for it.
@@ -11,7 +11,7 @@
 - **Harness tells you itself.** Every change made from your site gets a line in your Discord DM from Harness: which device, what it was sent, what changed. If it wasn't you, say "undo that" there. The line is kept with the change and sent again until Discord has it.
 - **Undo is one history.** "Undo that" in Discord takes back a change made from your site. On your site it takes back only a change made from your site.
 
-## 0.29.9
+## 0.29.10
 
 - **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
 - **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
