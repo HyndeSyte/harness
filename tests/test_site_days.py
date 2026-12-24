@@ -95,6 +95,7 @@ def test_titles_are_kept_real_and_only_links_and_addresses_come_out():
     for said, shown in (("Dinner@6.30", "Dinner@6.30"), ("Dr.Lee/Dr.Roe", "Dr.Lee/Dr.Roe"), ("Hotel: Marlow", "Hotel: Marlow"),
                         ("Therapy (private)", "Therapy (private)"), ("Lunch with sam@example.com", "Lunch with"),
                         ("Talk (zoom.example.us/j/9?p=x)", "Talk"), ("www.example.com", "(no title)"),
+                        ("Talk Zoom.Example.US/j/9", "Talk"), ("Talk EXAMPLE.COM/x", "Talk"), ("Talk Example.com/x", "Talk"),
                         ("\ufeff", "(no title)"), ("x\ud83d\u2028y", "x y"), ("é" * 300, "é" * 200)):
         assert [e["t"] for e in build([src("a", said, u(6, 15), u(6, 16))])[0]["events"]] == [shown]
 
@@ -117,8 +118,10 @@ def test_an_event_with_no_day_makes_its_calendar_not_read_whole():
     read = {PERSONAL: NOW, FAMILY: NOW}
     body, bad = build([src("ok", "Fine", u(6, 15), u(6, 16)), src("x", "No start", None, None)], read=read,
                       lost=[(FAMILY, "past.ics", date(2026, 12, 1)), (FAMILY, "f.ics", date(2027, 1, 8))])
-    # One that began before today may still be going on: its calendar isn't read whole either.
-    assert body["read"] == {"me": None, "family": None, "work": None} and bad == 3
+    # A lost one-day event of a day gone by is over: it marks nothing. One with no day (it may still be going on) does.
+    assert body["read"]["me"] is None and body["read"]["family"] and bad == 2
+    body, bad = build([], read=read, lost=[(FAMILY, "long.ics", None)])
+    assert body["read"]["family"] is None and bad == 1
     body, bad = build([src("ok", "Fine", u(6, 15), u(6, 16))], read=read, lost=[(FAMILY, "f.ics", date(2027, 1, 8))])
     assert body["read"]["me"] and body["read"]["family"] and bad == 1
     assert [(e["t"], e["s"], e["c"]) for e in body["events"]] == [("Fine", "2027-01-06T15:00:00Z", "me"), (UNSHOWN, "2027-01-08", "family")]
@@ -286,18 +289,16 @@ def test_an_event_in_a_time_zone_that_isnt_one_has_no_day_so_family_isnt_read_wh
     assert w.sent[-1]["events"] == [] and good <= w.sent[-1]["read"]["family"] < w.sent[-1]["read"]["me"]
 
 
-def test_a_yearly_event_with_no_month_isnt_read_so_family_says_it_wasnt_read_whole(site):
-    """The App can't read one yet (its own change comes later): the page must not show Family as up to date."""
+def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
     w = site
-    settle(w, 20)
-    good = w.sent[-1]["read"]["family"]
     yearly = fam_ics("y1", "Car papers", at(TOMORROW, 10), at(TOMORROW, 11)).replace(
         "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={TOMORROW.day}\r\nSUMMARY:")
     w.ic.seed(FAMILY_PATH + "y1.ics", yearly)
+    settle(w, 20)
+    first = w.sent[-1]["read"]["family"]
     settle(w, 40)
-    last = w.sent[-1]
-    assert last["events"] == [] and good <= last["read"]["family"] < last["read"]["me"]
-    assert "Car papers" not in json.dumps(w.sent)
+    assert [(e["t"], e.get("r")) for e in w.sent[-1]["events"]] == [("Car papers", True)]
+    assert first < w.sent[-1]["read"]["family"]                        # never held at an old time
 
 
 @pytest.mark.parametrize("cal, raw, day", [
@@ -369,6 +370,136 @@ def test_a_refusal_that_lasts_reaches_the_health_line_and_clears_when_it_goes(si
     settle(w, 3)
     after = store(w).health(site_days.HEALTH)
     assert w.sent and (after is None or after.cleared_at)
+
+
+ICLOUD = """BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Apple Inc.//iPhone OS 18.1//EN
+CALSCALE:GREGORIAN
+BEGIN:VTIMEZONE
+TZID:America/New_York
+BEGIN:DAYLIGHT
+DTSTART:20070311T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU
+TZNAME:EDT
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20071104T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+TZNAME:EST
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+CREATED:20261201T120000Z
+DTEND;TZID=America/New_York:20270107T200000
+DTSTAMP:20261201T120001Z
+DTSTART;TZID=America/New_York:20270107T190000
+LAST-MODIFIED:20261201T120000Z
+SEQUENCE:0
+SUMMARY:Made-up recital
+UID:0A1B2C3D-0000-4000-8000-MADEUP000001
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+TRIGGER:-PT30M
+DURATION:PT5M
+REPEAT:2
+UID:0A1B2C3D-0000-4000-8000-MADEUP000002
+X-WR-ALARMUID:0A1B2C3D-0000-4000-8000-MADEUP000002
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+""".replace("\n", "\r\n")
+
+
+def day_of(text):
+    return site_days._day_of(FAMILY, text, site_days.ZoneInfo(TZ))
+
+
+def test_icloud_text_with_its_time_zone_rules_and_an_alarm_still_has_its_one_day():
+    """What iCloud really sends: the time zone's own DTSTART and RRULE, and an alarm's DURATION, are not the event's."""
+    assert day_of(ICLOUD) == date(2027, 1, 7)
+    assert day_of(ICLOUD.replace("SEQUENCE:0", "RRULE:FREQ=WEEKLY\r\nSEQUENCE:0")) is None      # the event's own rule
+    assert day_of(ICLOUD.replace("SEQUENCE:0", "DURATION:P3D\r\nSEQUENCE:0").replace("DTEND;TZID=America/New_York:20270107T200000\r\n", "")) is None
+
+
+@pytest.mark.parametrize("start, day", [
+    ("DTSTART;X-MADE-UP=1;TZID=Asia/Tokyo:20270107T090000", date(2027, 1, 6)),       # the zone isn't the first parameter
+    ('DTSTART;X-NOTE="a:b;c";TZID=Asia/Tokyo:20270107T090000', date(2027, 1, 6)),
+    ('DTSTART;TZID="Asia/Tokyo":20270107T090000', date(2027, 1, 6)),
+    ("DTSTART;X-MADE-UP=1;TZID=Nowhere/Made-up:20270107T090000", None),
+    ("DTSTART;X-MADE-UP=1;TZID=Asia\r\n /Tokyo:20270107T090000", date(2027, 1, 6)),    # a folded line
+])
+def test_the_events_time_zone_is_read_wherever_it_stands_on_the_line(start, day):
+    text = ICLOUD.replace("DTSTART;TZID=America/New_York:20270107T190000", start).replace(
+        "DTEND;TZID=America/New_York:20270107T200000\r\n", "")
+    assert day_of(text) == day
+
+
+def test_an_address_that_cant_be_read_never_stops_the_days_going(site):
+    w = site
+    w.e.site.me = lambda: 1 / 0
+    w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
+    settle(w, 3)
+    assert titles(w) == ["Dentist"]
+    real, w.e.address_fn = w.e.address_fn, lambda: 1 / 0
+    try:
+        assert site_days.SiteDays._me(w.e.site) == set()
+    finally:
+        w.e.address_fn = real
+    w.e.site.me = lambda: {" MAILTO:Pat@iCloud.Example ", None, ""}
+    assert "pat@icloud.example" in site_days.SiteDays._me(w.e.site)
+
+
+def test_while_nothing_is_meant_to_go_the_health_item_is_shut(site):
+    w = site
+    w.answer = LinkError(503, "busy")
+    settle(w, 35)
+    assert store(w).health(site_days.HEALTH) is not None
+    w.opt["mode"] = "off"
+    settle(w, 3)
+    after = store(w).health(site_days.HEALTH)
+    assert after is None or after.cleared_at
+    settle(w, 40)                                                      # and it doesn't open again while off
+    after = store(w).health(site_days.HEALTH)
+    assert after is None or after.cleared_at
+
+
+def test_no_day_is_sent_that_the_sync_didnt_read(site, monkeypatch):
+    w = site
+    monkeypatch.setattr(sync_engine, "AHEAD", timedelta(days=10))
+    settle(w, 20)
+    body = w.sent[-1]
+    assert (date.fromisoformat(body["to"]) - date.fromisoformat(body["from"])).days == 9
+
+
+def test_the_blocks_on_the_calendar_and_the_plans_go_by_the_same_keys(site, monkeypatch, caplog):
+    w = site
+    caplog.set_level(logging.INFO, logger="harness.site_days")
+    monkeypatch.setattr(sync_engine.sync_classes, "classes", lambda ledger, family, raw, tz, name="": {
+        s.key: "attend" if s.title == "Recital" else "none" for s in family})
+    w.ic.seed(FAMILY_PATH + "rec1.ics", fam_ics("rec1", "Recital", at(TOMORROW, 18), at(TOMORROW, 19)))
+    activate(w)
+    live = {k for c in (PERSONAL, FAMILY) for k in store(w).owned_in(c, live_only=True)}
+    assert live and live <= set(w.e.last_plan.wants)
+    # One planned and not on the calendar is counted in the log, once.
+    visit = src("v", "Dentist", u(6, 15), u(6, 16))
+    key, block = want(DRIVE_THERE, visit, u(6, 14, 30), u(6, 15))
+    assert site_days.planned_only({key: block}, live) == 1 and site_days.planned_only({key: block}, live | {key}) == 0
+
+
+def test_a_day_cut_at_the_most_events_holds_exactly_that_many_in_order(monkeypatch):
+    monkeypatch.setattr(site_days, "BYTES_MAX", 10 ** 7)
+    crowd = [src(f"c{i:04}", "x", u(5, 15) + timedelta(seconds=(i * 7) % 900), u(5, 16)) for i in range(900)]
+    body, bad = build(crowd)
+    assert len(body["events"]) == site_days.EVENTS_MAX and bad == 101
+    order = [e["s"] + "\n" + e["k"] for e in body["events"]]
+    assert order == sorted(order) and body["events"][0]["t"] == UNSHOWN
+    assert max(e["s"] for e in body["events"]) == "2027-01-05T15:13:18Z"       # the 799 earliest by start, not by name
 
 
 def test_a_clock_set_back_never_holds_a_send(site):
