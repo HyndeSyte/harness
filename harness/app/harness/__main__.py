@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, site_days, sync_engine, sync_proof, work_busy
+from . import caldav, drive, family, family_rules, google_cal, invites, meaning, meaning_live, policy, site_days, sync_engine, sync_proof, work_busy
 from .calendar_change import CalendarChange, app_build, changes_from_options
 from .calendar_feed import CalendarFeeds
 from .config import Config
@@ -183,11 +183,13 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
-    sync.site = site_days.SiteDays(sync, chat.link.calendar)
+    sync.invites = invites.Invites(sync, lambda: invites.allowed(data_dir, ledger))
+    sync.site = site_days.SiteDays(sync, chat.link.calendar, invites=sync.invites)
     sync.site.me = lambda: {vault.get("family_apple_id")}
     # A transport of its own, with no outward record: asking Google when work is busy writes nothing anywhere.
     sync.site.work = work_busy.WorkBusy(GoogleTransport(google_cal.HOSTS), lambda: vault.get("google_service_key"),
                                         lambda: vault.get("work_mirror"))
+    sync.invites.me = lambda: {*sync.site._me(), sync.site.work.address()}
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,
@@ -216,6 +218,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
                                 tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
+    controller.site_taps.kinds["invitation"] = sync.invites      # his Yes, Maybe or No, tapped on his site
     # The cold read before a change runs with no card (words_match.py): the pinned Opus, a short answer, its own
     # worker, so its 8 seconds never wait behind another call.
     controller.words_match = words_match.Reader(

@@ -1,0 +1,394 @@
+"""A calendar change typed on his site (site_change.py): it always waits on a card, and his signed tap on the exact
+change does it, once, as a tap in Discord would. Cain's link, Discord, his calendar and his device are fakes. All
+names, keys and ids are invented."""
+import json
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from harness import render, site_change, site_taps
+from harness.handover import Handover
+from fake_caldav import no_network  # noqa: F401  (autouse)
+from test_discord_keeper import BOT, OWNER
+from test_plain_commands import TZ, Morning, at, change
+from test_site_press import SITE_ID, site_press
+from test_site_taps import Road
+from test_site_words import Device
+
+pytestmark = pytest.mark.cain_builds
+DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
+LUNCH = change("gmail", "add", "Lunch", dates="", start=at(12).isoformat(), end=at(13).isoformat())
+
+
+class Site(Road):
+    """His site: what he types reaches the DM only as the link's copy, and Cain hands the change over with it."""
+
+    def types(self, text, *changes):
+        self.n += 1
+        copy = str(80000 + self.n)
+        self.m.d.hist.insert(0, {"id": copy, "content": f"From your site: {text}",
+                                 "timestamp": self.m.clock().isoformat(), "author": {"id": BOT}})
+        out = self.m.handover(paired=OWNER, message=copy, change={"changes": list(changes)})
+        self.m.c.outbox.flush()
+        return out
+
+    def card(self):
+        """The newest card the link holds that his site may show with Do it and Not now."""
+        cards = self.m.link.cards
+        return next(cards[c] for c in sorted(cards, reverse=True) if "site" in cards[c])
+
+    def taps(self, answer="do", site=None, **kw):
+        site = site or self.card()["site"]
+        return self.hands(self.tap(kind="change", id=site["id"], answer=answer, strings=site["strings"], **kw))
+
+    def events(self, title="Dentist"):
+        return [e for e in self.m.gmail.events.values() if e.get("summary") == title and e.get("status") != "cancelled"]
+
+
+@pytest.fixture
+def s(ledger, tmp_path, clock):
+    s = Site(Morning(ledger, tmp_path, clock))
+    assert s.hands()["him"] == site_taps.NOT_CLEARED            # his device gets his thumbs up first
+    s.d.thumbs_up(OWNER)
+    return s
+
+
+def test_what_he_types_on_his_site_always_waits_on_a_card_with_the_exact_change(s):
+    out = s.types("add the dentist 3 to 4 today", DENTIST)
+    assert out["status"] == "waiting for his tap" and not s.events(), out
+    s.turn(5)
+    s.turn(5)
+    assert not s.events()                                       # the same handover with no tap: no write, ever
+    card = s.card()
+    assert [c["label"] for r in card["rows"] for c in r["components"]][:2] == ["Do it", "Not now"]
+    site = card["site"]
+    assert site["kind"] == "change" and site["answers"] == ["do", "not"]
+    # The lines his page shows are the card's own: the event, the day and hours, and why it waits.
+    shown = " ".join(site["strings"])
+    assert "Dentist" in shown and "3" in shown and "typed this on your site" in shown, site
+    text = s.m.c.ledger.db.execute("SELECT text FROM outbox WHERE kind='card' ORDER BY id DESC").fetchone()[0]
+    lines = [x.strip() for x in render.plain(text).splitlines() if x.strip()]
+    assert site["strings"][:len(lines)] == lines
+    # Then everything the write rests on, with the day as a date, and the answers as they are worded.
+    assert site["strings"][len(lines):] == [
+        'Exactly: add "Dentist" on Gmail; starts 2026-11-11 15:00; ends 2026-11-11 16:00', "Answers: Do it / Not now"]
+
+
+def test_typed_on_his_site_then_the_card_then_his_signed_tap_and_one_write(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    out = s.taps()
+    assert out["status"] == "sending", out
+    s.turn(5)
+    assert len(s.events()) == 1
+    assert any("Do it on your site" in x for x in s.told())
+    again = s.m.handover(paired=OWNER, message=s.last)                   # the link asks again: the same word
+    assert again["status"] == "sending" and len(s.events()) == 1
+    assert s.taps()["status"] == "nothing"                               # a second tap on the card now used
+    assert s.m.c.site_taps.kinds["change"].find(s.card()["site"]["id"]) is None
+    s.turn(5)
+    assert len(s.events()) == 1
+
+
+def test_not_now_declines_and_nothing_is_written(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    assert s.taps("not")["status"] == "declined"
+    s.turn(5)
+    assert not s.events() and not s.told()
+
+
+def test_a_tap_on_other_lines_than_the_app_sent_is_nothing(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site = s.card()["site"]
+    out = s.taps(site={**site, "strings": site["strings"][:-1] + ["Add Dentist tomorrow"]})
+    assert out["status"] == "nothing" and out["him"] == site_taps.NO_THING
+    assert s.taps(site={**site, "id": "x" * 24})["status"] == "nothing"
+    s.turn(5)
+    assert not s.events()
+
+
+def test_a_device_without_his_thumbs_up_or_taken_off_his_site_changes_nothing(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    assert s.taps(dev=Device(0xBAD))["status"] == "refused"
+    assert s.taps(added=False)["status"] == "refused"
+    s.turn(5)
+    assert not s.events()
+
+
+def test_an_event_changed_since_the_card_is_not_written_and_a_fresh_card_comes(s):
+    from test_handover_round6 import HAIRCUT, MOVE_HAIRCUT, correct_haircut, seed_haircut
+    seed_haircut(s.m)
+    out = s.types("haircut moved to 10:30 today", MOVE_HAIRCUT)
+    assert out["status"] == "waiting for his tap", out
+    old = s.card()["site"]
+    assert "Haircut" in " ".join(old["strings"])
+    assert 'The event as it is now: "Haircut", 2026-11-11 10:00, Gmail' in old["strings"]
+    correct_haircut(s.m)                                                 # moved on his phone since the card
+    as_it_is = dict(s.m.gmail.events[HAIRCUT]["start"])
+    s.taps()
+    s.turn(5)
+    s.m.c.outbox.flush()
+    assert s.m.gmail.events[HAIRCUT]["start"] == as_it_is                # nothing written
+    new = s.card()["site"]
+    assert new["id"] != old["id"] and new["strings"] != old["strings"], (old, new)   # a fresh card, with its own id
+    assert any("fresh card" in x for x in new["strings"])
+    assert s.taps(site=old)["status"] == "nothing"                       # the old one is no card any more
+    s.turn(5)
+    assert s.m.gmail.events[HAIRCUT]["start"] == as_it_is
+    assert s.taps()["status"] == "sending"                               # the fresh one takes his tap
+    s.turn(5)
+    assert s.m.gmail.events[HAIRCUT]["start"] != as_it_is
+
+
+def test_an_unsigned_press_from_his_site_on_such_a_card_is_refused_from_the_first_day(s):
+    # The App with today's link and page: the card is under Needs you, pressed by the link with no signed tap.
+    s.types("add lunch 12 to 1 today", LUNCH)
+    out = s.m.send(Handover(kind="press", press=site_press(s.m, "Do it", uid=SITE_ID + 7)))
+    assert out["press"] == "refused" and out["said"] == site_change.UNSIGNED, out
+    forged = {**site_press(s.m, "Do it", uid=SITE_ID + 8), "signed": "True"}          # all the link can send is text
+    assert s.m.send(Handover(kind="press", press=forged))["press"] == "refused"
+    s.turn(5)
+    assert not s.events("Lunch")
+    assert s.m.tap("Do it")["press"] == "ok"                                          # the card in Discord works as ever
+    s.turn(5)
+    assert len(s.events("Lunch")) == 1
+
+
+def test_a_card_he_was_asked_in_discord_is_no_site_card_and_its_site_press_stays_as_it_was(s):
+    from test_site_press import dentist_card
+    dentist_card(s.m)
+    assert all("site" not in c for c in s.m.link.cards.values())
+    assert s.m.send(Handover(kind="press", press=site_press(s.m, "Add anyway")))["press"] == "ok"
+
+
+def test_a_tap_stopped_halfway_is_settled_by_what_the_card_says(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    kind = s.m.c.site_taps.kinds["change"]
+    press = kind.press
+
+    def stops(p):
+        raise RuntimeError("stopped")
+    kind.press = stops
+    assert s.taps()["status"] not in ("sending", "declined")
+    kind.press = press
+    out = s.m.handover(paired=OWNER, message=s.last)                     # nothing was done, and it says so
+    assert out["status"] == "error" and out["him"] == site_change.NOT_DONE and not s.events(), out
+    assert s.taps()["status"] == "sending"                               # the card is still open for a new tap
+
+
+def test_a_device_taken_off_between_the_tap_and_the_write_changes_nothing(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site, reads = s.card()["site"], []
+    proof = s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"])
+    copy = s.copy(proof)
+
+    def then_gone(c):
+        reads.append(c)
+        return proof if len(reads) == 1 else {**proof, "added": False}   # added at the first look, gone at the second
+    s.m.link.site_proof = then_gone
+    out = s.m.handover(paired=OWNER, message=copy)
+    assert out["status"] == "refused" and len(reads) == 2, out
+    s.turn(5)
+    assert not s.events() and s.m.c.site_taps.kinds["change"].find(site["id"]) is not None   # the card is still open
+
+
+def test_the_card_in_discord_and_the_tap_at_the_same_moment_only_one_wins_both_ways_round(s):
+    kind, now = s.m.c.site_taps.kinds["change"], s.m.c.ledger.now
+    # His signed tap first: from the write that keeps its id, the card in Discord and a second tap both lose.
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site = s.card()["site"]
+    first = site_taps.read(s.tap(kind="change", id=site["id"], answer="not", strings=site["strings"]))
+    with s.m.c.ledger.tx() as db:
+        assert kind.claim(first, db) == ""
+    out = s.m.tap("Do it")
+    assert out["press"] == "refused" and out["said"] == site_change.HELD, out
+    second = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"], nonce="77" * 16))
+    with s.m.c.ledger.tx() as db:
+        assert kind.claim(second, db) == site_taps.Word("nothing", site_change.GONE)
+    assert kind.act(first, lambda: "") == site_taps.Word("declined")
+    s.turn(5)
+    assert not s.events()
+    # The card in Discord first: the tap finds no open card.
+    s.types("add lunch 12 to 1 today", LUNCH)
+    assert s.m.tap("Not now")["press"] == "ok"
+    assert s.taps()["status"] == "nothing"
+    s.turn(5)
+    assert not s.events("Lunch")
+
+
+def test_a_tap_that_ends_in_nothing_done_gives_the_card_back(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site = s.card()["site"]
+    kind = s.m.c.site_taps.kinds["change"]
+    tap = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"]))
+    with s.m.c.ledger.tx() as db:
+        kind.claim(tap, db)
+    out = kind.act(tap, lambda: "I couldn't read your thumbs up for that device in Discord")
+    assert out.word == "refused" and "still open" in out.him and not s.events()
+    assert s.m.tap("Do it")["press"] == "ok"                             # one failed read of Discord locks nothing
+    s.turn(5)
+    assert len(s.events()) == 1
+
+
+# -- everything the write rests on is in what he sees and signs ----------------------------------------------------
+HOME = ZoneInfo(TZ)
+SERIES = {"op": "add_series", "title": "Swim", "calendar": "family", "dates": "", "start": at(17).isoformat(),
+          "end": at(18).isoformat(), "days": "MO,WE", "until": "", "every": "2", "kind": "",
+          "location": "Pool"}
+
+
+def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
+    from harness import effects
+    reads = effects._CHANGE_KEYS | {"kind", "every"}
+    assert reads == set(site_change.FIELDS)                     # a field added to a change must be added here too
+    other = {"op": "move", "title": "Swim lesson", "calendar": "gmail", "dates": "2026-11-12",
+             "start": at(17, 30).isoformat(), "end": at(18, 30).isoformat(), "days": "MO,FR", "until": "2027-04-01",
+             "every": "3", "kind": "kids", "location": "Lake"}
+    for base in (SERIES, {**SERIES, "op": "end_series", "dates": "2026-11-11", "kind": "me"}):
+        said = site_change._one(base, HOME)
+        with pytest.raises(site_change.Unshown):
+            site_change._one({**base, "until": other["until"]}, HOME)            # an end date: no offer on his site
+        for key in sorted(reads - {"until"}):
+            now = site_change._one({**base, key: other[key]}, HOME)
+            assert now != said, key                              # shown
+            assert site_taps.digest([now]) != site_taps.digest([said]), key      # and signed
+
+
+def test_a_repeat_is_said_in_words_and_a_time_from_another_zone_says_so():
+    assert site_change._one(SERIES, HOME) == (
+        f'Exactly: add_series "Swim" on Family; starts {at(17):%Y-%m-%d} 17:00; ends {at(18):%Y-%m-%d} 18:00; '
+        "repeats every 2 weeks on Mon, Wed with no end date; at Pool")
+    assert "repeats every week on Mon, Wed with no end date" in site_change._one(
+        {**SERIES, "every": ""}, HOME)
+    away = at(17).astimezone(timezone(timedelta(hours=1)))       # the same moment, written in another zone
+    said = site_change._one({**SERIES, "start": away.isoformat()}, HOME)
+    assert f"starts {at(17):%Y-%m-%d} 17:00 your time (written as {away:%H:%M} UTC+0100)" in said
+    assert said != site_change._one(SERIES, HOME)
+    with pytest.raises(site_change.Unshown):
+        site_change._one({**SERIES, "start": at(17).replace(tzinfo=None).isoformat()}, HOME)     # no zone at all
+
+
+def test_a_field_his_site_cant_show_means_no_offer_there_and_the_card_in_discord_says_so(s, monkeypatch):
+    with pytest.raises(site_change.Unshown):
+        site_change._one({**SERIES, "colour": "red"}, HOME)
+    with pytest.raises(site_change.Unshown):
+        site_change._one({**SERIES, "every": 2}, HOME)           # nor a value that is no text
+    for odd in ("2027-03-03T18:00:00-05:00", "20270303T230000Z", "2027-03-03 18:00"):   # nor an end date with a time in it
+        with pytest.raises(site_change.Unshown):
+            site_change._one({**SERIES, "until": odd}, HOME)
+    real = site_change._open
+
+    def with_more(db, nonce, now):                               # the change as kept, with a made-up field in it
+        a = real(db, nonce, now)
+        if a is None:
+            return None
+        params = json.loads(a["params_json"])
+        params["changes"][0]["colour"] = "red"
+        return {**dict(a), "params_json": json.dumps(params)}
+    monkeypatch.setattr(site_change, "_open", with_more)
+    out = s.types("add the dentist 3 to 4 today", DENTIST)
+    assert out["status"] == "waiting for his tap", out
+    db = s.m.c.ledger.db
+    pid = db.execute("SELECT id FROM proposals ORDER BY rowid DESC").fetchone()[0]
+    cards = s.m.link.cards
+    newest = cards[max(cards)]
+    assert "site" not in newest and not any("site" in c for c in cards.values())
+    said = str(newest["text"]).replace("\\", "")
+    assert ("On your site this card can't be answered: it has a detail your site can't show yet. Its buttons "
+            "here in Discord work as ever.") in said, said
+    assert "colour" not in said                                  # nothing of the change itself in that line
+    nonce = db.execute("SELECT nonce FROM approvals WHERE proposal_id=?", (pid,)).fetchone()[0]
+    assert s.m.c.site_taps.kinds["change"].find(nonce) is None   # and no tap on it is ever taken
+    assert s.hands(s.tap(kind="change", id=nonce, answer="do", strings=["x"]))["status"] == "nothing"
+    s.turn(5)
+    assert not s.events()
+
+
+def test_the_hold_carries_its_time_runs_out_and_is_given_back_when_the_press_fails(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site, kind, ledger = s.card()["site"], s.m.c.site_taps.kinds["change"], s.m.c.ledger
+    key = f"site_change_held:{site['id']}"
+    first = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"]))
+    with ledger.tx() as db:
+        assert kind.claim(first, db) == site_change.LINE
+    at_, who = ledger.get_meta(key).split(" ", 1)
+    assert datetime.fromisoformat(at_) == ledger.now() and who == f"{first.device}:{first.nonce}"
+
+    def fails(p):
+        assert "signed" not in p                                 # nothing in a press says it is signed
+        raise RuntimeError("stopped")
+    press, kind.press = kind.press, fails
+    with pytest.raises(RuntimeError):
+        kind.act(first, lambda: "")
+    assert ledger.get_meta(key) is None                          # given back whatever happened
+    kind.press = press
+    # A hold nobody gave back is no hold once it has run out: the card in Discord works again, and a new tap.
+    old = (ledger.now() - site_change.HOLD - timedelta(seconds=1)).isoformat()
+    ledger.set_meta(key, f"{old} {first.device}:{first.nonce}")
+    assert site_change.refusal(ledger, {"custom_id": f"k:a:{site['id']}", "app": "discord"}) == ""
+    second = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"], nonce="78" * 16))
+    with ledger.tx() as db:
+        assert kind.claim(second, db) == site_change.LINE
+    third = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"], nonce="79" * 16))
+    with ledger.tx() as db:
+        assert kind.claim(third, db) == site_taps.Word("nothing", site_change.GONE)   # one fresh hold, one holder
+
+
+def test_a_series_every_two_weeks_with_a_start_in_another_zone_is_all_in_the_lines_he_signs(s):
+    away = timezone(timedelta(hours=1))
+    series = {**SERIES, "calendar": "gmail", "location": "", "start": at(17).astimezone(away).isoformat(),
+              "end": at(18).astimezone(away).isoformat(), "days": ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[at(17).weekday()]}
+    out = s.types("swim every other week at 5", series)
+    assert out["status"] == "waiting for his tap", out
+    exact = next(x for x in s.card()["site"]["strings"] if x.startswith("Exactly: "))
+    assert "repeats every 2 weeks on " in exact and "with no end date" in exact, exact
+    assert f"17:00 your time (written as {at(17).astimezone(away):%H:%M} UTC+0100)" in exact, exact
+
+
+def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
+    series = {**SERIES, "calendar": "gmail", "location": "", "until": "2027-03-03",
+              "days": ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[at(17).weekday()]}
+    assert s.types("swim every other week at 5 until march 3", series)["status"] == "waiting for his tap"
+    cards = s.m.link.cards
+    assert not any("site" in c for c in cards.values())
+    assert "it has a detail your site can't show yet" in str(cards[max(cards)]["text"]).replace("\\", "")
+
+
+def test_found_waits_while_the_taps_own_act_is_still_running(s):
+    s.types("add the dentist 3 to 4 today", DENTIST)
+    site, kind, seen = s.card()["site"], s.m.c.site_taps.kinds["change"], []
+    tap = site_taps.read(s.tap(kind="change", id=site["id"], answer="do", strings=site["strings"]))
+    with s.m.c.ledger.tx() as db:
+        kind.claim(tap, db)
+    press = kind.press
+
+    def meanwhile(p):
+        with pytest.raises(RuntimeError):
+            kind.found(tap)                                      # asked while the press runs: no answer yet
+        seen.append(s.m.c.ledger.get_meta(f"site_change_held:{site['id']}"))
+        return press(p)
+    kind.press = meanwhile
+    assert kind.act(tap, lambda: "") == site_taps.Word("sending") and seen[0] is not None     # still held meanwhile
+    assert kind.found(tap) == site_taps.Word("sending")
+
+
+def test_the_cards_line_is_only_the_apps_own_words_whatever_the_exception_carries(s, monkeypatch):
+    """What an exception says never reaches a card: the line is picked from a fixed set by a key, and anything else
+    it carries (a token, a path, his words) gets the plainest of them."""
+    odd = "token=made-up-0123456789 C:/somewhere/else <@123456789012345678>"
+    fixed = {site_change.unshown_line(k) for k in site_change.WHY}
+    assert len(fixed) == len(site_change.WHY)
+    for carried in [(odd,), (), (None,), (["time"],), (ValueError(odd),), ("time", odd)]:
+        line = site_change.unshown_line(site_change._why(site_change.Unshown(*carried)))
+        assert line in fixed and "made-up" not in line and "somewhere" not in line, line
+
+    def refuses(*_a, **_k):
+        raise site_change.Unshown(odd)
+    monkeypatch.setattr(site_change, "_exact", refuses)
+    out = s.types("add the dentist 3 to 4 today", DENTIST)
+    assert out["status"] == "waiting for his tap", out
+    cards = s.m.link.cards
+    newest = cards[max(cards)]
+    said = str(newest["text"]).replace("\\", "")
+    assert "site" not in newest and "On your site this card can't be answered" in said
+    assert not any(part in said for part in ("made-up", "0123456789", "somewhere", "123456789012345678")), said

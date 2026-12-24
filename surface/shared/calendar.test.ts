@@ -40,7 +40,7 @@ describe("the days ahead", () => {
       ["read:", (d) => delete d.read.work], ["events[1]: a key", (d) => (d.events[1].k = "a1")], ["events[1]: not by s", (d) => d.events.reverse()],
       ["events[2]: t:", (d) => (d.events[2].t = "two\nlines")], ["events[2]: c:", (d) => (d.events[2].c = "zebra")], ["events[2]: k:", (d) => (d.events[2].k = "zebra@x")],
       ["events[2]: s, e:", (d) => (d.events[2].e = "2027-01-05")], ["events[0]: s, e:", (d) => (d.events[0].e = d.events[0].s)],
-      ["events[2]: p:", (d) => (d.events[2].p = "")], ["events[2]: g:", (d) => (d.events[2].g = false)], ["events[2]: h:", (d) => (d.events[2].h = false)], ["events[2]: f:", (d) => (d.events[2].f = "yes")], ["events[1]: o:", (d) => (d.events[1].o = "")],
+      ["events[2]: p:", (d) => (d.events[2].p = "")], ["events[2]: g:", (d) => (d.events[2].g = false)], ["events[2]: h:", (d) => (d.events[2].h = false)], ["events[2]: h:", (d) => (d.events[2].h = 1)], ["events[2]: h:", (d) => (d.events[2].h = "yes")], ["events[2]: f:", (d) => (d.events[2].f = 1)], ["events[2]: c:", (d) => delete d.events[2].c], ["events[2]: f:", (d) => (d.events[2].f = "yes")], ["events[1]: o:", (d) => (d.events[1].o = "")],
       ["work:", (d) => (d.work = [[MADE, "2027-01-05T15:00:00Z"]])], ["work[0]:", (d) => { d.read.work = MADE; d.work = [[MADE, MADE]]; }],
     ];
     for (const [says, f] of bad) {
