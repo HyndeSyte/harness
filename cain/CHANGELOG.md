@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.35.26
+
+- Until your site has answered as one that takes a calendar, nothing about your calendar there is told: not an outage of the site or the network, however long, and not a removed device. Before, a first calendar sent into an outage could bring a message at night.
+- Once it has, a first calendar that may have landed with its answer lost counts as there: a device you remove then is told at once, and 10 minutes with no answer is told by day.
+- If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
+- A message about a removed device is no longer replaced by one about a late update.
+- A device file that can't be read at all is told like any list that can't be read.
+- The days ahead can carry two more marks on an event, that it is yours to be at and that you marked it free. Shared shape only: nothing shows or changes until your site's page and the calendar App have their halves.
+
 ## 0.35.22
 
 - If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
