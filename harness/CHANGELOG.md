@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.9
+
+- **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
+- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
+- **Taking your thumbs up off takes the device off the list.**
+
 ## 0.29.8
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
