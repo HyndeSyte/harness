@@ -1,18 +1,15 @@
 """His days ahead, for the calendar on his site (0.29.6): at the start, after a plan that changed something, and every 15
-minutes whatever changed, one signed message to Cain's link, which seals it for his devices. The link keeps it in memory
-only, so after Cain restarts the next one is what brings his calendar back. The shape is surface/shared/calendar.ts (DaysAhead);
-tests/fixtures/days-ahead.json is one both sides are tested against.
+minutes, one signed message to Cain's link, which seals it for his devices and keeps it in memory only. The shape is
+surface/shared/calendar.ts (DaysAhead); tests/fixtures/days-ahead.json is an example of it.
 
-In it: each event of his own and of Family with its title, times and place, that it repeats, that others are on it,
-and each drive and school run tied to its event. Never notes, who is on it, links or mail addresses. Real titles go to
-the link and nowhere else: nothing here is written down, and a log line holds a count or a kind of error only.
+Real titles go to the link and nowhere else: nothing here is written down, and a log line holds a count or a kind of
+error only. Never notes, who is on an event, links or mail addresses.
 
-What the App put on a calendar itself is left out by the ledger's ids and the App's own mark on it, never by a title:
-the event it was made from is listed, once. An add he asked for (family_adds) carries the mark too, and is listed.
-An event that can't be placed never leaves its day looking free: it shows as UNSHOWN on its day, or, with no day to be
-read, its calendar counts as not read whole since the last time all of it could be (WHOLE, kept in the ledger).
-Nothing here can hold up or break the sync: it is put together after the sync's own turn, any error is caught, and
-the sending has a thread of its own. An older Cain, or none, gives one log line; it is tried again each minute without another.
+What the App made itself is left out by the ledger's ids and the App's own mark, never by a title. An add he asked for
+(family_adds) carries the mark too, and is listed. An event that can't be placed never leaves its day looking free: it
+shows as UNSHOWN on its day, or, with no day to be read, its calendar keeps the time it was last read whole.
+Nothing here can hold up or break the sync: it runs after the sync's own turn, any error is caught, and the sending has
+a thread of its own.
 """
 from __future__ import annotations
 
@@ -33,11 +30,11 @@ log = logging.getLogger("harness.site_days")
 
 DAYS = 42                                # today and the 41 days after it
 EVERY = timedelta(minutes=15)
-AGAIN = timedelta(minutes=1)             # after one that failed or was refused: the sync's own next read, for good
+AGAIN = timedelta(minutes=1)             # after one that failed or was refused, for good
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
 UNSHOWN = "Something here couldn't be shown"
-WHOLE = "site_whole|"                    # + calendar: when it was last read whole ("never"), while one has no day; "" when none
+WHOLE = "site_whole|"                    # + calendar, in the ledger: that time or "never"; "" while every event has a day
 NAMES = {PERSONAL: "me", FAMILY: "family"}
 BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
