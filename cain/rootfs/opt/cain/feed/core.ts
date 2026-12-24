@@ -68,13 +68,16 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 // The exporter's counts line (surface/export --unattended --dry-run).
 // vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
 // name-like word would have left out but for the owner's allow list (round 2, point 5).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number; unread?: number }
 export function countsOf(stderr: string): Counts | null {
   const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
   const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
   return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
 }
+// Cain 0.35.13: the counts without the rows that can't be read, which have a count of their own.
+export const readable = (c: Counts | null, unread = 0): Counts | null =>
+  c && unread <= c.other ? { ...c, rowsIn: c.rowsIn - unread, other: c.other - unread, unread } : null;
 // Cain 0.35.7: an open row with no line in state/surface.md yet can't be on the site, and new work adds them all day,
 // so the feed leaves them out of its counts (rows in, and other): they never make a jump in rows left out. The number
 // is the exporter's own, from its dry run line; one larger than its other rows is not taken. Review round 1, point 3:
@@ -109,6 +112,18 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
 // through the vocabulary or the allow list (Cain 0.24.0), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
+// Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
+// warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
+// a key to know it by; never its text. Null when the report has no such part.
+export const ROW_WARNINGS = "row warnings (fix the row in the record):";
+export interface Unread { key: string; name: string }
+export function unreadOf(report: string, pending: string): Unread[] | null {
+  const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
+  return part === undefined ? null : [...part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)].map(([, n]) => {
+    const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();
+    return { key: id ?? createHash("sha256").update(raw).digest("hex").slice(0, 16), name: id ?? `line ${n}` };
+  });
+}
 // The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
 // report has no such line (an exporter from before 0.24.0).
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
@@ -604,7 +619,10 @@ export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string)
 export const LATE_MAX_AGE = HOUR, LATE_SKEW = 5 * MIN;
 // record/core.ts's ITEM, held the same by a test; not imported, since the signer (side.ts) loads this file.
 export const LATE_ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
-export function lateOf(status: string | null, now: number): { item: string; days: number }[] | null {
+export interface Late { item: string; days: number }
+// What the exporter reads them from (surface/README.md, version 8): a file of their own, the count with the list.
+export const overdueFile = (list: Late[] | null) => JSON.stringify(list && { count: list.length, list });
+export function lateOf(status: string | null, now: number): Late[] | null {
   let o: any, held: unknown;
   try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.next; } catch { return null; }
   if (!isCount(held) || held <= 1) return null;
