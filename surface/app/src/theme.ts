@@ -24,7 +24,8 @@ export interface Theme {
   // or better on every surface one sits on. The hairlines above are decoration and fall short of that.
   edge: string;
   soft: string;
-  // Never under text (faint and accent fail on it): the skeleton's bars and the sheet's handle only.
+  // Under no text but ink (faint and accent fail on it): the skeleton's bars, the sheet's handle, the chosen view's
+  // tab in dark and a long trip's band.
   soft2: string;
   accent: string;
   accentSoft: string;
