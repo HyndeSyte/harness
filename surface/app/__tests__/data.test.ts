@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
-import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { dehydrate, focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { BOARD_KEY, LoadError, makePersister, makeQueryClient, persistOptions, useBoard, useNow, wireDevice } from "../src/data";
@@ -46,11 +46,11 @@ test("once this device's clock is set back, a read made ahead of it is asked aga
   const save = (p: ReturnType<typeof makePersister>, buster: string) => void p.persistClient({ timestamp: from, buster, clientState: { mutations: [], queries: [] } });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
-    const { refetchOnMount, refetchOnWindowFocus } = makeQueryClient().getDefaultOptions().queries! as Record<string, (q: unknown) => unknown>;
+    const { refetchOnMount } = makeQueryClient().getDefaultOptions().queries! as Record<string, (q: unknown) => unknown>;
     const read = { state: { dataUpdatedAt: from + 4 * 86_400_000 } };
-    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual(["always", "always"]);
+    expect(refetchOnMount(read)).toBe("always");
     at(5);
-    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual([true, true]);
+    expect(refetchOnMount(read)).toBe(true);
     const p = makePersister();
     save(p, "first");
     await wait(50);
@@ -63,6 +63,64 @@ test("once this device's clock is set back, a read made ahead of it is asked aga
     Date.now = real;
     await AsyncStorage.clear();
   }
+});
+
+const cacheOf = (...keys: string[]) => ({ timestamp: Date.now(), buster: "b", clientState: { mutations: [], queries: keys.map((k) => ({ queryKey: [k], queryHash: k, state: { data: k } })) } }) as never;
+const disk = () => AsyncStorage.getItem("cain-app-cache");
+const saving = () => new Promise((r) => setTimeout(r, 400));
+
+test("a cache dropped for good stays dropped: a save still waiting doesn't bring it back, and reading it back writes nothing", async () => {
+  const p = makePersister();
+  p.persistClient(cacheOf("board"));
+  await p.removeClient();
+  await saving();
+  expect(await disk()).toBeNull();
+  // One with a copy past its time in it, read back and then dropped (too old, or of an older version).
+  const spent = { parcel: { n: 1, at: "2020-01-05T09:00:00Z" }, stopped: false };
+  await AsyncStorage.setItem("cain-app-cache", JSON.stringify({ timestamp: 0, buster: "b", clientState: { mutations: [], queries: [{ queryKey: ["calendar", "x"], state: { data: spent } }] } }));
+  const got = (await p.restoreClient()) as { clientState: { queries: { state: { data: { parcel: unknown } } }[] } };
+  expect(got.clientState.queries[0].state.data.parcel).toBeNull();
+  await p.removeClient();
+  await saving();
+  expect(await disk()).toBeNull();
+});
+
+test("a save there is no room for is tried once more without his calendar, never over a later save or a removal", async () => {
+  const p = makePersister();
+  const full = () => jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("QuotaExceededError"));
+  await AsyncStorage.setItem("cain-app-cache", "days dropped since");
+  let room = full();
+  p.persistClient(cacheOf("board", "calendar"));
+  await saving();
+  expect(JSON.parse((await disk())!).clientState.queries.map((q: { queryKey: string[] }) => q.queryKey[0])).toEqual(["board"]);
+  room.mockRestore();
+  let fail = (_: Error) => {};
+  room = jest.spyOn(AsyncStorage, "setItem").mockImplementationOnce(() => new Promise((_, no) => void (fail = no)));
+  p.persistClient(cacheOf("board", "calendar"));
+  await saving();
+  await p.removeClient();
+  fail(new Error("QuotaExceededError"));
+  await saving();
+  expect(await disk()).toBeNull();
+  room.mockRestore();
+});
+
+// A device he has taken off his list hears it from the next answer, so coming back to the page always asks for one.
+test("coming back to the page asks the site, however lately it answered", async () => {
+  const read = (globalThis.fetch = jest.fn(() => new Promise<Response>(() => {})));
+  const c = makeQueryClient();
+  c.setQueryData(BOARD_KEY, toBoard(makeFixture()));
+  const { unmount } = renderHook(() => useBoard(), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: c }, children) });
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(read).toHaveBeenCalledTimes(1);
+  unmount();
+  c.clear();
+  focusManager.setFocused(undefined);
 });
 
 // An iPhone's Home Screen app can go on saying there is no signal after it is back.
