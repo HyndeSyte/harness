@@ -100,7 +100,7 @@ export function mailProblem(d: unknown): string | null {
     if (keys.has(m.k)) return `items[${i}]: a key twice`;
     keys.add(m.k);
   }
-  return mailBytes(d as MailOwed) > MAIL_BYTES_MAX ? `items: over ${MAIL_BYTES_MAX} bytes as sealed` : null;
+  return mailBytes({ ...d, items: d.items }) > MAIL_BYTES_MAX ? `items: over ${MAIL_BYTES_MAX} bytes as sealed` : null;
 }
 
 // Only the fields named above, at both levels: what the link seals, so a field nobody decided on never leaves the
@@ -110,7 +110,9 @@ export function onlyKnown(d: MailOwed): MailOwed {
   return { ...pick(d, MAIL_FIELDS), items: d.items.map((m) => pick(m, MATTER_FIELDS)) };
 }
 
-const mailBytes = (d: MailOwed) => new TextEncoder().encode(canonical(onlyKnown(d))).length;
+// The size a list has when sealed: its known fields only, as onlyKnown leaves them.
+const named = (o: object, fields: readonly string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => fields.includes(k)));
+const mailBytes = (d: { items: object[] }) => new TextEncoder().encode(canonical({ ...named(d, MAIL_FIELDS), items: d.items.map((m) => named(m, MATTER_FIELDS)) })).length;
 // How every sender makes a list fit: at most ITEMS_MAX matters and MAIL_BYTES_MAX bytes, the least pressing (the end)
 // left home and counted in `more` when still open. A list mailProblem passes but for its size comes back passing.
 export function fitMail(d: MailOwed): MailOwed {
