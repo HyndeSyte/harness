@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.12
+
+- Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
+
 ## 0.35.11
 
 - An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
