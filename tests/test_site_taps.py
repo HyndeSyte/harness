@@ -2,7 +2,7 @@
 kind, Cain's link, Discord and his device are fakes; the examples are signed by a real browser's code (surface/shared/
 tap.test.ts reads the same file). All names, keys and ids are invented."""
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,15 +113,14 @@ def r(road):
 
 def test_the_shared_examples_read_and_the_words_are_the_shared_list():
     x = json.loads((FIXTURES / "site-taps.json").read_text(encoding="utf-8"))
-    now = datetime(2026, 11, 11, 15, 1, tzinfo=timezone.utc)
     for e in x["taps"]:
         # Code units, as the page holds them: pairs joined, half of one left as it is.
         s = [b"".join(u.to_bytes(2, "little") for u in units).decode("utf-16-le", "surrogatepass") for units in e["strings"]]
         assert site_taps.digest(s) == e["tap"]["shown"]
-        got = site_taps.read({**e, "key": x["key"]}, now)
+        got = site_taps.read({**e, "key": x["key"]})
         assert (got.kind, got.id, got.answer, got.device) == tuple(e["tap"][k] for k in ("kind", "id", "answer", "device"))
         with pytest.raises(site_words.NotHis):
-            site_taps.read({**e, "key": x["key"], "tap": {**e["tap"], "answer": "maybe"}}, now)
+            site_taps.read({**e, "key": x["key"], "tap": {**e["tap"], "answer": "maybe"}})
     words = json.loads((FIXTURES / "site-tap-words.json").read_text(encoding="utf-8"))
     assert {k: list(v) for k, v in site_taps.SETTLED.items()} == words and set(site_taps.SAID) <= set(words["took"])
 
@@ -139,6 +138,43 @@ def test_one_tap_acts_once_and_every_copy_of_it_gets_the_same_word(r):
     assert r.hands(copy="80002")["status"] == "sending"                 # long after its 5 minutes, by its copy
 
 
+def test_a_tap_taken_is_never_told_later_that_it_wasnt(r):
+    tap = r.tap()
+    assert r.hands(tap)["status"] == "sending"
+    r.turn(6 * 60)
+    assert r.hands(tap)["status"] == "sending"                          # another copy, after its 5 minutes
+    r.turn(3 * 24 * 3600)
+    r.hands()                                                           # another tap: the old one is forgotten
+    assert r.hands(tap)["him"] == site_taps.TOO_OLD and r.kind.acts == 2        # kept two days: no guess after that
+
+
+def test_a_copy_of_a_tap_still_not_known_is_kept_as_long_as_the_tap(r):
+    r.kind.end = RuntimeError("cut off")
+    tap = r.tap()
+    assert r.hands(tap)["status"] == "unread"
+    old = r.last
+    r.kind.end = Word("sending", "On its way.")
+    r.turn(3 * 24 * 3600)
+    r.hands()                                                           # forgets what is old
+    del r.proofs[old]                                                   # the link has let go of it too
+    assert r.hands(copy=old)["status"] == r.hands(tap)["status"] == "unread"
+    r.kind.known = Word("done", "Done.")
+    assert r.hands(copy=old)["status"] == r.hands(tap)["status"] == "done"
+
+
+def test_a_new_device_behind_another_ones_message_hears_when_its_own_can_come(road):
+    assert road.hands(dev=Device(0xBAD))["him"] == site_taps.NOT_CLEARED
+    road.turn(3 * 60)
+    assert road.hands()["him"] == site_taps.NOT_ASKED.format(wait="7 minutes") and len(road.asked()) == 1
+    road.turn(7 * 60)
+    assert road.hands()["him"] == site_taps.NOT_CLEARED and len(road.asked()) == 2
+
+
+def test_a_wait_in_words_is_never_too_short():
+    got = [site_taps._in(timedelta(seconds=s)) for s in (0, 60, 61, 89 * 60, 90 * 60, 23 * 3600 + 1)]
+    assert got == ["1 minute", "1 minute", "2 minutes", "89 minutes", "2 hours", "24 hours"]
+
+
 @pytest.mark.parametrize("over", [{"strings": ("Another title", *STRINGS[1:])}, {"answer": "maybe"}, {"id": "lunch"}, {"kind": "supper"}])
 def test_what_he_wasnt_shown_or_offered_is_nothing_and_asks_him_nothing(road, over):
     out = road.hands(**over)
@@ -153,6 +189,11 @@ def test_what_he_wasnt_shown_or_offered_is_nothing_and_asks_him_nothing(road, ov
 def test_a_tap_changed_on_the_way_isnt_his(r, spoil):
     p = r.tap()
     spoil(p)
+    assert r.hands(p)["him"] == site_taps.NOT_HIS and r.kind.claims == []
+
+
+def test_another_key_cant_sign_in_his_devices_name(r):
+    p = r.tap(dev=Device(0xBAD), device=r.dev.id)                       # signed well, by a key that isn't the device's
     assert r.hands(p)["him"] == site_taps.NOT_HIS and r.kind.claims == []
 
 
@@ -189,10 +230,15 @@ def test_a_link_with_no_such_copy_or_none_at_all_says_none(monkeypatch):
 
 
 def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):
+    assert r.hands()["status"] == "sending"
+    r.turn()
+    r.kind.claims, r.kind.acts, told = [], 0, r.told()
     assert r.hands(added=False)["him"] == site_taps.NOT_ADDED
-    assert r.hands()["him"] == site_taps.NOT_BACK and r.kind.claims == [] and len(r.asked()) == 1
+    assert r.hands()["him"] == site_taps.NOT_CLEARED and r.kind.claims == [] and len(r.asked()) == 2   # added again
+    assert r.hands(added=False)["him"] == site_taps.NOT_ADDED
+    assert r.hands()["him"] == site_taps.NOT_ASKED.format(wait="24 hours") and len(r.asked()) == 2
     r.turn(24 * 3600)
-    assert r.hands()["him"] in (site_taps.NOT_BACK, site_taps.NOT_CLEARED) and len(r.asked()) == 2
+    assert r.hands()["him"] == site_taps.NOT_CLEARED and len(r.asked()) == 3
     r.d.thumbs_up(OWNER)
     first = r.proof_of
 
@@ -202,7 +248,7 @@ def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):
     r.m.link.site_proof = gone
     assert r.hands()["status"] == "refused" and r.kind.acts == 0 and len(r.kind.claims) == 1
     r.turn()
-    assert r.told() == []                                               # nothing done, so nothing said
+    assert r.told() == told                                             # nothing done, so nothing said
 
 
 @pytest.mark.parametrize("what", ["link", "discord"])
@@ -260,6 +306,16 @@ def test_a_kind_cant_end_a_tap_with_an_unknown_word_or_refuse_without_a_reason(r
         out = r.hands()
         assert "him" not in out and out["status"] == "error"
     assert not r.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap%'").fetchone()
+
+
+@pytest.mark.parametrize("word", ["same", "declined"])
+def test_a_kind_that_gave_a_line_cant_say_nothing_was_written(r, word):
+    r.kind.end = r.kind.known = Word(word, "x")
+    assert r.hands()["status"] == "unread"                              # from act, and then from found
+    r.turn()
+    assert r.hands(copy=r.last)["status"] == "unread" and r.told() == []
+    r.kind.claim = lambda tap, db: ""                                   # with no line it is fine
+    assert r.hands()["status"] == word
 
 
 def test_his_line_waits_for_discord_and_a_late_one_is_one_health_item(r):
