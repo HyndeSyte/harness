@@ -242,7 +242,13 @@ export interface State {
   siteWhy?: string; devicesHeld?: number;
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
-  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry & { unread?: number }>;
+  // Cain 0.35.13: the rows that can't be read (C.unreadOf), each with when he and Cain were last told, when it broke again
+  // (back) and whether it can be read now (gone, kept a day); and the last try to tell.
+  unread?: Record<string, { name: string; told?: number; cain?: number; back?: number; gone?: boolean }>; unreadTried?: number;
+  // What their count is held against, since the last upload's moves with every one: the dry run he last turned on, or
+  // the fewest since. A state from before has none: such a row refused every upload then.
+  good?: { unread: number };
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
@@ -384,6 +390,26 @@ export function makeFeed(e: Env) {
   const clear = (kind: string) => {
     if (st.owed) delete st.owed[kind];
     if (kind in st.raised && notice("clear", C.GROUPS[kind]) === 0) delete st.raised[kind];
+  };
+  // Cain 0.35.13: each row that can't be read is told to him, and to Cain, who keeps the list, by its item's id: once
+  // each, and again only once it was readable between (back), a day after the last time at the soonest. One not taken is
+  // tried again after 5 minutes. With no rows given, only what is owed.
+  const tellUnread = (rows?: C.Unread[]) => {
+    const now = e.now(), was = st.unread ?? {};
+    if (rows) st.unread = { ...Object.fromEntries(Object.entries(was).filter(([, x]) => now - Math.max(x.told ?? 0, x.cain ?? 0) < C.DAY).map(([k, x]) => [k, { ...x, gone: true }])),
+      ...Object.fromEntries(rows.map((r) => [r.key, { ...was[r.key], name: r.name, gone: false, ...(was[r.key]?.gone ? { back: now } : {}) }])) };
+    else if (now - (st.unreadTried ?? 0) < 5 * C.MIN) return;
+    for (const who of ["told", "cain"] as const) {
+      const fresh = Object.values(st.unread ?? {}).filter((x) => !x.gone && now - (x[who] ?? 0) >= C.DAY && (x.back ?? 1) > (x[who] ?? 0));
+      // 20 to a line, which notice.sh cuts at 400 characters.
+      while (fresh.length) {
+        const some = fresh.splice(0, 20), names = some.map((x) => x.name).join(", ");
+        st.unreadTried = now;
+        if (who === "told" ? notice("say", `Cain can't read ${names} on your list, so your site leaves ${some.length > 1 ? "them" : "it"} out until that is fixed.`, "quiet") !== 0
+          : !(e.relay ?? linkRelay)(`His site leaves out what can't be read on his list: ${names}. Fix each in the record: its row in state/PENDING.md, its line in state/surface.md or its hold. The App tells him itself.`)) break;
+        for (const x of some) x[who] = now;
+      }
+    }
   };
   // A good upload clears the failure groups, always (round 2, point 8: one raised outside st.raised too, the
   // lock failure's); surface-stale and surface-setup clear on their own evidence.
@@ -544,11 +570,13 @@ export function makeFeed(e: Env) {
     own(join(rec, ".git", "FETCH_HEAD"), SU, SG); chmodSync(join(rec, ".git", "FETCH_HEAD"), 0o600);
   }
 
-  // Cain 0.27.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
-  let waitingPinned = false;
+  // Cain 0.27.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send; and the
+  // overdue promises beside them, in a file of their own (run/overdue.json), once the Worker reads version 8.
+  let waitingPinned = false, overduePinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : []),
+    ...(overduePinned ? ["--overdue", join(run, "overdue.json")] : [])];
 
   // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkRead). A usable read with no
@@ -566,7 +594,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; overdue?: C.Late[] | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -618,8 +646,8 @@ export function makeFeed(e: Env) {
     // very copy these rows came from. Fix round 1: both name one fresh run id, which the reader checks, so a copy left
     // from another run never speaks for these rows.
     const runId = randomBytes(16).toString("hex");
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...late, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
-      held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
+      ...late, held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -629,11 +657,11 @@ export function makeFeed(e: Env) {
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
   // Cain 0.28.2: root's copy of the link's records (C.recordsCopy) goes and comes with it, at the path the exporter's
   // signing path reads (export/link-records.ts LINK_RECORDS: this run folder's link-records.json), 0640 root:surface.
-  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
+  const unpinWaiting = () => { waitingPinned = overduePinned = false; for (const f of ["waiting.json", "overdue.json"]) rmSync(join(run, f), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
   // Fix round 1: the copy is written in its own try. A failure takes away whatever of it was written, says so in root's
   // report (recordsWhy), and the waiting file still goes: its rows then show the generic line, and the upload goes on.
   let recordsWhy: string | null = null;
-  const pinWaiting = (file: string, records?: string) => {
+  const pinWaiting = (file: string, records?: string, overdue?: C.Late[] | null) => {
     recordsWhy = null;
     if (records !== undefined) {
       try { writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG); }
@@ -642,6 +670,12 @@ export function makeFeed(e: Env) {
         for (const p of [join(run, C.RECORDS_COPY), join(run, `${C.RECORDS_COPY}.tmp`)]) { try { rmSync(p, { force: true }); } catch { /* the reader refuses what is left */ } }
         log(`root's copy of the link's records wasn't written (${recordsWhy}): held rows show the generic line this run`);
       }
+    }
+    // Its own try: the exporter reads a missing file as not known (null), and the snapshot keeps its version.
+    if (overdue !== undefined) {
+      overduePinned = true;
+      try { writeAtomic(join(run, "overdue.json"), C.overdueFile(overdue), 0o640, SG); }
+      catch (x) { log(`the overdue promises weren't written (${(x as Error).message}): not known this run`); }
     }
     writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true;
   };
@@ -655,8 +689,13 @@ export function makeFeed(e: Env) {
     const report = p("key", "report.txt");
     const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e));
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
+    // Cain 0.35.13: the rows that can't be read come out of the counts, into their own; a report without them counts nothing.
+    const list = readNoFollow(join(run, "record", "state", "PENDING.md"), 8 << 20);
+    const bad = C.unreadOf(text.toString("utf8"), typeof list === "string" ? "" : list.toString("utf8"));
+    const all = r && bad ? C.readable(C.countsOf(r.err), bad.length) : null;
+    if (all) tellUnread(bad!);
     rmSync(report, { force: true });
-    const counts = r ? C.lineRows(C.countsOf(r.err), r.err, C.lostRows(onSite() ?? ref, C.rowsOf(text.toString("utf8")))) : null, approval = r ? C.approvalOf(r.err) : null;
+    const counts = r ? C.lineRows(all, r.err, C.lostRows(onSite() ?? ref, C.rowsOf(text.toString("utf8")))) : null, approval = r ? C.approvalOf(r.err) : null;
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
     // vocabulary is another dry run, for the owner to turn on again.
     return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), rows: C.rowsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
@@ -668,10 +707,12 @@ export function makeFeed(e: Env) {
     // none of them is slack for a row that turns private before his tap.
     const sure = onSite() !== null, nc = c.counts && !sure ? saved(c) : c.counts;
     st.dry[c.id] = { owner, pass, g: gen(), left: nc ? C.leftOf(nc) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now, basis: C.BASIS,
+      unread: c.counts?.unread,
       w: Object.fromEntries((c.rows?.held ?? []).filter((x) => texts[x]).map((x) => [x, texts[x]])) };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
     // 0.35.8 review round 1, point 5: the card takes word alone (the link works other out); the notice keeps its words.
-    const n = c.counts, six = pass && n ? [n.rowsIn, n.term, n.word, n.up, n.vocab, n.allow] : undefined;
+    // Cain 0.35.13: both count the rows that can't be read too, among the other reasons.
+    const n = C.readable(c.counts, -(c.counts?.unread ?? 0)), six = pass && n ? [n.rowsIn, n.term, n.word, n.up, n.vocab, n.allow] : undefined;
     st.dry[c.id].n = six;
     // Review round 1, point 4: a newer dry run that failed leaves no older one to turn on.
     if (!six) retireCard("replaced");
@@ -736,7 +777,7 @@ export function makeFeed(e: Env) {
   // 0.35.8 review round 2, point 3: the count of rows left out to keep. An exporter from before 0.35.8 gives no digests of
   // its rows with no line, so none of them can be told never on the site: they are counted in, said in one log line.
   function saved(c: { counts: C.Counts | null; err: string; rows: { noLine?: string[] } | null }): C.Counts | null {
-    const all = C.countsOf(c.err), out = C.lineRows(all, c.err, 0) ?? c.counts;
+    const all = C.readable(C.countsOf(c.err), c.counts?.unread), out = C.lineRows(all, c.err, 0) ?? c.counts;
     if (c.rows?.noLine || !all || out === all) return out;
     log("the exporter's report gives no digests of its rows with no line (an exporter from before 0.35.8): they are counted as left out");
     return all;
@@ -771,6 +812,7 @@ export function makeFeed(e: Env) {
   async function tick(): Promise<string> {
     const now = e.now();
     layout();
+    tellUnread();
     const o = readOptions(e);
     const entry = key(), old = oldKey(now);
     if (o.github) look(o, now);
@@ -877,7 +919,7 @@ export function makeFeed(e: Env) {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file, live.records);
+      if (live.file !== null) pinWaiting(live.file, live.records, live.overdue);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
     const open = openPrints(g(mirror, ["show", `${tip}:state/PENDING.md`]));
     const seen = appr && appr === flag && appr.at > (last?.at ?? 0) ? dryUp(enId) : null;
@@ -933,17 +975,20 @@ export function makeFeed(e: Env) {
     }
     // Point 2: on this version's basis (resolved above: an approval it can't be worked out for never gets here).
     const B = baseOf(flagIn, flagIn === flag ? enId : cand?.id ?? st.carry?.id) ?? 0;
+    // Cain 0.35.13: the rows that can't be read have a count of their own, held against st.good, or the dry run he turned
+    // on since the last upload (never a carried one, which he didn't see).
+    const newer = enabledOk && flag!.at > (last?.at ?? 0), could = (newer ? flag!.unread : st.good?.unread) ?? 0, unread = c.counts.unread ?? 0;
     // Cain 0.24.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
     // the newer of the two, as B is.
     const known = [...flagIn.prints!, ...(last?.prints ?? [])];
     const ref = (flagIn.at > (last?.at ?? 0) ? flagIn.prints! : last?.prints ?? flagIn.prints!).length;
-    const gt = C.gate(c.counts, B, c.prints, known, ref);
+    const g1 = C.gate(c.counts, B, c.prints, known, ref), lost = g1 !== "empty" && C.isJump(unread, could), gt = lost ? "jump" : g1;
     if (gt !== "ok") {
       st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       // The hold is always raised with its cause (raise sends nothing for the same cause), so a hold after a good
       // upload cleared the alarm is never silent; at most one dry run ask a day because of the word-list gate.
       raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
-        : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
+        : lost ? `${unread} rows on your list can't be read` : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
       if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
       if (gt !== "empty") dryLine(c, d2.owner, now, false, texts);
       if (gt === "vocab") st.asked = now;
@@ -971,6 +1016,7 @@ export function makeFeed(e: Env) {
     // Round 2, point 2: counted against this upload's own rows up, so none with no line was on the site.
     st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(saved(c) ?? c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
       basis: C.BASIS, ...(c.rows ? { held: c.rows.held, upRows: c.rows.up } : {}) };
+    st.good = { unread: Math.min(could, unread) };
     // Review round 1, point 1, and round 2, point 5: the words of the dry run he approved are marked so; other words now
     // are only held.
     // 0.35.8 review round 2, point 1: keyed by the whole enabled line, its token too, so each tap's run is a new baseline.

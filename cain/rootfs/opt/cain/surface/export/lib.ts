@@ -33,6 +33,7 @@ import {
   offerProblem,
   pendingProblem,
   waitingProblem,
+  isCount,
 } from "../shared/canonical";
 import { COPY_KINDS, discordLink, FIXED_LINES, HELD_LINES, heldLine, isRunId, isSnowflake, noticeLine, recordedLine, RECORDS_COPY_FORMAT, SIGNED_FIELDS_V5, SNAPSHOT_VERSION_5, WAITING_FIELDS, WAITING_GENERIC, WAITING_MAX, WAITING_TEXT_MAX, type RecordedNotices, type SignedV5, type SnapshotV5, type Waiting } from "../shared/v5";
 import { BROWSERS, SYSTEMS } from "../shared/answer";
@@ -1923,6 +1924,7 @@ export function itemOf(
   if (linePrivate(line)) return { kind: "excluded" };
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
+  if ([hold?.taken, hold?.renewed].some((t) => t && typeof t !== "string")) return { kind: "skipped", reason: "its hold has a time that isn't text" };
   const at = (t: string | undefined) => toTime(t, madeAt);
   const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed), changed !== null && changed <= madeAt ? changed : null].filter(
     (t): t is number => t !== null,
@@ -2018,8 +2020,11 @@ export interface BuiltV4 {
 // first line of the text; an ask's is the whole text). Nothing else is read from it.
 // Review of 0.27.6: a row carries no notice kind; one there is ignored, never proof (linkNotices reads them).
 export interface WaitingRowIn { message: string; text: string | null; posted: number; item: string | null; title?: "first-line" }
+export interface LateIn { item: string; days: number }
 export interface WaitingInput {
   live: number;
+  // The overdue promises, from a file of their own (parseOverdue), null with no current count.
+  overdue?: LateIn[] | null;
   dm: string;
   run?: string;   // fix round 1 of 0.28.2: the run root wrote it in (shared/v5.ts isRunId), checked against its records copy
   rows: WaitingRowIn[];
@@ -2027,6 +2032,19 @@ export interface WaitingInput {
   // (/data/link/site.json, shared/v6.ts SiteFile), handed in beside the rows as the file's `site` field. With
   // it the snapshot is version 6; without it, version 5 as before. Cain 0.29.0: with its `talk` set, version 7.
   site?: SiteFile;
+}
+
+// The overdue file (--overdue, `{count, list}` or null). One that can't be read or doesn't add up is null, never an
+// empty list, and never holds up his cards; so is one past LATE_MAX, which could grow an upload past what the Worker takes.
+export const LATE_MAX = 500;
+export function parseOverdue(read: () => string): LateIn[] | null {
+  try {
+    const { count, list } = JSON.parse(read());
+    const ok = Array.isArray(list) && count === list.length && count <= LATE_MAX && list.every((e) => typeof e.item === "string" && isCount(e.days) && e.days > 0);
+    return ok ? list.map((e: LateIn) => ({ item: e.item, days: e.days })) : null;
+  } catch {
+    return null;
+  }
 }
 
 // The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read. Its

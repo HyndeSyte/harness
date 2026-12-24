@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.16
+## 0.35.17
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,12 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.16
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
 
 ## 0.35.15
 
