@@ -1164,7 +1164,8 @@ async function putCalendar(request: Request, env: Env, deps: Deps): Promise<Resp
   if ("error" in parcel) return json(parcel.status, { error: parcel.error });
   const r = await askCalendar(env, parcel);
   if (r?.result === "stored") return json(200, { stored: parcel.n });
-  if (r?.result === "older") return json(409, { error: "not newer than the calendar held" });
+  // With the held one's number and time, neither a secret, so the link can step past them.
+  if (r?.result === "older") return json(409, { error: "not newer than the calendar held", n: r.n, at: r.at });
   throw new Unavailable("the calendar could not be written");
 }
 async function getCalendar(request: Request, env: Env, deps: Deps): Promise<Response> {

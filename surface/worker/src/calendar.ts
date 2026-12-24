@@ -20,7 +20,8 @@ export async function calendarFetch(state: DOState, request: Request): Promise<R
     const next = (await request.json()) as Parcel;
     return Response.json(
       await state.blockConcurrencyWhile(async () => {
-        if (!replaces(next, await held(state))) return { result: "older" };
+        const now = await held(state);
+        if (!replaces(next, now)) return { result: "older", n: now?.n, at: now?.at };
         await state.storage.put(KEY, next);
         return { result: "stored" };
       }),

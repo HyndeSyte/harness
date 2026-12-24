@@ -2,11 +2,13 @@
 // reads it. Made-up values only.
 import { beforeAll, expect, test } from "bun:test";
 import { sign } from "node:crypto";
-import { makeKeyPair, privateKey } from "../export/lib";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
 import { type DaysAhead, DEVICE_HEADER, NOT_A_DEVICE, openCalendar, type Parcel, PARCEL_BYTES_MAX, parcelBytes, sealCalendar } from "../shared/calendar";
-import { toBase64 } from "../shared/canonical";
+import { canonical, signedBytes, toBase64 } from "../shared/canonical";
 import { makeBoxPair, rawOf } from "../shared/talk";
-import { CACHE_CONTROL, createWorker, type DOState, type Env, SnapshotStore } from "./src/worker";
+import { CACHE_CONTROL, createWorker, RESET_HEADER, type DOState, type Env, SnapshotStore } from "./src/worker";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
 const TEAM = "https://calendar-team.cloudflareaccess.com";
@@ -93,14 +95,34 @@ test("the push token alone uploads nothing: it takes the snapshot key's signatur
   expect(s.m.size).toBe(0);
 });
 
+test("the snapshot's signature and the parcel's never pass for each other, though one key makes both", async () => {
+  const s = setUp(), p = await seal(), key_id = idOf(keys), k = privateKey(keys.privatePem);
+  const by = (bytes: Uint8Array) => toBase64(new Uint8Array(sign(null, bytes, k)));
+  const fixtures = join(import.meta.dir, "..", "export", "fixtures"), text = (f: string) => readFileSync(join(fixtures, f), "utf8");
+  const policy = makePolicy(text("private-terms.txt"), JSON.parse(text("exporter.json")));
+  const shot = signSnapshot(buildSnapshot(join(fixtures, "synthetic"), policy, new Date(NOW), { seq: 7, commit: "c".repeat(40), policy: "7".repeat(64) }).snapshot, k, policy);
+  const put = async (body: unknown) => (await s.ask(INGEST.replace("calendar", "snapshot"), "PUT", await link(), body)).status;
+  const tag = "heycain-calendar-upload v1\n", plain = new TextEncoder().encode(canonical({ key_id, parcel: p }));
+  expect(new TextDecoder().decode(parcelBytes(p, key_id))).toBe(tag + new TextDecoder().decode(plain));
+  for (const sig of [shot.sig, by(signedBytes(shot)), by(plain)]) expect(await s.up({ parcel: p, key_id, sig })).toBe(403);
+  for (const sig of [signed(p).sig, by(new TextEncoder().encode(tag + new TextDecoder().decode(signedBytes(shot))))]) expect(await put({ ...shot, sig })).toBe(403);
+  expect([await s.up(signed(p)), await put(shot)]).toEqual([200, 200]);
+  // The owner's reset empties the snapshot and leaves the calendar.
+  const site = APP.replace("calendar", "snapshot"), id = (s.m.get("latest") as { id: string }).id;
+  expect((await s.ask(site, "DELETE", await owner({ [RESET_HEADER]: id, origin: new URL(APP).origin }))).status).toBe(200);
+  expect([(await s.ask(site, "GET", await owner())).status, (await s.read()).status]).toEqual([404, 200]);
+});
+
 test("an older parcel, or one sent again, never takes a newer one's place; nor does one from another time, even to an empty store", async () => {
   const s = setUp(), first = signed(await seal(NOW)), second = signed(await seal(NOW + 1000));
   expect([await s.up(first), await s.up(second), await s.up(second), await s.up(first)]).toEqual([200, 200, 409, 409]);
   expect(await s.up(signed(await seal(NOW + 2000, days("2027-01-05T13:58:59Z"))))).toBe(409);
   expect((await s.read()).body.n).toBe(NOW + 1000);
+  // The refusal says what is held, so the link can step past it.
+  expect((await s.ask(INGEST, "PUT", await link(), first)).body).toEqual({ error: expect.any(String), n: NOW + 1000, at: "2027-01-05T13:59:00Z" });
   const empty = setUp();
   expect(await empty.up(signed(await seal(NOW + 5 * 60_000 + 1)))).toBe(400);
-  expect(await empty.up(signed(await seal(NOW, days("2027-01-05T14:05:01Z"))))).toBe(400);
+  expect(await empty.up(signed({ ...(await seal()), at: "2027-01-05T14:05:01Z" }))).toBe(400);
   empty.clock.now += 5 * 60_000 + 1;
   expect(await empty.up(first)).toBe(400);
   // Two at once: whichever lands last, the higher number is held.
