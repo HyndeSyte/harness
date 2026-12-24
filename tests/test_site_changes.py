@@ -487,6 +487,17 @@ def test_one_signed_message_makes_one_write(m, site):
     assert again["status"] != "executed" or again == m.handover(paired=OWNER, message=copy, change=built(DENTIST))
     assert m.gmail_times("pt20261111") != ("11:30", "12:30") and len(titled(m, "Dentist")) == 1
     assert len(site.told()) == 1
+    (pid,) = [r[0] for r in m.ledger.db.execute("SELECT id FROM proposals")]
+    assert m.ledger.get_meta(f"site_wrote:{copy}") == pid
+    # And at the write itself: a message that has made its write never makes another, whatever asks for it.
+    card = site.types("put that thing in at 3")
+    assert m.handover(paired=OWNER, message=card, change=built(DENTIST))["status"] == "waiting for his tap"
+    m.c.outbox.flush()
+    m.ledger.set_meta(f"site_wrote:{card}", "an-earlier-write")
+    m.tap("Apply")
+    for _ in range(3):
+        m.c.tick()
+    assert len(titled(m, "Dentist")) == 1 and "already made its one change" in said(m)
 
 
 def test_his_own_event_with_a_guest_is_never_moved_or_removed_from_his_site(m, site):
