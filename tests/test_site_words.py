@@ -112,7 +112,7 @@ def test_a_browsers_own_signature_checks_out_and_a_changed_byte_doesnt():
 def test_a_signed_message_reads_and_one_changed_or_late_doesnt():
     dev, other = Device(0x1D0C5), Device(0xBAD)
     s = site_words.read(dev.proof(), NOW)
-    assert (s.device, s.key, s.text, s.label) == (dev.id, dev.key, "add the dentist", "Chrome on Windows")
+    assert (s.device, s.key, s.claimed, s.label) == (dev.id, dev.key, "add the dentist", "Chrome on Windows")
     late = dev.proof(at=NOW - timedelta(minutes=6))
     ahead = dev.proof(at=NOW + timedelta(minutes=2))
     forged = {**dev.proof(), "sig": other.sign(b"anything")}
@@ -130,9 +130,9 @@ def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
     dev = Device(0x1D0C5)
     s = site_words.read(dev.proof(), NOW)
     assert not devices.cleared(s) and len(d.sent) == 1
-    # The message shows the whole code of the key that signed, as the device shows it on his site.
+    # The message shows the whole ID of the key that signed, as the device shows it on his site.
     assert site_words.code(dev.id) in d.sent[0]["content"] and len(site_words.code(dev.id).replace(" ", "")) == 16
-    assert d.sent[0]["content"].startswith("Code " + site_words.code(dev.id) + ".") and "your site says it is Chrome on Windows" in d.sent[0]["content"]
+    assert d.sent[0]["content"].startswith("This device's ID: " + site_words.code(dev.id) + ".") and "your site says it is Chrome on Windows" in d.sent[0]["content"]
     d.thumbs_up(who=BOT)
     d.thumbs_up(who="555", emoji=UP + "\U0001F3FD")
     assert not devices.cleared(s) and not devices.listed(dev.id) and len(d.sent) == 1
@@ -195,32 +195,51 @@ def test_the_same_key_written_another_way_is_the_same_key_and_a_new_events_title
 
 
 def test_the_digest_of_his_words_is_the_same_bytes_the_site_signs():
-    # The same vectors the site's own function is tested against (surface/shared/talk.test.ts).
+    # The same examples the site's own function is tested against (cain/tests/site-talk.test.ts and
+    # surface/shared/talk.test.ts).
     from pathlib import Path
     vectors = json.loads((Path(__file__).parent / "fixtures" / "site-said-vectors.json").read_text("utf-8"))["vectors"]
-    assert len(vectors) >= 5
+    assert len(vectors) >= 6
     for v in vectors:
-        assert site_words.said_digest(v["salt"], v["about"], v["text"]) == v["digest"], v["text"][:20]
+        digest = site_words.said_digest(v["salt"], v["head"], v["about"], v["text"])
+        assert digest == v["digest"] == v["digest_in_fours"].replace(" ", ""), v["text"][:20]
+        assert base64.b64encode(bytes.fromhex(digest)[:12]).decode() == v["iv"]
+        assert site_words.said_head(json.loads(v["head"])) == v["head"]
+    # The same words sent again at another time are another message: another iv, never the same one twice.
+    assert vectors[0]["text"] == vectors[-1]["text"] and vectors[0]["iv"] != vectors[-1]["iv"]
     # No about and an empty about are different messages, and a part can't slide from one field to the next.
-    assert site_words.said_digest("00" * 32, None, "a") != site_words.said_digest("00" * 32, "", "a")
-    assert site_words.said_digest("00" * 32, "ab", "c") != site_words.said_digest("00" * 32, "a", "bc")
+    h = vectors[0]["head"]
+    assert site_words.said_digest("00" * 32, h, None, "a") != site_words.said_digest("00" * 32, h, "", "a")
+    assert site_words.said_digest("00" * 32, h, "ab", "c") != site_words.said_digest("00" * 32, h, "a", "bc")
+    assert site_words.said_digest("00" * 32, h + "a", None, "b") != site_words.said_digest("00" * 32, h, "a", "b")
+
+
+def signing(dev, salt, about, text, **kw):
+    """A proof from a page that signs its words: the message's iv is the start of their digest."""
+    old = dev.proof(text=text, **kw)
+    m = old["message"]
+    m = {**m, "iv": base64.b64encode(bytes.fromhex(
+        site_words.said_digest(salt, site_words.said_head(m), about, text))[:12]).decode()}
+    signed = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+    return {**old, "message": m, "sig": dev.sign(signed), "said": {"about": about, "text": text, "salt": salt}}
 
 
 def test_words_count_as_signed_only_when_they_hash_to_what_the_device_signed():
     dev = Device(0x1D0C5)
     old = dev.proof()
-    assert site_words.read(old, NOW).bound is False                     # a page from before: read, not bound
+    assert site_words.read(old, NOW).bound is False                     # a page that doesn't sign its words
     salt = "5a" * 32
-    m = {**old["message"], "said": site_words.said_digest(salt, None, "add the dentist")}
-    signed = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
-    new = {**old, "message": m, "sig": dev.sign(signed), "said": {"about": None, "text": "add the dentist", "salt": salt}}
+    new = signing(dev, salt, None, "add the dentist")
+    assert set(new["message"]) == set(old["message"])                   # the same fields as ever
     assert site_words.read(new, NOW).bound is True
+    # Other words, another about, no salt or another salt: never taken for the words he signed.
     for said in ({"about": None, "text": "remove the dentist", "salt": salt}, {"about": "x", "text": "add the dentist", "salt": salt},
-                 {"about": None, "text": "add the dentist"}, {"about": None, "text": "add the dentist", "salt": "5b" * 32}):
-        with pytest.raises(site_words.NotHis):
-            site_words.read({**new, "said": said}, NOW)
-    with pytest.raises(site_words.NotHis):                              # the digest taken off a signed message
-        site_words.read({**new, "message": old["message"]}, NOW)
+                 {"about": None, "text": "add the dentist"}, {"about": None, "text": "add the dentist", "salt": "5b" * 32},
+                 {"about": None, "text": "add the dentist", "salt": 7}):
+        s = site_words.read({**new, "said": said}, NOW)
+        assert (s.bound, s.text, s.about) == (False, "", None)
+    with pytest.raises(site_words.NotHis):                              # a field of its own for it is no message
+        site_words.read({**new, "message": {**new["message"], "said": "00" * 32}}, NOW)
 
 
 def test_a_thumbs_up_taken_off_counts_at_the_next_message_and_a_listed_device_is_never_written_over(rig):
@@ -259,3 +278,61 @@ def test_the_curve_is_the_published_one_and_odd_keys_and_signatures_are_refused(
     big = b"\x04" + p256.P.to_bytes(32, "big") + dev.raw[33:]           # x not below P
     for key in (off, big, b"\x02" + dev.raw[1:], dev.raw[1:], dev.raw + b"\x00", b""):
         assert not p256.verify(key, data, sig)
+
+
+def test_unsigned_words_are_the_links_claim_and_a_signed_about_comes_back_whole():
+    dev = Device(0x1D0C5)
+    old = dev.proof()
+    s = site_words.read(old, NOW)
+    assert (s.bound, s.text, s.about) == (False, "", None) and s.claimed == old["said"]["text"]
+    line = site_words.told_text({"device": dev.id, "label": "Chrome on Windows", "claimed": s.claimed}, "Added Dentist.")
+    assert "It was sent as" not in line and "didn't sign the words" in line
+    assert "undo that" in line and "undo that" not in site_words.told_text({"device": dev.id, "undo": True}, "Undone.")
+    salt, about = "5a" * 32, "x" * 81
+    s = site_words.read(signing(dev, salt, about, "add the dentist"), NOW)
+    assert (s.bound, s.text, s.about, s.claimed) == (True, "add the dentist", about, "")
+
+
+def test_listed_reads_his_thumbs_up_each_time(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s) and devices.listed(dev.id) and devices.listed(dev.id, dev.key)
+    d.reacted.clear()
+    assert not devices.listed(dev.id)
+
+
+def test_a_device_that_has_signed_its_words_is_known_as_one_that_does(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    assert not devices.signs(dev.id, seen=True)                         # not listed: nothing is written down
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s) and not devices.signs(dev.id)
+    assert devices.signs(dev.id, seen=True) and devices.signs(dev.id) and devices.cleared(s)
+    # The mark is its own: a removal, his thumbs up taken off (the row dropped) and a new ask all leave it.
+    devices.removed(dev.id)
+    assert devices.signs(dev.id) and devices.is_removed(dev.id)
+    devices.drop(dev.id)
+    assert devices.signs(dev.id)
+    ledger.set_meta("site_device_asked", (NOW - timedelta(hours=1)).isoformat())
+    assert not devices.cleared(s) and devices.signs(dev.id)
+
+
+def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
+    ledger, d, devices = rig
+    mine, s = Device(0x1D0C5), None
+    s = site_words.read(mine.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    d.reacted.clear()                                                   # his thumbs up is lost
+    ledger.set_meta("site_device_asked", (NOW - timedelta(hours=1)).isoformat())
+    made_up = site_words.read(Device(0x2222).proof(), NOW)
+    assert not devices.cleared(made_up) and len(d.sent) == 2            # a made-up key takes the shared turn
+    assert not devices.cleared(site_words.read(Device(0x3333).proof(), NOW)) and len(d.sent) == 2   # the next waits
+    assert not devices.cleared(s) and len(d.sent) == 3                  # his own device is asked all the same
+    assert not devices.cleared(s) and len(d.sent) == 3                  # and once only within the ten minutes
