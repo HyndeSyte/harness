@@ -78,10 +78,10 @@ describe("text from outside", () => {
     // Plain words in other scripts and plain emoji are text.
     for (const ok of ["Señora Núñez", "山田太郎", "Zebra \u{1F993} form", "Dr. Smith, Jr.", "U.S. office"]) expect([ok, bad("what", ok), bad("who", ok), bad("subj", ok)]).toEqual([ok, null, null, null]);
   });
-  test("a store's name, a file's name or an address keeps its subject and may be a sender; the judge's line names no site", () => {
-    for (const ok of ["Zebra.example confirmation", "form.pdf attached", "Zebra.example: your order", "Did you book with Zebra.example?", "Zebra.example #12345", "zebra.example.", "Hotel: booked", "Tel: 5550100", "Awww. thanks", "Order:123", "Re:form"]) expect([ok, bad("subj", ok), bad("who", ok)]).toEqual([ok, null, null]);
-    expect(bad("subj", "Shared with dana@zebra.example")).toBeNull();
-    for (const l of ["Zebra.example confirmation", "form.pdf attached", "Shared with dana@zebra.example", "at 192.0.2.7"]) expect([l, bad("what", l)?.split(":")[1]]).toEqual([l, " what"]);
+  test("a store's or a file's name keeps its subject, its line and its sender; an address keeps a subject and a line, and is no sender", () => {
+    for (const ok of ["Zebra.example confirmation", "form.pdf attached", "Zebra.example: your order", "Did you book with Zebra.example?", "Zebra.example #12345", "zebra.example.", "Hotel: booked", "Tel: 5550100", "Awww. thanks", "Order:123", "Re:form", "Reply to Zebra.example", "at 192.0.2.7"]) expect([ok, bad("what", ok), bad("subj", ok), bad("who", ok)]).toEqual([ok, null, null, null]);
+    const mail = "Shared with dana@zebra.example";
+    expect([bad("what", mail), bad("subj", mail), bad("who", mail)?.split(":")[1]]).toEqual([null, null, " who"]);
   });
   test("every line refuses each way a link or a blank can be written", () => {
     const links = ["192.0.2.7/pay", "192.0.2.7:8080", "zebra\uFF0Eexample/pay", "zebra\u3002example/pay", "zebra\uFF61example/pay", "zebra\uFE52example/pay", "zebra.example\uFF0Fpay", "zebra.xn--p1ai/pay", "zebra.example./pay", "zebra.example\\pay",
@@ -111,7 +111,7 @@ describe("text from outside", () => {
       expect(one({ [f]: "x".repeat(max - 1) + "\uD83E" })[f]).toBe("x".repeat(max - 1));
     }
   });
-  test("the line refuses anything that reads as a link; the subject and the name what leads somewhere, and the name an at sign", () => {
+  test("every line refuses what leads somewhere, and the name an at sign too", () => {
     const links = ["see https://zebra.example", "ZEBRA://open", "mailto:zebra", "call tel:5550100", "sms:5550100", "www.zebra.example", "go to zebra.ly/x3", "pay at zebra.example/pay now"];
     for (const l of links) expect([l, bad("what", l)?.split(":")[1], bad("subj", l)?.split(":")[1]]).toEqual([l, " what", " subj"]);
     for (const l of ["Zebra <zebra@example.com>", "zebra\uFF20example", "https://zebra.example", "www.zebra.example", "zebra.example/pay", "mailto:zebra"]) expect([l, bad("who", l)?.split(":")[1]]).toEqual([l, " who"]);

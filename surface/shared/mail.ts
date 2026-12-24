@@ -3,7 +3,7 @@
 //
 // A matter is one thing owed, however many emails it runs over. What leaves the house, sealed for his own devices and
 // read by nobody else, the site's host included, is only what is named here: the sender's name, the newest email's
-// subject, and one line the judge wrote. Never an address, an email's text, a link, an attachment's name or a
+// subject, and one line the judge wrote. No field for an address, an email's text, a link, an attachment's name or a
 // mailbox's own id. The subject is the sender's own words, so it is kept out of every log, alarm and error, here and at
 // the sender: a problem names a field and a place. The page sends nothing to anyone and changes no mail; it only shows.
 import { charCount, isLine as oneLine, isPlainObject } from "./canonical";
@@ -62,18 +62,17 @@ const MATTER_FIELDS = ["k", "what", "who", "w", "n", "since", "by", "subj", "u",
 // Text from outside reaches the page, which shows it as plain text. Refused in every line: a character that hides,
 // reorders or draws nothing, and what leads somewhere, read as a browser reads it (NFKC, and the full stops it takes for
 // a dot): a scheme, www., or a site or IPv4 host with a path, a query, a fragment or a port after it. A store's name, a
-// file's name and an address lead nowhere, and he finds the mail by its subject. The judge's own line is Cain speaking,
-// so it names no site at all; a sender's name has no at sign.
+// file's name and an address lead nowhere, and they are what a line or a subject is about ("Reply to Zebra.example"). A
+// sender's name has no at sign.
 const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u2800\uFFFC]/u;
 const START = "(?:^|[^\\p{L}\\p{N}])";
 const HOST = "(?:(?:[\\p{L}\\p{N}-]+\\.)+(?:xn--[\\p{L}\\p{N}-]+|\\p{L}{2,})|\\d{1,3}(?:\\.\\d{1,3}){3})";
 // A word, a colon and a letter with no space is a scheme, but for "Re:" and "Fwd:"; the ones named act on a number too.
 const SCHEME = `:\\/\\/|${START}(?!(?:re|fwd?):)[a-z][a-z0-9+.-]+:(?=[\\p{L}/\\\\?])|${START}(?:facetime|geo|mailto|sips?|sms|tel):(?=\\S)`;
 const LEADS = new RegExp(`${SCHEME}|${START}www\\.|${HOST}\\.?(?:[/\\\\]|[?#](?=[\\p{L}\\p{N}_=&%-])|:(?=\\d))`, "iu");
-const BARE = new RegExp(`${START}${HOST}(?![\\p{L}\\p{N}])`, "iu");
 const read = (v: string) => v.normalize("NFKC").replaceAll("\u3002", ".");
 const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && !HIDDEN.test(v);
-const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LEADS.test(read(v)) && !BARE.test(read(v));
+const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LEADS.test(read(v));
 const isWho = (v: unknown): v is string => isLine(v, WHO_MAX) && !LEADS.test(read(v)) && !read(v).includes("@");
 const isSubject = (v: unknown): v is string => isLine(v, SUBJECT_MAX) && !LEADS.test(read(v));
 const among = (list: readonly string[], v: unknown) => typeof v === "string" && list.includes(v);
