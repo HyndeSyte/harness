@@ -10,7 +10,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
 import { TalkBar } from "../components/TalkBar";
 import { FontScale } from "../components/Text";
-import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
+import { Clock, makeQueryClient, persistOptions, savedOnOpening, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { keepOffline } from "../offline";
 import { SheetProvider } from "../sheet";
@@ -41,7 +41,7 @@ export default function Layout() {
     <Clock.Provider value={now}>
       <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
         <SafeAreaProvider>
-          <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
+          <PersistQueryClientProvider client={client} persistOptions={persistOptions} onSuccess={savedOnOpening(client)}>
             <AnsweringProvider>
               <FontScale.Provider value={scale}>
                 <ToastProvider>

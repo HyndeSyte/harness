@@ -17,6 +17,7 @@ import {
 import { fromBase64, hex, toBase64 } from "../../shared/canonical";
 import type { Offer } from "../../shared/v6";
 import {
+  ASK_MS,
   answerEnvelope,
   batchEnvelope,
   batchGroups,
@@ -301,7 +302,7 @@ describe("posting an envelope", () => {
   test("only the Worker's 202 is sent: a 200 is some other page answering", async () => {
     expect(await postEnvelope("/answers", env, reply(200))).toEqual({ ok: false, failure: "other" });
   });
-  test("507 is a full queue, 429 too many, 409 a device already waiting, 503 a fault, a redirect or 401 a sign-in, no answer offline, anything else didn't send", async () => {
+  test("507 is a full queue, 429 too many, 409 a device already waiting, 503 a fault, a redirect or 401 a sign-in, no answer not confirmed, anything else didn't send", async () => {
     expect(await postEnvelope("/answers", env, reply(507))).toEqual({ ok: false, failure: "full" });
     expect(await postEnvelope("/answers", env, reply(429))).toEqual({ ok: false, failure: "busy" });
     expect(await postEnvelope("/devices", env, reply(409))).toEqual({ ok: false, failure: "waiting" });
@@ -311,7 +312,28 @@ describe("posting an envelope", () => {
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(403))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(500))).toEqual({ ok: false, failure: "other" });
-    expect(await postEnvelope("/answers", env, async () => { throw new TypeError("Failed to fetch"); })).toEqual({ ok: false, failure: "offline" });
+    expect(await postEnvelope("/answers", env, async () => { throw new TypeError("Failed to fetch"); })).toEqual({ ok: false, failure: "unconfirmed" });
+  });
+  test("while the browser says there is no signal: offline only when nothing was handed over; a post home took is never said not to have gone", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const site = (get: () => Promise<unknown>, post: () => Promise<unknown>) => {
+      const took: string[] = [];
+      return { took, fetch: like<Parameters<typeof postEnvelope>[2]>(jest.fn((u: string, i: RequestInit) => (i.method === "POST" ? (took.push(u), post()) : get()))) };
+    };
+    const [yes, no] = [async () => ({ ok: true, status: 202, type: "basic" }), async () => { throw new TypeError("Failed to fetch"); }];
+    const said = async (s: ReturnType<typeof site>) => [await postEnvelope("/answers", env, s.fetch), s.took.length];
+    try {
+      expect(await said(site(yes, no))).toEqual([{ ok: false, failure: "unconfirmed" }, 1]);
+      expect(await said(site(no, yes))).toEqual([{ ok: false, failure: "offline" }, 0]);
+      expect(await said(site(yes, yes))).toEqual([{ ok: true }, 1]);
+      jest.useFakeTimers();
+      const slow = said(site(() => new Promise(() => {}), yes));
+      await jest.advanceTimersByTimeAsync(ASK_MS);
+      expect(await slow).toEqual([{ ok: false, failure: "offline" }, 0]);
+    } finally {
+      jest.useRealTimers();
+      line.mockRestore();
+    }
   });
   test("a body over 16 KB is never sent", async () => {
     const f = reply(202);
@@ -346,6 +368,9 @@ describe("each answer's line, from the signed snapshot only", () => {
     expect(statusOf(p(), [{ nonce: "e".repeat(32), state: "applied", why: null }], at(1)).text).toBe("Sent, waiting for home since 2:02 PM");
   });
   test("a post that didn't go says why: a full queue, wait a minute, or it didn't send", () => {
+    const lost = p({ unconfirmed: true });
+    expect(statusOf(lost, [], at(1))).toEqual({ text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true });
+    expect(statusOf(lost, [], at(3))).toEqual({ text: "No word from home, so it may not have gone. You can answer again.", done: false, open: true, waiting: false });
     expect(statusOf(p({ state: "failed", failure: "full" }), [], at(0)).text).toMatch(/queue is full/);
     expect(statusOf(p({ state: "failed", failure: "busy" }), [], at(0)).text).toBe("Too many at once. Wait a minute, then try again.");
     expect(statusOf(p({ state: "failed", failure: "fault" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again.", open: true });
@@ -440,5 +465,7 @@ describe("set-up", () => {
     const err = await setUp({ ...base, credentials: ok, post: async () => ({ ok: false, failure: "full" }) }).catch((e) => e);
     expect(err).toBeInstanceOf(SetUpError);
     expect(err.failure).toBe("full");
+    // No answer came back: home may hold it already, so its keys are kept and its card says where that stands.
+    expect((await setUp({ ...base, credentials: ok, post: async () => ({ ok: false, failure: "unconfirmed" }) })).code).toMatch(/^\d{3} \d{3}$/);
   });
 });

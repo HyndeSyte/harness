@@ -322,6 +322,28 @@ describe("the real provider", () => {
     expect(posts().length).toBe(0);
   });
 
+  test("an answer whose post got no answer back isn't said to have failed, whatever the browser says of a signal; with nothing sent it says so", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const d = await storedDevice();
+    live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+    await flush();
+    const sent = () => posts().filter(([u]) => u === "/answers").length;
+    try {
+      // The read that asks the site first fails: nothing went.
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · You're offline, so it didn't send.", 0, true]);
+      // It gets through, home takes the answer, and only the word back is lost.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · Not confirmed yet. Checking with home.", 1, false]);
+    } finally {
+      line.mockRestore();
+    }
+  });
+
   test("a full queue (507) and too many (429) say so", async () => {
     const d = await storedDevice();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));

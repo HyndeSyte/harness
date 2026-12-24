@@ -31,7 +31,7 @@ export type TalkMode = "copy" | "loading" | "setup" | "nobox" | "registering" | 
 
 // Where the box note stands while home hasn't confirmed this device's box key: on its way; its post failed (tried
 // again by itself after retryMs); in home's queue; or refused by home (tried again within the hour).
-export type BoxState = { kind: "sending" } | { kind: "failed"; failure: Failure; retryMs: number } | { kind: "queued" } | { kind: "refused"; why: string };
+export type BoxState = { kind: "sending" } | { kind: "failed"; failure: Failure | "unconfirmed"; retryMs: number } | { kind: "queued" } | { kind: "refused"; why: string };
 
 // What a tap on Send or Send again did. ok: its outbox record was written and it is on its way. Not ok: nothing
 // was sent (busy: a send or a Send again is still in flight; unsaved: its outbox record couldn't be written, told
@@ -66,23 +66,17 @@ export const TALK_TIMING = { postMs: TALK_POST_MS, retryMs: boxRetryMs };
 
 // A post's outcome: home's queue took it, it was refused (a definite answer that it didn't go), or no answer came
 // (the network failed after the request may have gone, or none within TALK_POST_MS): unconfirmed.
-type Outcome = Posted | { ok: false; failure: "unconfirmed" };
-export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEnvelope>[1], ms = TALK_TIMING.postMs): Promise<Outcome> {
-  // With no connection when he taps, a post that fails surely didn't go: say so, never "not confirmed yet". It is tried
-  // all the same, since a phone can go on saying so once its signal is back.
-  const lost: Outcome = { ok: false, failure: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "unconfirmed" };
+// A message and an answer to a card (src/answering.tsx) go this way alike.
+export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEnvelope>[1], ms = TALK_TIMING.postMs): Promise<Posted> {
+  const lost: Posted = { ok: false, failure: "unconfirmed" };
   return new Promise((resolve) => {
-    const t = setTimeout(() => resolve({ ok: false, failure: "unconfirmed" }), ms);
-    post(ANSWERS_PATH, e).then(
-      (p) => {
+    const t = setTimeout(() => resolve(lost), ms);
+    void post(ANSWERS_PATH, e)
+      .catch(() => lost)
+      .then((p) => {
         clearTimeout(t);
-        resolve(!p.ok && p.failure === "offline" ? lost : p);
-      },
-      () => {
-        clearTimeout(t);
-        resolve(lost);
-      },
-    );
+        resolve(p);
+      });
   });
 }
 
@@ -248,7 +242,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   }, [opened, results, sends, ls, apply]);
 
   const settle = useCallback(
-    (nonce: string, p: Outcome) => {
+    (nonce: string, p: Posted) => {
       apply(
         sendsRef.current.map((s) => {
           if (s.nonce !== nonce || s.state === "delivered") return s;
@@ -272,7 +266,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       setBusy(true);
       void messageEnvelope(d, inbox, { about: s.about, text: s.text }, at, s.nonce)
         .then((e) => postTimed(post, e))
-        .catch((): Outcome => ({ ok: false, failure: "other" }))
+        .catch((): Posted => ({ ok: false, failure: "other" }))
         .then((p) => {
           flying.current.delete(s.nonce);
           setBusy(flying.current.size > 0);
@@ -371,7 +365,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
     const key = boxRaw;
     void boxEnvelope(sender, at, nonce)
       .then((e) => postTimed(post, e))
-      .catch((): Outcome => ({ ok: false, failure: "other" }))
+      .catch((): Posted => ({ ok: false, failure: "other" }))
       .then((p) => {
         boxPosting.current = false;
         if (p.ok) {
@@ -385,7 +379,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
         }
         const wait = TALK_TIMING.retryMs(boxTries.current++);
         retryAt.current = Date.now() + wait;
-        setBoxState({ kind: "failed", failure: p.failure === "unconfirmed" ? "offline" : p.failure, retryMs: wait });
+        setBoxState({ kind: "failed", failure: p.failure, retryMs: wait });
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => setRetryTick((n) => n + 1), wait);
       });

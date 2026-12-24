@@ -31,6 +31,12 @@ export const dropSpent = (k: Kept): Kept => (k.parcel && spent(k.parcel.at) ? { 
 // none sealed over five minutes from its own clock), so one from the future is a slow clock here.
 export const goneWhy = ({ gone }: Kept): "old" | "clock" | null => (!gone || !spent(gone.at) ? null : gone.clock || ageOf(gone.at) < 0 ? "clock" : "old");
 
+// The app's cache with no calendar in it, for a phone with no room for the whole of it.
+export const cacheWithoutCalendar = <C extends { clientState: { queries: { queryKey: readonly unknown[] }[] } }>(cache: C): C => ({
+  ...cache,
+  clientState: { ...cache.clientState, queries: cache.clientState.queries.filter((q) => q.queryKey[0] !== CALENDAR_KEY[0]) },
+});
+
 // The app's cache as it was saved, with every copy past its time taken out; the same object when there is none.
 export function cacheWithoutSpent<C extends { clientState: { queries: { queryKey: readonly unknown[]; state: { data?: unknown } }[] } }>(cache: C): C {
   let cut = false;
