@@ -257,7 +257,8 @@ export function failedWords(p: Pass): string {
 // time proves nothing, and with no proof either way nothing changes.
 // Their place in Hourly. out: when the wait for the tell began; first: when he was first seen signed out. sid: the
 // watched session; base: its start, kept with it, and its entries before it are a baseline.
-export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number; sid?: string; base?: number }
+// heldAt (0.35.8, round 2, 6): when the App's stop of his session in the new way began, so the probe says it once.
+export interface Hourly { refused?: number; worked?: number; gone?: number; out?: number; first?: number; sid?: string; base?: number; heldAt?: number }
 const SIGNIN_ERRORS = ["authentication_failed", "oauth_org_not_allowed"];
 // The newest time of each in the transcript's tail, by the entries' own times, not their order. Any other error (a usage
 // limit, the network, a login Claude Code held back itself for an organization's settings: stored_login_refused, which
@@ -307,7 +308,7 @@ export function signedOut(h: Hourly, now: number, says: { refused: number; worke
 // alarms automation, both at the raise). A frozen session is healed first, quietly (Cain 0.25.2): the
 // App asks the run script to start his session fresh (the fresh mark, bound to the run and the pass), and
 // the owner hears only when no fresh start is confirmed within FRESH_WAIT_S of the ask, when it didn't
-// bring him back within STOP_BOUND_S of the confirmed restart, or when one already did within FRESH_GAP_S.
+// bring him back within STOP_BOUND_S of his last sign of life, or when one already did within FRESH_GAP_S.
 // A session excused until the cap ran out is never started fresh: it is told as before. A stop he never
 // heard of clears without a word. Two raises, one signal per stop, one clear:
 //   - usage-limit: Claude Code's own limit line on his screen (anchored: limitOnScreen), or Claude Code's
@@ -325,6 +326,9 @@ export const STOP_BOUND_S = ASK_EVERY_S + ANSWER_S + PASS_EVERY_S;    // 30 minu
 // after it, 25 - 2.5 + 5 = 27.5 minutes, inside the bound. A tool running inside the same bound holds
 // the deadline of an ask (toolLive), never the cap.
 export const HOLD_MAX_S = STOP_BOUND_S - PASS_EVERY_S;
+// A quiet fresh start: looks every HEAL_PASS_S (main.ts restOf), told HEAL_MAX_S after his last sign of life.
+export const HEAL_PASS_S = 30;
+export const HEAL_MAX_S = STOP_BOUND_S - 2 * HEAL_PASS_S;
 // The limit's words, in this one place. No real capture of Claude Code's own limit text is in this
 // repository (the only one kept is Codex's, review/seats/openai.ts): these are its known wordings, kept
 // narrow. Replace them from a real capture once one is kept (tests/stop-signal.test.ts names them).
@@ -465,7 +469,7 @@ export function healsLine(e: Said, now: number, tz: string): string | null {
 // already named usage-limit; sig: a limit line already told (or seen at the clear), not told again while
 // it stays in sight.
 export interface Stuck {
-  raised?: StopKind; at?: number; told?: boolean;
+  raised?: StopKind; at?: number; told?: boolean; life?: number;   // life: his last sign of life at the raise
   fresh?: number; freshRun?: string; freshPass?: string; taken?: number; ended?: number; restarted?: number;
   freshAt?: number; freshOk?: true; heals?: number[]; healsTold?: number; says?: Said[]; sayOwed?: string;
   up?: true; sig?: string;
@@ -477,6 +481,8 @@ export interface StopFacts {
   hint?: boolean;                                // limitHint: the limit's words elsewhere on his screen
   excused: boolean;
   judge: boolean;                                // asks run and can be answered (not a restart, a failed layer, the App's own stop)
+  elsewhere?: number;                            // 2: told of elsewhere; 1: may be
+  prev?: number;                                 // the last pass that judged
   alive?: number;                                // his last sign of life: an answer, a transcript change, a restart
   since?: number;                                // the judgement (re)started: an ask made before it isn't judged
   run?: string;                                  // his session's current run, root's record, when one runs
@@ -500,8 +506,8 @@ function across(st: Stuck): Stuck {
 //      still asked for, no answer or transcript change since, his screen read again with nothing that
 //      excuses him), and checks the request and the answer again under the fresh lock before it publishes
 //      the taken marker; any other mark is removed and nothing is ended.
-//   4. Only the replacement run's own recorded start confirms the fresh start; the bound and the hour run
-//      from it.
+//   4. Only the replacement run's own recorded start confirms the fresh start; the hour runs from it, the bound
+//      from his last sign of life, whatever step the fresh start is at.
 //   5. While a take is pending (taken, no replacement run yet) no answer clears, and only an answer to an
 //      ask made after the end (after the replacement start, once one did) heals. A quiet clear reads the
 //      taken marker again under the fresh lock and keeps the stop pending when one stands for it. A take
@@ -531,7 +537,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     let s: Stuck = st;
     const quiet = !told && s.fresh !== undefined;
     // The fresh start's steps as root saw them (round 2): taken, the old run ended, and the replacement
-    // run's recorded start, which alone confirms it. The bound and the hour run from that start.
+    // run's recorded start, which alone confirms it. The hour runs from that start.
     if (quiet) {
       if (s.taken === undefined && f.taken !== undefined) s = { ...s, taken: f.taken };
       if (s.ended === undefined && f.ended !== undefined) s = { ...s, ended: f.ended };
@@ -548,7 +554,7 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     // Only an answer to an ask made after the raise, and once a fresh start ended the old run, after
     // that end (after the replacement run started, once one did; after the take, once it was abandoned):
     // root's own fact. An answer from the old run between the take and its end never counts.
-    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted ?? s.ended ?? s.taken ?? 0);
+    const from = s.at === undefined ? undefined : Math.max(s.at, s.restarted !== undefined ? s.restarted - 1 : s.ended ?? s.taken ?? 0);   // -1: that second's ask went to the new run
     if (!pending && h.asked !== undefined && from !== undefined && h.asked > from && h.answered !== undefined && h.answered >= h.asked) {
       const keep: Stuck = { ...across(s), ...(sig ? { sig } : {}) };
       if (told) return { st: keep, clear: true, told: true };
@@ -568,13 +574,16 @@ export function stopJudge(st: Stuck, f: StopFacts): {
     if (s.raised === "frozen" && !s.up && (sig || f.hint))
       return { st: { ...s, raised: "usage-limit", up: true, told: true, ...(sig ? { sig } : {}) }, tell: { kind: "usage-limit", cause: "seen after he stopped answering" } };
     if (s.raised === "frozen" && quiet) {
-      const late = FRESH_WAIT_S + SLACK_S;
+      // Told another way: the bound starts anew. Unsettled: held twice the bound at most.
+      const e = f.elsewhere ?? 0;
+      if (e > 1) return { st: { ...s, life: f.now } };
+      if (e && f.now - s.at! < 2 * STOP_BOUND_S) return { st: s };
+      const late = FRESH_WAIT_S + SLACK_S, gone = f.now - (e ? s.at! : s.life ?? s.at!);
+      // Not before the run script had two looks at the mark.
+      if (gone >= HEAL_MAX_S && f.now - s.fresh! >= 2 * HEAL_PASS_S)
+        return { st: { ...s, told: true }, tell: { kind: s.restarted === undefined ? "frozen" : "frozen-unhealed", cause: `no sign of life for ${mins(gone)} minutes` } };
       if (s.restarted !== undefined) {
-        // Started fresh, and still no answer a full STOP_BOUND_S after the replacement run started: told.
-        // Not while another path owns the telling (f.judge false), but at twice the bound whatever holds.
-        const gone = f.now - s.restarted;
-        if ((f.judge && gone >= STOP_BOUND_S) || gone >= 2 * STOP_BOUND_S)
-          return { st: { ...s, told: true }, tell: { kind: "frozen-unhealed", cause: `his session was started fresh ${mins(gone)} minutes ago and still doesn't answer` } };
+        // Started fresh: only the bound is left.
       } else if (s.ended !== undefined) {
         // The old run ended, and no replacement run recorded within one probe interval of it.
         if (f.now - s.ended >= late)
@@ -619,15 +628,16 @@ export function stopJudge(st: Stuck, f: StopFacts): {
       return { st: told, tell: { kind: st.freshOk ? "frozen-again" : "frozen-tried", cause: `${cause}, ${mins(f.now - st.freshAt)} minutes after his session was started fresh` } };
     // No run to name, or no pass id: no fresh start can be asked for.
     if (!f.run || !f.pass) return { st: told, tell: { kind: "frozen-nostart", cause: `${cause}, and there was no run of his session to start fresh` } };
-    // Frozen: his session starts fresh, nobody told.
-    return { st: { ...keep, raised: "frozen", at: f.now, told: false, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
+    // Frozen: started fresh, nobody told. The bound runs from now when the last judged pass is past it too.
+    const gap = f.now - (f.prev ?? -Infinity);
+    return { st: { ...keep, raised: "frozen", at: f.now, told: false, life: quiet > STOP_BOUND_S && !(gap >= 0 && gap <= STOP_BOUND_S) ? f.now : f.now - quiet, fresh: f.now, freshRun: f.run, freshPass: f.pass }, fresh: { run: f.run, pass: f.pass, cause } };
   }
   return { st: keep };
 }
 // An ask still open from before his session's current run started went to a session that is gone:
 // asked again, not judged, so a restart neither raises nor clears.
 export function askStale(h: Hourly, runAt: number | null): boolean {
-  return h.asked !== undefined && runAt !== null && runAt > h.asked && !(h.answered !== undefined && h.answered >= h.asked);
+  return h.asked !== undefined && runAt !== null && runAt >= h.asked && !(h.answered !== undefined && h.answered >= h.asked);
 }
 
 // -- starts of his session, and of the App's container -----------------------------------------------

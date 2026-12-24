@@ -2,7 +2,8 @@
 // reader never takes a missing or broken source for an empty one. canonical.ts holds their shape checks.
 // - overdue: the promises past their date and not kept, on open and closed items alike, as Cain's record/core.ts
 //   counts them, oldest first: the item each is on when this snapshot has it, else null, and its days late. Its
-//   words are not sent.
+//   words are not sent. The exporter that signs it takes {count, list} from a file of its own, not only from inside
+//   the waiting file, and maps an item not in this snapshot to null before signing (surface/README.md, version 8).
 // - later: what he has put off (state/later.md), in the file's order. Titles only, each past an open item's
 //   privacy filter; no code. `unwritten` counts the rows with no title yet, `excluded` the ones filtered out or
 //   unreadable, so every row is listed or counted.
