@@ -977,7 +977,8 @@ are named in the next one, however many. If nothing goes in for half an hour whi
 waits (his screen not busy), or for two hours in all, or a draft or a screen the App doesn't know
 stays half an hour, you hear "Cain isn't getting messages", once, and when it's back; a sign-in
 waiting half an hour that no sign-in alarm told you of gets "Cain is waiting at a sign-in", with
-the way to sign in.
+the way to sign in, unless his saved sign-in is still good: then "Cain isn't getting messages",
+saying what his screen shows.
 If a try of the move fails, he keeps running the old way (after a restart of the App, when the
 try ran as his user) and the App says so. Each time, the App tells you itself, from outside his
 session (`/opt/cain/notice.sh`), what happened and the way back:
@@ -1264,10 +1265,11 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
-  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  not again after a restart. Of his bot's word that he works again, one cut off while it was being sent, by a stop of the
+  App, isn't sent again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
   no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
-  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  bot didn't take is tried again until it does, but for the first window below; one that may not have been said stays a
+  day, then that notification comes down with the usual "Cain's Claude sign-in works again", tried until it does.
   Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
   save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
   notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
@@ -1277,7 +1279,9 @@ back anything, it has no Supervisor access, and no switch.
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
   error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
   App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
-  with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
+  with nothing refused and his file good, the only word is "Cain isn't getting messages" after half an hour, saying that
+  his screen shows a sign-in though his file doesn't say he is signed out; "Cain is waiting at a sign-in", with the
+  steps, comes when the file holds no sign-in or can't be read (in the old way, on the screen's words alone).
 - **When his sign-in ends.** Every 5 minutes the App looks at when it ends and tells you once, when 7 days or fewer
   are left, with the date and the steps; one that comes due at night waits for 9 AM. Signing in again brings it down with one line.
   The date is the one Claude Code keeps, its own count when Claude's service gives none, so it says "about"; one that
@@ -1305,8 +1309,8 @@ back anything, it has no Supervisor access, and no switch.
   You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
   step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); one line says when he
   answers. While another alarm tells of the same outage (his parts down, a sign-in, the App's own stop) this one is held,
-  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm from before
-  the freeze stands, for an hour from the freeze at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
+  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm stands that
+  isn't this outage's (raised over 30 minutes before the freeze, or his parts work again, or only what the App types hasn't gone in), for an hour at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
   on time; after the clock jumped, or the App didn't look for 30 minutes, he gets his fresh start first. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
@@ -1343,9 +1347,11 @@ back anything, it has no Supervisor access, and no switch.
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
-  his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
-  screen (his own output, a diff, a message of yours) raise nothing by themselves: only when the next
-  liveness check also goes unanswered, and then as the limit. Frozen ("Cain is frozen") is the
+  his Claude usage limit"), during a planned restart too. The limit's words at the start of any other line of
+  his screen raise nothing by themselves: only when the next
+  liveness check also goes unanswered, and then as the limit, with no fresh start first. So does Claude Code's own line for a limit
+  that another model, or paid use, may still work past (one model's, a spend limit, no usage credits left): while he still answers you
+  hear nothing. Quoted inside a line (his own output, a message of yours) the words count for nothing. Frozen ("Cain is frozen") is the
   liveness check not answered within 10 minutes while nothing excuses him, or, whatever excuses him,
   no answer and no change to his transcript for 25 minutes: every excuse ends. His screen moving is
   never progress (Claude Code's timer and spinner move by themselves). The bound: an ask every 15
@@ -1361,8 +1367,8 @@ back anything, it has no Supervisor access, and no switch.
   answers one asked after it ("Cain is answering again", sent only for a stop you were told of): what
   his session writes on its screen or in its transcript can raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
   his session or of the App neither raises nor clears it. The limit's words aren't from a real
-  capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
-  (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
+  capture yet: they are Claude Code's known wordings, and those in the program itself (2.1.317), kept in `probe/core.ts`
+  (`LIMIT_PATTERNS`, `LIMIT_HINTS`). A limit they miss is still told as frozen.
 - **Plainly: these are liveness checks.** They show his parts run, not that he answers you. They
   can say alive while your messages are lost. A real round trip (a message of yours seen reaching
   his session) is a later item; this release has none, and the App reads nothing of your messages
@@ -1449,7 +1455,7 @@ back anything, it has no Supervisor access, and no switch.
   above) and tells you once when 80 percent of the week's allowance is used, with the day and time it resets. It comes only
   from 9 AM to 9 PM; one reached at night waits for the morning, and is dropped if the week was reset meanwhile. A figure
   that is missing, over 2 hours old or past its reset says nothing. Running out is the usage limit's own alarm, at any
-  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped). After the 80 percent notice, one
+  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped, and one only his bot or only Home Assistant has goes no further). After the 80 percent notice, one
   quiet line comes at the reset, and at an early one, whether or not the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
   once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the
   App never repeats it.
@@ -1624,6 +1630,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1676,6 +1683,26 @@ and `remove`:
   one line that it did not run last night when `state/stall-check.md` is missing, or its "Last run" is
   the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
   old. A night's other lines are told once and never repeated on a later morning.
+- A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
+  ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
+  two lines, or a line whose Written is empty. An item that goes to Done takes its line with it, so one opened
+  again owes a new line, and a whole-file put that brings back the line of an item in Done has it taken off. An item
+  that can't be found in the open list, but isn't in Done, keeps its line. The line of an
+  item opened again stays however damaged a put leaves the list, since its old row in Done isn't a new one. The outcome's
+  `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
+  else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
+  can't be read).
+- **An ask leaves his list only when it is named.** A `line` op that moves a line from `you` to anything else must carry
+  `written`, the line's Written as read. That is the ask's identity: any later rewrite changes it, so an answer to an older
+  ask can't take off a newer one. Without it, or with another, that op is set aside, the rest of the request lands, and the
+  outcome gives the op that fits. A `put` of the whole file is held to the file's own hash, and an item that closes takes
+  its line with it. His tap closes its own card, as before; the line doesn't say which question it asks, so a tap on a card
+  doesn't change it.
+- **A row in a `decisions.md` never takes an ask off**, whatever its form: it doesn't say which question it answers. When a
+  row by him names an item in its first two cells and that item's ask was up before the row and still is, the outcome gives
+  its sender the `line` op, filled in but for Waits. Each check-in then tells Cain, and nobody else, that the ask may be
+  answered, until its line is written again (an empty `line` op says the ask stands), goes, or the item closes. The keeper
+  keeps only the item and that Written, in its own state file (`asks`).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1772,7 +1799,9 @@ nothing is installed by this release.
   its outcome in `log/requests` and prints it. Exit 0 done, 1 refused, conflict or
   rejected, 3 still waiting. `--row <item>` prints a row's base. A session acts on a
   hold only once its take prints `done`. New notes on its items are shown first and
-  the request held back once.
+  the request held back once. The tools come from `main`, so after a merge and before the App is updated they are
+  newer than the keeper: a `line` op is sent only once the newest outcome in `log/requests` shows a keeper that takes
+  it (`knows`). Until then the request isn't sent, and says to send the rest without the line, which works on both.
 - `record-holds.ts`: prints what the session holds, new notes on those items (each
   once), its takes still waiting, and tells it once when a hold has ended. `--hook`
   for Claude Code hooks (prints only when there is something to say, never blocks),

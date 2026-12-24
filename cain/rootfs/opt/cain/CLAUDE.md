@@ -1104,17 +1104,18 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "put", "path": "...", "content": "<whole new file>", "base": "<sha or new>"}`
    - `{"op": "append", "path": "...", "text": "<lines to add at the end>"}`
    - `{"op": "remove", "path": "...", "base": "<sha>", "merged_into": "<survivor path>"}`,
-     only when merging duplicates; the survivor's front matter lists the removed path
-     under `replaces`.
+     only when merging duplicates; the survivor lists the removed path under `replaces`.
 
-   An item's row in state/PENDING.md changes with row ops, one item each, so changes
-   to different rows never clash. A cell can't hold `|` or a new line.
+   An item's row (state/PENDING.md) changes with row ops, one item each. A cell can't
+   hold `|` or a new line.
    - `{"op": "row", "item": "P08", "base": "<row sha>", "set": {"Next step": "..."}}`:
-     change cells of an open row (Item, Who, Next step, Waits for, Done when); the base
-     is `/opt/cain/record.sh rowsha P08`, the row as you read it.
+     an open row (Item, Who, Next step, Waits for, Done when); the base
+     is `/opt/cain/record.sh rowsha P08`.
    - `{"op": "row-add", "item": "P45", "cells": {"Item": "...", "Who": "Cain", "Next step": "..."}}`
-   - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves
-     it to Done, dated.
+   - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves it to Done.
+   - `{"op": "line", "item": "P45", "set": {"Area": "home", "Title": "...", "Status": "...", "Done": "...", "Move": "cain"}}`:
+     its line on his site, no hold needed. Send a new item's with it (`base` if the row was open).
+     An ask leaves Needs you only with `"written"`, the line's Written as read.
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An
@@ -1123,10 +1124,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      ends.
    - `{"op": "pass", "item": "P33", "to": "laptop:<session id>"}`,
      `{"op": "release", "item": "P33"}` and `{"op": "renew", "item": "P33"}`, for an item
-     you hold; a hold lapses after a day without a word from its holder, so a job that
-     runs longer renews it.
-   - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one, for
-     the item's holder, who reads it before its next write.
+     you hold; a hold lapses after a day without a word from its holder, so longer jobs renew it.
+   - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one.
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
      `"state": "done"` in place of the hash: changes nothing, and the whole request is a
      conflict unless it holds when the keeper applies it.
@@ -1144,19 +1143,19 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`
    the notes on all your items (add a time to see only those after it).
-3. It's applied within seconds. `/opt/cain/record.sh status <id>` says done, conflict
-   (the file or row changed since you read it: re-read, redo, resend), rejected (it
-   broke a rule, or changed nothing: fix it) or refused (someone else holds that item:
-   leave it, or leave its holder a note). If it doesn't apply, you're also told directly.
+3. Applied within seconds. `/opt/cain/record.sh status <id>` says done, conflict
+   (the file or row changed: re-read, redo, resend), rejected (it
+   broke a rule or changed nothing) or refused (someone else holds it: leave it,
+   or its holder a note). If it doesn't apply, you're told.
 
 Rules the keeper enforces: requests write only under areas/, state/, archive/, rules/,
-projects/ and reviews/; a line of state/surface.md you add or edit must fit his site (Title at most 60
-characters; Status and Done one sentence each, at most 160, never empty; Waits at most 160), or it's refused
-with the reason, since one line the site can't take stops every upload; any decisions.md is only ever added to (a new decision supersedes an
-old one and names it); notes under areas/<area>/notes/ start with front matter holding
+projects/ and reviews/; a line of state/surface.md must fit his site (Title at most 60
+characters; Status and Done a sentence each, never empty; they and Waits at most 160), or it's refused,
+saying why; any decisions.md is only ever added to (a new one names the
+old one it replaces); notes under areas/<area>/notes/ start with front matter:
 at least `id` and `sources`; no file over 200 KB; nothing is removed except the losing
-side of a recorded merge. Before creating a note, look for an existing one by title
-and aliases and update it instead: one home per thing.
+side of a recorded merge. Look for a note by title and aliases before
+creating one, and update that.
 
 Dane's notes from his page arrive as "Relayed by the add-on: Dane's page sent a note
 ... His words, as typed: «...»". Treat the words inside « » as a message from him, with
