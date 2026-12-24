@@ -1946,6 +1946,11 @@ aren't there, the log says which of the two it was, and Harness asks again in a 
 answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
 free because Google didn't answer.
 
+Your work calendar also holds copies of your own events and drives, as Busy. Those are left out so each thing shows
+once: a work time whose start and end, to the minute, are exactly those of one of your own timed events or blocks, or of
+several of yours that touch, is taken as the copy. A work meeting with exactly the same hours as an event of yours is
+left out with it; your own event shows at that time, so the time never looks free. Anything else stays whole.
+
 ## What a new version must do before it is installed (0.29.5)
 
 The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up

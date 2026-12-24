@@ -171,3 +171,66 @@ def test_his_days_carry_work_and_days_cut_for_size_cut_work_too():
     import harness.site_days as site_days
     short, _ = site_days.build({}, {}, lambda nowhere: {}, tz=TZ, now=NOW, mine=lambda s: False, test=lambda k: False, days=7, work=work)
     assert short["to"] == "2027-01-11" and short["work"] == work[1][:1]
+
+
+# --- His own events, copied onto the work calendar as Busy, are left out: each thing once. ---
+
+def z(day, hour, minute=0, second=0):
+    return datetime(2027, 1, day, hour, minute, second, tzinfo=timezone.utc)
+
+
+def w(*pairs):
+    return [[a.strftime("%Y-%m-%dT%H:%M:%SZ"), b.strftime("%Y-%m-%dT%H:%M:%SZ")] for a, b in pairs]
+
+
+def test_a_work_stretch_with_exactly_his_own_hours_is_his_copy_and_goes():
+    own = [(z(6, 15), z(6, 16))]
+    assert work_busy.not_his(w((z(6, 15), z(6, 16)), (z(7, 15), z(7, 16))), own) == w((z(7, 15), z(7, 16)))
+
+
+def test_seconds_apart_is_the_same_minute():
+    own = [(z(6, 15, 0, 20), z(6, 16, 0, 40))]              # rounds to 15:00 and 16:01
+    assert work_busy.not_his(w((z(6, 15), z(6, 16, 1))), own) == []
+    assert work_busy.not_his(w((z(6, 15), z(6, 16, 2))), own) == w((z(6, 15), z(6, 16, 2)))
+
+
+def test_several_of_his_that_touch_or_overlap_joined_by_google_into_one_go_as_one():
+    own = [(z(6, 14), z(6, 15)), (z(6, 15), z(6, 16)), (z(6, 15, 30), z(6, 17)), (z(6, 19), z(6, 20))]
+    assert work_busy.not_his(w((z(6, 14), z(6, 17))), own) == []
+    assert work_busy.not_his(w((z(6, 15), z(6, 17))), own) == []          # the first wasn't copied: still only his
+    assert work_busy.not_his(w((z(6, 14), z(6, 16))), own) == []
+
+
+@pytest.mark.parametrize("stretch", [
+    (z(6, 14), z(6, 17, 30)),          # a meeting ran on after his: one joined stretch, longer than his
+    (z(6, 13, 30), z(6, 15)),          # one began before
+    (z(6, 14), z(6, 20)),              # his two with a gap between: something of work's filled it
+    (z(6, 14, 15), z(6, 14, 45)),      # inside one of his, not his hours
+    (z(6, 17), z(6, 18)),              # nothing of his
+])
+def test_anything_that_isnt_exactly_his_stays_whole(stretch):
+    own = [(z(6, 14), z(6, 15)), (z(6, 15), z(6, 17)), (z(6, 19), z(6, 20))]
+    assert work_busy.not_his(w(stretch), own) == w(stretch)
+
+
+def test_no_events_of_his_and_nothing_is_dropped_and_a_stretch_that_cant_be_read_stays():
+    assert work_busy.not_his(w((z(6, 14), z(6, 15))), []) == w((z(6, 14), z(6, 15)))
+    assert work_busy.not_his([["soon", "later"]], [(z(6, 14), z(6, 15))]) == [["soon", "later"]]
+
+
+def test_the_message_leaves_out_his_copies_and_keeps_works_own():
+    from test_site_days import src, u, want
+    from harness.sync_model import DRIVE_THERE
+    dentist = src("d", "Dentist", u(6, 15), u(6, 16))
+    drive = want(DRIVE_THERE, dentist, u(6, 14, 30), u(6, 15))
+    said_no = src("n", "Team lunch", u(7, 17), u(7, 18), partstat="DECLINED")
+    free = src("f", "Flight tracker", u(8, 17), u(8, 18), transparent=True)
+    all_day = src("a", "Trip", datetime(2027, 1, 9).date(), datetime(2027, 1, 10).date())
+    work = w((z(6, 14, 30), z(6, 16)),       # his drive and his dentist, joined: his
+             (z(6, 18), z(6, 19)),           # work's own
+             (z(7, 17), z(7, 18)),           # the hours of something he declined: the script copies none of those
+             (z(8, 17), z(8, 18)),           # the hours of something marked free: not copied either
+             (z(9, 5), z(10, 5)))            # a day he has an all-day event: all-day events are never the match
+    body, _ = build([dentist, said_no, free, all_day], [drive], work=("2027-01-05T14:00:00Z", work))
+    assert body["work"] == work[1:]
+    assert body["read"]["work"] == "2027-01-05T14:00:00Z"

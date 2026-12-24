@@ -3,6 +3,7 @@
 ## 0.29.7
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
+- **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out. A work meeting that happens to have exactly the same hours as an event of yours isn't shown either; your own event is there at that time, so the time never looks free. Anything else stays.
 - **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
 - **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day.
 

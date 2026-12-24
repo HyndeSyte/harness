@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import scrub
+from . import scrub, work_busy
 from .cain_relay import LinkError
 from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK
 from .sync_store import ACTIVE, SHADOW
@@ -129,6 +129,9 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
     for cal, rid, day in lost:
         unshown(f"lost|{cal}|{rid}", day, cal)
+    own = [(x.start, x.end) for x in [*sources.values(), *wants.values()]      # his own hours, the App's blocks too
+           if isinstance(x.start, datetime) and isinstance(x.end, datetime) and not getattr(x, "cancelled", False)
+           and not getattr(x, "transparent", False) and getattr(x, "partstat", "").upper() != "DECLINED"]
     for key, src in sources.items():
         if src.cancelled or src.partstat.upper() == "DECLINED" or test(key) or mine(src):
             continue
@@ -149,7 +152,7 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         body = {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
                 "read": {**whole, "work": work[0]},
                 "events": [{f: v for f, v in e.items() if f != "o" or v in held} for e in events],
-                "work": [w for w in work[1] if w[0][:10] <= (last + timedelta(days=1)).isoformat()]}
+                "work": [w for w in work_busy.not_his(work[1], own) if w[0][:10] <= (last + timedelta(days=1)).isoformat()]}
         # As it is sent, every character beyond ASCII written out: never less than the size the link counts.
         if len(events) <= EVENTS_MAX and len(json.dumps(body)) <= BYTES_MAX:
             return body, bad

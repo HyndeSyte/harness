@@ -91,6 +91,34 @@ def spans(busy, start: datetime, end: datetime) -> list[list[str]]:
     return [[s.strftime("%Y-%m-%dT%H:%M:%SZ"), e.strftime("%Y-%m-%dT%H:%M:%SZ")] for s, e in joined]
 
 
+def _minute(when: datetime) -> int:
+    return round(when.timestamp() / 60)
+
+
+def not_his(stretches: list, own) -> list:
+    """The work stretches that aren't copies of his own events. His work calendar holds his own timed events and
+    drives as Busy, so each would show twice. `own`: (start, end) of each of his timed blocks over the same weeks.
+    A stretch is a copy when, to the minute, it is exactly one of them, or exactly an unbroken run of several that
+    touch or overlap (Google joins those into one). Anything else stays whole: a meeting hidden is worse than a line
+    said twice. A real meeting with exactly his event's hours goes too; his own event shows at that time, so the
+    time never looks free."""
+    mine = sorted((_minute(s), _minute(e)) for s, e in own)
+    out = []
+    for stretch in stretches:
+        try:
+            s, e = _minute(_when(stretch[0])), _minute(_when(stretch[1]))
+        except (TypeError, ValueError, IndexError, KeyError):
+            out.append(stretch)
+            continue
+        reach = s                            # how far his blocks inside this stretch run from its start, unbroken
+        for a, b in mine:
+            if a >= s and b <= e and a <= reach:
+                reach = max(reach, b)
+        if not (s < e and reach == e):
+            out.append(stretch)
+    return out
+
+
 def _thread(job: Callable[[], None]) -> None:
     threading.Thread(target=job, name="work-busy", daemon=True).start()
 
