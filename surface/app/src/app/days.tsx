@@ -1,0 +1,96 @@
+import { StyleSheet, View } from "react-native";
+import { useAnswering } from "../answering";
+import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, noCard, nothing, plusDays, todayAt, type Day } from "../calendar";
+import { useCalendar } from "../calendar-live";
+import { SetupCard, settable } from "../components/Answer";
+import { DayList } from "../components/Days";
+import { Empty, Section } from "../components/Parts";
+import { Press } from "../components/Press";
+import { Screen } from "../components/Screen";
+import { T } from "../components/Text";
+import { useBoard } from "../data";
+import { SPACE } from "../theme";
+import { asOf } from "../time";
+
+// His calendar: today and tomorrow. It only shows: nothing here changes an event. It needs the board, whose signed list
+// says this is one of his devices: with none, the screen says what is wrong with the board.
+export default function Days() {
+  const board = useBoard();
+  const calendar = useCalendar();
+  const answering = useAnswering();
+  const { days, reason, offline, busy } = calendar;
+  const { now } = board;
+  const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
+  const state = { ...board, refresh, refreshing: board.refreshing || busy };
+
+  if (!days) {
+    const { state: why } = calendar;
+    const unadded = why === "add" || why === "removed";
+    const card = unadded && settable(answering);
+    const line = WHY[why] ?? (unadded && !card ? noCard(answering.phase) : null);
+    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
+    return (
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" || why === "joining" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "clock" ? CLOCK_WRONG : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+        {() => (
+          <View style={styles.why}>
+            {line ? <Empty testID="why">{line}</Empty> : null}
+            {card ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" to="see your calendar here" /> : null}
+          </View>
+        )}
+      </Screen>
+    );
+  }
+
+  // Past an hour old nothing in it is said as true now: the title is its age, and nothing is next or over.
+  const live = late(days, now) ? null : now;
+  const all = entries(days);
+  const day = todayAt(days, now);
+  const today = dayOf(days, all, day, live);
+  const tomorrow = dayOf(days, all, plusDays(day, 1), live);
+  const age = asOf(days.made, now);
+  const next = today && live ? nextOf(today, live) : null;
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
+  const away = awayLine(days, now);
+  const name = (d: string) => dayName(d, !!away);
+  const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
+  const section = (d: Day | null, word: string) =>
+    d && (d.list.length || !live || d !== today) ? (
+      <>
+        <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
+      </>
+    ) : null;
+  return (
+    <Screen
+      state={state}
+      barTitle="Calendar"
+      note={calendarNotice(days, reason, offline, now)}
+      heading={() => (today && live ? dayHeading(today, on(today, "Today"), live) : `Your calendar, ${age}`)}
+      sub={() => (live ? `${name(day)} · ${age}` : name(day))}
+      testID="days"
+    >
+      {() => (
+        <>
+          {[...missing(days, live), away].map((l) =>
+            l ? (
+              <Empty key={l} testID="missing">
+                {l}
+              </Empty>
+            ) : null,
+          )}
+          {section(today, "Today")}
+          {section(tomorrow, "Tomorrow")}
+          {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}
+          <Press onPress={refresh} disabled={state.refreshing} label="Update now" testID="update" style={styles.update}>
+            <T variant="subheadStrong">Update now</T>
+          </Press>
+        </>
+      )}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  why: { marginTop: SPACE.lg, gap: SPACE.lg },
+  update: { alignSelf: "flex-start", justifyContent: "center", marginTop: SPACE.lg, paddingRight: SPACE.lg },
+});

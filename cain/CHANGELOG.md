@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
+- While your site has no calendar yet, nothing is said of a removed device, a dropped connection or a site that isn't ready. If the site answers but refuses it, you hear by day after 10 minutes.
+- A list of your devices that has lost when any of them was last used counts as unreadable: nobody is shut out for it, and you are told. If Cain's own note of who can open your calendar is damaged too, the calendar leaves your site for every device until the list can be read.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When a removed device is shut out, its alarm is over even while that list can't be read: the alarm goes back to the list with no new message, and isn't called over before the list can be read, a restart included. When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
+
+## 0.35.21
+
+- Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
+- He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
+- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, in the morning if it is night. If a device you removed can still open the last calendar sent, it comes at once, whatever the hour. Before the site can take a calendar at all, he stays quiet.
+- The alarm that answers from your site are waiting is now tried again when the first try doesn't reach you. It had been left out of the retries.
+
+## 0.35.20
+
+- More groundwork for your calendar on your site: Cain has the shape of its days and the words of its alarm. Nothing uses either yet, so you won't notice a change.
+
 ## 0.35.19
 
 - Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.

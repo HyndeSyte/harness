@@ -112,10 +112,10 @@ function world(o: { bot?: "ok" | "none" | "joined"; ha?: boolean; notice?: strin
   // Home Assistant unavailable: no notice_hook set.
   writeFileSync(join(d, "options.json"), JSON.stringify(o.ha === false ? {} : { notice_hook: "h".repeat(40) }));
   const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d,
-    NOTICE_OPTIONS: join(d, "options.json"), NOTICE_PROBED: join(d, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+    NOTICE_OPTIONS: join(d, "options.json"), NOTICE_PROBED: join(d, "probed"), NOTICE_BOOT: String(Math.floor(Date.now() / 1000)), NOTICE_HOUR: "12" };
   const run = (...a: string[]) => Bun.spawnSync(["bash", o.notice ?? NOTICE, ...a], { env, stdout: "pipe", stderr: "pipe" });
   const lines = (f: string) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").split("\n").filter(Boolean) : []);
-  return { d, run, lines };
+  return { d, env, run, lines };
 }
 // tells takes the restart alarms only: a copy of notice.sh whose tells also takes exited stands in for a moment that
 // holds an alarm of another kind that needs him.
@@ -175,6 +175,87 @@ describe("round 1: a quiet alarm falls back to Home Assistant when his bot misse
     expect(w.lines("ha")).toEqual([]);
   });
 });
+
+// Cain 0.35.20 (link/calendar.ts raises it).
+test("his site's calendar: said once with its cause and nothing asked of him, tried again when missed, and its end said once", () => {
+  const w = world({ bot: "none" });
+  const cause = "an update hasn't gone through for 10 minutes";
+  expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  w.run("tick"); w.run("tick"); w.run("tell", "site-calendar", cause);
+  expect(w.lines("bot")).toEqual([`push|**Your site's calendar isn't updating** It still shows the days as of its last update (${cause}). The App keeps trying, and you hear once it works again.`]);
+  expect(w.run("clear", "sitecalendar").exitCode).toBe(0); w.run("clear", "sitecalendar");
+  expect(w.lines("bot").slice(1)).toEqual(["quiet|Cain's App can update the calendar on your site again."]);
+  expect(w.lines("ha")).toEqual(["on site-calendar", "clear site-calendar"]);
+}, 30_000);
+
+// Cain 0.35.21, from the review of the alarm's words.
+const { LATE, REMOVED, UNREAD } = await import("../rootfs/opt/cain/link/calendar");
+test("his site's calendar: other causes in one stall are one push and one notification, not told again after a day", () => {
+  const w = world();
+  for (const cause of [LATE, UNREAD, LATE]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  const state = join(w.d, "c1", "notice.d", "sitecalendar"), old = Math.floor(Date.now() / 1000) - 2 * 86_400;
+  const s = readFileSync(state, "utf8");
+  expect(s).toMatch(/^sent [1-9]\d+$/m);
+  writeFileSync(state, s.replace(/^(sent|told) \d+$/gm, `$1 ${old}`));
+  w.run("tick"); w.run("tell", "site-calendar", UNREAD);
+  expect(w.lines("bot")).toEqual([expect.stringContaining(LATE)]);
+  expect(w.lines("ha")).toEqual(["on site-calendar"]);
+}, 60_000);
+test("his site's calendar waits for 9 AM, but not when a device he removed is still let in; over before then, nothing is said", () => {
+  const w = world({ ha: false });
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); return w.lines("bot").length; };
+  expect([at("21", "tell", "site-calendar", LATE), at("3", "tick"), at("8", "tell", "site-calendar", UNREAD), at("8", "clear", "sitecalendar")]).toEqual([0, 0, 0, 0]);
+  expect([at("23", "tell", "site-calendar", LATE), at("8", "tick"), at("9", "tick"), at("9", "tick")]).toEqual([0, 0, 1, 1]);
+  // Removed at night, while the other cause stands: said at once, and the other says nothing over it.
+  expect([at("23", "tell", "site-calendar", REMOVED), at("23", "tell", "site-calendar", LATE), at("9", "tick")]).toEqual([2, 2, 2]);
+  expect(w.lines("bot")).toEqual([expect.stringContaining(LATE), expect.stringContaining(REMOVED)]);
+}, 60_000);
+
+// Cain 0.35.22, from the second review of the link's half.
+test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {
+  const w = world();
+  w.env.NOTICE_HOUR = "22"; expect(w.run("tell", "site-calendar", LATE).exitCode).toBe(0);
+  w.env.NOTICE_HOUR = "23"; expect(w.run("clear", "sitecalendar").exitCode).toBe(0);
+  w.env.NOTICE_HOUR = "9"; w.run("tick");
+  expect([w.lines("bot"), w.lines("ha")]).toEqual([[], []]);
+}, 60_000);
+test("his site's calendar: a removal that is over goes back to the other cause with no new message, and the next removal is told again", () => {
+  const w = world({ ha: false });
+  for (const cause of [UNREAD, REMOVED, UNREAD]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining(UNREAD), expect.stringContaining(REMOVED)]);
+  w.env.NOTICE_HOUR = "23"; w.run("tell", "site-calendar", REMOVED);
+  expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(REMOVED)]);
+}, 60_000);
+test("the answers alarm goes to Home Assistant once: tried again when missed, not after a day", () => {
+  const w = world({ bot: "none" }), curl = join(w.d, "bin", "curl"), works = readFileSync(curl, "utf8");
+  writeFileSync(curl, "#!/bin/bash\nexit 1\n", { mode: 0o755 });
+  expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
+  writeFileSync(curl, works, { mode: 0o755 });
+  w.run("tick");
+  expect(w.lines("ha")).toEqual(["on site-answers"]);
+  const state = join(w.d, "c1", "notice.d", "siteanswers"), s = readFileSync(state, "utf8");
+  writeFileSync(state, s.replace(/^sent \d+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86_400}`));
+  w.run("tick");
+  expect(w.lines("ha")).toEqual(["on site-answers"]);
+}, 60_000);
+
+// Cain 0.35.21: the tick retries what is in GROUPS_ALL only, and "siteanswers" had been left out.
+test("every group an alarm can be in is one the tick tries again, and an answers alarm his bot missed is", () => {
+  const sh = readFileSync(NOTICE, "utf8");
+  const all = [...sh.matchAll(/^GROUPS_ALL\+?="([^"]*)"/gm)].flatMap((m) => m[1].trim().split(/ +/));
+  const body = sh.slice(sh.indexOf("\ngroup_of() {"), sh.indexOf("\n}\n", sh.indexOf("\ngroup_of() {")));
+  const used = [...body.matchAll(/\) echo ([a-z]+) ;;/g)].map((m) => m[1]);
+  expect(used.length).toBe(body.split("\n").filter((l) => l.includes(";;")).length - 1);   // each line but "*) return 1"
+  expect(used.filter((g) => !all.includes(g))).toEqual([]);
+  expect(all.length).toBe(new Set(all).size);
+  const w = world({ bot: "none", ha: false });
+  expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  w.run("tick"); w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining("Answers from your site are waiting")]);
+}, 30_000);
 
 describe("round 1: one sign-in alarm, told once", () => {
   const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
