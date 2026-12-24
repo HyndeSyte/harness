@@ -2,7 +2,7 @@
 import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { makeKeyPair } from "../export/lib";
 import { DEVICES, systemOf } from "../shared/visit";
-import { COUNTS, countVisit, dayOf } from "./src/counts";
+import { COUNTS, countVisit, DAY_MAX, dayOf } from "./src/counts";
 import { createWorker, SnapshotStore, type Env } from "./src/worker";
 
 const TEAM = "https://counts-team.cloudflareaccess.com";
@@ -66,6 +66,30 @@ test("openings with no signal are told by device beside the screens, never among
   expect(await ask("POST", { screen: "no-signal", device: "iPhone" })).toEqual([202, { counted: true }]);
   await ask("POST", { screen: "no-signal", device: "iPhone" });
   expect((await ask("GET"))[1]).toEqual({ v: 1, days: 7, total: 1, screens: { home: 1 }, devices: { iPhone: 1 }, noSignal: { iPhone: 2 } });
+});
+
+test("Listen begun, openings from an alert and how Turn on ended are told by device, each apart, and dropped with the rest", async () => {
+  await ask("POST", HOME);
+  expect(await ask("POST", { screen: "listen", device: "iPhone" })).toEqual([202, { counted: true }]);
+  // A tapped alert comes from the service worker with no device: the Worker tells it from the request, and only for that word.
+  const phone = { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15" };
+  for (const body of [{ screen: "from-alert" }, { screen: "from-alert", device: "iPhone" }]) expect(await ask("POST", body, phone)).toEqual([202, { counted: true }]);
+  for (const body of [{ screen: "home" }, { screen: "listen" }, { device: "iPhone" }, {}]) expect((await ask("POST", body, phone))[0]).toBe(400);
+  await ask("POST", { screen: "listen", device: "Windows" });
+  const tries = { turnedOn: "on-worked", saidNo: "on-no", deviceRefused: "on-refused", pushFailed: "on-push", workerFailed: "on-worker" };
+  for (const screen of Object.values(tries)) await ask("POST", { screen, device: "iPad" });
+  expect((await ask("GET"))[1]).toEqual({ v: 1, days: 7, total: 1, screens: { home: 1 }, devices: { iPhone: 1 }, listen: { iPhone: 1, Windows: 1 }, fromAlert: { iPhone: 2 }, ...Object.fromEntries(Object.keys(tries).map((name) => [name, { iPad: 1 }])) });
+  now += 91 * DAY;
+  await ask("POST", HOME);
+  expect(Object.keys(mem.get(COUNTS) as object)).toHaveLength(1);
+});
+
+test("no more than a day's most are written, and the rest of that day's are let go without a fault", async () => {
+  mem.set(COUNTS, { [dayOf(now)]: { "home iPhone": DAY_MAX - 1 } });
+  for (const total of [DAY_MAX, DAY_MAX, DAY_MAX]) expect([(await ask("POST", HOME))[0], (await ask("GET"))[1].total]).toEqual([202, total]);
+  now += DAY;
+  await ask("POST", HOME);
+  expect((await ask("GET"))[1].total).toBe(DAY_MAX + 1);
 });
 
 test("only the owner, from the site, and only known names and nothing more", async () => {

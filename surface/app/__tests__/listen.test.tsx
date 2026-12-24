@@ -17,12 +17,18 @@ import { pickVoice, script, spoken as read } from "../src/speech";
 let mockPath = "/";
 jest.mock("expo-router", () => ({ usePathname: () => mockPath, useRouter: () => ({ push: jest.fn() }) }));
 let mockState: BoardState;
+const mockCount = jest.fn();
+jest.mock("../src/counts", () => {
+  const real = jest.requireActual("../src/counts");
+  return { ...real, count: (what: string) => (mockCount(what), real.count(what)) };
+});
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
 
 // The browser's voice, stood in for: what it was given, and the ending of what it is saying.
 class Said {
   lang = "";
   voice?: SpeechSynthesisVoice;
+  onstart?: () => void;
   onend?: () => void;
   onerror?: () => void;
   constructor(public text: string) {}
@@ -231,6 +237,18 @@ test("a link is read as its words or as a link, never as an address", () => {
     expect(read(text)).toBe(want);
   const b = boardOf([1]);
   expect(script({ ...b, waiting: [{ ...b.waiting![0], text: "Open https://example.com/1?" }] }, now).decisions[0]).toBe("Open a link?");
+});
+
+test("a Listen is counted once, when its first words begin to sound: not at the tap, and not for each decision", () => {
+  mockCount.mockClear();
+  render(<Voice />);
+  tap("listen-start");
+  expect(mockCount).not.toHaveBeenCalled();
+  act(() => spoken[0].onstart?.());
+  ends();
+  act(() => spoken[1].onstart?.());
+  act(() => spoken[0].onstart?.()); // a late start of words already left behind
+  expect(mockCount.mock.calls).toEqual([["listen"]]);
 });
 
 test("Next while it speaks moves on, Stop ends it, and a late ending of what was cut off starts nothing", () => {

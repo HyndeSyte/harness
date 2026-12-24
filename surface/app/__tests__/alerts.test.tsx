@@ -11,6 +11,11 @@ let mockPath = "/";
 const mockRouter = { push: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), setParams: jest.fn(), back: jest.fn(), canGoBack: () => true };
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, usePathname: () => mockPath, useLocalSearchParams: () => ({}) }));
 let mockState: BoardState;
+const mockCount = jest.fn();
+jest.mock("../src/counts", () => {
+  const real = jest.requireActual("../src/counts");
+  return { ...real, count: (what: string) => (mockCount(what), real.count(what)) };
+});
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState }));
 import Question from "../src/app/question";
 
@@ -276,6 +281,39 @@ test("the sending key gone, or its Worker put back, where he had alerts on: it s
   expect(WORDS.back).toMatch(/^Alerts are on for this device again\./);
   key = null;
   expect([await top(), await top()]).toEqual([WORDS.ended, undefined]);
+});
+
+test("each tap on Turn on is counted by how it ended, by its name alone: he said no, the device refused, the Worker or the push service failed, it worked", async () => {
+  const tapOn = async (wait = settle) => {
+    fireEvent.click(button()!);
+    await wait();
+    return mockCount.mock.calls.splice(0).map(([what]) => what);
+  };
+  permission = "default";
+  render(<Alerts />);
+  await settle();
+  expect(mockCount).not.toHaveBeenCalled(); // looking counts nothing
+  request.mockImplementationOnce(async () => "default");
+  expect(await tapOn()).toEqual(["on-no"]);
+  request.mockImplementationOnce(async () => Promise.reject(new Error("private words")));
+  expect(await tapOn()).toEqual(["on-refused"]);
+  site = "full";
+  expect(await tapOn()).toEqual(["on-worker"]);
+  site = "up";
+  sub = null; // the address the full Worker didn't take
+  never = true;
+  jest.useFakeTimers();
+  expect(await tapOn(() => act(() => jest.advanceTimersByTimeAsync(31_000)))).toEqual(["on-push"]);
+  jest.useRealTimers();
+  never = false;
+  expect(await tapOn()).toEqual(["on-worked"]);
+  expect(await tapOn()).toEqual([]); // turning off is no try
+  (AsyncStorage.getItem as jest.Mock).mockRejectedValueOnce(new Error("private words"));
+  expect(await tapOn()).toEqual([]); // nor is a fault of the device's own storage any of the five
+  if (button()?.getAttribute("aria-label") === "Turn off alerts") await tapOn();
+  permission = "default";
+  request.mockImplementationOnce(async () => (permission = "denied"));
+  expect([await tapOn(), button()]).toEqual([["on-no"], null]);
 });
 
 test("a browser that never answers the ask ends in words, never a button left waiting", async () => {

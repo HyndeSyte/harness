@@ -3,6 +3,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useSyncExternalStore } from "react";
 import { browserOf, systemOf, WRITE_HEADER } from "./answers";
+import { count } from "./counts";
 
 const PATH = "/alerts";
 // Set while he has alerts on here, so ones the browser or a push service ended are put back or said to have stopped. It
@@ -135,31 +136,49 @@ async function lookHere(key: string, still: () => boolean): Promise<Look> {
 
 // Called straight from his tap. "failed" and "full": nothing changed.
 type Turned = "on" | "off" | "blocked" | "failed" | "full";
-export const turnOn = (ready: NonNullable<Look["ready"]>): Promise<Turned> =>
-  his(async () => {
+export const turnOn = (ready: NonNullable<Look["ready"]>): Promise<Turned> => {
+  // Who had not answered when this try stopped: the device asked for its leave, its push service, or the Worker.
+  // Nobody while the device's own storage is read or written: a fault there is not counted.
+  const stop: Stop = { at: "refused" };
+  return his(async () => {
     const said = Notification.permission === "granted" ? "granted" : await Notification.requestPermission().catch(() => null);
     if (said !== "granted") return said === "denied" ? "blocked" : said ? "off" : "failed";
     await backOn;
-    return putOn(ready);
+    return putOn(ready, undefined, stop);
+  }).then((how) => {
+    // Counted by how it ended, never why, so a try that failed can be told from no try (src/counts.ts).
+    if (how === "on") count("on-worked");
+    else if (how === "blocked" || how === "off") count("on-no");
+    else if (stop.at) count(`on-${stop.at}`);
+    return how;
   });
+};
+type Stop = { at: "refused" | "push" | "worker" | "" };
 // With `anew`, by a check: the address the browser holds has ended, so it is given up for a new one, or the next alert
 // would end the same way; and it goes no further once he has tapped.
-async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => boolean): Promise<Turned> {
+async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => boolean, stop: Stop = { at: "" }): Promise<Turned> {
   try {
+    stop.at = "push";
     let sub = await reg.pushManager.getSubscription();
     const old = sub && (anew || b64url(sub.options.applicationServerKey) !== key) ? sub : null;
     if (old) sub = null;
+    stop.at = "";
+    const wanted = await AsyncStorage.getItem(WANTED);
+    stop.at = "worker";
     // The Worker lets go of every address before this one first. A push service may go on taking pushes for one the
     // browser lost, so it would stay on the Worker's list for good, and enough of them leave no room for a device.
-    for (const url of new Set([old?.endpoint, await AsyncStorage.getItem(WANTED)])) if (url && url !== sub?.endpoint && !(await ask({ url, on: false }))) return "failed";
+    for (const url of new Set([old?.endpoint, wanted])) if (url && url !== sub?.endpoint && !(await ask({ url, on: false }))) return "failed";
     if (anew && !anew()) return "failed";
+    stop.at = "push";
     // Some browsers never answer these two. With the old address not given up, a new one could be the same one again.
     if (old && (await within(30_000, old.unsubscribe())) === null) return "failed";
     sub ??= await within(30_000, reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
     if (!sub) return "failed";
+    stop.at = "worker";
     const a = await ask({ url: sub.endpoint, on: true, name: here() });
     if (a === "full") return a;
     if (!real(a)?.on) return "failed";
+    stop.at = "";
     await AsyncStorage.setItem(WANTED, sub.endpoint);
     return "on";
   } catch {

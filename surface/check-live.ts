@@ -97,12 +97,17 @@ export async function poke(fetchFn: Fetch, url: string, tries = 4, wait = (ms: n
 }
 
 // Access's refusal of an anonymous request: a redirect to the team's /cdn-cgi/access/login/, or a 401 or
-// 403 that Access served itself (its cf-access-domain header names the team). Null when it is one. With
+// 403 that Access served itself (its cf-access-domain header names the hostname asked for). Null when it is one. With
 // login false (the ingest hostname, whose one policy is Service Auth) any redirect is wrong: a redirect to
 // a sign-in page there means the policy is Allow, and the exporter would get a login page too.
 export const INGEST_LOGIN =
   "Access sent it to a sign-in page: the ingest application's policy action must be Service Auth, not Allow (surface/README.md, One-time setup)";
-export function refusalProblem(res: Response | null, team: string, login = true): string | null {
+const LOGIN = "/cdn-cgi/access/login/";
+// `host` is the hostname asked for, and `aud` the tag of its own application, read through the API. A 401 or 403 of
+// Access names them in cf-access-domain and cf-access-aud; its redirect names them in the sign-in address. Both must
+// match wherever an aud is given (without one, the hostname, and that a tag is there). Only whether they match is
+// ever said: never a location, a hostname, a tag or a header's value.
+export function refusalProblem(res: Response | null, team: string, login: boolean, host: string, aud?: string | null): string | null {
   if (!res) return "no answer";
   if ([301, 302, 303, 307, 308].includes(res.status)) {
     if (!login) return `${res.status}: ${INGEST_LOGIN}`;
@@ -112,21 +117,33 @@ export function refusalProblem(res: Response | null, team: string, login = true)
     } catch {
       return `${res.status} with no usable location`;
     }
-    if (to.origin !== team) return `${res.status} to ${to.host}, not this team's Access`;
-    if (!to.pathname.startsWith("/cdn-cgi/access/login/")) return `${res.status} to this team, but not to its sign-in`;
-    return null;
+    if (to.origin !== team) return `${res.status}, but not to this team's Access`;
+    if (!to.pathname.startsWith(LOGIN)) return `${res.status} to this team, but not to its sign-in`;
+    // The sign-in address is /cdn-cgi/access/login/<hostname>?kid=<the application's tag>&redirect_url=... (Cloudflare's
+    // own Pages plugin builds it so, cloudflare/pages-plugins, packages/cloudflare-access/src/api/index.ts, and its
+    // documentation calls kid the application's AUD tag). Any other shape fails, saying what was missing.
+    const named = to.pathname.slice(LOGIN.length), tags = to.searchParams.getAll("kid");
+    if (!named || named.includes("/")) return `${res.status} to this team's sign-in, but not with one hostname after login/`;
+    if (named.toLowerCase() !== host.toLowerCase()) return `${res.status} to this team's sign-in, but for another hostname`;
+    if (tags.length !== 1 || !tags[0]) return `${res.status} to this team's sign-in, but with ${tags.length > 1 ? "more than one application tag" : "no application tag"} (kid)`;
+    if (aud === undefined) return null;
+    if (!aud) return `${res.status} to this team's sign-in, but its application's tag could not be read to compare`;
+    return tags[0] === aud ? null : `${res.status} to this team's sign-in, but not for this hostname's application`;
   }
   if (res.status === 401 || res.status === 403) {
     const domain = (res.headers.get("cf-access-domain") ?? "").toLowerCase();
-    if (domain && `https://${domain}` === team) return null;
-    return `${res.status}, but not from Access`;
+    if (!domain) return `${res.status}, but not from Access`;
+    if (domain !== host.toLowerCase()) return `${res.status} from Access, but for another hostname`;
+    if (aud === undefined) return null;
+    if (!aud) return `${res.status} from Access, but its application's tag could not be read to compare`;
+    return res.headers.get("cf-access-aud") === aud ? null : `${res.status} from Access, but not from this hostname's application`;
   }
   return `${res.status}${res.status >= 200 && res.status < 300 ? ", served without Access" : ""}`;
 }
 
 // --- the Access applications ---------------------------------------------------------------------------
 
-export type App = { id?: unknown; name?: unknown; domain?: unknown; self_hosted_domains?: unknown; destinations?: unknown; policies?: unknown };
+export type App = { id?: unknown; aud?: unknown; name?: unknown; domain?: unknown; self_hosted_domains?: unknown; destinations?: unknown; policies?: unknown };
 type Rule = Record<string, unknown>;
 const empty = (v: unknown) => v === undefined || v === null || (Array.isArray(v) && v.length === 0);
 
@@ -353,10 +370,17 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const uc = await countsState(await ask(fetchFn, `${app}/counts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in uc ? `GET ${app}/counts as the owner: ${uc.problem}` : null, `GET ${app}/counts as the owner: ${"state" in uc ? uc.state : ""}`);
 
+  // The two applications, read by id (GET only): their policies are checked in step 4, and each one's own tag is
+  // what a refusal on its hostname must carry.
+  const read = { app: await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(s.appAccessId)}`), ingest: await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(s.ingestAccessId)}`) };
+  const audOf = (r: (typeof read)["app"]) => (typeof r !== "string" && typeof r.result.aud === "string" && r.result.aud ? r.result.aud : null);
+  const refused = (res: Response | null, url: string) =>
+    url.startsWith(`${ingest}/`) ? refusalProblem(res, s.team, false, s.ingestHost, audOf(read.ingest)) : refusalProblem(res, s.team, true, s.appHost, audOf(read.app));
+
   // 2. The data routes, anonymous: refused by Access, never cached.
   for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, `${app}/counts`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
-    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
+    const why = refused(res, url);
     const cache = res?.headers.get("cache-control") ?? "";
     await res?.body?.cancel();
     line(
@@ -368,7 +392,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   // 2b. The answer routes that take a POST, anonymous, with the inert body: refused by Access, never cached.
   for (const url of [`${app}/answers`, `${app}/devices`, `${app}/alerts`, `${app}/counts`, `${ingest}/answers/ack`]) {
     const res = await poke(fetchFn, url, 4, wait);
-    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
+    const why = refused(res, url);
     const cache = res?.headers.get("cache-control") ?? "";
     await res?.body?.cancel();
     line(
@@ -398,7 +422,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   for (const [host, kind] of pagesHosts(s.pagesProject)) {
     const url = `https://${host}/build-id.txt`;
     const res = await ask(fetchFn, url, {}, 4, wait);
-    const p = pagesProblem(res, s.team, kind);
+    const p = pagesProblem(res, s.team, kind, host);
     await res?.body?.cancel();
     line(p.problem, `${url}: ${p.okText}`);
   }
@@ -430,11 +454,11 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
     line(coverageProblem(all, s.appHost, s.appAccessId, "app"), `exactly one Access application covers ${s.appHost}, on the whole hostname`);
     line(coverageProblem(all, s.ingestHost, s.ingestAccessId, "ingest"), `exactly one Access application covers ${s.ingestHost}, on the whole hostname`);
   }
-  for (const [id, label, check, okText] of [
-    [s.appAccessId, "app", (a: App) => ownerPolicyProblem(a, s.owner), "the app hostname's Access policy: allow, the owner's email only"],
-    [s.ingestAccessId, "ingest", (a: App) => servicePolicyProblem(a, s.exporterTokenId), "the ingest hostname's Access policy: Service Auth, the exporter's service token only"],
+  for (const [label, check, okText] of [
+    ["app", (a: App) => ownerPolicyProblem(a, s.owner), "the app hostname's Access policy: allow, the owner's email only"],
+    ["ingest", (a: App) => servicePolicyProblem(a, s.exporterTokenId), "the ingest hostname's Access policy: Service Auth, the exporter's service token only"],
   ] as const) {
-    const r = await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(id)}`);
+    const r = read[label];
     line(typeof r === "string" ? `the ${label} Access application could not be read (${r})` : check(r.result), okText);
   }
   return lines;
@@ -456,11 +480,12 @@ export function pagesHosts(project: string): [string, PagesKind][] {
 // the production one and every alias alike (one Access application, the owner's email only, on
 // <project>.pages.dev and *.<project>.pages.dev). Anything else, the app served, a 404 or a redirect
 // elsewhere included, fails.
-export function pagesProblem(res: Response | null, team: string, kind: PagesKind): { problem: string | null; okText: string } {
+export function pagesProblem(res: Response | null, team: string, kind: PagesKind, asked: string): { problem: string | null; okText: string } {
   const host = kind === "production" ? "the production pages.dev hostname" : kind === "branch" ? "the main branch's pages.dev alias" : "a preview pages.dev hostname";
   const fix = "put the owner-only Access application on <project>.pages.dev and *.<project>.pages.dev (surface/README.md, One-time setup)";
   if (!res) return { problem: `${host} gave no answer, so whether pages.dev is open is unknown`, okText: "" };
-  if (!refusalProblem(res, team)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
+  // Its application is not one this check reads by id, so only the hostname is compared.
+  if (!refusalProblem(res, team, true, asked)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
   const served = res.status >= 200 && res.status < 300;
   return { problem: `pages.dev is ${served ? "open" : "not behind Access"}: ${host} answered ${res.status} without Access${served ? " (the app itself)" : ""}; ${fix}`, okText: "" };
 }

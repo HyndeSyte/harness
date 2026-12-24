@@ -25,13 +25,14 @@ function distOf(mark: string) {
 }
 
 // The site, behind a sign-in: what a path answers, and every path asked.
-type Site = { dist: string; signedIn: boolean; up: boolean; slow?: Promise<void>; asked: string[] };
+type Site = { dist: string; signedIn: boolean; up: boolean; slow?: Promise<void>; asked: string[]; posted?: unknown[] };
 let site: Site;
 const store = new Map<string, Map<string, Response>>();
 
-async function net(req: string | { url: string }, init: { redirect?: string } = {}) {
+async function net(req: string | { url: string }, init: { redirect?: string; method?: string } = {}) {
   const url = new URL(typeof req === "string" ? req : req.url, ORIGIN);
   site.asked.push(url.pathname);
+  if (init.method === "POST") (site.posted ??= []).push(init);
   await site.slow;
   if (!site.up) throw new TypeError("offline");
   if (!site.signedIn) {
@@ -291,8 +292,17 @@ describe("the service worker", () => {
     const w = workerOf(a);
     await w.fire("push", { data: { text: () => "private words" } });
     expect(w.told.splice(0)).toEqual([["Cain has a question for you", { tag: "question", renotify: true, icon: "/icons/icon-192.png" }]]);
-    const tap = () => w.fire("notificationclick", { notification: { close: () => w.told.push("closed") } });
+    let taps = 0;
+    const tap = () => (taps++, w.fire("notificationclick", { notification: { close: () => w.told.push("closed") } }));
     await tap();
+    expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
+    // The tap is counted from the worker itself: the fixed word, and nothing of the device, the question or the page.
+    const count = { method: "POST", headers: { "content-type": "application/json", "x-surface-reset": "counts" }, body: '{"screen":"from-alert"}', credentials: "same-origin", redirect: "manual", keepalive: true };
+    expect([site.asked, site.posted]).toEqual([["/counts"], [count]]);
+    // With no signal it opens all the same, and that tap is not counted.
+    site.up = false;
+    await tap();
+    site.up = true;
     expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus"]);
     controlled = false;
     await tap();
@@ -322,7 +332,8 @@ describe("the service worker", () => {
     page.focus = page.navigate = async () => Promise.reject(new Error("not this worker's page"));
     await tap();
     expect(w.told.splice(0)).toEqual(["closed", { question: true }, "focus", "navigate /question", "/question"]);
-    expect([site.asked, store.size]).toEqual([[], 0]);
+    // One count for each tap, whatever it opened, and nothing else asked of the site or kept.
+    expect([site.asked, site.posted, store.size]).toEqual([Array(taps).fill("/counts"), Array(taps).fill(count), 0]);
   });
 
   test("only a worker that shows alerts says it can: the off switch doesn't", async () => {

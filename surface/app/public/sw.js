@@ -3,7 +3,8 @@
 //
 // Only build() keeps anything, and only what SHELL lists: each file by its SHA-256, the page only if it names
 // this build's scripts. A sign-in page, a redirect or an error fits neither. /snapshot, /answers and the other
-// data addresses never pass through here, and a post is never held or sent again.
+// data addresses never pass through here, and a post is never held or sent again. Its one post of its own is a
+// count of a tapped alert.
 //
 // Every opening asks the network first, so a sign-in, a new version and the off switch
 // (scripts/make-sw.mjs --off) always reach him; the kept page answers only when the network doesn't.
@@ -118,6 +119,11 @@ self.addEventListener("push", (e) => {
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   e.waitUntil(toQuestion());
+  // The tap is counted from here (src/counts.ts), so once for each, whatever opens: after the opening has begun,
+  // and waited on by nothing. The Worker tells the kind of device from the request itself.
+  const body = JSON.stringify({ screen: "from-alert" });
+  const post = { method: "POST", headers: { "content-type": "application/json", "x-surface-reset": "counts" }, body, credentials: "same-origin", redirect: "manual", keepalive: true };
+  e.waitUntil(within(LONG_MS, Promise.resolve().then(() => fetch("/counts", post)).catch(() => {})));
 });
 async function toQuestion() {
   // Any page of the site, one this worker doesn't control yet included; never Access's own.

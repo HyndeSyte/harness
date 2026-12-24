@@ -1221,6 +1221,15 @@ Its day there is the day the signal came back. GET `/counts` gives them by devic
 can show that the kept app opened, never that it failed to: a phone that has dropped the site notes nothing. Nor is
 every such opening noted: one where the phone reports a signal but has none (Wi-Fi with no internet) is missed.
 
+Counted the same way, by device and day and apart from the screens, each under its own name in GET `/counts`: Listen's
+first words began to sound (`listen`); a tap on an alert (`fromAlert`); and how each tap on Turn on for alerts ended
+(`turnedOn`, `saidNo`, `deviceRefused`, `pushFailed`, `workerFailed`), so a try that failed can be told from no try. Never
+what was read, which question, or the error; a fault of the device's own storage is none of the five and is not counted.
+The tap on an alert is sent by the service worker itself, once for each, beside opening the question and waited on by
+nothing; it sends no device, and the Worker tells the kind from the request (an iPad that calls itself a Mac counts as a
+Mac). A worker from before this build sends none, so taps it handles are not counted. The Worker writes at most 2,000
+counts a day and lets the rest of that day's go.
+
 The last 7 days' total is GET `/counts`, for the owner only; the live check prints it ("12 screens opened in the
 last 7 days"). To go live it needs only the usual deploy:
 until the Worker is up, a count is dropped. Counts are kept in the same Durable Object as the snapshot, never in a

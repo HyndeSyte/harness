@@ -5,6 +5,7 @@
 // (stopListening, components/Visits.tsx).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sentences } from "./components/Parts";
+import { count } from "./counts";
 import { askId, liveAsks, moreAsks, moreLine, needsYou, stateLine } from "./model";
 import type { Board } from "./snapshot";
 
@@ -125,6 +126,8 @@ export function useListen() {
       said.current = null;
       setState(at ? { phase: "paused", at, of } : { phase: "idle" });
     };
+    // Counted when the first words really begin to sound, never at the tap (src/counts.ts).
+    if (!at) u.onstart = () => void (said.current === u && count("listen"));
     u.onerror = () => void (said.current === u && cut("failed"));
     said.current = u;
     setState({ phase: "speaking", at, of });

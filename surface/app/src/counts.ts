@@ -3,7 +3,7 @@
 // after the screen, waited for by nothing, and dropped when it fails. An opening with no signal is noted here instead,
 // and counted once there is one.
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { NO_SIGNAL, SCREENS, systemOf } from "../../shared/visit";
+import { type Apart, NO_SIGNAL, SCREENS, systemOf } from "../../shared/visit";
 import { hasRoute } from "./alerts";
 import { WRITE_HEADER } from "./answers";
 
@@ -14,7 +14,9 @@ export function screenOf(path: string): ScreenName | null {
   return SCREENS.find((s) => s === name) ?? null;
 }
 
-export function count(screen: ScreenName | null) {
+// Counted too, by device alone (shared/visit.ts): Listen began to sound, and how a tap on Turn on ended. A tap on an
+// alert is counted by the service worker (public/sw.js).
+export function count(screen: ScreenName | Apart | null) {
   if (!screen || __DEV__ || typeof navigator === "undefined") return;
   setTimeout(async () => {
     try {

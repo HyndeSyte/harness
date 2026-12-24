@@ -20,7 +20,7 @@ import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
-import { countVisit, isVisit, type Visit } from "./counts";
+import { countVisit, type Visit, visitOf } from "./counts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -1220,8 +1220,9 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
 async function counts(request: Request, env: Env, deps: Deps): Promise<Response> {
   const sent = await ownerAsk("counts", request, env, deps);
   if (sent instanceof Response) return sent;
-  if (sent.body !== null && !isVisit(sent.body)) return json(400, { error: "the body must be a known screen and a known kind of device, and nothing else" });
-  const week = await askQueue(env, "/counts", { visit: sent.body });
+  const visit = sent.body === null ? null : visitOf(sent.body, request.headers.get("user-agent") ?? "");
+  if (sent.body !== null && !visit) return json(400, { error: "the body must be a known screen and a known kind of device, and nothing else" });
+  const week = await askQueue(env, "/counts", { visit });
   if (!week) throw new Unavailable("the use counts could not be read or written");
   return sent.body ? json(202, { counted: true }) : json(200, { v: 1, ...week });
 }

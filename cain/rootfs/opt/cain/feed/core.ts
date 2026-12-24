@@ -316,7 +316,9 @@ export const GROUPS: Record<string, string> = {
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
   "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
 };
-export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
+// The pause for a new filter is among them: an upload goes through only once no pause stands, and one that comes back
+// in the same words is then told again.
+export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock", "surface-dryrun"];
 // At most one dry run ask a day because of the word-list gate.
 export const ASK_GAP = DAY;
 

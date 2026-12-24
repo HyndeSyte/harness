@@ -73,7 +73,7 @@
 # "surfacestale" ("surface-stale", cleared once its copy of the record is GitHub's), "surfacesetup"
 # ("surface-setup", a prerequisite blocked past its grace; cleared once it isn't), "surfaceready"
 # ("surface-ready", for information) and "surfacedry" ("surface-dryrun": the dry run, counts only, a newer one
-# replacing the last). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
+# replacing the last; cleared with the failures at the next good upload, so the same one coming back is told again). Round 2: "surfacewd" ("surface-stopped"), this script's own watch of the feed's status,
 # apart from the feed's failures so it never replaces one; cleared here once the status is written again.
 # Cain 0.24.0: "surfacelock" ("surface-lock", the feed's lock can't be taken; cleared with the failures at the
 # next good upload). Each clear name is its group's name (feed/core.ts GROUPS), "clear surface" the failures'.
@@ -390,6 +390,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     stuck) CT="Cain is answering again"; CM="Cain answered the App's liveness check again: his session is back." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
+    surfacedry) CT="Your site is no longer paused"; CM="Cain's App uploaded a fresh snapshot to your site: its pause for a new filter is over." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
     surfacewd) CT="Your site is up to date again"; CM="Your site is up to date again." ;;
     usage) CT="The week's Claude allowance has reset"; CM="The week's Claude allowance has reset, so the count of what Cain uses starts again." ;;
@@ -729,7 +730,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers) groups="$1" ;;
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacedry" ;; surfacestale|surfacesetup|surfacewd|siteanswers) groups="$1" ;;
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue

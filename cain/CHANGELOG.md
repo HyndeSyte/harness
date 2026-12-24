@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.17
+
+- When your site is paused for a new filter, the notice now ends with the next good upload, and a line says the pause is over. If the same pause comes back later, you are told again; before, it was told to nobody.
+- The App's log names the device a message from your site came from, such as "Safari on iPhone".
+- Once your site's own update is in, it also counts when Listen starts, when you tap an alert, and how a try to turn alerts on ended: a fixed word, the kind of device and the day, nothing else.
+
 ## 0.35.15
 
 - Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.

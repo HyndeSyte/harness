@@ -268,6 +268,34 @@ describe("the feed's loop", () => {
     expect(await r.tick()).toBe("up to date");
     expect(r.puts().length).toBe(1);
   });
+  test("a pause that comes back in the same words is told again: a good upload clears it, and nothing does while it stands", async () => {
+    const r = await enabled();
+    const pauses = () => r.notices().filter((n) => n.startsWith("tell surface-dryrun"));
+    const raised = () => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).raised["surface-dryrun"];
+    const before = pauses().length;
+    let row = 2;
+    const next = async (ctl: object, why: string) => {
+      r.ctl(ctl);
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${row++} |\n`);
+      expect(await r.tick()).toBe(why);
+    };
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    const told = pauses().slice(before);
+    expect(told).toHaveLength(1);
+    // While it stands: the same hold again tells nothing more and clears nothing.
+    const mark = r.notices().length;
+    r.advance(C.DAY);
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    expect([r.notices().slice(mark).filter((n) => n.startsWith("clear") || n.startsWith("tell surface-dryrun")), typeof raised()]).toEqual([[], "string"]);
+    // An upload goes through: cleared with the failures.
+    await next({}, "uploaded");
+    expect([r.notices().at(-1), raised()]).toEqual(["clear surface", undefined]);
+    // The same pause, in the same words, is told again.
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    expect(pauses().slice(before)).toEqual([told[0], told[0]]);
+    const sh = readFileSync(join(OPT, "notice.sh"), "utf8");
+    expect(sh).toContain('surfacedry) CT="Your site is no longer paused"');
+  });
   test("a jump, an empty list, or a policy change while it is prepared sends nothing", async () => {
     for (const [ctl, why] of [[{ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped"], [{ counts: [3, 3, 0, 0, 0] }, "held: the list is empty"]] as const) {
       const r = await enabled();
@@ -753,6 +781,25 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   n("tick");
   expect(sent().at(-1)).toContain("the feed stopped writing its status");
   expect(n("clear", "surface")).toBe(0);
+});
+
+test("notice.sh: the pause for a new filter comes down with the failures, and only with them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feed-pause-"));
+  mkdirSync(join(dir, "opt"));
+  writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
+  const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
+  const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+  const state = () => (existsSync(join(dir, "c1", "notice.d", "surfacedry")) ? readFileSync(join(dir, "c1", "notice.d", "surfacedry"), "utf8") : "");
+  const words = "8de57a24930ed48a 189 8 12 169 0 0";
+  expect(n("tell", "surface-dryrun", words)).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
+  // Another group's clear leaves it standing.
+  expect(n("clear", "surfacestale")).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
+  expect(n("clear", "surface")).toBe(0);
+  expect(state()).toBe("");
+  expect(n("tell", "surface-dryrun", words)).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
 });
 
 // Round 1 of the feed's outside review: each point's test.

@@ -729,7 +729,7 @@ export class SiteAnswers {
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
     this.talkAt = this.d.now();
-    this.log("a message from his site was posted in his DM and waits for Cain's session");
+    this.log(`a message from his site (${dev.label}) was posted in his DM and waits for Cain's session`);
     await this.talkRefresh();
     return "done";
   }
