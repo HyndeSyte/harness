@@ -13,6 +13,7 @@ agenda that silently drops a meeting is worse than one that admits a gap.
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -81,7 +82,7 @@ class Window:
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
     # The UID of each series read in its start's month only (month_unnamed).
-    month_open: list = field(default_factory=list)
+    month_open: set = field(default_factory=set)
 
 
 # -- lines and properties -------------------------------------------------------
@@ -334,8 +335,19 @@ def month_unnamed(rule: dict) -> bool:
     expands a yearly rule, so it's that day in every month; Apple's own code (swift-foundation, Calendar_Recurrence)
     takes the start's month when none is named, so once a year. Both have the days in the start's month, so a caller
     that asks (`start_month`) gets those and never a day that may not be on his calendar. With a COUNT the two end
-    in different years, so that stays unread."""
-    return rule.get("FREQ") == "YEARLY" and bool(rule.get("BYMONTHDAY")) and not rule.get("BYMONTH")
+    in different years, so that stays unread, and so does a rule with anything beside the day but INTERVAL, UNTIL
+    and WKST: only what was checked against Apple's code is read."""
+    return (rule.get("FREQ") == "YEARLY" and bool(rule.get("BYMONTHDAY"))
+            and not set(rule) - {"FREQ", "BYMONTHDAY", "INTERVAL", "UNTIL", "WKST"})
+
+
+def _month_sure(start: date, days: list[int]) -> bool:
+    """Whether the start's month has each of those days every year, and the start is on one of them. February's
+    29th and its days counted from the end aren't the same every year, so those stay unread."""
+    if start.month == 2:
+        return all(1 <= d <= 28 for d in days) and start.day in days
+    length = monthrange(start.year, start.month)[1]
+    return all(1 <= abs(d) <= length for d in days) and start.day in {d if d > 0 else length + 1 + d for d in days}
 
 
 def _candidate_dates(start: date, rule: dict, from_period: int = 0, start_month: bool = False):
@@ -392,14 +404,14 @@ def _candidate_dates(start: date, rule: dict, from_period: int = 0, start_month:
     # YEARLY
     if byday and not bymonth and any(n for n, _ in byday):
         raise Unreadable("YEARLY BYDAY ordinal without BYMONTH")
-    if bymonthday and not bymonth and (not start_month or rule.get("COUNT")):
+    if bymonthday and not bymonth and not (start_month and month_unnamed(rule) and _month_sure(start, bymonthday)):
         raise Unreadable("YEARLY BYMONTHDAY without BYMONTH")
     months = bymonth or [start.month]
     for i in range(MAX_STEPS):
         y = start.year + i * interval
         if y > 9998:
             raise Unreadable("year out of range")
-        if byday and not bymonth and not bymonthday:
+        if byday and not bymonth:
             # every such weekday of the year
             for mo in range(1, 13):
                 yield from _days_in_month(y, mo, bymonthday, byday, start.day)
@@ -622,7 +634,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
             if rule.get("UNTIL") or rule.get("COUNT"):
                 out.bounded.add(uid)
             if month_unnamed(rule) and _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
-                out.month_open.append(uid)
+                out.month_open.add(uid)
         except Unreadable as exc:
             if _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 out.unreadable += 1

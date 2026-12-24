@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import calendar_feed, digest
+from harness import calendar_feed, digest, ical
 from harness.calendar_feed import CalendarFeeds, check_urls, feed_id, fetch_one
 from harness.config import Config
 from fakes import own, TestController as Controller
@@ -150,24 +150,43 @@ def yearly(*events):
 
 
 @pytest.mark.parametrize("day, listed", [(date(2026, 10, 21), ["Car papers"]), (date(2026, 11, 21), [])])
-def test_a_yearly_event_with_no_month_is_read_in_the_month_it_starts(day, listed):
+def test_a_yearly_event_with_no_month_is_read_in_its_month_and_the_feed_never_counts_as_whole(day, listed):
+    """A feed's server may show it on that day of every month. The App reads the days all agree on, the start's
+    month, and says one event wasn't read whole: today, ahead, and in the feed's own copy of ahead."""
     b = bounds(day)
     t = FakeTransport([(200, yearly(("y1", "Car papers")))])
     r = fetch_one(t, U1, **b, ahead_until=b["end"] + timedelta(days=9))
-    for w in (r.window, r.ahead):
-        assert [o.summary for o in w.occurrences] == listed and w.unreadable == 0
+    for w in (r.window, r.ahead, r.feed_ahead):
+        assert [o.summary for o in w.occurrences] == listed and w.unreadable == 1
+
+
+def gmail(ledger, ahead_from):
+    body = yearly(("y1", "Car papers")).replace(b"someone@example.com", b"someone@gmail.com")
+    f = CalendarFeeds(ledger, FakeTransport([(200, body)]), None, lambda: U1, "America/New_York", ahead_days=9,
+                      ahead_from=ahead_from)
+    b = bounds(date(2026, 11, 21))                 # a month Google would show it in, and the feed's reading leaves out
+    return f._read(U1, b["start"], b["end"], b["end"] + timedelta(days=9))
 
 
 def test_a_feed_standing_in_for_googles_own_read_is_not_the_whole_calendar(ledger):
-    body = yearly(("y1", "Car papers")).replace(b"someone@example.com", b"someone@gmail.com")
-    f = CalendarFeeds(ledger, FakeTransport([(200, body)]), None, lambda: U1, "America/New_York", ahead_days=9,
-                      ahead_from=lambda *_: None)
+    r = gmail(ledger, lambda *_: None)
+    assert (r.window.unreadable, r.ahead.unreadable, r.feed_ahead.unreadable) == (1, 1, 1)     # each once, not twice
+    assert r.window.occurrences == [] and r.ahead.occurrences == []
+
+
+def test_googles_own_read_ahead_leaves_the_feeds_today_counted_as_not_whole(ledger):
+    fresh = ical.Window(calendar="someone@gmail.com")
+    r = gmail(ledger, lambda *_: fresh)
+    assert r.ahead is fresh and fresh.unreadable == 0              # Google's own read carries its own truth
+    assert r.window.unreadable == 1 and r.feed_ahead.unreadable == 1
+
+
+def test_a_feed_that_isnt_gmails_is_counted_the_same(ledger):
+    f = CalendarFeeds(ledger, FakeTransport([(200, yearly(("y1", "Car papers")))]), None, lambda: U1, "America/New_York",
+                      ahead_days=9, ahead_from=lambda *_: 1 / 0)
     b = bounds(date(2026, 11, 21))
     r = f._read(U1, b["start"], b["end"], b["end"] + timedelta(days=9))
-    # Google's own read would show it today, Nov 21 (a day of every month); the feed leaves it out. Today and ahead
-    # both say one event wasn't read, so nothing comes off for being absent. The feed's own copy stays as it was read.
-    assert (r.window.unreadable, r.ahead.unreadable, r.feed_ahead.unreadable) == (1, 1, 0)
-    assert r.window.occurrences == [] and r.ahead.occurrences == []
+    assert (r.window.unreadable, r.ahead.unreadable, r.feed_ahead.unreadable) == (1, 1, 1)
 
 
 class Feeds:
