@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, time, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
@@ -88,6 +89,8 @@ class SyncEngine:
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
+        self._until: float | None = None    # when a tick with a budget sends nothing more (monotonic)
+        self._cut = False                   # it ran out with work left
         self.last_plan: Plan | None = None
         self.last_sources: dict[str, object] = {}
         self._read_at: dict[str, datetime] = {}     # when each calendar was last read whole and clean
@@ -130,13 +133,17 @@ class SyncEngine:
         return ""
 
     # -- the tick ------------------------------------------------------------------------------------
-    def tick(self, now: datetime | None = None) -> None:
+    def tick(self, now: datetime | None = None, budget: float | None = None) -> bool:
+        """One cycle. With a budget (seconds), nothing more is read or sent once it is spent; the next tick does the
+        rest. False when this one didn't get through."""
         if self._busy:
-            return                          # single flight
-        self._busy = True
+            return False                    # single flight
+        self._busy, self._cut = True, False
+        self._until = None if budget is None else monotonic() + budget
         now = now or self.ledger.now()
         try:
             self._tick(now)
+            return not self._cut
         except Exception:
             log.exception("sync: cycle failed")
             try:
@@ -145,8 +152,15 @@ class SyncEngine:
                 self._health_lines(now)
             except Exception:
                 log.exception("sync: its health couldn't be recorded")
+            return False
         finally:
             self._busy = False
+
+    def _spent(self) -> bool:
+        """The tick's budget is spent: it stops here, and the next one reads and plans again."""
+        if self._until is not None and monotonic() >= self._until:
+            self._cut = self._dirty = True
+        return self._cut
 
     def _tick(self, now: datetime) -> None:
         option = (self.option_fn() or "shadow").strip().lower()
@@ -174,6 +188,8 @@ class SyncEngine:
             return
         self._recover()
         read_any = self._reads(now)
+        if self._spent():
+            return
         if self.proof is not None and self.proof.running():
             self._dirty = True
         last = self._last_plan_at()
@@ -185,6 +201,8 @@ class SyncEngine:
             return
         self._dirty = False
         self._cycle(now)
+        if self._cut:
+            return
         if self.proof is not None:
             self.proof.step(now)
         if self.store.mode() == SHADOW:
@@ -220,9 +238,11 @@ class SyncEngine:
 
     def _reads(self, now: datetime) -> bool:
         """Each calendar that's due is read. True when a read changed the view."""
-        nightly = self._full_due(now)
+        nightly = self._full_due(now) and self._until is None       # the long read is never in an answer's way
         changed = False
         for cal in CALENDARS:
+            if self._spent():
+                break
             if not (self._due(cal, now) or nightly):
                 continue
             self._next[cal] = now + self._every(cal, now)
@@ -464,6 +484,8 @@ class SyncEngine:
             if writer is None:
                 continue
             for op in ops:
+                if self._spent():
+                    break
                 got = writer.apply(op, fence)
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
@@ -474,8 +496,10 @@ class SyncEngine:
             self._raise_once(Issue("write|any", "write", "Calendar sync couldn't make some changes; "
                                     "it keeps trying.", now + WRITE_DUE))
             self._count_fails(now, failures)
-        else:
+        elif not self._cut:
             self.store.clear_health("write|any")
+        if self._cut:
+            return
         digest = hashlib.sha256(json.dumps(sorted((k, w.title, str(w.start), str(w.end))
                                                   for k, w in plan.wants.items())).encode()).hexdigest()[:16]
         last = self._meta(LAST_PLAN)

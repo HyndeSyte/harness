@@ -41,6 +41,10 @@ class ChangeRefusal(PlainRefusal):
     """The same, about a calendar change."""
 
 
+class LastDay(ChangeRefusal):
+    """Cain gave an all-day event's last day the wrong way (from_cain). Its words are for Cain to act on."""
+
+
 @dataclass(frozen=True)
 class Param:
     kind: str                                # "datetime" | "int" | "str"
@@ -308,6 +312,30 @@ def _one_change(c: Any) -> None:
             raise ChangeRefusal("that series would end before it starts")
         if datetime.fromisoformat(c["end"]) - datetime.fromisoformat(c["start"]) > timedelta(hours=24):
             raise ChangeRefusal("one day of a series can't run longer than 24 hours")
+
+
+def from_cain(params: dict) -> dict:
+    """A change Cain built, as the rest reads it, where an all-day `end` is his last day. Cain reads calendars, which
+    give the day after instead, so an `end` past the first day could be either: he names `last_day`, and an `end`
+    alone is turned back before anything is read or kept, so the same message can be handed over again."""
+    if not isinstance(params.get("changes"), list):
+        return params
+    out = []
+    for c in params["changes"]:
+        c = dict(c) if isinstance(c, dict) else c
+        if isinstance(c, dict) and c.get("last_day") == "":
+            del c["last_day"]
+        if isinstance(c, dict):
+            start, end, fits = str(c.get("start")), str(c.get("end")), c.get("op") in ("add", "move")
+            if "last_day" in c:
+                if not (fits and _change_date(start)):
+                    raise LastDay("last_day goes only with an all-day add or move, beside its first day in start")
+                c["end"] = c.pop("last_day")
+            elif fits and _change_date(start) and _change_date(end) and start != end:
+                raise LastDay("an all-day event over more than one day needs last_day, the last day itself (a "
+                              "stay's check-out day), not end, which calendars give as the day after")
+        out.append(c)
+    return {**params, "changes": out}
 
 
 def _runs_change(c: dict, days: list[str]) -> None:
