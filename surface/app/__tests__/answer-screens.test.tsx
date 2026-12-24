@@ -24,6 +24,7 @@ import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { countCrypto, settle } from "./fixtures/settle";
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;
@@ -224,7 +225,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   set(board);
   // A tap is stamped with the real clock, so the screens' minute clock is the real one here too.
   mockState = { ...mockState, now: new Date() };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   client.setQueryData(BOARD_KEY, board);
   const full: WebEnv = {
     credentials: like<CredentialsContainer>({ create: jest.fn(), get: jest.fn(), preventSilentAccess: jest.fn(), store: jest.fn() }),
@@ -241,9 +242,12 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   );
   return { ...utils, env: full, client };
 }
-const flush = () => act(async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-});
+// An answer is signed before it is posted: a test looks only once that is done, so its post is its own.
+let last: QueryClient;
+const flush = () => settle(last);
+beforeAll(countCrypto);
+// Far above any wait in here, as in calendar.test.tsx.
+jest.setTimeout(60_000);
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
