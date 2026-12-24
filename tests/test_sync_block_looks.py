@@ -91,11 +91,13 @@ def test_place_privacy_and_shown_as_are_sent_read_back_and_kept_true(g):
     del e["visibility"]
     assert plan(g, w) == []
     # Each one changed by hand, or on the event it is for: one change, then nothing.
-    for theirs in ({"location": "Elsewhere"}, {"visibility": "private"}, {"transparency": "opaque"}):
+    for theirs in ({"location": "Elsewhere"}, {"transparency": "opaque"}):
         g.fake.hand_edit(ext, **theirs)
         [op] = plan(g, w)
         assert op.kind == UPDATE and g.w.apply(op, g.fence).state == ss.READBACK
         assert plan(g, w) == []
+    g.fake.hand_edit(ext, visibility="private")         # but his private mark is his: it stays
+    assert plan(g, w) == []
     for new in ({"location": "Field"}, {"location": ""}, {"private": True}, {"free": False}):
         w = replace(w, **new)
         [op] = plan(g, w)
@@ -368,7 +370,7 @@ def test_an_old_block_that_looks_as_its_want_is_adopted_and_never_rewritten(monk
     store = SimpleNamespace(owned=lambda k: None, owned_in=lambda c, live_only=False: {}, source=lambda c: {})
     views = {PERSONAL: {"hb1": "{}", "hb2": "{}"}, FAMILY: {}}
     for blk, ext in ((b, "hb1"), (other, "hb2")):
-        e = SimpleNamespace(_views=lambda: views, store=store, client=None, ledger=Rows([ext]))
+        e = SimpleNamespace(_views=lambda: views, store=store, client=None, ledger=Rows([ext]), last_sources={})
         monkeypatch.setattr(sync_engine, "google_block", lambda raw, blk=blk: blk)
         adopted, legacy = sync_engine.SyncEngine._adoption(e, Plan({w.key: w}))
         [row] = adopted

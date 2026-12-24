@@ -19,12 +19,12 @@ Only TransportError is caught (inside the clients), as everywhere: the stop sign
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import caldav, google_cal, ical
+from . import caldav, google_cal, ical, sync_plan
 from .ledger import iso
 from .sync_model import FAMILY, PERSONAL, Want
 from .sync_store import (CONFIRMED, CREATE, DELETE, FAILED, LIVE, READBACK, UNKNOWN, UPDATE, JournalRow,
@@ -125,6 +125,7 @@ class Op:
     want: Want | None = None
     row: OwnedRow | None = None
     etag: str = ""                  # an update's or a delete's guard: the version read, else the one written
+    marked: bool = False            # a private mark on the block is his: an update leaves it as it is
 
 
 @dataclass(frozen=True)
@@ -144,10 +145,45 @@ def _found(actual: dict[str, Block], row: OwnedRow) -> Block | None:
     return None
 
 
+def _his_look(row: OwnedRow, block: Block) -> bool:
+    """An old-worded one he has set a place, a privacy or a shown-as on by hand. (One of the old copiers', "hb",
+    may hold a place they wrote: that alone isn't his.)"""
+    seen = replace(block, location="") if row.ext_id.startswith("hb") else block
+    return seen.content_hash() != row.written_hash == block.words_hash()
+
+
+def looks_only(row: OwnedRow, want: Want) -> bool:
+    """The same times: only what it's called, or how it looks, is to change."""
+    return (_norm(row.start), _norm(row.end)) == (_norm(want.start), _norm(want.end))
+
+
+def hides(op: Op) -> bool:
+    """It takes a name off a block on Gmail (its event was made private, or its name now tells a secret), or takes
+    it off again where that didn't land."""
+    return op.kind == UPDATE and op.cal == PERSONAL and op.row is not None and op.want.private and (
+        op.row.title != op.want.title or looks_only(op.row, op.want))
+
+
+def paced(ops: list[Op], limit: int) -> list[Op]:
+    """The ops with the changes of name or look alone held to `limit`, soonest first; the rest come in the next
+    cycles. A change of time never waits, nor does one that hides a name: those go before everything else."""
+    later = sorted((o for o in ops if o.kind == UPDATE and o.row is not None and not o.want.private
+                    and looks_only(o.row, o.want)), key=lambda o: (_norm(o.want.start), o.key))
+    held = {o.key for o in later[limit:]}
+    return sorted((o for o in ops if o.key not in held), key=lambda o: not hides(o))
+
+
 def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
-    if row.written_hash != want_hash(want):
-        return True                 # the want moved on
+    if row.written_hash != want_hash(want):         # the want moved on
+        return block is None or not (looks_only(row, want) and _his_look(row, block))
     return block is not None and not block.says(row.written_hash)    # a hand edit
+
+
+def _marked(want: Want, row: OwnedRow, block: Block | None) -> bool:
+    """A block named before, by the record and the last read, and named still: a private mark on it is his own (one this
+    makes private has the old words)."""
+    old = sync_plan.PLAIN_TITLES.values()
+    return want.cal == PERSONAL and not want.private and not {row.title, block.title if block else ""} & set(old)
 
 
 def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actual: dict[str, Block],
@@ -186,8 +222,9 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
             if proof(row):
                 ops.append(Op(DELETE, cal, key, None, row, guard))
             continue
-        if _differs(row, want, block):
-            ops.append(Op(UPDATE, cal, key, want, row, guard))
+        marked = _marked(want, row, block)
+        if _differs(row, want, replace(block, private=False) if marked and block else block):
+            ops.append(Op(UPDATE, cal, key, want, row, guard, marked))
     return ops
 
 
@@ -216,6 +253,8 @@ def _same(after: dict, block: Block) -> bool:
         s, e = when_of(after["start"]), when_of(after["end"])
     except (KeyError, ValueError):
         return False
+    if after.get("marked"):
+        block = replace(block, private=False)
     return (block.title == after.get("title") and type(s) is type(block.start) and type(e) is type(block.end)
             and s == block.start and e == block.end and _look(after) == block.look(after.get("free")))
 
@@ -398,6 +437,8 @@ class GoogleWriter(_Writer):
     def _changes(self, key: str, after: dict) -> dict:
         """_says as a PATCH: a time and a date can't both stand, so the other one is cleared."""
         says = self._says(key, after)
+        if after.get("marked"):
+            del says["visibility"]
         unset = {"date": None, "dateTime": None, "timeZone": None}
         return {**says, "start": {**unset, **says["start"]}, "end": {**unset, **says["end"]}}
 
@@ -467,7 +508,7 @@ class GoogleWriter(_Writer):
 
     def _update(self, op: Op, fence: int) -> Result:
         row = op.row
-        after = _after(op.want)
+        after = {**_after(op.want), **({"marked": True} if op.marked else {})}
         jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
         if stop:
             return stop

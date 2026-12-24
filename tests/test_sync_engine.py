@@ -248,7 +248,7 @@ def test_shadow_reads_both_plans_and_writes_only_its_test(w, monkeypatch):
     for _, i in w.g.writes:
         if i.startswith("hs"):
             assert "|hq" in w.g.events[i]["extendedProperties"]["private"]["sync_key"]
-    assert not any(e.get("summary") == "Busy (watching kids)" and "doc1" in
+    assert not any(e.get("summary") == "Watching kids (Doctor visit)" and "doc1" in
                    e.get("extendedProperties", {}).get("private", {}).get("sync_key", "")
                    for e in w.g.events.values())
     for path, (title, _, _) in family_events(w.ic).items():
@@ -377,13 +377,13 @@ def test_active_copies_follow_and_blocks_are_kept(w, monkeypatch):
     w.ic.seed(FAMILY_PATH + "doc1.ics", fam_ics("doc1", "Doctor visit", at(TOMORROW, 10), at(TOMORROW, 11)))
     settle(w)
     [(bid, block)] = w.g.ours().items()
-    assert block["summary"] == "Busy (watching kids)"
+    assert block["summary"] == "Watching kids (Doctor visit)"
     assert datetime.fromisoformat(block["start"]["dateTime"]) == at(TOMORROW, 10)
     assert datetime.fromisoformat(block["end"]["dateTime"]) == at(TOMORROW, 11)
     # Edited by hand: put back.
     w.g.edit(bid, summary="Lunch")
     settle(w)
-    assert w.g.events[bid]["summary"] == "Busy (watching kids)"
+    assert w.g.events[bid]["summary"] == "Watching kids (Doctor visit)"
     # Deleted by hand: recorded, and not made again.
     w.g.cancel(bid)
     settle(w, 5)
@@ -453,16 +453,18 @@ def test_switch_over_adopts_matching_old_blocks_and_takes_the_rest_off(w, monkey
     kept_block = old_block(w, 1, "Busy (watching kids)", at(TOMORROW, 10), at(TOMORROW, 11))
     stale_block = old_block(w, 2, "Busy (drive there)", at(TOMORROW, 7), at(TOMORROW, 8))
     stranger = old_block(w, 3, "Busy (family)", at(TOMORROW, 12), at(TOMORROW, 13), table=False)
-    etags = (w.ic.events[kept_copy][0], w.g.events[kept_block]["etag"])
+    etag = w.ic.events[kept_copy][0]
     activate(w)
-    assert (w.ic.events[kept_copy][0], w.g.events[kept_block]["etag"]) == etags      # not rewritten
+    assert w.ic.events[kept_copy][0] == etag      # not rewritten
     assert kept_copy in w.ic.events and stale_copy not in w.ic.events
     assert kept_block in w.g.live() and stale_block not in w.g.live() and stranger in w.g.live()
     assert copies(w.ic) == {} and w.g.ours() == {}                                    # nothing made twice
     owned = {r.role: r for c in (PERSONAL, FAMILY) for r in store(w).owned_in(c, live_only=True).values()}
     assert set(owned) == {"copy", "kids"}
     assert owned["kids"].ext_id == kept_block and caldav.href_path(owned["copy"].ext_id) == kept_copy
-    assert not [m for m, i in w.g.writes if i == kept_block]
+    # Named for its event, once, in place.
+    assert [m for m, i in w.g.writes if i == kept_block] == ["PATCH"]
+    assert w.g.events[kept_block]["summary"] == "Watching kids (Doctor visit)"
 
 
 def test_too_many_old_blocks_to_take_off_holds_the_switch_over(w, monkeypatch):

@@ -216,6 +216,11 @@ def _private(*events: dict) -> bool:
                                         or e.get("eventType") == "fromGmail") for e in events)
 
 
+def says_private(cal: str, raw: str) -> bool:
+    """Whether an event that couldn't be placed is marked private, by its text alone."""
+    return _private(_json(raw)) if cal == PERSONAL else bool(re.search(r"(?im)^CLASS(?:;[^:\n]*)?:(?!PUBLIC\s*$)", raw))
+
+
 def _overlaps(s, e, start: datetime, end: datetime, local: ZoneInfo) -> bool:
     if isinstance(s, datetime):
         # In UTC: two times in one zone compare by wall clock, wrong in the hour repeated in the fall.

@@ -59,6 +59,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
@@ -66,22 +67,72 @@ from zoneinfo import ZoneInfo
 
 from . import family_copy
 from .family_gmail import SCHOOL_WEEKS, school_horizon
+from .ical import MAX_SUMMARY
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
-                         FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
-                         UNPLACED, Issue, Plan, Src, Want, source_of, want_key)
+                         FAMILY, FOR_EVENT, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP,
+                         UNCLASSIFIED, UNPLACED, Issue, Plan, Src, Want, source_of, want_key)
 
 NEAR_RUN = 180                 # minutes: an appointment further from a school run than this can't be in its way
 DRIVE_ROUND = 15               # minutes: drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
 ONLINE = "online"              # what place() says for a video or phone event: no drive
 
-KIDS_TITLE = "Busy (watching kids)"
-ATTEND_TITLE = "Busy (family)"
-DROP_TITLE = "Busy (school drop-off)"
-PICK_TITLE = "Busy (school pickup)"
-THERE_TITLE = "Busy (drive there)"
-BACK_TITLE = "Busy (drive back)"
-MAYBE_TITLE = "Maybe busy (family)"
+# A block on Gmail, named for the event it is for (the owner's decision).
+TITLES = {ATTEND: "{}", KIDS: "Watching kids ({})", MAYBE: "Maybe busy: {}", DRIVE_THERE: "Drive to {}",
+          DRIVE_BACK: "Drive back from {}", SCHOOL_DROP: "School drop-off", SCHOOL_PICK: "School pickup"}
+# How every block read before; one for a private event, or one with no name, still does.
+PLAIN_TITLES = {ATTEND: "Busy (family)", KIDS: "Busy (watching kids)", MAYBE: "Maybe busy (family)",
+                DRIVE_THERE: "Busy (drive there)", DRIVE_BACK: "Busy (drive back)",
+                SCHOOL_DROP: "Busy (school drop-off)", SCHOOL_PICK: "Busy (school pickup)"}
+_PT = re.compile(r"PT\b", re.ASCII)   # a title his work holds script widens by half an hour each side
+MAX_PLACE = 300
+# A name or a place is shown whole or not at all (_shared; the rule: ONESYNC.md, 11). What hides one: a link, an address
+# to write to or a word for a password; digits not plainly a time, a date or a street; a word for a lock, Wi-Fi or a code
+# with a value; a word for a booking or a payment with what looks like its code. A bare "Gate bluebird" is shown.
+_NEVER = re.compile(r"(?i:://|\bhttps?\b|\w@|@[^\W\d]|[\w-]\.[a-z]{2,}\b"
+                    r"|\b(?:passwd|pass\W?(?:word|code|phrase)|pwd?)s?(?![^\W\d_]))")
+_CODE = r"(?:\w*code|pin|combo|combination|otp|log\W?in|pnr|cv[vc]|ssn|iban)s?(?![^\W\d_])"
+_LOCK = (r"(?:gate|door|garage|entry|entrance|access|alarm|security|buzz(?:er)?|intercom|key(?:pad|\W?box|\W?safe)?|safe|vault"
+         r"|(?:pad)?lock(?:er|\W?box)?|wi\W?fi)s?")
+_BOOK = (r"(?:pass|booking|confirmation|reservation|res|conf|ref|reference|locator|order|ticket|account|acct|member|meeting id"
+         r"|card|credit|debit|visa|amex|mastercard|routing|exp|expir(?:es|y|ation))s?")
+_KEEPS = rf"(?:{_LOCK}|{_BOOK})"
+_WORD = re.compile(rf"(?i:\b(?:{_CODE}|{_KEEPS}\b))")
+_VALUED = re.compile(rf"(?i:^(?=.*\d).*\b(?:{_CODE}|{_LOCK}(?![^\W\d_])))")      # a part between commas
+_STREET = (r"\b\d{1,5}[A-Z]?\s(?:(?:[A-Z][\w.'-]*|\d{1,3}(?:st|nd|rd|th))\s){1,4}(?:St|Ave|Rd|Blvd|Dr|Ln|Ct|Pl|Pkwy|Hwy|Cir"
+           r"|Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Way|Parkway|Highway|Circle)\b")
+_MONTH = (r"(?i:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?"
+          r"|nov(?:ember)?|dec(?:ember)?)\.?")
+# Digits that are plainly a time or a date; or something else; and those that are when no booking or payment is named.
+_WHEN = "|".join((
+    r"(?<![\d:#*])(?:[01]?\d|2[0-3]):[0-5]\d(?:\s?[ap]\.?m\b)?(?![\d:#*])",
+    r"(?i:(?<![\d:#*])(?:1[0-2]|0?\d)(?:[0-5]\d)?\s?[ap]\.?m\b)", r"(?i:\b\d{1,2}(?:st|nd|rd|th)\b)",
+    rf"\b{_MONTH}\s(?:3[01]|[12]\d|0?[1-9])(?!\d)(?:\s?[-\u2013]\s?(?:3[01]|[12]?\d)(?!\d))?(?:,?\s20[23]\d\b)?"))
+_SLASH = r"|(?<![\w/])(?:1[0-2]|0?[1-9])/(?:3[01]|[12]\d|0?[1-9])(?:/(?:20)?[23]\d)?(?![\w/])"
+_DATED = re.compile(_WHEN + _SLASH.replace("0?", ""))           # 04/28 may be a code
+_PLAIN = re.compile("|".join((
+    _WHEN,
+    r"\$\d{1,3}(?:,\d{3})+(?:\.\d\d)?(?![\d-])",
+    r"(?i:\b\d{1,3}\s?(?:k|mins?|hrs?|days?|miles?|kids)\b)",
+    r"(?i:\b(?:room|rm|suite|ste|apt|unit|bldg|floor|ages?|grades?|class|hwy|route)\.?\s\d{1,4}(?:\s?[-\u2013]\s?\d{1,2})?[a-z]?\b)",
+    rf"(?:^|(?<=[,\n(]\s)|(?<=\n)|(?<=\bat\s))(?:{_STREET}|\d{{1,5}}[A-Z]?\s(?=[A-Z][^\n]*,\s[A-Z]{{2}}\s\d{{5}}\b))",
+    r"(?<=,\s)[A-Z]{2}\s\d{5}(?:-\d{4})?(?![\w-])|,\sUSA\b")))
+_ALONE = re.compile("|".join((
+    _STREET + _SLASH, r"(?<![\w-])20[23]\d(?![\w-])",
+    r"(?<![\w-])(?:1[0-2]|[1-9])\s?[-\u2013]\s?(?:1[0-2]|[1-9])(?![\w-])",
+    r"(?i:\bflight\b)\D{0,40}\b[A-Z][A-Z\d]\s?\d{1,4}\b")))
+_NUMBER = re.compile(r"(?i:\b(?:(?:ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen"
+                     r"|(?:twen|thir|for|fif|six|seven|eigh|nine)ty)|(zero|oh|one|two|three|four|five|six|seven|eight|nine))\b)")
+_DIGITS = re.compile(r"\d(?:(?:[\s.:;#*/|+_\u2010-\u2015\u2212-]{1,3}|,)?\d){2}|\b(?=[^\W_]*\d)(?=\d*[^\W\d_])[^\W_]{4,}")
+# Beside one of those words: a code's own look, or the way one is told ("code: x", "door code x").
+_BESIDE = re.compile(r"\d(?:\D*\d){2}|\b[A-Z]{3,}\b|\b(?![A-Z]\d{1,2}\b)(?=[^\W_]*\d)(?=\d*[^\W\d_])[^\W_]{2,}")
+_TOLD = re.compile(rf"(?is:\b(?:{_CODE}|{_KEEPS})(?:\s(?:no|num|number))?(?:\s?[:=#]\s?[^\W_]|'s\s|\s(?:is|are)\s)"
+                   rf"|\b(?:{_KEEPS}\s(?:{_CODE}|(?:no|num|number|word)s?\b)|{_CODE}(?=\s\W))[\s:=#\u2013\u2014-]+[^\W_]"
+                   rf"|\b{_CODE}\s(?:\w+\s/|\S*(?:[!?$%&*+=^_/\\|]|(?-i:[a-z][A-Z])))"
+                   rf"|(?:[,;(\[]|\s[-\u2013\u2014])\s?{_LOCK}\s[^\W\d_]\w*\W*$"
+                   rf"|\b{_LOCK}(?:\s\w+){{1,3}}(?:\s?[:=]\s?[^\W_]|\s(?:is|are)\s)"
+                   rf"|[,;(\u2013\u2014-]\s?(?:booking|confirmation|reservation)\s[^\W_]"
+                   rf"|\s(?:is|opens)\s(?:\w+\s){{1,3}}(?:{_CODE}|{_KEEPS}\b))")
 
 _GOING = frozenset({"", "ACCEPTED", "TENTATIVE"})       # his answer, for a drive: his own, or he said yes
 _NOT_GOING = frozenset({"DECLINED", "NEEDS-ACTION"})    # never copied
@@ -300,22 +351,67 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
         cls = classes.get(src.key, CLS_UNKNOWN)
         day = _day(src.start, zone)
         if cls == CLS_ATTEND:
-            key = want_key(ATTEND, src.key)
-            out.wants[key] = Want(PERSONAL, key, ATTEND, ATTEND_TITLE, _utc(src.start, zone),
-                                  _utc(src.end, zone), False, src.key, day, free=False)
+            _block(out, src, ATTEND, "", _utc(src.start, zone), _utc(src.end, zone), day)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
             parts = _home_parts(span, out.away) if span is not None else []
             if not parts:
                 continue
-            role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
             for i, (lo, hi) in enumerate(parts):
-                key = want_key(role, src.key, f"part{i + 1}" if i else "")
-                out.wants[key] = Want(PERSONAL, key, role, title, lo, hi, False, src.key, day,
-                                      free=role == MAYBE)
+                _block(out, src, KIDS if cls == CLS_KIDS else MAYBE, f"part{i + 1}" if i else "", lo, hi, day)
             if cls == CLS_UNKNOWN:
                 issues.add(UNCLASSIFIED, src, f"{_name(src)} on {_at(src.start, zone)} isn't sorted yet, "
                                               "so it shows as maybe busy.")
+
+
+def _tidy(text: str) -> str:
+    """On one line, single spaces, with nothing unseen in it but what joins an emoji."""
+    seen = (c for c in " ".join(text.split()) if c == "\u200d" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    return " ".join(unicodedata.normalize("NFC", "".join(seen)).split())
+
+
+def _shared(text: str) -> str:
+    """The name or place, tidied: whole, or nothing at all when it might tell a secret."""
+    text = _tidy(text)
+    return "" if _tells(text) else text
+
+
+def _tells(text: str) -> bool:
+    seen = "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if unicodedata.category(c)[0] != "M" and c != "\u200d")
+    if any(map(_VALUED.search, re.split(r"[,;\n]", _DATED.sub(" ~ ", seen)))):
+        return True
+    left = _PLAIN.sub(" ~ ", seen)
+    word = _WORD.search(left)
+    if not re.search(rf"(?i:\b{_BOOK}\b)", left):
+        left = _ALONE.sub(" ~ ", left)
+    left = _NUMBER.sub(lambda m: "1" if m[1] or not word else "11", left)
+    return bool(_NEVER.search(seen) or _DIGITS.search(left)
+                or word and (_TOLD.search(left) or _BESIDE.search(_WORD.sub(" ~ ", left))))
+
+
+def _place(src: Src) -> str:
+    """Its place on one line; none if it has no letters, is too long to show whole, has a "#" after a number, or might
+    tell a secret, alone or with the title."""
+    place = _tidy(", ".join(x.strip(" ,") for x in src.location.splitlines() if x.strip(" ,")))
+    if len(place) > MAX_PLACE or not any(map(str.isalpha, place)) or re.search(r"\d[^,]*#", place):
+        return ""
+    return "" if _tells(place) or _tells(f"{_tidy(src.title)}\n{place}") else place
+
+
+def _block(out: Plan, src: Src, role: str, leg: str, start: datetime, end: datetime, day: str) -> None:
+    """A block on Gmail named for this event, with its place when it is over the event itself. A private event's
+    says only what it always did, and is marked private."""
+    key, name, free = want_key(role, src.key, leg), _shared(src.title), role == MAYBE
+    cut = len(src.title) >= MAX_SUMMARY         # by the reader: what came after might have told a secret
+    if src.private or cut or name in ("", "(no title)"):
+        out.wants[key] = Want(PERSONAL, key, role, PLAIN_TITLES[role], start, end, False, src.key, day, free=free)
+        return
+    title = TITLES[role].format(name)
+    if _PT.match(title):
+        title = "Family: " + title         # its drives have blocks of their own: never widened on top of them
+    out.wants[key] = Want(PERSONAL, key, role, title, start, end, False, src.key, day,
+                          location=_place(src) if role in FOR_EVENT else "", private=False, free=free)
 
 
 def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetime] | None:
@@ -630,11 +726,9 @@ def _leg(stop: _Stop, way: str, beside: Src) -> str:
 def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
     src, day = stop.src, _day(stop.src.start, zone)
 
-    def put(role: str, leg: str, title: str, start: datetime, end: datetime) -> None:
+    def put(role: str, leg: str, start: datetime, end: datetime) -> None:
         if end > start:
-            key = want_key(role, src.key, leg)
-            out.wants[key] = Want(PERSONAL, key, role, title, start.astimezone(_UTC), end.astimezone(_UTC),
-                                  False, src.key, day, free=False)
+            _block(out, src, role, leg, start.astimezone(_UTC), end.astimezone(_UTC), day)
 
     def before(at: datetime, minutes: int) -> datetime:
         if stop.since is not None:
@@ -648,24 +742,23 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
 
     if stop.kind == EVENT or stop.there != _FAIL or stop.split:
         for role, leg, start, end in stop.rest:
-            put(role, leg, THERE_TITLE if role == DRIVE_THERE else BACK_TITLE, start, end)
+            put(role, leg, start, end)
     if stop.kind == EVENT:
         if stop.there > 0 or (stop.since is not None and stop.there != _FAIL):
-            put(DRIVE_THERE, "there", THERE_TITLE, before(stop.start, stop.there), stop.start)
+            put(DRIVE_THERE, "there", before(stop.start, stop.there), stop.start)
         if stop.back > 0:
-            put(DRIVE_BACK, "back", BACK_TITLE, stop.end, after(stop.end, stop.back))
+            put(DRIVE_BACK, "back", stop.end, after(stop.end, stop.back))
     elif stop.there == _FAIL:
         if stop.split and stop.back > 0:
             # No way there (said), but a gap split for something at home gave it a way home: that alone is drawn,
             # from the run's moment up to what he has at home (review round 1 of 0.28.9).
             moment = stop.start if stop.kind == DROP else stop.end
-            put(_RUN_ROLE[stop.kind], _RUN_LEG[stop.kind], DROP_TITLE if stop.kind == DROP else PICK_TITLE,
-                moment, after(moment, stop.back))
+            put(_RUN_ROLE[stop.kind], _RUN_LEG[stop.kind], moment, after(moment, stop.back))
     elif stop.kind == DROP:                                # a way home not known yet still leaves the way there
-        put(SCHOOL_DROP, "drop", DROP_TITLE, before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
+        put(SCHOOL_DROP, "drop", before(stop.start, stop.there), after(stop.start, max(0, stop.back)))
     elif stop.back != _FAIL or stop.since is not None:
         # A pickup that holds a whole gap keeps it though its way on fails: that gap is his drive to it (0.28.9).
-        put(SCHOOL_PICK, "pick", PICK_TITLE, before(stop.end, stop.there), after(stop.end, max(0, stop.back)))
+        put(SCHOOL_PICK, "pick", before(stop.end, stop.there), after(stop.end, max(0, stop.back)))
 
 
 # -- small pieces ----------------------------------------------------------------------------------

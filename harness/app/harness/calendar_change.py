@@ -422,8 +422,8 @@ def set_fast_path(ledger: Ledger, on: bool, smoke=None, by: str = "", db=None) -
 _MADE_GMAIL = re.compile(r"cm[0-9a-f]{32}")
 _MADE_FAMILY = re.compile(r"(?:^|/)hm-[0-9a-f]{32}\.ics$")
 STOPPED_UNDO = "I'm stopped, so I didn't undo that. It comes back as its own card after you turn me back on."
-RULE_WORDS = {"me": "are yours: Busy on Gmail and at work, unless you're already busy then",
-              "kids": "mean you have the kids: Busy (watching kids) on Gmail and at work",
+RULE_WORDS = {"me": "are yours: on Gmail by name and Busy at work, unless you're already busy then",
+              "kids": "mean you have the kids: on Gmail by name and Busy at work",
               "school": "are school days: drop-off and pickup runs on Gmail and at work",
               "none": "don't tie you up: nothing on Gmail, and I won't ask about them"}
 
@@ -1284,6 +1284,17 @@ def add_anyway_key(proposal_id: str, index: int) -> str:
     """The key an Add anyway's add takes its fixed id from (seventeenth round): the receipt's proposal and the
     add's place, so the same tap taken twice writes to one id."""
     return f"anyway:{proposal_id}:{index}"
+
+
+def mail_uids(ledger: Ledger) -> set[str]:
+    """The Family uids (CalendarChange._uid, by keys_of) of the dates from his mail he tapped onto Family, an Add
+    anyway of one among them."""
+    rows = ledger.db.execute(
+        "SELECT p.id, k.value FROM jobs j LEFT JOIN meta up ON up.key='job_parent:' || j.id"
+        " JOIN jobs top ON top.id=COALESCE(up.value, j.id) JOIN proposals p ON p.job_id=j.id"
+        " LEFT JOIN meta k ON k.key='calendar_change_keys:' || p.id WHERE top.kind='mail_family'")
+    return {"hm-" + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
+            for pid, kept in rows for key in json.loads(kept or "[]") or [f"{pid}:0"]}
 
 
 class Refuse(scrub.OwnerRefusal):

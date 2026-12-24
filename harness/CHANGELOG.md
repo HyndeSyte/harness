@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.9
+
+- Blocks on your Gmail calendar say which event they are for, like "Swim lesson" or "Drive to Swim lesson", and the block over an event has its place.
+- An event marked private, one that came from your mail (also one you tapped onto Family), a very long name, or a name with a link, an address to write to or what looks like a code or a password still shows only "Busy". A name is shown whole or not at all, so now and then an ordinary one says only "Busy".
+- Your work calendar still shows only "Busy".
+- Blocks already there are renamed where they are, ten at a time, soonest first.
+- If you mark an event private later, its name comes off the block before anything else is written, and that is tried again until it is gone.
+- If you mark one of these blocks private yourself, it stays private.
+
 ## 0.29.8
 
 - While you are away on a trip, your Gmail calendar no longer says you are watching the kids. On the day you leave and the day you are back it still does, except for hours your calendar shows you gone: the times on the stay, or from the start of a flight or drive out and to the end of the one home.
