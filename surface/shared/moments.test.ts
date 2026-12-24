@@ -1,0 +1,265 @@
+// The reminders contract (moments.ts): each fault its reviews and cold reads found, by name, through the smallest house
+// and site that keep to it. Made-up minutes only. "Review 1", 2 and 3 are the three of the change this one replaces, and
+// "cold read 1" and 2 the two between them.
+import { describe, expect, test } from "bun:test";
+import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { type Parcel, parcelBytes } from "./calendar";
+import { canonical } from "./canonical";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, LATE_MIN, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, shownProblem, siteNow, skewed, type State, STATES, stuck, take } from "./moments";
+
+const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
+const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
+const held = (more: Partial<Held> = {}): Held => ({ ...newStore("store1"), ...more });
+
+// The site: one store, its alarm, and what it pushed. `late`: the alarm doesn't ring. `down`: nothing comes in or out.
+function site(holds: boolean) {
+  const s = { now: NOW, stores: 1, held: newStore("store1"), kept: [] as Moment[], went: [] as [minute: number, ...Moment][], counted: 0, answers: [] as number[], late: false, down: false };
+  const go = (due: Moment[]) => { if (s.held.state === "on") s.went.push(...due.map((p): [number, ...Moment] => [minuteOf(s.now), ...p])); else s.counted += due.length; };
+  return Object.assign(s, {
+    put(l: unknown): Answer {
+      const t = take(l, s.now, holds, s.held);
+      s.held = t.held; s.kept = t.keep ?? s.kept; s.answers.push(t.status); go(t.due);
+      return t.answer;
+    },
+    ring() { if (s.late || s.down) return; const f = fire(s.kept, s.now, s.held); s.held = f.held; go(f.due); },
+    empty() { s.held = newStore(`store${++s.stores}`); s.kept = []; },
+  });
+}
+// The house: its switch and its reminders, by a clock `off` from the site's, and a steady one that starts anywhere.
+function house(holds: boolean, off = 0) {
+  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false };
+  const steady = () => s.now - NOW + 4321.5;
+  const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady());
+  // One try and what its answer asks for. `lost`: the site takes it, and the answer never comes.
+  const hear = (l: Moments, tries = 1): boolean => {
+    if (tries > 5) throw new Error("it goes round");
+    if (s.down) return (h.holds = false);
+    const a = s.put(l);
+    if (h.lost) return (h.holds = false);
+    h.heard = { ...a, read: steady() }; h.holds = a.holds;
+    if (skewed(a, s.now + h.off) && !h.health.includes("clock")) h.health.push("clock");
+    if (!a.error) return true;
+    if (stuck(a) && h.state !== "off") { h.health.push("the highest number"); return false; }
+    return hear(make(), tries + 1);
+  };
+  const send = (state: State = h.state, due: Moment[] = h.due) => { Object.assign(h, { state, due }); h.sent = s.now; h.fresh = !hear(make()); return s.answers.at(-1); };
+  const turn = () => {
+    const now = h.heard ? siteNow(h.heard, steady()) : 0;
+    const waits = !!h.heard && !h.holds && h.state === "on" && dueNow(momentsOf(h.due.map(([at, start]) => ({ at, start })), now), now, h.heard.fired).length > 0;
+    if (h.fresh || s.now - h.sent >= AGAIN_MIN * MIN || (waits && s.now - h.sent >= MIN) || (waits && minuteOf(s.now) > minuteOf(h.sent))) send();
+  };
+  // To minute `to`, in steps of ten seconds: the site's alarm, then the house.
+  const run = (to: number, each?: () => void) => { for (; s.now < to * MIN; s.now += 10_000) { each?.(); s.ring(); turn(); } };
+  return { s, h, make, hear, send, turn, run };
+}
+const A: Moment = [m + 5, m + 35], B: Moment = [m + 5, m + 5];
+
+describe("a list by itself", () => {
+  test("review 1: a list holds minutes in pairs and nothing else, each start at or after its alert and at most a day on", () => {
+    for (const moments of [[], [A], [B, A], [[m + 5, m + 5 + 1440]]] as Moment[][]) expect(momentsProblem(list({ moments }))).toBeNull();
+    expect(momentsProblem(list({ state: "off", store: "" }))).toBeNull();
+    const bad: [string, unknown][] = [["not exactly", null], ["not exactly", []], ["v:", { ...list(), v: 2 }], ["store:", { ...list(), store: 5 }], ["store:", list({ store: "x".repeat(65) })],
+      ...[0, -1, 1.5, "1", TOP + 1].map((n): [string, unknown] => ["n:", { ...list(), n }]), ["state:", { ...list(), state: "now" }], ["moments: not empty", list({ state: "off", moments: [A] })],
+      ["moments: not at most", { ...list(), moments: {} }], ...[["Dentist", m], [m], [m, m, "Dentist"], [0, m], [m + 0.5, m + 1]].map((p): [string, unknown] => ["moments[0]: not a pair", { ...list(), moments: [p] }]),
+      ["moments[1]: not after", list({ moments: [A, A] })], ["moments[1]: not after", list({ moments: [A, B] })], ["moments[0]: its start", list({ moments: [[m + 5, m + 4]] })], ["moments[0]: its start", list({ moments: [[m, m + 1441]] })],
+      ...["title", "k", "tz", "made", "key"].map((x): [string, unknown] => ["not exactly", { ...list(), [x]: "x" }])];
+    for (const [i, [says, l]] of bad.entries()) {
+      expect([i, momentsProblem(l)?.startsWith(says)]).toEqual([i, true]);
+      const before = held({ n: 3, state: "on" }), t = take(l, NOW, true, before);
+      expect([i, t.status, t.held, t.keep, t.due, t.answer.n]).toEqual([i, 400, before, null, [], 3]);
+    }
+  });
+  test("review 1: the fullest list fits an upload, and the link makes none that is fuller", () => {
+    const due = Array.from({ length: MOMENTS_MAX + 1 }, (_, i) => ({ at: m + i * 20, start: m + i * 20 + 9999 })), full = list({ store: "x".repeat(64), n: TOP, moments: momentsOf(due, NOW) });
+    expect([full.moments.length, full.moments[0], momentsProblem(full)]).toEqual([MOMENTS_MAX, [m, m + 1440], null]);
+    expect(JSON.stringify({ list: full, key_id: "k".repeat(64), sig: "x".repeat(88) }).length).toBeLessThan(MOMENTS_BYTES_MAX);
+  });
+  test("review 1: a signature is for one list and one key id, and passes for no other kind of upload", () => {
+    const pair = generateKeyPairSync("ed25519"), pub = createPublicKey(pair.privateKey), sig = sign(null, momentsBytes(list({ moments: [A] }), "k1"), pair.privateKey);
+    const good = (l: Moments, k: string) => verify(null, momentsBytes(l, k), pub, sig);
+    expect(good(list({ moments: [A] }), "k1")).toBe(true);
+    for (const more of [{ store: "store2" }, { n: 2 }, { state: "dry" as const }, { moments: [B] }]) expect(good(list({ moments: [A], ...more }), "k1")).toBe(false);
+    expect(good(list({ moments: [A] }), "k2")).toBe(false);
+    const read = (b: Uint8Array) => new TextDecoder().decode(b).split("\n")[0], starts = [read(momentsBytes(list(), "k")), read(parcelBytes({} as Parcel, "k")), canonical({ key_id: "k" })[0]];
+    for (const [i, a] of starts.entries()) for (const [j, b] of starts.entries()) if (i !== j) expect(a.startsWith(b)).toBe(false);
+  });
+});
+
+describe("which list counts", () => {
+  test("review 1, cold read 1: on, off, and every on from before it again: at once, slow, and years later", () => {
+    const { s, h, make, send } = house(true);
+    send("on", [A]); const taken = make(); s.put(taken); const slow = make();
+    expect(send("off")).toBe(200);
+    for (const at of [NOW, NOW + 4 * MIN, NOW - 9e9, NOW + 9e10]) for (const old of [taken, slow]) { s.now = at; expect(s.put(old).error).toStartWith("n:"); }
+    s.now = NOW; const run = house(true); Object.assign(run.s, { held: s.held }); Object.assign(run.h, { state: "off", heard: h.heard, fresh: false }); run.run(m + 30);
+    expect([s.held.state, run.s.went]).toEqual(["off", []]);
+  });
+  test("cold read 1: a refused list is not sent again: what goes instead is what is true by then", () => {
+    const { s, h, make, hear, send, run } = house(true);
+    send("on", [A]); const on = make();                                       // slow on its way; meanwhile, off
+    expect(send("off")).toBe(200);
+    expect(hear(on)).toBe(true);                                              // refused; the house makes another
+    expect([s.answers.slice(-2), s.held.state, h.state]).toEqual([[409, 200], "off", "off"]);
+    run(m + 30); expect(s.went).toEqual([]);
+  });
+  test("an answer is told from what a gate or an older site says", () => {
+    const { s, make } = house(true), a = s.put(make());
+    expect([isAnswer(a), isAnswer(JSON.parse(JSON.stringify({ ...a, n: 5, error: "x" })))]).toEqual([true, true]);
+    for (const no of [null, "x", { error: "x" }, { ...a, now: "x" }, { ...a, n: -1 }, { ...a, store: 1 }, { ...a, holds: 1 }, { ...a, fired: null }]) expect(isAnswer(no)).toBe(false);
+  });
+  test("review 2: on and off in one second, or in one millisecond, count in that order; off wins a tie", () => {
+    const { s, send } = house(true);
+    for (const state of ["on", "off", "on", "dry", "off"] as const) { expect(send(state, state === "on" ? [A] : [])).toBe(200); expect(s.held.state).toBe(state); }
+    for (const state of STATES) for (const n of [6, 7, 8]) {
+      expect([state, n, take(list({ n, state }), NOW, true, held({ n: 7, state: "on" })).status]).toEqual([state, n, n > 7 || (n === 7 && state === "off") ? 200 : 409]);
+    }
+  });
+  test("review 2: no clock holds up a list: it is taken whatever the site's clock says, off most of all", () => {
+    for (const now of [0, NOW, NOW + 9e12]) for (const state of STATES) expect(take(list({ n: 8, state }), now, true, held({ n: 7 })).status).toBe(200);
+  });
+  test("review 3: an emptied store takes no list from before, whatever its number; the house is told, and goes on", () => {
+    const { s, h, make, send, run } = house(true);
+    send("on", [A]); const on = make(), high = { ...on, n: TOP };
+    send("off"); s.empty();
+    for (const old of [on, high]) expect(s.put(old)).toMatchObject({ error: "store: not this one", store: "store2", n: 0 });
+    run(m + 30); expect([s.went, s.held.state]).toEqual([[], "off"]);
+    // And on: emptied with a reminder to come, it hears of it with the hourly list.
+    const late: Moment = [m + 100, m + 130]; send("on", [late]); s.empty(); run(m + 140);
+    expect([s.went, h.heard!.store]).toEqual([[[m + 100, ...late]], "store3"]);
+  });
+  test("review 3: no key is remembered: `take` sees none, and a list from any key the site knows counts by its number", () => {
+    expect(Object.keys(newStore("x")).sort()).toEqual(["counted", "fired", "n", "state", "store"]);
+  });
+  test("cold read 1, review 3: at the highest number only off gets through, the house says so once, and an emptied store mends it", () => {
+    const { s, h, send, run } = house(true);
+    send("on", [A]); s.put(list({ n: TOP, moments: [A] }));
+    expect(send("off")).toBe(200); expect(send("off")).toBe(200);
+    expect([send("on"), h.health, s.held.state]).toEqual([409, ["the highest number"], "off"]);
+    s.empty(); expect(send("on")).toBe(200);
+    run(m + 10); expect(s.went).toEqual([[m + 5, ...A]]);
+  });
+  test("cold read 1: a house put back from a backup knows nothing and needs nothing: what it signed since can't pass its off", () => {
+    const { s, h, make, send } = house(true);
+    send("on", [A]); s.now += 1000; const since = [make(), make(), make()]; s.now += 1000;
+    h.heard = null;
+    expect(send("off")).toBe(200);
+    expect(s.answers.slice(-2)).toEqual([409, 200]);
+    for (const old of since) expect(s.put(old).error).toBe("n: not after the last one taken");
+  });
+  test("review 2: two made in one millisecond have two numbers, and a site's clock set back gives none twice", () => {
+    const { s, h, send, make } = house(true); send("on", [A]); const n = h.heard!.n;
+    expect([make().n, make().n]).toEqual([n + 1, n + 2]);
+    s.now -= 3 * MIN; expect([send("off"), s.held.n]).toEqual([200, n + 3]);
+  });
+  test("a house that has heard nothing yet only asks: no store, no minute, and always refused", () => {
+    const { h, s, make } = house(true); h.due = [A];
+    expect(make()).toEqual({ v: 1, store: "", n: 1, state: "on", moments: [] });
+    expect(s.put(make())).toEqual({ store: "store1", n: 0, now: NOW, holds: true, fired: [], error: "store: not this one" });
+  });
+});
+
+describe("the site's clock is the only one", () => {
+  for (const holds of [true, false]) for (const off of [-60, -25, -1.5, 0, 1.5, 25, 60]) {
+    test(`reviews 2 and 3: the house's clock ${off} minutes off, a site that ${holds ? "holds" : "doesn't hold"} the list: each in its minute, once, and told past 2 minutes`, () => {
+      const { s, h, send, run } = house(holds, off * MIN), all: Moment[] = [B, A, [m + 25, m + 40], [m + 61, m + 61], [m + 90, m + 200]];
+      send("on", all);
+      // Its calendar changes now and then, and halfway its clock is set right.
+      run(m + 220, () => { if (minuteOf(s.now) === m + 24 || minuteOf(s.now) === m + 62) h.fresh = true; if (s.now === NOW + 60 * MIN) h.off = 0; });
+      expect(s.went).toEqual(all.map((p) => [p[0], ...p]));
+      expect(h.health).toEqual(Math.abs(off) > 2 ? ["clock"] : []);
+    });
+  }
+  test("a day back or ahead on the house's clock in the middle changes nothing", () => {
+    for (const holds of [true, false]) for (const jump of [-1440, 1440]) {
+      const { s, h, send, run } = house(holds); send("on", [A]); run(m + 3); h.off = jump * MIN; run(m + 40);
+      expect([holds, jump, s.went]).toEqual([holds, jump, [[m + 5, ...A]]]);
+    }
+  });
+});
+
+describe("a pair goes once, in its window", () => {
+  test("review 1: by its minute, until its event has begun or 20 minutes are over; one set for the start, 7 minutes after it", () => {
+    for (const [p, last] of [[[m, m + 60], 20], [[m, m + 10], 9], [[m, m], 7], [[m, m + 1], 0]] as [Moment, number][]) {
+      for (let k = -2; k <= 25; k++) expect([p[1] - m, k, dueNow([p], NOW + k * MIN + 30_000, []).length]).toEqual([p[1] - m, k, k >= 0 && k <= last ? 1 : 0]);
+      expect(closes(p)).toBe(p[0] === p[1] ? m + 8 : p[1]);
+    }
+  });
+  test("reviews 1 and 2: a list replaced again and again in the minute, before the alarm rings and after it: once", () => {
+    for (const holds of [true, false]) {
+      const { s, send, run } = house(holds); send("on", [B, A]);
+      run(m + 9, () => { if (minuteOf(s.now) >= m + 4) send(); });
+      expect([holds, s.went]).toEqual([holds, [[m + 5, ...B], [m + 5, ...A]]]);
+    }
+  });
+  test("review 2: a list that replaces another after a reminder's minute, its alarm late, brings it all the same", () => {
+    const { s, send, run } = house(true); send("on", [B, [m + 5, m + 8], A]); s.late = true;
+    run(m + 11); expect(s.went).toEqual([]);
+    send(); send(); s.late = false; run(m + 30);
+    expect(s.went).toEqual([[m + 11, ...B], [m + 11, ...A]]);                 // the third's event has begun
+  });
+  test("cold reads 1 and 2: one set for the start itself, with the alarm late: 7 minutes is still in time, 8 is not", () => {
+    for (const [late, comes] of [[7, 1], [8, 0]]) {
+      const { s, send, run } = house(true); send("on", [B]); s.late = true; run(m + 5 + late); s.late = false; s.ring();
+      expect([late, s.went.length]).toEqual([late, comes]);
+    }
+  });
+  test("reviews 2 and 3: a second event in a minute that fired, with a start of its own, still goes; two alike are one pair", () => {
+    const { s, send, run } = house(true), C: Moment = [m + 5, m + 50];
+    send("on", [A]); run(m + 6); send("on", [A, A, C]); run(m + 10);
+    expect(s.went).toEqual([[m + 5, ...A], [m + 6, ...C]]);
+  });
+  test("review 1: an event moved close goes if there is time, one cancelled or moved away does not", () => {
+    for (const holds of [true, false]) {
+      const { s, send, run } = house(holds), D: Moment = [m - 10, m + 9];
+      send("on", [A, [m + 6, m + 40]]); run(m + 2); send("on", [D, [m + 6, m + 40]]); run(m + 4); send("on", [D]); run(m + 40);
+      expect([holds, s.went]).toEqual([holds, [[m + 2, ...D]]]);
+    }
+  });
+  test("review 3: counted in a dry run is not fired: on again inside the window, it goes, once, and the dry run counted it once", () => {
+    for (const holds of [true, false]) {
+      const { s, h, send, run } = house(holds); send("dry", [A]); run(m + 7, () => { if (minuteOf(s.now) === m + 6) send(); });
+      expect([holds, s.went, s.counted]).toEqual([holds, [], 1]);
+      send("on"); run(m + 9); send("dry"); send("on"); run(m + 40);
+      expect([holds, s.went, s.counted, h.health]).toEqual([holds, [[m + 7, ...A]], 1, []]);
+    }
+  });
+  test("a store writes down a pair before it goes, for two days: a day past its start, a device can still say it was shown", () => {
+    const f = fire([A], A[0] * MIN, held({ state: "on" }));
+    expect([f.due, f.held.fired]).toEqual([[A], [A]]);
+    for (const [days, keeps] of [[2, 1], [2.01, 0]]) expect(take(list({ n: 9, state: "off" }), (A[0] + days * 1440) * MIN, true, f.held).held.fired.length).toBe(keeps);
+  });
+});
+
+describe("no answer, and a site that holds nothing", () => {
+  test("review 3: a site that holds nothing gets the list each minute until it says the pair fired; it keeps none of it", () => {
+    const { s, send, run } = house(false); send("on", [A, [m + 50, m + 90]]);
+    expect(s.kept).toEqual([]); const first = s.answers.length;
+    run(m + 49); expect([s.went, s.answers.length - first, s.kept]).toEqual([[[m + 5, ...A]], 1, []]);
+    s.down = true; run(m + 58); s.down = false; run(m + 60);
+    expect(s.went.slice(1)).toEqual([[m + 58, m + 50, m + 90]]);
+  });
+  test("review 3: and until its window closes, no longer", () => {
+    const { s, h, send, run } = house(false); send("on", [A]); s.down = true; run(m + 5 + LATE_MIN + 1); s.down = false; h.fresh = false; const sent = s.answers.length;
+    run(m + 40); expect([s.went, s.answers.length]).toEqual([[], sent]);
+  });
+  test("review 2, cold read 2: answers that are lost cost nothing: one is made after another, and what was taken goes once", () => {
+    for (const holds of [true, false]) {
+      const { s, h, send, run } = house(holds); send("on", [A]); h.lost = true; run(m + 7); h.lost = false; run(m + 40);
+      expect([holds, s.went, s.answers.includes(400)]).toEqual([holds, [[m + 5, ...A]], false]);
+      h.lost = true; send("off"); h.lost = false; run(m + 41); expect([s.held.state, h.heard!.n >= s.held.n]).toEqual(["off", true]);
+    }
+  });
+  test("review 2: a site that was away brings what still has time", () => {
+    for (const holds of [true, false]) {
+      const { s, send, run } = house(holds); send("on", [[m + 4, m + 60], [m + 20, m + 24], A, [m + 20, m + 60]].sort((x, y) => x[0] - y[0] || x[1] - y[1]) as Moment[]);
+      s.down = true; run(m + 25); s.down = false; run(m + 70);
+      expect([holds, s.went]).toEqual([holds, [[m + 25, ...A], [m + 25, m + 20, m + 60]]]);
+    }
+  });
+});
+
+test("reviews 1 and 2: a device's word that it showed one: for a minute that fired and no other, with no device in it", () => {
+  for (const late of [true, false]) expect(shownProblem({ m: m + 5, late }, [A, B])).toBeNull();
+  for (const [says, word] of [["not exactly", null], ["not exactly", { m: m + 5 }], ["not exactly", { m: m + 5, late: false, device: "x" }], ["m: not a minute", { m: 0, late: false }], ["late:", { m: m + 5, late: 1 }], ["m: no reminder", { m: m + 6, late: false }]] as const)
+    expect(shownProblem(word, [A, B])).toStartWith(says);
+});
