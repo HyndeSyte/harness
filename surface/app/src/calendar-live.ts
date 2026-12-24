@@ -16,13 +16,13 @@ export const CALENDAR_KEY = ["calendar"] as const;
 export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
 
-// off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: no box key,
-// or the board names none of home's.
+// off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
+// nohome: the board names no key of home's.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
 // device yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: days.
 export interface Calendar {
-  state: "off" | "add" | "removed" | "nokey" | "opening" | "none" | "waiting" | "stopped" | "open";
+  state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "stopped" | "open";
   days: DaysAhead | null;
   reason: Reason | null;
   offline: boolean;
@@ -68,7 +68,7 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
   return got.kept;
 }
 
-export function useCalendarLive({ device, phase, removed, floor, inbox }: { device: StoredDevice | null; phase: Phase; removed: boolean; floor: Floor; inbox: string | undefined }): Calendar {
+export function useCalendarLive({ device, phase, removed, floor, board, inbox }: { device: StoredDevice | null; phase: Phase; removed: boolean; floor: Floor; board: boolean; inbox: string | undefined }): Calendar {
   const client = useQueryClient();
   const offline = useNetInfo().isConnected === false;
   const box = device?.box?.privateKey;
@@ -84,7 +84,10 @@ export function useCalendarLive({ device, phase, removed, floor, inbox }: { devi
   });
   const kept = q.data;
   const stopped = !!kept?.stopped;
-  const parcel = stopped ? null : kept?.parcel;
+  // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
+  const least = useMemo(() => floor.get(), [floor]);
+  const under = !!kept?.parcel && kept.parcel.n < least;
+  const parcel = stopped || under ? null : kept?.parcel;
   const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened } | null>(null);
   useEffect(() => {
     if (!ready || !parcel) return setOpened(null);
@@ -122,13 +125,17 @@ export function useCalendarLive({ device, phase, removed, floor, inbox }: { devi
   const state: Calendar["state"] =
     phase === "off" ? "off"
     : phase === "loading" ? "opening"
+    : phase === "waiting" && !board ? "none"
     : phase !== "ready" ? (removed ? "removed" : "add")
-    : !box || !inbox ? "nokey"
+    : !box ? "nokey"
+    : !inbox ? "nohome"
     : days ? "open"
     : stopped ? "stopped"
+    : under ? (q.isFetching ? "opening" : "none")
     : kept && !parcel ? "waiting"
     : !q.error && !got ? "opening"
     : "none";
-  const reason = q.error instanceof LoadError ? q.error.reason : typeof got === "string" ? "unverified" : null;
+  // A fault kept from an earlier visit is no Error any more, and says nothing of this one.
+  const reason = q.error instanceof LoadError ? q.error.reason : q.error instanceof Error ? "unreadable" : typeof got === "string" ? "unverified" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }
