@@ -44,7 +44,7 @@ test("the page says it is opening from its own HTML, with no script, until the a
   const page = new DOMParser().parseFromString(html, "text/html");
   const line = page.querySelector("#root + #opening");
   const words = [...line!.children].map((n) => n.textContent);
-  expect([words, page.querySelector("#root")?.childNodes.length]).toEqual([["Opening…", "The page hasn't opened yet.Open again"], 0]);
+  expect([words, page.querySelector("#root")?.childNodes.length]).toEqual([["Opening…", "The page hasn't opened yet. Open again"], 0]);
   // The link is this very address, so it opens the same page again; the second line waits, by the styles alone.
   expect(line!.querySelector("a")!.getAttribute("href")).toBe("");
   expect(html).toMatch(/#opening > \.late \{\s+visibility: hidden;/);
@@ -52,6 +52,10 @@ test("the page says it is opening from its own HTML, with no script, until the a
   document.body.innerHTML = page.body.innerHTML;
   const shown = () => getComputedStyle(document.getElementById("opening")!).display !== "none";
   expect(shown()).toBe(true);
-  document.getElementById("root")!.append(document.createElement("div"));
+  // The app's code is there, its fonts aren't: only its empty wrappers. Then it draws.
+  const wrap = document.createElement("div");
+  document.getElementById("root")!.append(wrap);
+  expect(shown()).toBe(true);
+  wrap.innerHTML = '<div id="app"></div>';
   expect(shown()).toBe(false);
 });

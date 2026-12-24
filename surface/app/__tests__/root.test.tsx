@@ -36,19 +36,30 @@ jest.mock("../src/data", () => {
   };
 });
 
-import Layout from "../src/app/_layout";
+import Layout, { ErrorBoundary } from "../src/app/_layout";
 
 beforeAll(() => {
   globalThis.fetch = jest.fn(() => new Promise<Response>(() => {}));
 });
 
-test("while the page's fonts are on their way it says it is opening, never a blank screen", async () => {
+test("while the page's fonts are on their way nothing shows but the page's own first line, however long they take", async () => {
   mockFonts = false;
   const { container, unmount } = render(<Layout />);
   await act(async () => {});
-  expect(container.textContent).toBe("Opening…");
+  expect([container.textContent, container.querySelector("#app")]).toEqual(["", null]);
   unmount();
   mockFonts = true;
+  // Once drawn it carries the mark the first line goes by (public/index.html).
+  const drawn = render(<Layout />);
+  await act(async () => {});
+  expect(drawn.container.querySelector("#app")?.textContent).toMatch(/./);
+  drawn.unmount();
+});
+
+test("a fault that stops the app says so and offers to open it again, never that it is opening", () => {
+  const { container } = render(<ErrorBoundary />);
+  expect(container.querySelector("#app")?.textContent).toBe("The page stopped working.Open again");
+  expect(screen.getByRole("button", { name: "Open again" })).toBeTruthy();
 });
 
 test("the root, in its real order: one clock for the titles, the rows and the sheet", async () => {
