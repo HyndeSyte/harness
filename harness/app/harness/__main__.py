@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, site_days, sync_engine, sync_proof
+from . import caldav, drive, family, family_rules, google_cal, meaning, meaning_live, policy, site_days, sync_engine, sync_proof, work_busy
 from .calendar_change import CalendarChange, app_build, changes_from_options
 from .calendar_feed import CalendarFeeds
 from .config import Config
@@ -185,6 +185,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     sync.site = site_days.SiteDays(sync, chat.link.calendar)
     sync.site.me = lambda: {vault.get("family_apple_id")}
+    # A transport of its own, with no outward record: asking Google when work is busy writes nothing anywhere.
+    sync.site.work = work_busy.WorkBusy(GoogleTransport(google_cal.HOSTS), lambda: vault.get("google_service_key"),
+                                        lambda: vault.get("work_mirror"))
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,
