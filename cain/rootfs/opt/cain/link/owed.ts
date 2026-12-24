@@ -12,7 +12,7 @@ export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20
 const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line to Cain is cut at 1000 characters (main.ts)
 // link: a card or notice the link posted; app: a line of the App's (alert.sh).
 export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean }
-export interface Open { at: number; nudged?: number; drill?: boolean }
+export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean }
 export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean }
 // told: an alarm that says he can't be reached stands, and it waits for its end. The others end at the message's age here,
 // and give Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (a day,
@@ -44,8 +44,11 @@ export function settle(f: OwedFile, seen: Seen[], o: { now: number; since: numbe
 export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; up: Up }): { f: OwedFile; nudge: string[]; due: Open[]; raise?: "due" | "blind"; clear?: boolean } {
   const open = Object.fromEntries(Object.entries(f.open).map(([id, r]) => [id, { ...r }])), rows = Object.values(open);
   const out = { f: { ...f, open }, nudge: [] as string[], due: [] as Open[] };
-  // Handed to him anew, with its 15 minutes, once that alarm is over.
-  if (o.hold === "told") { for (const r of rows) delete r.nudged; return out; }
+  // Once that alarm is over the 15 minutes start anew, with one more handover: never a third, however often it comes back.
+  if (o.hold === "told") {
+    for (const r of rows) if (r.nudged !== undefined) { if (r.again) r.nudged = o.now; else { delete r.nudged; r.again = true; } }
+    return out;
+  }
   out.nudge = Object.keys(open).filter((id) => open[id].nudged === undefined && f.looked - open[id].at >= NUDGE_MS).slice(0, LINE_IDS);
   if (o.hold) for (const r of rows) if (r.nudged !== undefined && o.now - r.at < HOLD_MS[o.hold]) r.nudged = o.now;
   out.due = rows.filter((r) => r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS);
@@ -84,10 +87,11 @@ export function holdNow(p: { notices: string; stuck: string; hourly: string }, n
   const up = (groups: string[]) => groups.some((g) => standing(p.notices, g)), s = json(p.stuck), h = json(p.hourly);
   if (up(TOLD)) return "told";
   if (s?.raised !== undefined && s.told === false) return "healing";
-  // The probe's last pass (every 5 minutes) saw a turn at work, and his transcript moved in the half hour a freeze takes to be told.
+  // The probe's last pass (every 5 minutes) saw a turn at work. Whether one is frozen is the probe's to judge (stopJudge),
+  // a long tool call included: until it raises that, he is at work.
   let at = 0;
   try { at = statSync(p.hourly).mtimeMs; } catch { /* no pass yet */ }
-  if (h?.busy && Math.abs(now - at) < 11 * 60_000 && now - Math.max(h.busy, h.grew ?? 0) * 1000 < 30 * 60_000) return "working";
+  if (h?.busy && Math.abs(now - at) < 11 * 60_000) return "working";
   return up(LOOP) ? "loop" : "";
 }
 // When the session that runs now connected (discord/broker-main.ts); none runs: nothing counts as having reached it.

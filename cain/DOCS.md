@@ -305,7 +305,7 @@ when Cain replies to it, puts a reaction on it, records it as the answer to his 
 names nothing, the last only if your message reached the session he runs now. After 10 minutes Cain gets one line with
 the message's id; 15 minutes later one alarm reaches your phone. While another alarm says he can't be reached (he is
 stopped, signed out, frozen, waiting on his screen or in a turn of over 2 hours, or nothing goes in to him) it waits, then
-hands the message over anew. Three other waits have an end, and Cain gets 15 minutes after each: a turn at work, until the
+hands the message over once more, never a third time. Three other waits have an end, and Cain gets 15 minutes after each: a turn at work, until the
 message is 2 hours old (the long-turn alarm comes then); an alarm that he keeps restarting, 45 minutes; and a quiet fresh
 start, 30 minutes. A day after he was handed it, the App stops waiting and says so. If the plugin puts a reaction on every
 message by itself (`ackReaction`), a reaction doesn't count, and the line to Cain asks for a reply instead. After a clock

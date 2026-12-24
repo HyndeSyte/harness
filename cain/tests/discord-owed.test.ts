@@ -79,6 +79,12 @@ describe("when it speaks", () => {
     // It stands already when the other comes: its end isn't said, since nothing was answered.
     expect(run([his(0)], 120, { hold: (m) => (m >= 30 && m < 60 ? "told" : "") })).toEqual([...LOUD, "line1@60"]);
   });
+  test("an alarm that comes and goes brings one more handover, never a third", () => {
+    const flaps = (m: number) => (m >= 20 && m < 62 && m % 10 < 2 ? "told" as const : "" as const);
+    expect(run([his(0)], 120, { hold: flaps })).toEqual(["line1@10", "line1@22", "due@76"]);
+    // One that stood before the first handover takes nothing from it.
+    expect(run([his(0)], 120, { hold: (m) => (m < 15 ? "told" : flaps(m)) })).toEqual(["line1@15", "line1@22", "due@76"]);
+  });
   test("a quiet fresh start holds the alarm, never past 45 minutes, and leaves him his 15 after it", () => {
     expect(run([his(0)], 90, { hold: (m) => (m < 21 ? "healing" : "") })).toEqual(["line1@10", "due@35"]);
     expect(run([his(0)], 90, { hold: () => "healing" })).toEqual(["line1@10", "due@44"]);
@@ -136,7 +142,11 @@ describe("what the App keeps on disk", () => {
     put(d, "turn"); expect(hourly({ busy: s - 8000, grew: s })).toBe("told");
     put(d, "turn", 1); put(d, "boots", 1);
     expect(hourly({ grew: s })).toBe("");                              // no turn on his screen
-    expect(hourly({ busy: s - 3000, grew: s - 1900 })).toBe("");       // his transcript hasn't moved for half an hour
+    // One tool call of over half an hour, his transcript still: at work, until the probe says frozen.
+    expect(hourly({ busy: s - 3000, grew: s - 2500 })).toBe("working");
+    writeFileSync(p.stuck, JSON.stringify({ raised: "frozen", told: true })); put(d, "stuck");
+    expect(hourly({ busy: s - 3000, grew: s - 2500 })).toBe("told");
+    put(d, "stuck", 1); writeFileSync(p.stuck, "{}");
     expect(hourly({ busy: s - 3000, grew: s - 60 }, 12)).toBe("");     // the probe has stopped
     writeFileSync(p.hourly, "{ damaged"); expect(holdNow(p, now)).toBe("");
   });
