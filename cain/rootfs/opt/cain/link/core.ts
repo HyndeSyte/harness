@@ -1512,6 +1512,13 @@ export class Link {
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
+  // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
+  // his talk like any answer; the same nonce again comes back as the message already made.
+  async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
+    const msg = await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const id = String(msg.id);
+    await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
+  }
   // A message of Cain's as Discord holds it, for the thread his site shows (site.ts bringOwed): null once it is deleted
   // there; only the bot's own. Files stay in Discord, and the entry says so.
   async siteWords(id: string): Promise<string | null> {

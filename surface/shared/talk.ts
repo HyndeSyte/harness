@@ -10,6 +10,7 @@
 // Sealing: ECDH gives 32 bytes, HKDF-SHA-256 (a per-use salt, a fixed info) gives an AES-256-GCM key, and the
 // associated data binds the sealed bytes to the envelope or entry they sit in. Cloudflare holds only sealed bytes.
 import { canonical, fromBase64, isIsoTime, isPlainObject, toBase64 } from "./canonical";
+import { type SignedTap, tapProblem } from "./tap";
 import { isDeviceId, isNonce } from "./v6";
 
 export const TALK_V = 1;
@@ -51,6 +52,7 @@ export const BOX_FIELDS = ["v", "purpose", "device", "key", "at", "nonce"] as co
 export interface Said {
   about: string | null;
   text: string;
+  tap?: SignedTap; // his tap on a thing the site shows (tap.ts): the text only says it in words
 }
 
 // One thread entry as the Pi keeps it (/data/link/talk.json), never sent anywhere as is.
@@ -163,7 +165,8 @@ export function talkProblem(t: unknown): string | null {
 
 // What he typed, checked before sealing (the app) and after opening (the Pi).
 export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
-  if (!isPlainObject(s) || !exactly(s, ["about", "text"])) return "not exactly about and text";
+  if (!isPlainObject(s) || !exactly(s, "tap" in s ? ["about", "text", "tap"] : ["about", "text"])) return "not exactly about and text";
+  if ("tap" in s && tapProblem(s.tap)) return "tap: " + tapProblem(s.tap);
   if (s.about !== null && (typeof s.about !== "string" || !s.about.trim() || Array.from(s.about).length > ABOUT_MAX || /[\r\n]/.test(s.about)))
     return "about: not an item title";
   if (typeof s.text !== "string" || !s.text.trim()) return "text: empty";
@@ -248,7 +251,7 @@ export async function sealMessage(
 ): Promise<Message> {
   const head = { v: TALK_V, purpose: PURPOSE_MESSAGE, device, box: await rawOf(box.publicKey), at, nonce } as const;
   const key = await agreed(box.privateKey, inbox, hexBytes(nonce), INFO_MESSAGE);
-  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text })), messageAad(head));
+  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text, tap: said.tap })), messageAad(head));
   return { ...head, iv, ct };
 }
 

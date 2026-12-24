@@ -394,7 +394,16 @@ const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, t
     link.relayLine(`His calendar on his site isn't updating: ${cause}. Your App tells him that itself, by day. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
-const site: SiteAnswers = new SiteAnswers({ link, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
+// His tap on his site, to the calendar App (site.ts handTap): what it made of it, or null when it didn't say.
+async function handTap(id: string, user: string): Promise<{ status: string; him: string } | null> {
+  try {
+    const r = await fetch(`${HARNESS}/handover`, { method: "POST", body: JSON.stringify({ message: id, paired: user }), redirect: "error",
+      headers: { "content-type": "application/json", "x-harness-key": key("harness-handover-v1") }, signal: AbortSignal.timeout(15_000) });
+    const b: any = r.ok ? await r.json().catch(() => null) : null;
+    return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
+  } catch { return null; }
+}
+const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
@@ -557,7 +566,7 @@ const passAndPause = async (b: any) => {
   return a;
 };
 const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: passAndPause,
-  site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who), proof: (id: string) => site.proof(id) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
