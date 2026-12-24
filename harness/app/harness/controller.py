@@ -37,6 +37,7 @@ from . import (approvals, callbacks, choices, commands, daily, effects, ingress_
 from .calendar_change import CalendarChange
 from .cain_relay import LinkError
 from . import site_words
+from .sync_model import Issue
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -48,6 +49,9 @@ from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
+SITE_TELL_AGAIN = timedelta(seconds=30)     # the App's own line for a site change, tried again this often
+SITE_TELL_LATE = timedelta(minutes=10)      # waiting this long: one health item
+SITE_TELL_HEALTH = "site|told"
 
 SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
@@ -155,7 +159,6 @@ class Controller:
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
         if calendar_change is not None:
             calendar_change.site_gate = self._site_stands      # asked right before a site change is written
-            calendar_change.site_told = self._site_told
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
@@ -194,6 +197,7 @@ class Controller:
         self._handover_jobs: dict[str, list] = {}
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
+        self._site_tell_next, self._site_tell_ill = datetime.min.replace(tzinfo=timezone.utc), False
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -504,6 +508,7 @@ class Controller:
             self._family_note()
         if self.calendar_change is not None:
             self.calendar_change.run_pending(paused=commands.is_paused(self.ledger))
+            self._site_tell()
             if self.calendar_change.touched and self.calendar is not None:
                 self.calendar.read_soon()  # so Gmail and work follow in a minute, not half an hour
             self.calendar_change.touched = False
@@ -3408,7 +3413,8 @@ class Controller:
         if site:
             # Before the request exists, so no crash can leave one that reads as a Discord request (site_of).
             self.ledger.set_meta(f"site_msg:{m['id']}", json.dumps(
-                {"device": site.device, "message": str(m["id"]), "label": site.label, "text": site.text}))
+                {"device": site.device, "message": str(m["id"]), "label": site.label, "text": site.text,
+                 "bound": site.bound}))
         jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
         if jobs:
             job_id = jobs[0]
@@ -3479,7 +3485,8 @@ class Controller:
             return None
         devices = self._site_devices()
         if proof.get("added") is not True:
-            devices.drop(s.device)           # asked or listed: taken away at the link, it starts over here
+            # Refused, and the device stays on this App's list: the link's word can stop a change, never undo his
+            # thumbs up (he takes that back himself, Devices.stands).
             h.finish("refused", "That device isn't added to his site now, so nothing was done. Nothing changed.")
             return None
         try:
@@ -3508,8 +3515,6 @@ class Controller:
         signed = proof.get("message") if isinstance(proof, dict) else None
         if not isinstance(signed, dict) or signed.get("device") != device:
             return "I couldn't check that the device it came from is still added to your site"
-        if proof.get("added") is not True:
-            devices.drop(device)
         try:
             if proof.get("added") is not True or not devices.stands(device, proof.get("key")):
                 return "the device it came from is no longer added to your site"
@@ -3517,12 +3522,56 @@ class Controller:
             return "I couldn't read your thumbs up for that device in Discord"
         return ""
 
-    def _site_told(self, mark: dict, what: str) -> None:
-        """This App's own line in his DM for a change made from his site, with its own token (site_words.told_text)."""
-        try:
-            self.discord.api.send(self.discord.dm(), site_words.told_text(mark, what))
-        except DiscordError as e:
-            log.warning("couldn't post the line for a change made from his site: %s", scrub.scrub(e.code))
+    def _site_tell(self) -> None:
+        """This App's own line in his DM for each change made from his site, posted with its own token and never
+        through the link. The line is written down with the write itself (site_tell:<proposal>, calendar_change.
+        _finish) or with the undo (site_tell:undo:<proposal>, said once the undo has settled, as it went), and
+        stays until Discord took it: tried again every SITE_TELL_AGAIN, with one health item while any has waited
+        SITE_TELL_LATE."""
+        rows = self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'site_tell:%' ORDER BY key").fetchall()
+        now = self.ledger.now()
+        late = False
+        for row in rows:
+            try:
+                kept = json.loads(row["value"])
+                at = datetime.fromisoformat(kept["at"])
+            except (ValueError, KeyError, TypeError):
+                kept, at = {}, now
+            text = kept.get("text")
+            if row["key"].startswith("site_tell:undo:"):
+                u = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
+                                           (row["key"].rsplit(":", 1)[-1],)).fetchone()
+                state = (u["undo_state"] if u is not None else "") or "none"
+                if state in ("requested", "undoing", "settling"):
+                    continue
+                what = str(kept.get("words") or "a change").removeprefix("Undoing ")
+                text = site_words.told_text({**(kept.get("mark") or {}), "undo": True},
+                                            (f"Undone: {what}" if state == "undone" else
+                                             f"An undo was asked for and did not go through: {what}"))
+            if text and now >= self._site_tell_next:
+                try:
+                    self.discord.api.send(self.discord.dm(), text)
+                    text = None
+                except DiscordError as e:
+                    self._site_tell_next = now + SITE_TELL_AGAIN
+                    log.warning("the line for a change made from his site isn't out yet (%s): tried again",
+                                scrub.scrub(e.code))
+            if not text:
+                with self.ledger.tx() as db:
+                    db.execute("DELETE FROM meta WHERE key=?", (row["key"],))
+            elif now - at >= SITE_TELL_LATE:
+                late = True
+        sync = self.sync
+        if sync is not None and late != self._site_tell_ill:
+            try:
+                if late:
+                    sync._raise_once(Issue(SITE_TELL_HEALTH, "site", "A calendar change was made from his site and "
+                                           "the calendar App's own line about it hasn't reached his Discord.", now))
+                else:
+                    sync.store.clear_health(SITE_TELL_HEALTH)
+                self._site_tell_ill = late
+            except Exception as e:           # noqa: BLE001: the line is still tried; the item is tried again too
+                log.warning("couldn't set the health item for a site change's line (%s)", type(e).__name__)
 
     def _change_again(self, job_id: str, params: dict) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
@@ -3579,7 +3628,10 @@ class Controller:
                 return
         status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id, site_only=site is not None)
         if site is not None and pid is not None:
-            self._site_told({"device": site.device, "label": site.label, "text": site.text}, "Undoing: " + words)
+            # Said by this App itself once the undo has settled, as it went (_site_tell).
+            self.ledger.set_meta(f"site_tell:undo:{pid}", json.dumps(
+                {"mark": {"device": site.device, "label": site.label, "text": site.text}, "words": words,
+                 "at": self.ledger.now().isoformat()}))
         if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
