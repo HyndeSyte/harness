@@ -387,7 +387,13 @@ const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, t
     if (typeof b === "string") return null;
     const pem = b.toString("utf8");
     try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
-  } });
+  },
+  // Its own alarm (kind site-calendar, group sitecalendar), and the line that puts Cain on it, as the alarm says.
+  alarm: (cause) => {
+    raiseAlarm(cause, capLog, "site-calendar");
+    link.relayLine(`The calendar on Dane's site isn't updating: ${cause}. Your App told him you are on it. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
+  },
+  clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
 const site: SiteAnswers = new SiteAnswers({ link, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
@@ -615,6 +621,7 @@ function oldKeySeen(): void {
 
 Bun.serve({
   // A Ship card asks GitHub first (a few seconds at most): the default 10 is too tight.
+  // The size here is the server's, one for every route; bodyMax holds each route to its own before its body is read.
   port: PORT, hostname: "0.0.0.0", idleTimeout: 30, maxRequestBodySize: CALENDAR_BODY,
   async fetch(req, server) {
     const url = new URL(req.url);
