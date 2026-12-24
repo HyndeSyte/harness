@@ -33,7 +33,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
+               handover, policy, provenance, render, rules, scrub, vault, waiting, watch, words_match)
 from .calendar_change import CalendarChange
 from .chat import Decision, Incoming
 from .config import Config
@@ -3375,6 +3375,13 @@ class Controller:
         if later:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
+        if later:
+            # His own messages after it, oldest first, for the read of whether one takes it back (words_match.py).
+            # None: one of them can't be read as plain words of his, so the change is his card.
+            said = [self._discord_words(x, msgs, owner) for x in reversed(mine[:later])]
+            plain = later <= words_match.MAX_LATER and all(
+                t.strip() and not {"forwarded", "attachment"} & set(f) and not self._screen_text(t) for t, f, _ in said)
+            origin["later"] = [t for t, _, _ in said] if plain else None
         note = ""
         if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
