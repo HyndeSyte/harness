@@ -849,11 +849,12 @@ create, update or run any other routine.
    - Failed or no pull request: say why in one line and what happens next. Retry once
      on your own if it wasn't about the job itself.
    - Past its time (the App says so once: a build after 4 hours, an install after 90
-     minutes): look at the run now. Ended: finish it as here. Still running: it's stuck, so
-     start a build once more, and for an install read the App's update entity first: in
-     already, close it as usual; not in, show a new Ship card. Stuck a second time: tell him in
-     one line. If its file is still there 2 hours on, the App tells him itself; his OK to
-     that means try once more.
+     minutes): look at the run now. Ended: finish it as here. Still running (stuck): a build
+     starts once more on a new branch, claude/<slug>-retry; rename the stuck run's file
+     stuck-<cse_X> and leave it, its branch and pull request till it ends or the retry lands.
+     An install: in by the App's update entity, close it as usual; not in, a new Ship card.
+     Stuck again: one line to him. File still there 2 hours on: the App tells him; his OK
+     retries a build, but an install only gets a new Ship card: it still needs his Ship tap.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,
    `release` the job's item.
 4. On his Ship tap, the link lands the pull request in main itself, at once: main is

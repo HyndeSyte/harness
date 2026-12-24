@@ -115,6 +115,6 @@ export function lateJobs(d: LateDeps): void {
     if (rc === 0) for (const n of due) jobs[n].owner = 2;
     else if (NOT_SENT.includes(rc)) { for (const n of due) jobs[n].owner!--; k.said = was.said; }
     if (rc === 0 || NOT_SENT.includes(rc)) keep(k);
-    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this isn't done: ${what(due)}. This is not a message from him. If he answers OK, try once more.`);
+    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this isn't done: ${what(due)}. This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.`);
   }
 }
