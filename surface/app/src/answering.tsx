@@ -29,7 +29,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { OwedContext, useOwedLive } from "./owed-live";
-import { floorIn } from "./sealed-live";
+import { forgetFloors } from "./sealed-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import type { Board, Row } from "./snapshot";
@@ -83,8 +83,6 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
-// One floor for each sealed page and device (src/sealed-live.ts).
-const floorOf = (id: string | undefined, page = "calendar") => `cain-${page}-floor:${id}`;
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -245,7 +243,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
-    for (const page of ["calendar", "mail"]) put(env.ls, floorOf(deviceRef.current?.id, page), null);
+    if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -318,17 +316,8 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const code = device && enrollment === "yours" ? device.code : null;
   const value: Answering = { phase, note, enrollment, code, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
-  const floor = useMemo(() => {
-    const key = floorOf(device?.id);
-    const read = () => Number(get(env.ls, key)) || 0;
-    return { get: read, raise: (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined) };
-  }, [env, device?.id]);
-  const calendar = useCalendarLive({ device, phase, removed, floor, inbox: board?.talk?.inbox });
-  const mailFloor = useMemo(() => {
-    const key = floorOf(device?.id, "mail");
-    return floorIn(() => get(env.ls, key), (v) => put(env.ls, key, v));
-  }, [env, device?.id]);
-  const owed = useOwedLive({ device, phase, removed, floor: mailFloor, inbox: board?.talk?.inbox });
+  const calendar = useCalendarLive({ device, phase, removed, ls: env.ls, inbox: board?.talk?.inbox });
+  const owed = useOwedLive({ device, phase, removed, ls: env.ls, inbox: board?.talk?.inbox });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>

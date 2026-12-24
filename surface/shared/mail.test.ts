@@ -18,6 +18,7 @@ const list = (over: Partial<MailOwed> = {}): MailOwed => ({
   items: [matter(), matter({ k: key(2), what: "Tell Dana if Saturday works", who: "Dana Ortiz", w: "person", n: "keeps_waiting", since: "2027-01-06", by: undefined, subj: undefined, u: true }), matter({ k: key(3), st: "left", on: "2027-01-07", why: "reply", f: true })],
   ...over,
 });
+const NONE = { subj_dropped: 0, what_replaced: 0, who_replaced: 0, subj_cut: 0, what_cut: 0, who_cut: 0 };
 const loose = () => JSON.parse(JSON.stringify(list()));
 const edit = (f: (d: ReturnType<typeof loose>) => void) => { const d = loose(); f(d); return mailProblem(d); };
 async function set() {
@@ -77,8 +78,41 @@ describe("text from outside", () => {
     // Plain words in other scripts and plain emoji are text.
     for (const ok of ["Señora Núñez", "山田太郎", "Zebra \u{1F993} form", "Dr. Smith, Jr.", "U.S. office"]) expect([ok, bad("what", ok), bad("who", ok), bad("subj", ok)]).toEqual([ok, null, null, null]);
   });
-  test("the line and the subject refuse anything that reads as a link; the name an address, a scheme or a path", () => {
-    const links = ["see https://zebra.example", "ZEBRA://open", "mailto:zebra", "call tel:5550100", "sms:5550100", "www.zebra.example", "zebra.example", "go to zebra.ly/x3", "pay at zebra.example/pay now", "form.pdf attached", "sub.zebra.example."];
+  test("a store's name, a file's name or an address keeps its subject and may be a sender; the judge's line names no site", () => {
+    for (const ok of ["Zebra.example confirmation", "form.pdf attached", "Zebra.example: your order", "Did you book with Zebra.example?", "Zebra.example #12345", "zebra.example.", "Hotel: booked", "Tel: 5550100", "Awww. thanks", "Order:123", "Re:form"]) expect([ok, bad("subj", ok), bad("who", ok)]).toEqual([ok, null, null]);
+    expect(bad("subj", "Shared with dana@zebra.example")).toBeNull();
+    for (const l of ["Zebra.example confirmation", "form.pdf attached", "Shared with dana@zebra.example", "at 192.0.2.7"]) expect([l, bad("what", l)?.split(":")[1]]).toEqual([l, " what"]);
+  });
+  test("every line refuses each way a link or a blank can be written", () => {
+    const links = ["192.0.2.7/pay", "192.0.2.7:8080", "zebra\uFF0Eexample/pay", "zebra\u3002example/pay", "zebra\uFF61example/pay", "zebra\uFE52example/pay", "zebra.example\uFF0Fpay", "zebra.xn--p1ai/pay", "zebra.example./pay", "zebra.example\\pay",
+      "zebra.example?pay=1", "zebra.example#pay", "zebra.example:8080", "now at zebra.example?pay", "facetime:5550100", "javascript:void", "zebraapp:open", "zebra+app:/open", "tel:+15550100", "\uFF57ww.zebra.example"];
+    for (const l of links) for (const f of ["what", "who", "subj"] as const) expect([l, f, bad(f, l)?.split(":")[1]]).toEqual([l, f, ` ${f}`]);
+    for (const c of ["\u2800", "\u180B", "\u180C", "\u180D", "\u180F", "\uFFFC", "\u3000", "\uD83E", "\u17B4"]) for (const f of ["what", "who", "subj"] as const) {
+      expect([c.charCodeAt(0).toString(16), f, bad(f, c)?.split(":")[1]]).toEqual([c.charCodeAt(0).toString(16), f, ` ${f}`]);
+      if (c !== "\u3000") expect([c.charCodeAt(0).toString(16), f, bad(f, `zebra${c}form`)?.split(":")[1]]).toEqual([c.charCodeAt(0).toString(16), f, ` ${f}`]);
+    }
+  });
+  test("only text is cleaned: a missing line or name, or one that isn't text, is still refused by its field", async () => {
+    const s = await set();
+    for (const [f, v] of [["what", undefined], ["who", undefined], ["what", null], ["who", 7], ["subj", 7]] as const) {
+      const l = list({ items: [matter({ [f]: v })] });
+      expect([f, mailProblem(cleanMail(l).list)?.split(":")[1]]).toEqual([f, ` ${f}`]);
+      await expect(sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE))).rejects.toThrow(`items[0]: ${f}:`);
+    }
+  });
+  test("a break or a tab becomes one space, and a line is cut where the check counts, never through a character", () => {
+    const one = (over: Partial<Matter>) => cleanMail(list({ items: [matter(over)] })).list.items[0];
+    expect(one({ what: "Send\r\n\tthe  form\u2028back", who: "Maple\u00A0\nSchool", subj: " Trip\u000Bform\u0085for\u3000 Thursday\n" })).toMatchObject({ what: "Send the form back", who: "Maple School", subj: "Trip form for Thursday" });
+    const z = "\u{1F993}";
+    for (const [f, max] of [["what", 90], ["who", 60], ["subj", 120]] as const) {
+      expect(one({ [f]: z.repeat(max) })[f]).toBe(z.repeat(max));
+      expect(one({ [f]: ` ${"x".repeat(max - 1)}${z}${z}` })[f]).toBe("x".repeat(max - 1) + z);
+      expect(bad(f, z.repeat(max))).toBeNull();
+      expect(one({ [f]: "x".repeat(max - 1) + "\uD83E" })[f]).toBe("x".repeat(max - 1));
+    }
+  });
+  test("the line refuses anything that reads as a link; the subject and the name what leads somewhere, and the name an at sign", () => {
+    const links = ["see https://zebra.example", "ZEBRA://open", "mailto:zebra", "call tel:5550100", "sms:5550100", "www.zebra.example", "go to zebra.ly/x3", "pay at zebra.example/pay now"];
     for (const l of links) expect([l, bad("what", l)?.split(":")[1], bad("subj", l)?.split(":")[1]]).toEqual([l, " what", " subj"]);
     for (const l of ["Zebra <zebra@example.com>", "zebra\uFF20example", "https://zebra.example", "www.zebra.example", "zebra.example/pay", "mailto:zebra"]) expect([l, bad("who", l)?.split(":")[1]]).toEqual([l, " who"]);
     // A shop's own name is a name; a time, a number and an abbreviation are not links.
@@ -94,7 +128,9 @@ describe("text from outside", () => {
       matter({ k: key(5) }),
     ] });
     expect(mailProblem(odd)).toStartWith("items[0]: what:");
-    const clean = cleanMail(odd);
+    const { list: clean, cleaned } = cleanMail(odd);
+    // Counts by field, no text. Taking out what is hidden isn't counted, nor a subject that held nothing.
+    expect(cleaned).toEqual({ subj_dropped: 1, what_replaced: 2, who_replaced: 2, subj_cut: 1, what_cut: 1, who_cut: 1 });
     expect(mailProblem(clean)).toBeNull();
     expect(clean.items.map((m) => [m.who, m.subj, m.what])).toEqual([
       ["Zebra School", "Trip form", "Send the form back"],
@@ -106,9 +142,16 @@ describe("text from outside", () => {
     expect(Object.hasOwn(clean.items[1], "subj")).toBe(false);
     // A last day before the mail came is a last notice, and stays; a state's day before it is still wrong.
     expect(clean.items[2].by).toBe("2027-01-01");
-    expect(cleanMail(list())).toEqual(list());
-    for (const wrong of [list({ more: -1 }), list({ items: [matter({ k: "18c2f0a9b3d4e5f6" })] }), list({ items: [matter({ st: "replied", on: "2027-01-01" })] })]) expect(mailProblem(cleanMail(wrong))).not.toBeNull();
-    for (const junk of [null, 7, { items: 3 }, { items: [null, 4] }]) expect(() => mailProblem(cleanMail(junk as never))).not.toThrow();
+    expect(cleanMail(list())).toEqual({ list: list(), cleaned: NONE });
+    for (const wrong of [list({ more: -1 }), list({ items: [matter({ k: "18c2f0a9b3d4e5f6" })] }), list({ items: [matter({ st: "replied", on: "2027-01-01" })] })]) expect(mailProblem(cleanMail(wrong).list)).not.toBeNull();
+    for (const junk of [null, 7, { items: 3 }, { items: [null, 4] }]) expect(() => mailProblem(cleanMail(junk as never).list)).not.toThrow();
+  });
+  test("sealing tells the sender what was cleaned, even when the list is then refused", async () => {
+    const s = await set(), said: unknown[] = [];
+    const l = list({ items: [matter({ subj: "Pay at https://zebra.example" })] });
+    await sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE), (c) => said.push(c));
+    await expect(sealMail(s.pi.privateKey, { ...l, more: -1 }, s.boxes, Date.parse(MADE), (c) => said.push(c))).rejects.toThrow("more:");
+    expect(said).toEqual([{ ...NONE, subj_dropped: 1 }, { ...NONE, subj_dropped: 1 }]);
   });
 });
 

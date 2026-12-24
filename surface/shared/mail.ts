@@ -6,7 +6,7 @@
 // subject, and one line the judge wrote. Never an address, an email's text, a link, an attachment's name or a
 // mailbox's own id. The subject is the sender's own words, so it is kept out of every log, alarm and error, here and at
 // the sender: a problem names a field and a place. The page sends nothing to anyone and changes no mail; it only shows.
-import { isLine as oneLine, isPlainObject } from "./canonical";
+import { charCount, isLine as oneLine, isPlainObject } from "./canonical";
 import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
 export const MAIL_V = 1;
@@ -60,18 +60,22 @@ const MAIL_FIELDS = ["v", "made", "tz", "read", "stop", "items", "more"] as cons
 const MATTER_FIELDS = ["k", "what", "who", "w", "n", "since", "by", "subj", "u", "f", "st", "on", "why"] as const;
 
 // Text from outside reaches the page, which shows it as plain text. Refused in every line: a character that hides,
-// reorders or says nothing (every format and control character, the line and paragraph separators, the variation
-// selectors and the fillers that draw as nothing). Refused in the line and the subject: anything that reads as a link
-// (a scheme, mailto:, tel:, sms:, www., a bare site name such as example.com, which also catches a short link).
-// Refused in the name: an at sign, a scheme, www., and a site name with a path; a bare site name may be a sender's name.
-const HIDDEN = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
-const SCHEME = /:\/\/|(?:mailto|tel|sms):|www\./iu;
-const LINK = new RegExp(`${SCHEME.source}|(?:^|[^\\p{L}\\p{N}])(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(?![\\p{L}\\p{N}])`, "iu");
-const NAME_LINK = new RegExp(`[@\\uFF20\\uFE6B]|${SCHEME.source}|\\.\\p{L}{2,}/`, "iu");
+// reorders or draws nothing, and what leads somewhere, read as a browser reads it (NFKC, and the full stops it takes for
+// a dot): a scheme, www., or a site or IPv4 host with a path, a query, a fragment or a port after it. A store's name, a
+// file's name and an address lead nowhere, and he finds the mail by its subject. The judge's own line is Cain speaking,
+// so it names no site at all; a sender's name has no at sign.
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u2800\uFFFC]/u;
+const START = "(?:^|[^\\p{L}\\p{N}])";
+const HOST = "(?:(?:[\\p{L}\\p{N}-]+\\.)+(?:xn--[\\p{L}\\p{N}-]+|\\p{L}{2,})|\\d{1,3}(?:\\.\\d{1,3}){3})";
+// A word, a colon and a letter with no space is a scheme, but for "Re:" and "Fwd:"; the ones named act on a number too.
+const SCHEME = `:\\/\\/|${START}(?!(?:re|fwd?):)[a-z][a-z0-9+.-]+:(?=[\\p{L}/\\\\?])|${START}(?:facetime|geo|mailto|sips?|sms|tel):(?=\\S)`;
+const LEADS = new RegExp(`${SCHEME}|${START}www\\.|${HOST}\\.?(?:[/\\\\]|[?#](?=[\\p{L}\\p{N}_=&%-])|:(?=\\d))`, "iu");
+const BARE = new RegExp(`${START}${HOST}(?![\\p{L}\\p{N}])`, "iu");
+const read = (v: string) => v.normalize("NFKC").replaceAll("\u3002", ".");
 const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && !HIDDEN.test(v);
-const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LINK.test(v);
-const isWho = (v: unknown): v is string => isLine(v, WHO_MAX) && !NAME_LINK.test(v);
-const isSubject = (v: unknown): v is string => isLine(v, SUBJECT_MAX) && !LINK.test(v);
+const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LEADS.test(read(v)) && !BARE.test(read(v));
+const isWho = (v: unknown): v is string => isLine(v, WHO_MAX) && !LEADS.test(read(v)) && !read(v).includes("@");
+const isSubject = (v: unknown): v is string => isLine(v, SUBJECT_MAX) && !LEADS.test(read(v));
 const among = (list: readonly string[], v: unknown) => typeof v === "string" && list.includes(v);
 function matterProblem(m: unknown, last: string): string | null {
   if (!isPlainObject(m)) return "not a matter";
@@ -126,20 +130,37 @@ const mailBytes = (d: { items: object[] }) => bodyBytes({ ...named(d, MAIL_FIELD
 // What the page shows in place of a line or a name that can't be shown as it came.
 export const WHAT_UNSAID = "A mail needs you";
 export const WHO_UNSAID = "Name not shown";
-// How every sender makes each matter's text fit to show, so one odd mail never refuses the whole list: hidden
-// characters are taken out and each line cut to its length; a subject that still can't be shown (a link in it) is left
-// out; a name or a line that still can't is replaced by fixed words, and the matter stays. Nothing else is touched:
-// what is left wrong is the sender's own fault, and mailProblem names it by field. Run it before fitMail.
-export function cleanMail(d: MailOwed): MailOwed {
-  if (!isPlainObject(d) || !Array.isArray(d.items)) return d;
-  const plain = (v: unknown, max: number) => (typeof v === "string" ? Array.from(v.replace(new RegExp(HIDDEN.source, "gu"), "")).slice(0, max).join("").trim() : v);
+// What cleanMail changed, in matters by field, for the sender to log.
+export type Cleaned = Record<"subj_dropped" | "what_replaced" | "who_replaced" | "subj_cut" | "what_cut" | "who_cut", number>;
+// How every sender makes each matter's text fit to show, so one odd mail never refuses the whole list: breaks, tabs and
+// runs of spaces become one space, hidden characters go, and each line is cut to its length; a subject that still can't
+// be shown is left out; a name or a line that still can't is replaced by fixed words, and the matter stays. A missing
+// line or name, or anything else left wrong, is the sender's own fault, and mailProblem names it by field.
+export function cleanMail(d: MailOwed): { list: MailOwed; cleaned: Cleaned } {
+  const cleaned: Cleaned = { subj_dropped: 0, what_replaced: 0, who_replaced: 0, subj_cut: 0, what_cut: 0, who_cut: 0 };
+  if (!isPlainObject(d) || !Array.isArray(d.items)) return { list: d, cleaned };
+  const tidy = (v: string) => v.replace(/[\t-\r\x85\p{Z}]/gu, " ").replace(new RegExp(HIDDEN.source, "gu"), "").replace(/ +/g, " ").trim();
   const items = d.items.map((m) => {
     if (!isPlainObject(m)) return m;
-    const [what, who, subj] = [plain(m.what, WHAT_MAX), plain(m.who, WHO_MAX), plain(m.subj, SUBJECT_MAX)];
-    const { subj: _, ...rest } = m;
-    return { ...rest, what: isWhat(what) ? what : WHAT_UNSAID, who: isWho(who) ? who : WHO_UNSAID, ...(isSubject(subj) ? { subj } : {}) };
+    const out: Matter = { ...m };
+    for (const [k, max, ok, instead] of [["what", WHAT_MAX, isWhat, WHAT_UNSAID], ["who", WHO_MAX, isWho, WHO_UNSAID], ["subj", SUBJECT_MAX, isSubject, ""]] as const) {
+      if (typeof m[k] !== "string") continue;
+      const all = tidy(m[k]);
+      const cut = Array.from(all).slice(0, max).join("").trim();
+      if (ok(cut)) {
+        out[k] = cut;
+        if (charCount(all) > max) cleaned[`${k}_cut`]++;
+      } else if (k !== "subj") {
+        out[k] = instead;
+        cleaned[`${k}_replaced`]++;
+      } else {
+        delete out.subj;
+        if (all) cleaned.subj_dropped++;
+      }
+    }
+    return out;
   });
-  return { ...d, items };
+  return { list: { ...d, items }, cleaned };
 }
 // How every sender makes a list fit: at most ITEMS_MAX matters and MAIL_BYTES_MAX bytes, the least pressing (the end)
 // left home and counted in `more` when still open. A list mailProblem passes but for its size comes back passing.
@@ -164,7 +185,12 @@ export const MAIL: Road<MailOwed, typeof PURPOSE_MAIL> = {
   made: (d) => d.made,
 };
 export type MailParcel = Sealed<typeof PURPOSE_MAIL>;
-// A list is cleaned and fitted here, so a sender can't forget to. What it still refuses is thrown with a field and a
-// place only (mailProblem): the sender turns that into an alarm naming the field, and the page shows the last list's age.
-export const sealMail = (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now()) => seal(MAIL, inboxPriv, fitMail(cleanMail(list)), boxes, n);
+// A list is cleaned and fitted here, so a sender can't forget to; `said` is told what was cleaned, even when the list is
+// then refused. What it still refuses is thrown with a field and a place only (mailProblem): the sender turns that into
+// an alarm naming the field, and the page shows the last list's age.
+export const sealMail = async (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now(), said?: (c: Cleaned) => void) => {
+  const c = cleanMail(list);
+  said?.(c.cleaned);
+  return seal(MAIL, inboxPriv, fitMail(c.list), boxes, n);
+};
 export const openMail = (boxPriv: CryptoKey, inbox: string, device: string, p: MailParcel) => open(MAIL, boxPriv, inbox, device, p);
