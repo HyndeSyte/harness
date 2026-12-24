@@ -331,6 +331,7 @@ export const WHY: Record<Calendar["state"], string | null> = {
   old: "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.",
   joining: "This device was just added. Your calendar comes in a minute or two.",
   stopped: "This device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself.",
+  stopped: "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself.",
 };
 export const TOO_OLD = "Your calendar here is too old to show";
 export const CLOCK_WRONG = "This device's clock is wrong";

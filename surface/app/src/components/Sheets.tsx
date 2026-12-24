@@ -308,6 +308,7 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
     const secs = Math.round(box.retryMs / 1000);
     const mins = Math.round(secs / 60);
     const when = secs < 60 ? `${secs} second${secs === 1 ? "" : "s"}` : `${mins} minute${mins === 1 ? "" : "s"}`;
+    if (box.failure === "unconfirmed") return `Home hasn't confirmed this device's message key yet. Trying again in ${when}. ${wait}`;
     return `This device's message key didn't reach home${why ? ` (${why})` : ""}. Trying again in ${when}. ${wait}`;
   }
   if (box?.kind === "refused") return `Home couldn't take this device's message key: ${box.why} It tries again within the hour. ${wait}`;

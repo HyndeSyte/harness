@@ -17,6 +17,8 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
   home: "Your code shows here within a minute or two, to check against the card in Discord. This page catches up by itself, so there's no need to start over.",
   another: "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.",
   ended: "This set-up ended without your OK in Discord. Start over to try again.",
+  unsure: "Not confirmed yet: this set-up may not have reached home. It's sent again by itself, so there's no need to start over.",
+  lost: "No word from home about this set-up, so it may never have got there. Start over to try again.",
 };
 
 // Shown above the rows while this device isn't set up to answer and some row could be answered here. The Talk
