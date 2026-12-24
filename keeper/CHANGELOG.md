@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- Keeper now remembers what should hold back an install without your tap. **No install goes in that way today, and this version starts none.**
+- After a Harness version that didn't come up working, installs without a tap are paused until you end the pause yourself. The version that failed never counts as fine again.
+- Keeper keeps its own copy of your Stop and of the switch that lets clean changes go in alone. An older backup of Cain can't undo them, or the pause; only your own tap can.
+- Whatever Keeper can't read counts as stopped, off or paused. Cain doesn't use this yet. Your Stop and your Ship cards work as before.
+- A Stop, a switch off or a pause cancels any tap still on its way for that hold, and a restored backup can't bring back a used tap or a replaced Ship key. After this update, after a restore and after Keeper was off over 10 minutes, confirm the Ship key again before a tap counts here.
+- If Cain's App cancels your taps for one hold three times in a day, Keeper tells you once, even across a restart.
+- If Keeper can't write its own record of this, or can't read or write its lists of what failed and of the code each version was named with, it tells you once, and takes no new name for a version until a restart finds them whole. A list missing on a disk that had them is never taken as a fresh start, and a list that has lost or changed any code Keeper already took counts as broken however well it reads. If Keeper says its first-start marker is missing, confirm the Ship key again at the device: that is the way back, and every version that failed stays held.
+- What failed, and the code each version was named with, are also kept in lists your backups leave out. If you ever go back to an older Keeper, what fails while it runs isn't remembered here.
+- Nothing for you to do. As after every Keeper update, any rollback drills recorded for Cain have to be run again, once, after the Keeper updates now being built are all in.
+
 ## 0.3.0
 
 - **Keeper now notices by itself when a new Harness version doesn't come up working**, and tells you once on your phone, without Cain or Discord. It says once more when Harness has worked again for 15 minutes.

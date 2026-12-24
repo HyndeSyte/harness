@@ -1077,6 +1077,66 @@ messages still owed to the old check are dropped.
   that hangs later than about 5 minutes in among them; the same version installed again; the wrong code under the right
   version number (the build id is logged, not checked); a channel that doesn't reach your phone.
 
+## What Keeper holds about installs (0.4.0)
+
+For installs that may one day go in with no tap. None does today, and Cain's link doesn't
+use this yet.
+
+- **The pause** starts when the install watch (`harness_alert`) finds a bad new Harness version. Only your tap ends it.
+- **What failed** is kept for good: the version, and its head if the link named it before the install. A failed version
+  never counts as well again, even reinstalled and working (its "working again" message still comes). Once named, a version
+  keeps its head for good (`drill-spent/hold-heads`, appended, which backups leave out): the same word again changes
+  nothing, another head for it is refused, and so is a head or version that failed. The list of names Keeper works from holds
+  at most 20: a name makes room once its version was judged, and a name for a version not installed goes after 14 days (its
+  head stays bound). What failed is also appended, one line each, to `drill-spent/hold-failed`, which backups leave out and
+  every start reads back whole. A line there not read whole, or not written, pages you once and shows as `journal_ok` and
+  `journal_error` in `GET /installs`. The next start writes the file again whole (a temporary file, then a rename) from every
+  failed one in the state, the mark and the file, so a torn line is cleared there and `journal_ok` comes back only once the
+  file holds them all. An append always starts on a line of its own, so a torn line never swallows the next.
+- **The bindings are verified or not used.** `hold-heads` is made empty at Keeper's first start on this disk (with
+  `drill-spent/hold-init`), and never made again after that: an append opens it without creating it. Every read needs both
+  files, and it is read again whenever its size, time or file changes. Each name Keeper takes records a checkpoint, the
+  number of binding lines and a digest of them, in the state and in the mark; a file with fewer lines than that, or whose
+  first lines no longer match it, is a fault no start clears, however well the shorter file reads. Missing, with a line not
+  whole, not read, short of the checkpoint, an append or sync that fails, or with `hold-init` missing (checked at every read,
+  not only at a start), it pages you once (saved with the call or start that found it, so a restart neither repeats nor loses
+  it) and shows as `heads_ok` and `heads_error`: no head is named until a start reads it whole and has added each failed
+  version's bound head, no head counts as `not failed`, and a version that fails is held by every head Keeper still knows for
+  it, never by an empty one taken as "none named". A failed append to `hold-failed` also stops new names until a start. One
+  torn last line (a power cut during an append) is cut at the start (a temporary file, then a rename) only when it lies past
+  the checkpoint and the mark was read; a damaged line Keeper had taken, a torn line before others, or a start with no mark
+  keeps the file as it is, pages, and names stay refused. A head counts as `not failed` only if it is the one bound to that
+  version; any other is `not named`, and `why` says so.
+- **If `hold-init` is missing** on a disk that ran 0.4.0 (a restore onto an empty `drill-spent`, or a first start that wrote
+  `hold-heads` but not `hold-init`), the page says so. Your way back: confirm the Ship key again at the device (key-code,
+  then key-confirm). That writes `hold-init` and takes `hold-heads` as it is now as the new checkpoint. Every failed version
+  stays held; a binding lost with the disk is gone, though a version still in the list of names keeps its head there.
+- **One save for each call.** Inside a tap, a Stop or a start, a fault found or a mark written is saved by that call's own
+  save, so a call refused for a save that failed leaves nothing of it on disk.
+- **Your Stop and your switch** (whether clean changes may go in alone): Keeper's own copy, out of reach of a restore of Cain.
+- **Stricter or looser.** Cain's App token can stop, switch off or pause. Looser takes a word the link's Ship key signs for
+  your tap, with a challenge from Keeper that works once, for 10 minutes. Every Stop, switch off, pause or bad install voids
+  the open challenge of its own hold, whether a tap was on record or not, so a word asked for before it is refused after it.
+  When Cain's token cancels a tap on its way three times in a day for one hold, you are paged once that day; the
+  times and the notice are kept in the hold, so a restart doesn't reset them. A rotation of the Healthchecks key voids open
+  challenges but trusts no enrollment the hold didn't already; only your key-confirm does.
+- **Not known is held.** A state that is damaged, an older Keeper's or put back from a backup is held until you tap again. A
+  mark Keeper's backups leave out (`drill-spent/hold-mark`) tells that from a power cut, which costs no tap; but after a stop
+  of over 10 minutes the Ship key must be confirmed again (key-code, key-confirm) before a tap counts, and a challenge is
+  refused until then with "the Ship key isn't confirmed: confirm it again at the device". It carries a
+  counter that goes up at every hold, every spent challenge and every change of the Ship key or its enrollment (a new pin, a
+  key-confirm, a rotation attested); a state behind it counts as restored. The Ship key counts here only as that mark names
+  it (its enrollment and fingerprint), never the state's own copy, and only while it is confirmed, so a restored,
+  rotated-out key can't loosen anything. With no mark file (0.4.0's first start, or `drill-spent/hold-init` there and the
+  mark gone: a restore) no key counts until you confirm it again.
+- **A failed read is not known.** The first Supervisor read that fails or can't be read makes the installed version "not known".
+- **A mark not written** pages you once (Keeper's own alert check), and `GET /installs` shows `mark_ok` and `mark_error`
+  until one is written again. Until then, the next start holds everything as if restored.
+- **It never says yes yet:** Keeper keeps no record that its watch was drilled.
+- **What it can't do.** A Stop counts here only once the link told Keeper. After this update, a restore, a stop of over 10 minutes or with the mark
+  gone, confirm the Ship key again (key-code, key-confirm) before a tap counts here. A downgrade to an older Keeper keeps no hold: what
+  failed while it ran isn't known, and only `drill-spent/hold-failed` brings back what failed before.
+
 ## Its service
 
 On Home Assistant's internal App network only (port 8097, no host port), each call with the calling
@@ -1105,6 +1165,9 @@ App's token (`Authorization: Bearer <token>`):
 - `POST /rotation/attest` (Cain's token only, 0.1.9): `{attestation}`, your tap on the link's card, signed by the
   link's Ship key and checked against the pinned, confirmed key; (0.1.10) version 2, bound to that enrollment, the old
   key's id and that challenge, which it spends.
+- `GET /installs?app=&version=&head=` (Cain's token only, 0.4.0): what is held and why, the installed version's `state`,
+  whether the one `offered` failed or isn't the head named for that version, `mark_ok`, `mark_error`, `journal_ok`, `journal_error`, `heads_ok` and `heads_error`; the enrollment nested under `enrollment`, so it never
+  overrides the answer. `POST /installs`: `{do: stop | ask | pause | challenge | word}` (`hold.ts`).
 
 From inside Keeper's own container only, on its own loopback listener (0.1.6: `127.0.0.1:8096`, never the
 App network's): `drill-record`, `phone-test`, `phone-confirm <code> <check>...`, `key-confirm <fingerprint>

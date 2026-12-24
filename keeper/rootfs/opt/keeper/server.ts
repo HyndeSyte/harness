@@ -40,7 +40,8 @@
 // The confirm commands' real gate is the container's network mode (host_network: false, config.yaml): only a
 // process inside Keeper's own container reaches its loopback. The codes in the log aren't secret from anyone
 // who can read Keeper's log; they show the confirmer read the log for that very challenge.
-import { SLUG, type Keeper } from "./core.ts";
+// (0.4.0) GET, POST /installs: Cain's App only (hold.ts).
+import { REGISTRAR, SLUG, type Keeper } from "./core.ts";
 
 export const MAX_BODY = 4096;
 export const LOCAL = new Set(["/drill-record", "/phone-test", "/phone-confirm", "/key-confirm", "/missed-heartbeat", "/missed-heartbeat-confirm", "/accept-limits", "/hc-key", "/key-code", "/backup-check", "/drill-state"]);
@@ -125,6 +126,10 @@ export async function handle(k: Keeper, req: Request, ip: string, log: (m: strin
   if (req.method === "GET" && url.pathname === "/last") {
     const l = k.st.last[caller];
     return json(l ? { app: caller, id: l.id, kind: l.kind, line: l.line, at: new Date(l.at).toISOString() } : { app: caller, id: null });
+  }
+  if (url.pathname === "/installs" && caller === REGISTRAR && (req.method === "GET" || req.method === "POST")) {
+    const q = (n: string) => url.searchParams.get(n) ?? "", r = req.method === "GET" ? k.hold.view(q("app"), q("version"), q("head")) : k.hold.tell(await body(req));
+    return json({ ...r.body, enrollment: k.enrollment() }, r.status);   // nested: it can't override the answer
   }
   log(`refused ${req.method} ${url.pathname} from ${caller}: no such route`);
   return json({ status: "no such route" }, 404);

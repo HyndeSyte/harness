@@ -20,7 +20,7 @@
 // The owner's commands go to the loopback listener (127.0.0.1:8096), never the App network's (0.1.6).
 //   bun main.ts selftest              the image's own check (CI): the code loads and the version reads
 // Its state is /data/state.json, written whole (temp file, fsync, rename). Nothing of it is in /share.
-import { closeSync, constants as FS, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants as FS, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { appName, BACKUP_CHECK_BUSY, BACKUP_KEY_SENTINEL, inWords, BACKUP_KEY_TMP_PREFIX, BACKUP_KEYS_DIR, CHECK_CONTROL_FILE, DRILL_SPENT_DIR, DRILL_SPENT_SENTINEL, HEARTBEAT_MS, type HcCheck, KEY_FILE, KEY_TMP_PREFIX, Keeper, LEGACY_KEY_TMP, OLD_KEY_FILE, POLL_MS, type State } from "./core.ts";
@@ -161,11 +161,15 @@ const log = (m: string) => console.log(`[keeper] ${m}`);
 // A file written whole: a temporary file beside it, created exclusively (O_EXCL, so never one that already exists)
 // with mode 0600 from its first byte, the body written and fsynced, then renamed into place and the folder fsynced
 // (0.1.8), so the state's counter is on disk before /armed answers with it.
+// (0.4.0)
+function writeAll(fd: number, b: Buffer, write: (fd: number, b: Buffer, o: number) => number = writeSync): void {
+  for (let o = 0, n; o < b.length; o += n) if (!((n = write(fd, b, o)) > 0)) throw new Error("nothing written");
+}
 export function writeWhole(path: string, body: string, onTemp?: (tmp: string) => void, tmpPath?: string): void {
   const tmp = tmpPath ?? `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL, 0o600);
   try {
-    try { writeSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeAll(fd, Buffer.from(body)); fsyncSync(fd); } finally { closeSync(fd); }
     onTemp?.(tmp);
     renameSync(tmp, path);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
@@ -431,6 +435,25 @@ export function localFetch(k: Keeper, log: (l: string) => void) {
   };
 }
 
+// (0.4.0) hold.ts's mark and the lists beside it (DOCS.md). A line not whole reads as null. hold-heads is made only by init.
+export function holdMark(dir = DRILL_SPENT_PATH, write?: (fd: number, b: Buffer, o: number) => number) {
+  const path = join(dir, "hold-mark"), tmp = `${path}.tmp`, failed = join(dir, "hold-failed"), heads = join(dir, "hold-heads"), init = join(dir, "hold-init");
+  const append = (file: string, v?: unknown, make = true): void => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(file, FS.O_RDWR | FS.O_APPEND | (make ? FS.O_CREAT : 0), 0o600), n = fstatSync(fd).size, b = Buffer.alloc(1);
+    try { if (n) readSync(fd, b, 0, 1, n - 1); if (v) writeAll(fd, Buffer.from(`${n && b[0] !== 10 ? "\n" : ""}${JSON.stringify(v)}\n`), write); fsyncSync(fd); } finally { closeSync(fd); }
+  };
+  const whole = (file: string, t: string): void => { rmSync(`${file}.tmp`, { force: true }); writeWhole(file, t, undefined, `${file}.tmp`); };
+  return { read: (): any => readJson(path), write: (v: unknown): void => {
+    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); rmSync(tmp, { force: true }); writeWhole(path, JSON.stringify(v), undefined, tmp); } catch (e) { rmSync(path, { force: true }); throw e; }
+  }, failed: (): unknown[] => {
+    let text = ""; try { text = readFileSync(failed, "utf8"); } catch (e: any) { if (e?.code !== "ENOENT") throw e; }
+    return text.split("\n").flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return [null]; } });
+  }, fail: (f: unknown) => append(failed, f), heads: () => readFileSync(heads, "utf8"), bind: (f: unknown) => append(heads, f, false),
+  stamp: (): string => { const s = statSync(heads); return `${s.ino} ${s.size} ${s.mtimeMs}`; }, mend: (t: string) => whole(heads, t),
+  put: (l: unknown[]): void => whole(failed, l.map((f) => `${JSON.stringify(f)}\n`).join("")),
+  inited: (): boolean => existsSync(init), init: (): void => { append(heads); append(init, { at: Date.now() }); } };
+}
 async function serve(): Promise<void> {
   const token = process.env.SUPERVISOR_TOKEN ?? "";
   delete process.env.SUPERVISOR_TOKEN;
@@ -472,6 +495,7 @@ async function serve(): Promise<void> {
   const held = await sup.selfOptions().catch(() => null);
   if (held) k.useOptions(held);
   else k.optionsUnreadable();                     // (0.1.9) counts as the old option present until a read answers
+  k.hold.file = holdMark();
   k.start();
   const o = k.opts;
   log(`Keeper ${version} watching ${o.watch.join(", ") || "nothing"}; Healthchecks ${k.armable() ? "set" : "not all set, so the keeper is not armable"}`);
@@ -497,7 +521,7 @@ async function serve(): Promise<void> {
   readReports();
   setInterval(readReports, POLL_MS);
   // (0.3.0) The install watch (install.ts): handed nothing that restarts, installs, backs up or restores. Off until harness_alert is set.
-  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
+  const installs = new InstallWatch({ now: Date.now, mono: () => performance.now(), alert: () => k.installAlert(), info: sup.appInfo, read: (url, signal) => readReport(url, undefined, signal), ping: hcPost, hold: k.hold, recs: () => (k.st.installs ??= {}), save: () => { k.save(); }, log, name: appName });
   const watchInstalls = () => { void installs.poll(k.opts.report).catch(() => {}); };
   watchInstalls();
   setInterval(watchInstalls, POLL_MS);
