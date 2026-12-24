@@ -53,6 +53,7 @@ class Signed:
     text: str
     about: str
     label: str
+    bound: bool = False                # his words and `about` hashed to what the device signed (said_digest)
 
 
 def _b64(text) -> bytes:
@@ -64,13 +65,24 @@ def _b64(text) -> bytes:
         raise NotHis("the signed message isn't one") from None
 
 
+def said_digest(salt: str, about, text: str) -> str:
+    """What a device signs for its words (surface/shared/talk.ts saidDigest, the same bytes; the vectors both
+    sides are tested against are tests/fixtures/site-said-vectors.json): the SHA-256, in hex, of the lead, the
+    32 bytes of a salt sealed with the words, then `about` and the text, each as UTF-8 behind its length in 4
+    bytes, `about` behind one byte saying whether there is one."""
+    a = b"" if about is None else about.encode("utf-8")
+    t = text.encode("utf-8")
+    return hashlib.sha256(b"heycain-said v1\n" + bytes.fromhex(salt) + (b"\x00" if about is None else b"\x01")
+                          + len(a).to_bytes(4, "big") + a + len(t).to_bytes(4, "big") + t).hexdigest()
+
+
 def read(proof, now: datetime) -> Signed:
     """The link's answer for one copy, checked: shape, key against device id, signature, send time."""
     m = proof.get("message") if isinstance(proof, dict) else None
     said = proof.get("said") if isinstance(proof, dict) else None
-    if not isinstance(m, dict) or set(m) != FIELDS or not isinstance(said, dict) \
+    if not isinstance(m, dict) or set(m) - {"said"} != FIELDS or not isinstance(said, dict) \
             or m["v"] != 1 or isinstance(m["v"], bool) or m["purpose"] != "heycain-message" \
-            or not all(isinstance(m[k], str) and m[k].isascii() for k in FIELDS - {"v"}) \
+            or not all(isinstance(m[k], str) and m[k].isascii() for k in set(m) - {"v"}) \
             or not re.fullmatch(r"[0-9a-f]{16}", m["device"]) or not re.fullmatch(r"[0-9a-f]{32}", m["nonce"]) \
             or not isinstance(said.get("text"), str) or not said["text"].strip():
         raise NotHis("the signed message isn't one")
@@ -89,10 +101,22 @@ def read(proof, now: datetime) -> Signed:
         raise NotHis("it took more than 5 minutes to get here")
     if age < -AHEAD_S:
         raise NotHis("that device's clock is ahead")
+    bound = "said" in m
+    if bound:
+        # A page that signs its words: they must be the very ones. One that doesn't (an older page) is read as
+        # before, and its change waits on a card (runner._on_change).
+        salt, a = said.get("salt"), said.get("about")
+        try:
+            same = isinstance(salt, str) and re.fullmatch(r"[0-9a-f]{64}", salt) and (a is None or isinstance(a, str)) \
+                and said_digest(salt, a, said["text"]) == m["said"]
+        except UnicodeError:
+            same = False
+        if not same:
+            raise NotHis("its words aren't the ones his device signed")
     about = said.get("about") if isinstance(said.get("about"), str) else ""
     label = proof.get("label") if isinstance(proof.get("label"), str) else ""
     return Signed(m["device"], same_key(proof["key"]), m["nonce"], at.astimezone(timezone.utc), said["text"], about[:80],
-                  label if re.fullmatch(r"[A-Za-z][A-Za-z ]{0,39}", label) else "a device")
+                  label if re.fullmatch(r"[A-Za-z][A-Za-z ]{0,39}", label) else "a device", bound)
 
 
 def same_key(key) -> str:
@@ -121,9 +145,11 @@ def code(device: str) -> str:
 
 
 def ask_text(s: Signed) -> str:
-    return (f"Your site on {s.label} asked to change your calendar for the first time. That device shows the code "
-            f"{code(s.device)} under the message box on your site. Same code here? A thumbs up lets that device "
-            "change your own calendar from your site. A different code, or not you: leave this alone.")
+    # The code leads: it is the one thing here his device vouches for. The label is the link's word, said as such.
+    return (f"Code {code(s.device)}. A device asked to change your calendar from your site for the first time "
+            f"(your site says it is {s.label}). Give this a thumbs up only if this exact code is under the message "
+            "box on your screen now: it lets that device change your own calendar from your site. A different "
+            "code, or not you: leave this alone.")
 
 
 def told_text(mark: dict, what: str) -> str:
@@ -131,7 +157,7 @@ def told_text(mark: dict, what: str) -> str:
     said = " ".join(str(mark.get("text") or "").split())[:200]
     return (f"From your site on {mark.get('label') or 'a device'} (code {code(str(mark.get('device') or ''))}): "
             f"{what}" + (f" It was sent as: \"{said}\"." if said else "")
-            + " If that wasn't you, say \"undo that\" here.")
+            + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
 
 
 WAITING = ("Not done: that device isn't cleared to change his calendar from his site. A message in his Discord DM "
@@ -196,8 +222,14 @@ class Devices:
         """Whether this device may change his calendar. One not listed is asked for his thumbs up (one message
         at most every ASK_AGAIN). Raises the API's error when Discord can't be read: nothing is decided."""
         row = self._row(s.device)
-        if row.get("key") == s.key and row.get("state") == "listed":
-            return True
+        if row.get("state") == "listed":
+            # Listed: his thumbs up is read again each time (taken off, it is off the list and asked anew). A row
+            # another key holds is never written over.
+            if row.get("key") != s.key:
+                return False
+            if self.stands(s.device, s.key):
+                return True
+            row = {}
         now = self.ledger.now()
         if row.get("key") == s.key and row.get("state") == "asked":
             if self._thumbed(row):
