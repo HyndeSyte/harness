@@ -33,6 +33,7 @@ describe("the days ahead", () => {
     // How long before it he is alerted: minutes, none (null), or not known (left out); and when that was last read.
     for (const a of [0, 30, 40320, null]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = MADE; })).toBeNull();
     expect(edit((d) => (d.read.alerts = null))).toBeNull();
+    for (const a of [0, 30, null]) for (const alerts of [null, undefined]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = alerts; })).toBe("events[2]: a: his reminder settings weren't read");
     for (const a of [-1, 1.5, 40321, "30"]) expect(edit((d) => (d.events[2].a = a))).toStartWith("events[2]: a:");
     expect(edit((d) => (d.read.alerts = "today"))).toStartWith("read:");
     expect([edit((d) => (d.remind = true)), edit((d) => (d.remind = false)), edit((d) => (d.remind = "on"))]).toEqual([null, "remind: not true or left out", "remind: not true or left out"]);

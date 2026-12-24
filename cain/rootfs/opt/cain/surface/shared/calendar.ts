@@ -44,7 +44,9 @@ export interface DayEvent {
   r?: true; // one of a series
   g?: true; // it has other people on it
   o?: string; // a drive's or a school run's: the k of the event it is for, when that is in the parcel
-  a?: number | null; // how many minutes before it his own calendar alerts him; null: he chose none; left out: not known
+  // How many minutes before it his own calendar alerts him: of several pop-ups the nearest its start, and his calendar's
+  // usual one where the event has none of its own. null: he chose none. Left out: not known. Never without read.alerts.
+  a?: number | null;
 }
 export interface DaysAhead {
   v: typeof CALENDAR_V;
@@ -57,7 +59,7 @@ export interface DaysAhead {
   read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
-  remind?: true; // reminders are really on at home: only then does a device show one. The link's own word, from its switch
+  remind?: true; // reminders are really on at home: only then does a device show one. Never the sender's word: the link's, once the site has said so
 }
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
@@ -127,6 +129,7 @@ export function daysProblem(d: unknown): string | null {
     if (place < last) return `events[${i}]: not by s, then k`;
     keys.add(x.k);
     last = place;
+    if (x.a !== undefined && read.alerts == null) return `events[${i}]: a: his reminder settings weren't read`;
   }
   if (d.remind !== undefined && d.remind !== true) return "remind: not true or left out";
   if (!Array.isArray(d.work) || d.work.length > WORK_MAX) return `work: not at most ${WORK_MAX}`;
