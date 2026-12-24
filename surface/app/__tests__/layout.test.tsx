@@ -99,13 +99,13 @@ describe("Home's layout by window width", () => {
   test("on a desktop what Cain is doing goes under the tiles once the cards alone fill the left", () => {
     const order = (col: string) => screen.getAllByTestId(/^sec-/).filter((n) => screen.getByTestId(col).contains(n)).map((n) => n.getAttribute("data-testid"));
     show(1400);
-    expect([order("split-main"), order("split-side")]).toEqual([["sec-needs", "sec-next", "sec-motion"], ["sec-areas"]]);
+    expect([order("split-main"), order("split-side")]).toEqual([["sec-needs", "sec-next", "sec-motion"], ["sec-areas", "sec-alerts"]]);
     cleanup();
     const item = makeFixture(now).items[0];
     mockState.board = boardOf({ items: Array.from({ length: 8 }, (_, i) => ({ ...item, id: `Y${i}` })) });
     try {
       show(1400);
-      expect([order("split-main"), order("split-side")]).toEqual([["sec-needs"], ["sec-areas", "sec-next", "sec-motion"]]);
+      expect([order("split-main"), order("split-side")]).toEqual([["sec-needs"], ["sec-areas", "sec-next", "sec-motion", "sec-alerts"]]);
     } finally {
       mockState.board = boardOf();
     }
