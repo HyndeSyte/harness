@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildSnapshot, gitEnv, makePolicy, parseRowSeen, rowEdits, rowSeenText, treeSource, type RowSeen } from "./lib";
+import { buildSnapshot, gitEnv, makePolicy, rowEdits, treeSource, type RowSeen } from "./lib";
 import { linesCheck } from "./tools/lines-check";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -105,41 +105,12 @@ describe("a row's edit against its line, by the record's commits", () => {
     expect(r.read().P1).toEqual([false, "2026-12-02T10:00:00.000Z"]);
   });
 
-  test("a run reads only the commits since the last one, by the exporter's state, and says what a whole read says", () => {
-    const r = record(["P1", "P2", "P3"]);
-    // The state after a run, through its file; `edit` changes what it says the commits said.
-    const after = (seen: RowSeen | null, edit = (t: string) => t) => {
-      const commit = r.git(["rev-parse", "HEAD"]);
-      return parseRowSeen(edit(rowSeenText(buildSnapshot(r.dir, policy, NOW, { seq: 1, commit, policy: "0".repeat(64) }, treeSource(r.dir, commit), seen).seen!)));
-    };
-    const same = (seen: RowSeen) => { expect(r.read(seen)).toEqual(r.read()); return r.read(seen); };
-    r.step("2026-12-02T10:00:00Z", { P1: { who: "Robin" }, P2: { who: "Robin", written: "2026-12-02T09:59:59Z" } });
-    let seen = after({});
-    expect(same(seen)).toEqual({ P1: [false, "2026-12-02T10:00:00.000Z"], P2: [true, "2026-12-02T09:59:59.000Z"], P3: [true, "2026-11-20T00:00:00.000Z"] });
-    r.step("2026-12-02T11:00:00Z", { P1: { written: "2026-12-02T10:59:59Z" }, P2: { waits: "The paint" }, P3: { next: "Paint it." } });
-    expect(same(seen)).toEqual({ P1: [true, "2026-12-02T10:00:00.000Z"], P2: [false, "2026-12-02T11:00:00.000Z"], P3: [false, "2026-12-02T11:00:00.000Z"] });
-    seen = after(seen);
-    same(seen);
-    // Nothing before the last read is read again: a time the state alone gives is the one that shows.
-    const told = after(seen, (t) => t.replaceAll(String(Date.parse("2026-12-02T11:00:00Z")), String(Date.parse("2026-12-02T08:00:00Z"))));
-    r.step("2026-12-02T12:00:00Z", { P1: { who: "Cain" } });
-    expect(r.read(told)).toMatchObject({ P1: [false, "2026-12-02T12:00:00.000Z"], P3: [false, "2026-12-02T08:00:00.000Z"] });
-    // An edit from before what a whole read goes back to is let go.
-    for (const state of [seen, null]) expect(rowEdits(r.dir, "HEAD", [], NOW.getTime() + 30 * 86_400_000, state)).toEqual(new Map());
-    // A line with an older time than that read went back to, a rewritten history or a damaged state: all are read whole.
-    r.step("2026-12-02T12:30:00Z", { P2: { written: "2026-11-01T10:00:00Z" } });
-    expect(same(told).P3).toEqual([false, "2026-12-02T11:00:00.000Z"]);
-    const late = after({}, (t) => t.replaceAll(String(Date.parse("2026-12-02T11:00:00Z")), String(Date.parse("2026-12-02T08:00:00Z"))));
-    r.step("2026-12-02T12:40:00Z", {});
-    r.git(["checkout", "-q", "--orphan", "again"]);
-    r.git(["commit", "-qam", "All of it"], "2026-12-02T13:00:00Z");
-    same(late);
-    // A commit taken back since takes its edit with it.
+  test("a commit taken back since takes its edit with it", () => {
+    const r = record();
     r.step("2026-12-02T14:00:00Z", { P1: { next: "Oil it." } });
-    const back = after({});
+    expect(r.read()).toEqual({ P1: [false, "2026-12-02T14:00:00.000Z"] });
     r.git(["reset", "-q", "--hard", "HEAD~1"]);
-    same(back);
-    for (const bad of [{ commit: "--all", since: 0, rows: {} }, { commit: 5 }, null, "x"]) same(parseRowSeen(JSON.stringify({ rows: {}, commits: bad })));
+    expect(r.read()).toEqual({ P1: [true, "2026-11-20T00:00:00.000Z"] });
   });
 
   test("with no commits to read, or a cut-off history, it says so, and the exporter's state stands in", () => {

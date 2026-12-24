@@ -2,7 +2,7 @@
 
 ## 0.35.16
 
-- When who has an item, or what it waits for, changes and its line on your site doesn't, Cain is asked to write that line again, at each check-in until he does.
+- When an item's words change and its line on your site doesn't, Cain is asked to write that line again, at each check-in until he does.
 - When the whole file of lines is sent at once, a new or changed line that names an item number, a file, a pull request or a commit is refused too, with the line and the word. Lines already there don't hold anything up.
 - An item's line on your site no longer reads as out of date, or the item as just moved, only because whoever has it said they still do. Someone new taking it still counts.
 - When an item and its line are changed together, the line no longer reads as out of date. Your site goes by which change came last in the record, not by the time it looked.

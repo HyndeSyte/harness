@@ -71,19 +71,22 @@ describe("a new item without its line", () => {
   });
 });
 
-describe("a line older than its row's Who or Waits for", () => {
+describe("a line older than its row's last edit", () => {
   const row = (set: Record<string, string>) => ({ op: "row", item: "P33", base: base("P33"), set });
-  test("is owed when either changes, not when the line is written with it", () => {
-    for (const set of [{ Who: "Sam" }, { "Waits for": "the paint to dry" }]) {
+  test("is owed when any cell changes, not when the line is written with it", () => {
+    for (const set of [{ Who: "Sam" }, { "Waits for": "the paint to dry" }, { "Next step": "Paint it" }, { Item: "Another name" }, { "Done when": "It shines" }]) {
       expect(run([row(set)])).toMatchObject({ state: "ok", owed: { count: 1, items: ["P33"] } });
       expect(run([row(set), { op: "line", item: "P33", base: base("P33"), set: {} }]).owed).toBeUndefined();
     }
   });
-  test("a note, another cell or a sort of either file makes none old", () => {
+  test("a note, a hold, the same text again, other spacing or a sort of either file makes none old", () => {
     const sorted = (t: string) => t.replace(/(\| P33 .*\n)(\| P44 .*\n)/, "$2$1");
     const sort = (path: string, t: string) => ({ op: "put", path, content: sorted(t), base: blobSha(t) });
+    const spaced = PENDING.replace(/^\| P33 \| /m, "|  P33 |   ").replace(/\n/g, "\r\n"), who = /^\| P33 \|[^|]*\|\s*([^|]*?)\s*\|/m.exec(PENDING)![1];
     expect(sorted(PENDING)).not.toBe(PENDING);
-    for (const ops of [[{ op: "note", item: "P33", text: "Sam rang" }], [row({ "Next step": "Paint it" })], [sort(P, PENDING), sort(S, LINES)]]) {
+    expect(spaced).toContain("|  P33 |   ");
+    for (const ops of [[{ op: "note", item: "P33", text: "Sam rang" }], [{ op: "take", item: "P33", for: "chat: paint" }],
+      [row({ Who: who }), { op: "note", item: "P33", text: "x" }], [{ op: "put", path: P, content: spaced, base: blobSha(PENDING) }], [sort(P, PENDING), sort(S, LINES)]]) {
       const out = run(ops);
       expect([out.state, out.owed, out.old]).toEqual(["ok", undefined, {}]);
     }
@@ -95,6 +98,13 @@ describe("a line older than its row's Who or Waits for", () => {
     for (const t of ["2026-11-09T12:00:00.000Z", FAR, at(6), "soon"]) expect(put(t)).toEqual(["P33"]);
     for (const t of [at(-1), at(0), at(4)]) expect(put(t)).toBeUndefined();
     expect(put(at(0), wrote(FAR))).toBeUndefined();   // the time before was no time at all
+  });
+  test("a line op is later than the Written it replaces, though its clock is a little behind; a time far ahead is replaced by now's", () => {
+    for (const [was, now] of [[at(4), at(4).replace(".000Z", ".001Z")], [at(-9), at(0)], [FAR, at(0)], ["soon", at(0)]]) {
+      const out = run([row({ "Next step": "Paint it" }), { op: "line", item: "P33", base: base("P33"), set: {} }], { [P]: PENDING, [S]: wrote(was) });
+      expect([out.owed, out.old]).toEqual([undefined, {}]);
+      expect(/\| P33 .*\| (\S+) \|\n/.exec(out.writes.get(S))![1]).toBe(now);
+    }
   });
   test("an old time is let go once its line is written again or gone, and kept while the lines can't be read", () => {
     const old = { P33: "2026-11-10T12:00:00.000Z" }, now = T0.getTime();

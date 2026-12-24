@@ -278,13 +278,9 @@ revision, above: it is one of the files read from the commit's tree).
   reads them back to the oldest Written, or 14 days if that is longer, and only times leave it. The lines check asks
   the same function, so it gives the site's answer. The same text again, a sort, or a renewed hold is no edit.
   If the row's last edit came with, or before, a new Written, the edit counts as no later than that Written; else as after it.
-- **A run reads only the commits since the last one.** With `--key`, `surface.row-seen.json` keeps the commit last read
-  and, per row, the time of its last edit and whether its line came with it or later. So a dry run and the upload after it read
-  the commits once. All of them are read again when that commit isn't in the history, a line's Written is older than
-  that read went back to, or the state is lost.
 - **A Written more than 5 minutes ahead** says nothing: the line isn't fresh, and it doesn't make its row look moved.
 - **Where git can't give the commits** (a dry run with no revision, a cut-off history, a read past 2 minutes; the last
-  two leave a `note:` on stderr, which Cain's feed logs), Who and Waits for alone count, by what the
+  two leave a `note:` on stderr), Who and Waits for alone count, by what the
   exporter saw: with `--key`, the exporter
   keeps its own state beside the key, with its other state (`surface.row-seen.json`, mode 0600, beside
   `surface.last-upload.json` and `surface.push-failures.json`). Per open row it holds a digest of the

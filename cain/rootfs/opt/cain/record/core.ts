@@ -9,7 +9,7 @@
 // take, pass and release. Anyone may file a note on any item (state/notes/<item>.md,
 // also the keeper's own), so his words always reach its holder.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, toOpenRow, toTime, type SurfaceLine } from "../surface/export/lib.ts";
+import { SURFACE_COLUMNS, SURFACE_FILE, linePrivate, lineProblem, markedPrivate, normalise, openTable, surfaceLines, tables, toTime, writtenAt, type SurfaceLine } from "../surface/export/lib.ts";
 
 export type RowField = "Item" | "Who" | "Next step" | "Waits for" | "Done when";
 export const LINE_FIELDS = ["Area", "Theme", "Title", "Status", "Waits", "Done", "Move", "Asked"];
@@ -494,17 +494,17 @@ export const owedText = (o: Owed) => `a line on his site for ${o.items.join(", "
 const linesOf = (text: string | null): SurfaceLine[] | null => {
   try { return text === null ? null : surfaceLines(text); } catch { return null; }
 };
-// Old lines: by item, the Written its line had when the row's Who or Waits for changed. Still old until it is written again:
-// a later Written, and not over 5 minutes past now. A time that isn't one, or is past that, counts for nothing.
+// Old lines: by item, the Written its line had when its row's text changed (any cell, by the site's own reading: rowEdits).
+// Still old until it is written again: a later Written, and not over 5 minutes past now; any other counts for nothing.
 type Old = Record<string, string>;
 export function stillOld(surface: string | null, old: Old, now: number): Old {
-  const time = (w: string) => { const t = toTime(w, now); return t !== null && t <= now + 5 * 60_000 ? t : -Infinity; }, lines = linesOf(surface);
-  return lines ? Object.fromEntries(Object.entries(old).filter(([id, was]) => lines.some((l) => l.id.toUpperCase() === id && time(l.written) <= time(was)))) : old;
+  const lines = linesOf(surface);
+  return lines ? Object.fromEntries(Object.entries(old).filter(([id, was]) => lines.some((l) => l.id.toUpperCase() === id && writtenAt(l.written, now) <= writtenAt(was, now)))) : old;
 }
 // The ones this change made.
 function oldLines(before: string | null, after: string | null, were: string | null, surface: string | null, now: number): Old {
-  const asks = (t: string | null) => { try { return new Map(openTable(t ?? "").rows.map(toOpenRow).map((r) => [r.id.toUpperCase(), `${r.who}\n${r.waits?.trim() ?? ""}`])); } catch { return new Map<string, string>(); } };
-  const a = asks(before), b = asks(after), had = new Map((linesOf(were) ?? []).map((l) => [l.id.toUpperCase(), l.written]));
+  const rows = (t: string | null) => { try { return new Map(openTable(t ?? "").rows.map((r) => [r.cells.id.toUpperCase(), cells(r.raw).join("\n")])); } catch { return new Map<string, string>(); } };
+  const a = rows(before), b = rows(after), had = new Map((linesOf(were) ?? []).map((l) => [l.id.toUpperCase(), l.written]));
   return stillOld(surface, Object.fromEntries([...had].filter(([id]) => a.has(id) && b.has(id) && a.get(id) !== b.get(id))), now);
 }
 // Each open item, once, with no line of its own (none, two, or one whose Written is empty) or an old one; a row marked
@@ -1580,7 +1580,8 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (text === null || !linesOf(text)) { setAside.push(id); continue; }
     const set = Object.fromEntries(Object.entries(o.set).map(([k, v]) => [k.toLowerCase(), v])), up = linesOf(text)!.find((l) => l.id.toUpperCase() === id);
     if (up?.move === "you" && (set.move ?? "you").trim().toLowerCase() !== "you" && o.written !== up.written) { unnamed[id] = up.written; continue; }
-    const e = setLine(text, id, { ...set, written: iso });
+    // Later than the Written it replaces, so a clock that is a little behind can't leave it old.
+    const e = setLine(text, id, { ...set, written: new Date(Math.max(at.getTime(), writtenAt(up?.written, at.getTime()) + 1)).toISOString() });
     if ("rejected" in e) return rejected(e.rejected);
     if ("conflict" in e) return conflict(e.conflict);
     const why = lineWhy(linesOf(e.text)!.find((l) => l.id.toUpperCase() === id)!, at.getTime(), current(PENDING_PATH));
@@ -1599,7 +1600,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   }
   const mayBe = asksUp(current(PENDING_PATH), safe(current, SURFACE_FILE), asks), still = { ...unnamed, ...mayBe }, not = Object.keys(unnamed);
   const ops = Object.entries(still).map(([item, written]) => JSON.stringify({ op: "line", item, base: rowHash(openRow(current(PENDING_PATH), item) ?? ""), written,
-    set: { Move: "cain", Waits: "<what comes next>" } }));
+    set: { Move: "cain", Waits: "" } }));
   const note = [off.note, not.length && `the line op for ${not.join(", ")} doesn't name the ask now up (its line's Written), so it stays`,
     ops.length && `still asking him: ${Object.keys(still).join(", ")}. If he settled it, send ${ops.join(" and ")}`].filter(Boolean).join(". Also, ");
   // Commitments, once every op is in (docs/design/nothing-stalls.md, sections 1 and 2), judged on the

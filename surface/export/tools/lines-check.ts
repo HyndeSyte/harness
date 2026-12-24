@@ -119,7 +119,7 @@ export function linesCheck(
   const lines = text === undefined ? [] : surfaceLines(text);
   if (lines === null) throw new Error(`${SURFACE_FILE} has no table with its columns`);
   const holds = readHolds(source);
-  const edits = rowEdits(record, "HEAD", lines, now, rowSeen);
+  const edits = rowEdits(record, "HEAD", lines, now);
   const out: Findings = { noLine: [], stale: [], rules: [], judged: [] };
   const seen = new Map<string, number>();
   for (const l of lines) seen.set(l.id.toUpperCase(), (seen.get(l.id.toUpperCase()) ?? 0) + 1);

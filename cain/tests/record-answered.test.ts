@@ -27,7 +27,7 @@ const run = (ops: unknown[], files: Files = FILES, at = T0, more = {}) => {
 const say = (text: string, path = D) => ({ op: "append", path, text });
 const lineOp = (item: string, set = {}, pend = PEND) => ({ op: "line", item, base: rowHash(openRow(pend, item)!), set });
 const W = "2026-10-01T12:00:00.000Z";
-const named = (item: string, written = W, pend = PEND) => ({ op: "line", item, base: rowHash(openRow(pend, item)!), written, set: { Move: "cain", Waits: "<what comes next>" } });
+const named = (item: string, written = W, pend = PEND) => ({ op: "line", item, base: rowHash(openRow(pend, item)!), written, set: { Move: "cain", Waits: "" } });
 const Q = "| Nov 11, 2026 7:30 AM | P90 Q2, which shed? | Owner | \"the small one\" |";
 const asksHim = (t: string) => surfaceLines(t)!.filter((l) => l.move === "you").map((l) => l.id);
 
@@ -78,6 +78,8 @@ describe("an ask leaves when the sender names it", () => {
       expect(out.asks).toEqual({});
       expect(asksHim(out.writes.get(S))).toEqual(["P91"]);
       expect(out.writes.get(S)).toContain(line("P91"));
+      // Sent as given: no words to fill in reach his site, and the settled ask's own are gone.
+      expect(surfaceLines(out.writes.get(S))!.find((l) => l.id === "P90")!.waits).toBeNull();
     }
     // The row beside it, changed in the same request.
     const row2 = run([say(Q), { op: "row", item: "P90", base: op.base, set: { "Next step": "Order it" } }]);

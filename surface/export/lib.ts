@@ -1896,31 +1896,25 @@ export function parseRowSeen(text: string | undefined): RowSeen {
       continue;
     out[id.toUpperCase()] = { who: r.who, waits: r.waits, seen: r.seen, changed: r.changed };
   }
-  const past = (v as { commits?: Past }).commits;
-  if (/^[0-9a-f]+$/.test(`${past?.commit}`)) PASTS.set(out, past!);
   return out;
 }
-export const rowSeenText = (seen: RowSeen) => JSON.stringify({ rows: seen, commits: PASTS.get(seen) }, null, 2) + "\n";
+export const rowSeenText = (seen: RowSeen) => JSON.stringify({ rows: seen }, null, 2) + "\n";
 
 // A line's Written; 0 for none, or one over 5 minutes ahead.
 export const writtenAt = (s: string | undefined, now: number): number => {
   const t = toTime(s, now) ?? 0;
   return t > now + 5 * 60_000 ? 0 : t;
 };
-// The commits' last read, kept with the sightings: by row, its last edit, and whether its line came with it or later.
-type Past = { commit: string; since: number; rows: Record<string, [number, boolean]> };
-const PASTS = new WeakMap<RowSeen, Past>();
 
-// When each row's text last changed, by the record's own commits, newest first (the rule: surface/README.md). Only the
-// commits since the read `seen` carries; `next` keeps this one. Only times leave here. Null, with a note: git can't say.
-export function rowEdits(record: string, commit: string, lines: SurfaceLine[], now: number, seen?: RowSeen | null, next?: RowSeen): Map<string, number> | null {
+// When each row's text last changed, by the record's own commits, newest first (the rule: surface/README.md). Only
+// times leave here. Null, with a note: git can't say.
+export function rowEdits(record: string, commit: string, lines: SurfaceLine[], now: number): Map<string, number> | null {
   try {
     if (gitOut(record, ["rev-parse", "--show-prefix", "--is-shallow-repository"]) !== "false") throw 0;
     const written = new Map(lines.map((l) => [l.id.toUpperCase(), writtenAt(l.written, now)]));
     const since = Math.min(now - LATER_AFTER_MS, ...[...written.values()].filter(Boolean));
-    const last = seen && PASTS.get(seen), past = last && last.since <= since && isAncestor(record, last.commit, commit) ? last : null;
     const log = gitRaw(record, ["log", "--first-parent", "-p", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-      `--since=${new Date(since).toISOString()}`, "--format=%x00%ct", past ? `${past.commit}..${commit}` : commit, "--", "state/PENDING.md", SURFACE_FILE], 120_000).toString("utf8");
+      `--since=${new Date(since).toISOString()}`, "--format=%x00%ct", commit, "--", "state/PENDING.md", SURFACE_FILE], 120_000).toString("utf8");
     const at = Object.keys(lines[0]?.cells ?? {}).indexOf("written");
     const edits = new Map<string, [number, boolean]>(), anew = new Set<string>();
     for (const step of log.split("\0").slice(1)) {
@@ -1935,8 +1929,6 @@ export function rowEdits(record: string, commit: string, lines: SurfaceLine[], n
       for (const [id, w] of stamps["+"]) if (writtenAt(w, t) > writtenAt(stamps["-"].get(id), t)) anew.add(id);
       for (const [id, text] of rows["+"]) if (!edits.has(id) && (rows["-"].get(id) ?? text) !== text) edits.set(id, [t, anew.has(id)]);
     }
-    for (const [id, [t, fresh]] of Object.entries(past?.rows ?? {})) if (!edits.has(id) && t > since - 1000) edits.set(id, [t, fresh || anew.has(id)]);
-    if (next) PASTS.set(next, { commit, since, rows: Object.fromEntries(edits) });
     return new Map([...edits].map(([id, [t, fresh]]) => {
       const w = written.get(id);
       return [id, !w ? t : fresh ? Math.min(t, w) : Math.min(now, Math.max(t, w + 1))];
@@ -2699,7 +2691,7 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
-  const edits = revision && rowEdits(record, revision.commit, lines, madeAt, seen, nextSeen);
+  const edits = revision && rowEdits(record, revision.commit, lines, madeAt);
   const heldPrints = new Set<string>(), upPrints = new Set<string>(), noLinePrints = new Set<string>();
   let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
