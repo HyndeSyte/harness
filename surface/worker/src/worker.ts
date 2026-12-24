@@ -752,17 +752,17 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // it takes (ROUTES, round 2 of pull request 109, item 2):
 // - the app hostname (APP_ORIGIN's host; Access: the owner's email only) takes the owner's routes,
 //   GET /snapshot, GET /snapshot/digest, the reset (DELETE /snapshot), and the site's answers and
-//   enrollments (POST /answers, POST /devices), and reads his calendar's sealed parcel (GET /calendar);
+//   enrollments (POST /answers, POST /devices), and reads his sealed pages' parcels (GET /calendar, GET /mail);
 // - the ingest hostname (INGEST_HOSTNAME; Access: the exporter's service token only) takes the exporter's
 //   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest, and the Pi's side of the
-//   answer queue (GET /answers, POST /answers/ack), and his calendar (PUT /calendar), with the same service token and publisher header;
+//   answer queue (GET /answers, POST /answers/ack), and his sealed pages (PUT /calendar, PUT /mail), with the same service token and publisher header;
 // - a path outside a hostname's table is 404, a method outside it 405 (with Allow), before Access or the
 //   store is looked at;
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/calendar": ["GET"] },
-  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/calendar": ["GET"], "/mail": ["GET"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/mail": ["PUT"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
 // 404 or 405.
@@ -925,6 +925,8 @@ export type DataRoute =
   | "GET /outages"
   | "GET /calendar"
   | "PUT /calendar"
+  | "GET /mail"
+  | "PUT /mail"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
@@ -1149,7 +1151,7 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   throw new Unavailable("the answer queue could not be written");
 }
 
-// A sealed page's parcel (./calendar.ts): his calendar's. PUT (ingest hostname, the exporter's service
+// A sealed page's parcel (./calendar.ts): his calendar's, his mail list's. PUT (ingest hostname, the exporter's service
 // token and publisher header): the link's signed upload. GET (app hostname, the owner): the parcel, for the device its
 // header names.
 const askParcel = async (road: Names, env: Env, body?: Sealed) =>
