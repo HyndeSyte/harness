@@ -117,7 +117,13 @@ async function his<T>(change: () => Promise<T>): Promise<T> {
 async function lookHere(key: string, still: () => boolean): Promise<Look> {
   if (isApple() && !onHomeScreen()) return { state: "homescreen" };
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return { state: "unsupported" };
-  if (Notification.permission === "denied") return { state: "blocked" };
+  if (Notification.permission === "denied") {
+    // Refused since he turned them on: the Worker lets go of the address, so it doesn't count a device that can show
+    // nothing. WANTED stays, so allowing it again puts them back.
+    const url = await AsyncStorage.getItem(WANTED);
+    if (url && still()) await ask({ url, on: false });
+    return { state: "blocked" };
+  }
   const reg = await worker();
   if (!reg) return { state: "notready" };
   const ready = { key, reg };

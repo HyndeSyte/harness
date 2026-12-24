@@ -395,6 +395,25 @@ test("ones he had on that ended are put back when the browser allows it; otherwi
   expect(request).not.toHaveBeenCalled();
 });
 
+test("refused in the device's settings after he had them on: the Worker lets go of the address, and allowing it again puts alerts back", async () => {
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  sub = subOf();
+  devices.add(URL_HERE);
+  permission = "denied";
+  site = "down";
+  expect([(await look()).state, [...devices]]).toEqual(["unknown", [URL_HERE]]);
+  site = "up";
+  expect([(await look()).state, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual(["blocked", [], URL_HERE]);
+  expect(asked.at(-1)).toEqual(["/alerts", { url: URL_HERE, on: false }]);
+  permission = "granted";
+  expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}1`]]);
+  // Never on here: nothing to let go of.
+  await AsyncStorage.clear();
+  permission = "denied";
+  asked = [];
+  expect([(await look()).state, asked]).toEqual(["blocked", [["/alerts", undefined]]]);
+});
+
 test("an address its push service ended is given up for a new one, and Home says at the top that alerts had stopped", async () => {
   await AsyncStorage.setItem(WANTED, URL_HERE);
   sub = subOf(); // the browser still has it, the Worker dropped it
