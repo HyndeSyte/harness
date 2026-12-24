@@ -81,7 +81,8 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
-const floorOf = (id: string | undefined) => `cain-calendar-floor:${id}`;
+const OLD_FLOOR = "cain-calendar-floor";
+const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -318,9 +319,16 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const floor = useMemo(() => {
     const key = floorOf(device?.id);
     const read = () => Number(get(env.ls, key)) || 0;
-    return { get: read, raise: (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined) };
+    const raise = (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined);
+    // An earlier version kept one for the whole browser.
+    const old = device && get(env.ls, OLD_FLOOR);
+    if (old) {
+      raise(Number(old) || 0);
+      if (read() >= (Number(old) || 0)) put(env.ls, OLD_FLOOR, null);
+    }
+    return { get: read, raise };
   }, [env, device?.id]);
-  const calendar = useCalendarLive({ device, phase, removed, floor, inbox: board?.talk?.inbox });
+  const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>

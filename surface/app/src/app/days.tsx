@@ -12,7 +12,8 @@ const WHY: Record<Calendar["state"], string | null> = {
   open: null,
   add: "It shows on devices you've added.",
   removed: "This device was removed, so your calendar isn't kept on it.",
-  nokey: "This device isn't ready to open your calendar yet. It tries again each time the site opens.",
+  nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
+  nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
   opening: "Opening your calendar…",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
@@ -34,7 +35,7 @@ export default function Days() {
     const failed = offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet.";
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: `${failed} ${AGAIN}`, action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null)}
       </Screen>
     );
