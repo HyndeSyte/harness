@@ -4,15 +4,17 @@
 import { fromBase64, isPlainObject, type KeyEntry } from "../../shared/canonical";
 import { CALENDAR } from "../../shared/calendar";
 import { MAIL } from "../../shared/mail";
-import { type Names, parcelProblem, replaces, type Sealed, uploadBytes } from "../../shared/sealed";
+import { type Names, parcelProblem, replaces, roads, type Sealed, uploadBytes } from "../../shared/sealed";
 import type { DOState } from "./worker";
 
 export const CALENDAR_AHEAD_MS = 5 * 60_000;
-// Every sealed page the Worker takes, by its path. A page's path without the slash is the name it is stored under.
-export const ROADS: Readonly<Record<string, Names>> = { [CALENDAR.path]: CALENDAR, [MAIL.path]: MAIL };
+// Every sealed page the Worker takes, by its path.
+export const ROADS: Readonly<Record<string, Names>> = roads<Names>([CALENDAR, MAIL]);
+// Where one is kept: a name no other thing in the store can have. His calendar keeps the name it had before there were roads.
+export const keptAs = (road: Names) => (road === CALENDAR ? "calendar" : `parcel:${road.path.slice(1)}`);
 
 const held = async (road: Names, state: DOState): Promise<Sealed | null> => {
-  const v = await state.storage.get(road.path.slice(1));
+  const v = await state.storage.get(keptAs(road));
   // One it can't make sense of counts as none, so the next upload takes its place.
   return parcelProblem(road, v) === null ? (v as Sealed) : null;
 };
@@ -26,7 +28,7 @@ export async function parcelFetch(road: Names, state: DOState, request: Request)
       await state.blockConcurrencyWhile(async () => {
         const now = await held(road, state);
         if (!replaces(next, now)) return { result: "older", n: now?.n, at: now?.at };
-        await state.storage.put(road.path.slice(1), next);
+        await state.storage.put(keptAs(road), next);
         return { result: "stored" };
       }),
     );

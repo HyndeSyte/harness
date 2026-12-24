@@ -20,7 +20,7 @@ const keys = makeKeyPair();
 const key_id = keys.publicEntry.split(":")[0];
 const list = (made = "2027-01-07T13:59:00Z"): MailOwed => ({
   v: 1, made, tz: "America/New_York", read: made, stop: null, more: 0,
-  items: [{ k: "m1", what: "Send the signed zebra form back", who: "Maple School office", w: "office", n: "lapses", since: "2027-01-04", by: "2027-01-08", subj: "Trip form" }],
+  items: [{ k: "made-up-key-0000000001", what: "Send the signed zebra form back", who: "Maple School office", w: "office", n: "lapses", since: "2027-01-04", by: "2027-01-08", subj: "Trip form" }],
 });
 const days: DaysAhead = { v: 1, made: "2027-01-07T13:59:00Z", tz: "America/New_York", from: "2027-01-07", to: "2027-02-08", read: { me: null, family: null, work: null }, events: [], work: [] };
 let rsa: CryptoKeyPair, certs = "", pi: CryptoKeyPair, one: CryptoKeyPair, boxes: Record<string, string>;
@@ -83,7 +83,7 @@ test("each page is held apart: neither's parcel, nor its signature, is taken at 
   expect((await s.up("/calendar", { ...signed(CALENDAR, c), sig: signed(MAIL, { ...c, purpose: MAIL.purpose }).sig })).status).toBe(403);
   expect(s.m.size).toBe(0);
   expect([(await s.up("/mail", signed(MAIL, m))).status, (await s.up("/calendar", signed(CALENDAR, c))).status]).toEqual([200, 200]);
-  expect([...s.m.keys()].sort()).toEqual(["calendar", "mail"]);
+  expect([...s.m.keys()].sort()).toEqual(["calendar", "parcel:mail"]);
   expect([(await s.read("/mail")).body.purpose, (await s.read("/calendar")).body.purpose]).toEqual(["heycain-mail", "heycain-calendar"]);
 });
 

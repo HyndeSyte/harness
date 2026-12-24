@@ -1505,12 +1505,26 @@ The routes:
 **The mail he owes** (`shared/mail.ts`, `shared/sealed.ts`). The open matters go up as a second sealed parcel, at
 `/mail`, on the calendar's road: the same keys, checks, answers and refusals as PUT and GET `/calendar` above, from one
 table (`ROADS` in `worker/src/calendar.ts`), with a purpose, a key label and a signature prefix of its own, so neither
-opens or uploads as the other. An upload is at most 48 KB. What whoever runs the host can see is the calendar's list
-with one difference: every list is padded to the same 24 KB, so its size says nothing, not even whether it is empty.
-When a matter changes still shows, as upload times. Inside the seal, for each matter and nothing more: one line of
-what he has to do, the sender's name (never an address), the subject (to find it by), the day it came and its last
-day, who waits and what happens if he does nothing as fixed words, and whether it is unsure, replied to, archived or
-gone. No email text, attachment, amount or mailbox id. Nothing sends it yet.
+opens or uploads as the other. It is kept under `parcel:mail`. An upload is at most 48 KB. What whoever runs the host
+can see is the calendar's list with one difference: every list is padded to the same 24 KB, so its size says nothing,
+not even whether it is empty. When uploads come still shows.
+
+What travels, sealed for his own added devices and opened by nothing else (not the Worker, not whoever runs the host),
+for each matter and nothing more:
+
+- the sender's name as the mailbox shows it;
+- the newest email's subject, as the sender wrote it. It is how he knows a mail and finds it in his mail app, so it
+  stays, and it can hold whatever the sender put in a subject: an amount, a case number, a health word;
+- one line of what he has to do, written by the judge;
+- the day it came and its last day, who waits and what happens if he does nothing as fixed words, and whether it is
+  unsure, replied to, archived or gone;
+- a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
+
+What never travels: an address, an email's text, a link, an attachment or its name, a mailbox's id. The shape refuses
+an at sign in a name, a link in the subject or the line, and characters that hide or reorder text; a sender leaves a
+subject out when it carries a link. No subject, name or line is ever in a log, an alarm or an error: a problem names a
+field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape itself, and
+`fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list yet.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching

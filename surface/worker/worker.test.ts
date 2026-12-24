@@ -2363,7 +2363,7 @@ describe("round 2 of pull request 109, item 2: each hostname's table of method a
   const APP = "https://surface.example.com";
   const INGEST = "https://ingest.example.com";
 
-  test("the table is exactly the owner's seven routes on the app hostname and the exporter's five on the ingest hostname", () => {
+  test("the table is exactly the owner's routes on the app hostname and the exporter's on the ingest hostname, each sealed page (ROADS) on both", () => {
     expect(ROUTES).toEqual({
       app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/calendar": ["GET"], "/mail": ["GET"] },
       ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/mail": ["PUT"] },
