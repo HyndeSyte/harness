@@ -56,7 +56,6 @@ class Unshown(Exception):
 WHY = {
     "time": "a time that can't be read",
     "zone": "a time with no zone",
-    "date": "a date that can't be read",
     "detail": "a detail your site can't show yet",
     "event": "the event it is for, which can't be read",
 }
@@ -95,20 +94,10 @@ def _clock(text, tz) -> str:
     return said if home.utcoffset() == at.utcoffset() else f"{said} your time (written as {at:%H:%M} UTC{at:%z})"
 
 
-def _day(text) -> str:
-    if "T" in str(text) or " " in str(text).strip():   # a time in an end date would be left out of what he signs
-        raise Unshown("detail")
-    try:
-        d = datetime.fromisoformat(str(text))
-    except ValueError:
-        raise Unshown("date") from None
-    return f"{d:%b} {d.day}, {d.year}"
-
-
 def _one(c: dict, tz) -> str:
     """One change, every field of it, in words."""
     odd = sorted(str(k) for k in c if k not in FIELDS) + sorted(k for k in FIELDS if not isinstance(c.get(k, ""), str))
-    if odd:
+    if odd or c.get("until"):      # an end date isn't offered on his site for now: he answers that card in Discord
         raise Unshown("detail")
     parts = [f'{c.get("op")} "{c.get("title")}" on {str(c.get("calendar")).capitalize()}']
     if c.get("dates"):
@@ -118,11 +107,9 @@ def _one(c: dict, tz) -> str:
         n = c.get("every") or "1"
         parts.append(f'repeats every {"week" if n == "1" else n + " weeks"} on '
                      + ", ".join(_DAYS.get(d, d) for d in str(c.get("days")).split(","))
-                     + (f' until {_day(c["until"])}' if c.get("until") else " with no end date"))
+                     + " with no end date")
     else:
         parts += [f"{name} {c[k]}" for k, name in (("days", "days"), ("every", "every")) if c.get(k)]
-        if c.get("until"):
-            parts.append(f'until {_day(c["until"])}')
     parts += [f"{name} {c[k]}" for k, name in (("kind", "kind"), ("location", "at")) if c.get(k)]
     return "Exactly: " + "; ".join(parts)
 
