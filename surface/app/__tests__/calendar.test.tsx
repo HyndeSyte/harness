@@ -208,6 +208,13 @@ describe("Home's row", () => {
     const d = daysOf([ev("dinner", "2027-01-06T10:00:00Z", "2027-01-06T11:00:00Z", { t: "Dinner" })], { tz: "America/New_York", made: m, read: { me: m, family: m, work: m } });
     expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Nothing on your calendar on Tuesday, January 5, home time", strong: null, line: "Wednesday, January 6, home time: Dinner at 10:00 AM. As of 2:59 AM." });
   });
+  test("away from home a time that isn't on this device's today carries its date, and one that is doesn't", () => {
+    // 5 PM here on the 5th is already the 6th at home.
+    const t = new Date(2027, 0, 5, 17, 0);
+    const m = momentOf(t.getTime() - 60_000);
+    const d = daysOf([ev("din", at(5, 19), at(5, 21), { t: "Dinner" }), ev("pt", at(6, 8), at(6, 9), { t: "PT" }), ev("go", at(6, 7, 30), at(6, 8), { c: "drive", o: "pt" })], { tz: "Asia/Tokyo", made: m, read: { me: m, family: m, work: m } });
+    expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Dinner at 7:00 PM", strong: null, line: "Also PT at 8:00 AM, Jan 6. Leave by 7:30 AM, Jan 6. As of 4:59 PM." });
+  });
   test("past an hour old, or with today not in it, it names nothing and says so", () => {
     const row = (now: Date, over = {}) => homeRow({ state: "open", reason: null, offline: false, days: daysOf(events, over) }, now);
     expect(row(new Date(2027, 0, 5, 10, 0))).toEqual({ title: "Your calendar", strong: null, line: "As of 8:59 AM. Changes since may be missing." });

@@ -214,8 +214,10 @@ export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline
   const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
   const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];
   if (!today || late(days, now)) return row("Your calendar", null, age, stale(days, now) ? "It may be wrong about today." : "Changes since may be missing.");
+  // Home shows this device's date, not home's, so a time on another date than that carries its own.
+  const here: Day = { ...today, day: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10) };
   const say = (e: Entry, d: Day) => `${cut(e.title)} at ${stamp(e.from, d)}.${leaveLine(e, now) ? ` ${leaveLine(e, now, d)}.` : ""}`;
-  const title = dayHeading(today, away ? `on ${dayName(day, true)}` : "today", now);
+  const title = dayHeading(here, away ? `on ${dayName(day, true)}` : "today", now);
   const next = nextOf(today, now);
   if (!next) {
     const first = tomorrow?.list.find((e) => e.his && !whole(e, tomorrow) && e.from >= tomorrow.from);
@@ -225,7 +227,7 @@ export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline
   const also = left.find((e) => e.his && e.from > now.getTime() && e.from >= next.from);
   const more = left.length - (also ? 1 : 0);
   const both = also && clash(also, today);
-  return row(title, leaveLine(next, now, today), also && `Also ${say(also, today)}`, both && `${both}.`, more > 0 && `${more} more listed.`, ...missing(days, now).filter((l) => !/work/i.test(l)), age);
+  return row(title, leaveLine(next, now, here), also && `Also ${say(also, here)}`, both && `${both}.`, more > 0 && `${more} more listed.`, ...missing(days, now).filter((l) => !/work/i.test(l)), age);
 }
 
 // --- what is missing --------------------------------------------------------------------------------------
