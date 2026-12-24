@@ -241,15 +241,18 @@ test.skipIf(process.platform === "win32")("a limit, a freeze and a sign-out, as 
   const root = mkdtempSync(join(tmpdir(), "due-out-")), marks = join(root, "marks"), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), RELAY_QUEUE: join(root, "queue") });
   mkdirSync(marks); mkdirSync(p.dir, { mode: 0o700 }); mkdirSync(p.run, { mode: 0o700 });
   writeFileSync(join(marks, "a-job"), `60 1000 0 7 ${WORDS}\n`);
-  const states: [string, string, string][] = [["limit", p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], ["freeze", p.stuck, '{"raised":"frozen","at":5}'], ["sign-out", p.signinTold, "5\n"]];
-  expect([cainOut(p, "own"), cainOut(p, "none")]).toEqual(["", "stopped"]);
   // The real clock, which the check compares with the time since the start; in a zone where it is about noon.
-  const now = Date.now(), east = 12 - new Date(now).getUTCHours(), noon = `Etc/GMT${east > 0 ? "-" : "+"}${Math.abs(east)}`;
+  const now = Date.now(), east = 12 - new Date(now).getUTCHours(), noon = `Etc/GMT${east > 0 ? "-" : "+"}${Math.abs(east)}`, at = (h: number) => `${Math.floor(now / 1000 - h * 3600)}\n`;
+  const states: [string, string, string][] = [["limit", p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], ["freeze", p.stuck, '{"raised":"frozen","at":5}'], ["sign-out", p.signinTold, at(23)]];
+  expect([cainOut(p, "own", now), cainOut(p, "none", now)]).toEqual(["", "stopped"]);
+  // A sign-out counts for a day, so an alarm that was never taken back hides nothing for good.
+  for (const old of [at(25), "x\n"]) { writeFileSync(p.signinTold, old); expect(cainOut(p, "own", now)).toBe(""); }
+  rmSync(p.signinTold);
   for (const [, file, text] of states) {
     const said: string[] = [], look = () => checkDue(p, now, noon, "own", (...a) => { said.push(a.join(" ")); return 0; }, marks);
     rmSync(p.relay, { force: true }); writeFileSync(p.due, JSON.stringify({ "a-job": { at: now - 3 * H, tries: 0, cain: now - 3 * H } }));
     writeFileSync(file, text);
-    expect(cainOut(p, "own")).toBe("away");
+    expect(cainOut(p, "own", now)).toBe("away");
     look();
     expect([existsSync(p.relay), said.length, said[0].includes("Cain can't work right now")]).toEqual([false, 1, true]);
     rmSync(file); look();

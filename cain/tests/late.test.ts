@@ -274,13 +274,16 @@ test("while he is at a limit, frozen or signed out nothing is said to either; on
 test.skipIf(process.platform === "win32")("a limit, a freeze and a sign-out, as the probe keeps each, hold both lines back", () => {
   const root = mkdtempSync(join(tmpdir(), "late-away-")), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), JOBS_DIR: join(root, "jobs"), RELAY_QUEUE: join(root, "queue") });
   mkdirSync(p.jobs); mkdirSync(p.dir, { mode: 0o700 }); mkdirSync(p.run, { mode: 0o700 }); writeFileSync(join(p.jobs, "cse_x"), "build | x");
-  for (const [file, text] of [[p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], [p.stuck, '{"raised":"frozen","at":5}'], [p.signinTold, "5\n"]]) {
+  for (const [file, text] of [[p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], [p.stuck, '{"raised":"frozen","at":5}'], [p.signinTold, `${(T + 5 * H) / 1000}\n`]]) {
     const said: string[] = [], look = () => { writeFileSync(p.late, JSON.stringify({ jobs: { cse_x: { start: T, cain: T } } })); checkLate(p, T + 6 * H, TZ, "own", (...a) => { said.push(a.join(" ")); return 0; }); };
     writeFileSync(file, text); look();
     expect([said.length, existsSync(p.relay)]).toEqual([0, false]);
     rmSync(file); look();
     expect(said.length).toBe(1);
     rmSync(p.relay, { force: true });
+    if (file !== p.signinTold) continue;
+    writeFileSync(file, `${(T - 19 * H) / 1000}\n`); look();   // told over a day ago and never taken back: it hides nothing more
+    expect(said.length).toBe(2);
   }
 });
 

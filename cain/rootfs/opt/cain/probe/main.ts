@@ -1210,15 +1210,16 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
 }
 
 // Whether Cain can answer now, as the pass just before kept it: "stopped" by the App (heldAt, or its own stopped mode), or
-// "away": at a usage limit, frozen or signed out, which Dane has an alarm of already.
-export function cainOut(p: Paths, mode: string): "" | "stopped" | "away" {
+// "away": at a usage limit, frozen or signed out, which Dane has an alarm of already. A sign-out counts for a day: an
+// alarm whose end was missed must not hide late builds while Cain works.
+export function cainOut(p: Paths, mode: string, now: number): "" | "stopped" | "away" {
   if (mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined) return "stopped";
-  return exists(p.signinTold) || readStuck(p).raised !== undefined ? "away" : "";
+  return now / 1000 - Number(text(p.signinTold) ?? NaN) < 86_400 || readStuck(p).raised !== undefined ? "away" : "";
 }
 const LATE_MENDED: { at?: number } = {};
 export function checkLate(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"]): void {
   checkFolder(p.dir);
-  const out = cainOut(p, mode);
+  const out = cainOut(p, mode, now);
   lateJobs({ now, tz, dir: p.jobs, stopped: out === "stopped", away: out === "away",
     file: p.late, write: writeWhole, mended: LATE_MENDED,
     relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
@@ -1238,7 +1239,7 @@ const DUE_CLOCK = {};
 export function checkDue(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"], marks = MARKS): void {
   checkFolder(p.dir);
   dueJobs({ now, upMs: uptime() * 1000, tz, marks, kept: KEPT, file: p.due, write: writeWhole, clock: DUE_CLOCK,
-    out: cainOut(p, mode) !== "", restart: restartJob,
+    out: cainOut(p, mode, now) !== "", restart: restartJob,
     relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
 }
 // The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.

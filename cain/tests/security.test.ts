@@ -59,8 +59,8 @@ describe("the outside heartbeat", () => {
     n = 0; logs.length = 0;
     await beatLoop("", o);
     expect([calls.length, logs]).toEqual([2, []]);
-    // Wired to the probe's own mark, 20 minutes, in the App itself.
-    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/security/main.ts"), "utf8")).toContain('may: () => fresh("probe", 20 * 60_000)');
+    // Wired to the probe's own mark, 20 minutes, in the App itself; a start gives the probe that long for its first pass.
+    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/security/main.ts"), "utf8")).toContain('may: () => fresh("probe", 20 * 60_000) || performance.now() < 20 * 60_000,');
     const go = (ago: number | null) => { const d = tmp(); if (ago !== null) { writeFileSync(join(d, "probe.ran"), ""); utimesSync(join(d, "probe.ran"), Date.now() / 1000 - ago * 60, Date.now() / 1000 - ago * 60); }
       return Bun.spawnSync([process.execPath, "-e", `console.log((await import(${JSON.stringify(join(import.meta.dir, "../rootfs/opt/cain/due.ts"))})).fresh("probe", 20 * 60_000))`], { env: { ...process.env, DUE_KEPT: d } }).stdout.toString().trim(); };
     expect([go(5), go(25), go(null)]).toEqual(["true", "false", "false"]);

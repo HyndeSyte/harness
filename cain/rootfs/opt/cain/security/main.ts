@@ -165,7 +165,7 @@ if (import.meta.main) {
         lastKeys = Date.now();
       };
       await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version,
-        may: () => fresh("probe", 20 * 60_000), between: () => { ran(); keys(); } });
+        may: () => fresh("probe", 20 * 60_000) || performance.now() < 20 * 60_000, between: () => { ran(); keys(); } });
       break;
     }
     case "fail":
