@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness import site_taps, site_words
-from harness.cain_relay import LinkError
+from harness.cain_relay import CainLink, LinkError
 from harness.discord_api import DiscordError
 from harness.ledger import LedgerBusy
 from harness.site_taps import Offer, Word
@@ -167,11 +167,25 @@ def test_a_message_signed_by_his_device_is_no_tap(r):
     assert out["status"] == "nothing" and "him" not in out and r.kind.claims == []
 
 
-def test_with_no_kind_or_with_a_change_a_copy_is_what_it_was_before(r):
+def test_with_a_change_a_copy_is_what_it_was_before_and_with_no_kind_a_tap_still_hears_so(r):
     reads = r.reads
     out = r.m.handover(paired=OWNER, message=r.copy(r.tap()), change={"changes": [dict(DENTIST, every="", kind="")]})
+    assert out["status"] == "nothing" and "him" not in out and r.reads == reads
     r.m.c.site_taps.kinds.clear()
-    assert out["status"] == r.hands()["status"] == "nothing" and r.reads == reads
+    assert r.hands()["him"] == site_taps.NO_THING
+
+
+def test_a_link_with_no_such_copy_or_none_at_all_says_none(monkeypatch):
+    link = CainLink(lambda: "t")
+    for code, got in ((403, None), (404, None), (500, LinkError), (0, LinkError)):
+        def call(*a, **kw):
+            raise LinkError(code, "no")
+        monkeypatch.setattr(link, "_call", call)
+        if got is None:
+            assert link.site_proof("1") is None
+        else:
+            with pytest.raises(LinkError):
+                link.site_proof("1")
 
 
 def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):

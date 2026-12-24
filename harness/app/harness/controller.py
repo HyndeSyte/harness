@@ -3339,7 +3339,7 @@ class Controller:
         mine = [m for m in msgs if str((m.get("author") or {}).get("id")) == str(owner)]
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
-            if m is not None and m not in mine and self.site_taps.kinds and not (h.change or h.undo):
+            if m is not None and m not in mine and not (h.change or h.undo):
                 # A copy the link posted of his signed tap on his site: checked and settled there, never as his words.
                 link = getattr(self.discord_chat, "link", None)
                 got = self.site_taps.handle(h.message, link.site_proof) if hasattr(link, "site_proof") else None
