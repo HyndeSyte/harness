@@ -850,14 +850,25 @@ describe("round 1", () => {
     expect(readFileSync(join(r.e.feed, "status.txt"), "utf8")).toContain(why);
   });
 
+  // The hour is pinned (NOTICE_HOUR): surface-stopped waits overnight, so the wall clock would decide the result.
   test("4: notice.sh alarms on a status missing past the start's grace, not before", () => {
     const now = Math.floor(Date.now() / 1000);
     const fresh = mkdtempSync(join(tmpdir(), "feed-nostat-"));
-    n(fresh, { NOTICE_BOOT: String(now - 60) })("tick");
+    n(fresh, { NOTICE_BOOT: String(now - 60), NOTICE_HOUR: "12" })("tick");
     expect(sent(fresh)).toEqual([]);
     const old = mkdtempSync(join(tmpdir(), "feed-nostat-"));
-    n(old, { NOTICE_BOOT: String(now - C.FEED_STALE_S - 60) })("tick");
+    n(old, { NOTICE_BOOT: String(now - C.FEED_STALE_S - 60), NOTICE_HOUR: "12" })("tick");
     expect(sent(old).at(-1)).toContain("the feed has written no status since the App started");
+  });
+
+  test("4: the same missing status at night waits for the morning", () => {
+    const old = mkdtempSync(join(tmpdir(), "feed-nostat-"));
+    const boot = String(Math.floor(Date.now() / 1000) - C.FEED_STALE_S - 60);
+    for (const h of ["21", "3", "8"]) n(old, { NOTICE_BOOT: boot, NOTICE_HOUR: h })("tick");
+    expect(sent(old)).toEqual([]);
+    n(old, { NOTICE_BOOT: boot, NOTICE_HOUR: "9" })("tick");
+    expect(sent(old).length).toBe(1);
+    expect(sent(old)[0]).toContain("the feed has written no status since the App started");
   });
 
   test("4: a failed dry run runs again after its backoff, and at once on a relevant change", async () => {
