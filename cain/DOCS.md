@@ -308,14 +308,17 @@ one says it can't be told whether a device that left your list can still open th
 message stays the standing one over a late update, so it never waits for the morning. It clears with the next upload
 the site takes; while the device list can't be read, only the removal is over then, and no new message comes. A device
 file that can't be read at all counts as a list that can't be read, whoever the site's calendar is for. Until the
-site has taken its first calendar, a removed device, no answer, or a site that isn't ready raises nothing; one that
-refuses it is told by day; an error of its own (a 5xx) is an outage like no answer, and holds none. Until the site has
-answered as only one that takes a calendar does (taken, older than the one held, or a field refused), in this run, a
-first one sent is noted only by who it went to, and nothing is told of it: not an outage, not a removed device. Once it
-has, that note counts as a calendar that may be there (and is written so): a removed device is told at once, and 10
-minutes with no answer by day. So does a note Cain 0.35.21 left (who it was for, no number). An answer that the site
-takes no calendar empties a note of the first kind, not one written as maybe there: a site put back to an older version
-still holds it. The log says each reason once. (surface/README.md, His calendar.)
+site has taken its first calendar, a site that isn't ready raises nothing, and one that refuses it is told by day. A
+first one that never left (no address for the site's name, or nothing took the connection) is noted only by who it was
+for, and nothing is told of it. One that may have got there (no answer after it went, or an error once the site had it
+whole) is written as maybe there at once: a device you remove while the next one doesn't go is told at once, after a
+restart too. Late is told of it only once the site has answered, in this run, as only one that takes a calendar does
+(taken, older than the one held, or a field refused, in the Worker's own words: the same number from anything in front
+of the site doesn't count); an error of the site's own every time (a 500, or a 5xx in the Worker's words) is told by
+day all the same. A note Cain 0.35.21 left (who it was for, no number) counts as maybe there once the site has answered
+so. An answer that the site takes no calendar empties a note, unless it was written as maybe there at a site heard to
+take one (a site put back to an older version still holds it), and while that was its last answer nothing it never
+took is late and a removal says nothing. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
