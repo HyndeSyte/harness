@@ -1,10 +1,40 @@
 # Changelog
 
-## 0.35.12
+## 0.35.18
 
 - A tap on your site that needs Face ID or Windows Hello, like Ship, now proves two things: that it was you, and that it came from a device you added. Before, Face ID or Windows Hello alone was enough, and your passkey can be on other devices of yours too.
 - You tap as before. If either proof is missing or wrong, nothing happens, the card stays up in Discord, and the App log says which one failed.
 - Your site needs its own update for this too, and it follows this one. Until your site is uploaded, answer Ship cards, and any other card that asks for Face ID or Windows Hello, in Discord: such a tap on your site changes nothing, and after 3 minutes your site says home hasn't picked it up. Your other answers work as before.
+
+## 0.35.17
+
+- When your site is paused for a new filter, the notice now ends with the next good upload, and a line says that notice is out of date. If the same pause comes back later, you are told again; before, it was told to nobody.
+- Rows on your list that Cain can't read and that have no item id are told as one line, once a day at most, and only when there is a new one: a row that only moved down the list is not said again. The line now says your site leaves them out "from its next update", which is also true while uploads are paused.
+- The App's log names the device a message from your site came from, such as "Safari on iPhone".
+- Once your site's own update is in, it also counts when Listen starts, when you tap an alert, and how a try to turn alerts on ended: a fixed word, the kind of device and the day, nothing else.
+
+## 0.35.15
+
+- Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.
+- Needs you puts what has an overdue promise first, most days late first. When Cain has no current count, the site says it can't tell instead of showing none.
+
+## 0.35.14
+
+- Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
+- An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
+- When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
+- An edit to your list of saved ideas reaches the site by itself, like the other lists do.
+
+## 0.35.13
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
+
+## 0.35.12
+
+- Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
 
 ## 0.35.11
 

@@ -1,6 +1,8 @@
-import { dehydrate, QueryClient } from "@tanstack/react-query";
+import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { BOARD_KEY, LoadError, makeQueryClient, persistOptions, useNow } from "../src/data";
+import { createElement, type ReactNode } from "react";
+import { config } from "../src/config";
+import { BOARD_KEY, LoadError, makeQueryClient, persistOptions, useBoard, useNow } from "../src/data";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard } from "../src/snapshot";
 
@@ -33,6 +35,21 @@ describe("the saved cache keeps the last good board", () => {
 test("a read that took too long is not tried again on its own, so its wait is never tripled; a lost network is", () => {
   const retry = makeQueryClient().getDefaultOptions().queries!.retry as (n: number, e: unknown) => boolean;
   expect([retry(0, new LoadError("slow")), retry(0, new LoadError("offline"))]).toEqual([false, true]);
+});
+
+test("when a view last came from the site: a refresh that fails doesn't move it, though the board stays", async () => {
+  const c = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  c.setQueryData(BOARD_KEY, toBoard(makeFixture()), { updatedAt: 1000 });
+  globalThis.fetch = jest.fn(async () => Promise.reject(new TypeError("offline")));
+  const { result } = renderHook(() => useBoard(), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: c }, children) });
+  const from = Date.now();
+  await act(() => result.current.refresh());
+  expect([result.current.condition, !!result.current.board, result.current.loadedAt]).toEqual(["offline", true, 1000]);
+  config.fixture = true;
+  await act(() => result.current.refresh());
+  config.fixture = false;
+  expect(result.current.condition).toBe("ready");
+  expect(result.current.loadedAt).toBeGreaterThanOrEqual(from);
 });
 
 describe("the clock catches up when the app comes back", () => {

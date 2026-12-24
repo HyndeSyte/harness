@@ -253,19 +253,25 @@ const flush = () => act(async () => {
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
-  // What the site posted (a refresh of /snapshot after a post is not one).
-  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
+  // What the site posted as answers or set-up (a refresh of /snapshot after a post is not one, nor is what /alerts is asked).
+  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot" && u !== "/alerts");
   beforeEach(() => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
     (globalThis as { fetch?: unknown }).fetch = fetchMock;
   });
+  // The Worker has alerts, as it says when asked: nothing is posted there before.
+  const hasAlerts = () => fetchMock.mockImplementation(async (u: string) => ({ ok: true, status: u === "/alerts" ? 200 : 202, type: "basic", redirected: false, headers: { get: () => "application/json" }, json: async () => ({ v: 1 }) }));
 
   test("an ordinary tap: Sent at once, signed by this device's key, posted to /answers with the write header, kept in localStorage", async () => {
+    hasAlerts();
     const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const ls = memoryStorage();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
+    // What Home shows is said to be seen, so it isn't told again in the morning (Alerts): the cards on it, no others.
+    const cards = screen.getAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid")!.slice(5));
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === "/alerts" && i?.body).map(([, i]) => JSON.parse(i.body))).toEqual([{ opened: cards }]);
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · Sent");
     await flush();
@@ -463,9 +469,9 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("A device is already waiting for your OK in Discord.");

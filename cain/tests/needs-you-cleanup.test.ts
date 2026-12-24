@@ -510,7 +510,9 @@ describe("fix round 2 of 0.27.6: provenance is made and read only inside the sig
     expect(C.waitingKey(null, "refused: no copy")).toBe("none");
     // Fix round 1 of 0.28.2: what the reader is given is root's own projection (C.recordsProjection), so the key holds it.
     const feed = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
-    expect(feed).toContain("const key = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);");
+    expect(feed).toContain("const liveKey = C.liveKey(w, live ? sr.site ?? C.EMPTY_SITE : null, w ? JSON.stringify(C.recordsProjection(r.state, now)) : undefined);");
+    // The overdue promises join that key and never stand in for it.
+    expect(feed).toContain('const key = w && "overdue" in late ? sha(`${liveKey}\\0${JSON.stringify(late.overdue)}`) : liveKey;');
     const at = Date.now();
     const st = (kind: string, question: string) => ({ dm: DM, cards: {}, messages: { "200000000000000001": { digest: "d", kind, question, buttons: true, posted: 1, until: at + 30 * DAY } } });
     const a = JSON.stringify(C.recordsProjection(st("notice", "drill:x") as any, at)), b = JSON.stringify(C.recordsProjection(st("notice", "retry:x") as any, at));
@@ -535,7 +537,10 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     const main = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
     expect(main).toContain("writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG)");
     expect(main).toContain('rmSync(join(run, C.RECORDS_COPY), { force: true })');
-    expect(main).toContain("pinWaiting(live.file, live.records)");
+    expect(main).toContain("pinWaiting(live.file, live.records, live.overdue)");
+    // Cain 0.35.13: the overdue promises' copy is pinned the same way, and goes with the waiting file.
+    expect(main).toContain('writeAtomic(join(run, "overdue.json"), C.overdueFile(overdue), 0o640, SG)');
+    expect(main).toMatch(/const unpinWaiting = .*for \(const f of \["waiting\.json", "overdue\.json"\]\) rmSync\(join\(run, f\), \{ force: true \}\)/);
   });
 
   test("fix round 1: root's copy is a closed projection: per open record its id, a kind from the fixed list and open, never a word", () => {

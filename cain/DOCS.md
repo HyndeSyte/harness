@@ -348,7 +348,9 @@ uploads and says so at once.
 **How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
 after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
 (rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
-left out (at least 5 more and at least twice as many) or many new rows pass only through the large word list
+left out (at least 5 more and at least twice as many, against the last upload; rows that can't be read are counted
+apart from private ones and ones with no line yet, against the dry run you last turned on, so they can't go missing a
+few at a time, and you and Cain, who keeps the list, are told of each once, by its item, and at most once a day if it keeps breaking) or many new rows pass only through the large word list
 or your allow list, and only then sends the very bytes it checked. A row counts as new for that only when the
 dry run you turned on and the last upload both lacked it (the App keeps a digest of each such row, never its
 text, in its own state); new rows hold the upload by the same rule as rows left out (at least 5 new, and at

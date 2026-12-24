@@ -19,6 +19,8 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
+import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
+import { countVisit, type Visit, visitOf } from "./counts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -28,6 +30,8 @@ export interface DOStorage {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<boolean>;
+  // Wakes the object (its alarm()) at a time; one at most is set.
+  setAlarm?(at: number): Promise<void>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -81,7 +85,7 @@ export type WriteResult =
   | { result: "unreadable" }
   | { result: "failed" };
 
-export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[]): Promise<WriteResult> {
+export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[], stored?: (before: Stored | undefined) => Promise<void>): Promise<WriteResult> {
   return state.blockConcurrencyWhile(async () => {
     let held: unknown;
     try {
@@ -105,6 +109,8 @@ export async function compareAndWrite(state: DOState, candidate: Stored, activeK
     } catch {
       return { result: "failed" } as const;
     }
+    // The snapshot is in, whatever becomes of what follows it (alerts).
+    await stored?.(held).catch(() => {});
     return { result: "stored", id: candidate.id, made_at: candidate.made_at, received_at: candidate.received_at, replaced_retired: replacedRetired } as const;
   });
 }
@@ -127,7 +133,8 @@ function order(held: Stored, candidate: Stored): { result: "older" | "conflict";
     // 3, 4 or 5 at the same revision and policy, and none of those replaces a version 6 there
     // (DOWNGRADE_V6). Between two version 6 snapshots `live` decides as between two version 5 ones. Version 7
     // (the sealed talk, Cain 0.29.0) sits above version 6 the same way (DOWNGRADE_V7), and `live` decides
-    // between two version 7 snapshots.
+    // between two version 7 snapshots. Version 8 (the overdue promises and what is put off) sits beside 7: `live`
+    // decides there too, so an App put back to one that sends version 7 is not refused.
     if (c.policy === h.policy) {
       const hr = rankOf(versionOf(held)), cr = rankOf(versionOf(candidate));
       if (hr !== null && cr !== null && cr > hr) return null;
@@ -158,20 +165,20 @@ export { DOWNGRADE_V6 };
 // And at a stored version 7 snapshot's own revision (./v7.ts until shared/v7.ts holds it).
 export { DOWNGRADE_V7 };
 // A version's place in the upgrade order at one revision: 3 and 4 together (neither replaces the other
-// there), then 5, then 6, then 7. Null for any other version, which the order leaves to the rules below it.
+// there), then 5, then 6, then 7 and 8 together. Null for any other version, which the order leaves to the rules below it.
 const RANK_V6 = 2;
 const RANK_V7 = 3;
 function rankOf(v: unknown): number | null {
   if (v === 3 || v === 4) return 0;
   if (v === 5) return 1;
   if (v === 6) return RANK_V6;
-  if (v === 7) return RANK_V7;
+  if (v === 7 || v === 8) return RANK_V7;
   return null;
 }
-// A stored snapshot's `live` (version 5, 6 or 7), or null when it carries none.
+// A stored snapshot's `live` (version 5 to 8), or null when it carries none.
 function liveOf(x: Stored): number | null {
   const version = (x.snapshot as { version?: unknown }).version;
-  const v = version === 5 || version === 6 || version === 7 ? (x.snapshot as { live?: unknown }).live : undefined;
+  const v = version === 5 || version === 6 || version === 7 || version === 8 ? (x.snapshot as { live?: unknown }).live : undefined;
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
@@ -363,6 +370,9 @@ export async function ackEntries(state: DOState, through: number, nowMs: number)
   });
 }
 
+// The questions an entry answers.
+const cardsOf = (b: Envelope) => (b.kind === "batch" ? b.batch.answers : "answer" in b ? [b.answer] : []).map((a) => a.card);
+
 // The queue's requests from the Worker to the object (never reachable from outside: only the Worker
 // holds the binding), each a POST with a JSON body carrying the Worker's clock as `now`.
 async function queueFetch(state: DOState, path: string, request: Request): Promise<Response> {
@@ -381,11 +391,13 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
     if (route !== "answers" && route !== "devices") return Response.json({ result: "failed" });
     // The store checks the shape again, whatever the Worker did.
     if (envelopeProblem(body.body) !== null || !ROUTE_KINDS[route].includes((body.body as Envelope).kind)) return Response.json({ result: "failed" });
-    return Response.json(await appendEntry(state, route, body.body as Envelope, now));
+    const added = await appendEntry(state, route, body.body as Envelope, now);
+    if (added.result === "queued") await settle(state, cardsOf(body.body as Envelope), true);
+    return Response.json(added);
   }
   if (path === "/answers/list") {
     if (!isCount(body.after)) return Response.json({ result: "failed" });
-    return Response.json(await listEntries(state, body.after, now));
+    return Response.json({ ...(await listEntries(state, body.after, now)), reads: await pageReads(state.storage) });
   }
   if (path === "/answers/ack") {
     if (!isCount(body.through)) return Response.json({ result: "failed" });
@@ -394,13 +406,47 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
   return new Response(null, { status: 404 });
 }
 
+// The newest snapshot version his page last said it reads (x-surface-reads), 7 until one says more: the Worker names 8
+// to the link only after such a page. A page refused the stored snapshot lowers it, so Cain's next upload is one it reads.
+const PAGE_READS = "page:reads";
+const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
+async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
+  if ((reads > 7 || version > reads) && (await pageReads(storage)) !== reads) await storage.put(PAGE_READS, reads);
+}
+
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
 // and writes, DELETE resets, and POST /answers/... runs the answer queue (queueFetch).
 export class SnapshotStore {
-  constructor(private state: DOState) {}
+  constructor(
+    private state: DOState,
+    private env: Partial<Env> = {},
+    private deps: Deps = { fetch: (u, init) => fetch(u, init), now: () => Date.now() },
+  ) {}
+  // Set by an upload that brought a new question (./alerts.ts).
+  async alarm(): Promise<void> {
+    const { fetch, now, log = console.error } = this.deps;
+    await sendAlerts(this.state, await pushKey(this.env.PUSH_KEY), this.env.APP_ORIGIN ?? "", () => this.unanswered(), { fetch, now, log });
+  }
+  // The questions still waiting on him: those in the held snapshot, less any whose answer from the site is on its way.
+  private async unanswered(): Promise<string[]> {
+    const { storage } = this.state;
+    const held = await storage.get(STORE_KEY);
+    const index = await storage.get(QUEUE_INDEX);
+    const queued = await Promise.all((isIndex(index) ? index.entries : []).map((e) => storage.get(QUEUE_ENTRY + e.seq)));
+    const cards = queued.filter(isQueueEntry).flatMap(({ body }) => cardsOf(body));
+    return isStored(held) ? questionsOf(held.snapshot).filter((id) => !cards.includes(id)) : [];
+  }
+  private async alerts(request: Request): Promise<Response> {
+    const { url, on, name, opened } = (await request.json()) as { url?: string; on?: boolean; name?: string; opened?: true | string[] };
+    const pub = (await pushKey(this.env.PUSH_KEY))?.pub;
+    if (opened) await settle(this.state, opened === true ? null : opened);
+    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)) });
+  }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === "/alerts") return this.alerts(request);
+    if (path === "/counts") return Response.json(await countVisit(this.state, ((await request.json()) as { visit: Visit | null }).visit, this.deps.now()));
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -409,6 +455,9 @@ export class SnapshotStore {
       } catch {
         return Response.json({ result: "failed" });
       }
+      // A note that can't be kept never keeps the page from its snapshot.
+      const reads = Number(request.headers.get(READS_HEADER));
+      if (reads) await notePage(this.state.storage, reads, isStored(held) ? Number(versionOf(held)) : 0).catch(() => {});
       if (held === undefined) return Response.json({ result: "empty" });
       return Response.json(isStored(held) ? { result: "held", stored: held } : { result: "unreadable" });
     }
@@ -423,7 +472,12 @@ export class SnapshotStore {
       const active = c?.active_keys;
       if (!c || !isStored(c.candidate) || !Array.isArray(active) || !active.every((k) => typeof k === "string"))
         return Response.json({ result: "failed" });
-      return Response.json(await compareAndWrite(this.state, c.candidate, active));
+      const next = c.candidate;
+      const note = async (before?: Stored) => {
+        const { storage } = this.state;
+        await (this.env.PUSH_KEY ? noteQuestions(storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : forget(storage));
+      };
+      return Response.json(await compareAndWrite(this.state, next, active, note));
     }
     if (request.method === "DELETE") {
       let body: unknown;
@@ -484,6 +538,8 @@ export interface Env {
   EXPORTER_ROTATION?: string;
   // The outside watching service's read-only API key, for GET /outages. Optional: "off" without it. A secret.
   OUTAGES_READ_KEY?: string;
+  // The key alerts are sent with (./alerts.ts). Optional: alerts aren't set up without it. A secret.
+  PUSH_KEY?: string;
 }
 
 export interface Deps {
@@ -745,7 +801,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/counts": ["GET", "POST"] },
   ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
@@ -802,8 +858,8 @@ async function askStore(env: Env, request: Request): Promise<StoreAnswer | null>
   }
 }
 
-async function readStored(env: Env): Promise<Stored | null> {
-  const r = await askStore(env, new Request("https://store/latest", { method: "GET" }));
+async function readStored(env: Env, reads?: number): Promise<Stored | null> {
+  const r = await askStore(env, new Request("https://store/latest", { method: "GET", headers: reads ? { [READS_HEADER]: String(reads) } : {} }));
   if (r?.result === "empty") return null;
   if (r?.result === "held" && isStored(r.stored)) return r.stored;
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; ${RECOVER}`);
@@ -907,6 +963,10 @@ export type DataRoute =
   | "POST /answers"
   | "POST /devices"
   | "GET /outages"
+  | "GET /alerts"
+  | "POST /alerts"
+  | "GET /counts"
+  | "POST /counts"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
@@ -921,8 +981,11 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const current = await readStored(env);
+  const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
+  const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
+  // A page that can't read this version is sent it all the same, and says so: a 401 made it say his sign-in ran out.
+  // The store has noted it, so the next upload is one it reads.
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
@@ -1101,7 +1164,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.join(",") });
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v <= Number(r.reads)).join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }
@@ -1125,6 +1188,58 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (r?.result === "ahead") return json(400, { error: "through is past the last entry queued", last: r.last });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be written");
+}
+
+// /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
+// aren't set up, the questions the last alert was about, how many devices alerts are on for (never which), or with none how many were for the key before (had), how the last
+// send failed ({status, at}, null once one goes through), and by name the devices whose alerts stopped, with when. POST {url, on?, name?}, with the same guard as
+// the other writes: turns the device with that push address on or off, or with no `on` only says whether it is on; what
+// failed is then that device's own. POST {opened: true}: he opened what the last alert was about, or {opened: [ids]}:
+// he saw these on the site, so they aren't told again in the morning; it answers as GET does.
+export const DEVICES_FULL = "too many devices have alerts on: turn one off first";
+async function alerts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const sent = await ownerAsk("alerts", request, env, deps);
+  if (sent instanceof Response) return sent;
+  const v = sent.body as { url?: unknown; on?: unknown; name?: unknown; opened?: unknown } | null | undefined;
+  const url = pushAddress(v?.url), seen = v?.opened;
+  let ask: { url?: string; on?: boolean; name?: string; opened?: true | string[] } = {};
+  if (seen === true || (Array.isArray(seen) && seen.every((id) => /^\d{15,22}$/.test(String(id))))) ask = { opened: seen === true || seen.map(String) };
+  else if (v !== null) {
+    if (!url || !(v?.on === undefined || typeof v.on === "boolean")) return json(400, { error: "the body must be a push address, and on or off" });
+    ask = { url, on: v?.on, name: deviceName(v?.name) };
+  }
+  const key = (await pushKey(env.PUSH_KEY))?.pub ?? null;
+  if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
+  const r = await askQueue(env, "/alerts", ask);
+  if (r?.on === "full") return json(507, { error: DEVICES_FULL });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped });
+}
+
+// /counts (app hostname, the owner; ./counts.ts). POST {screen, device}: one more opening of that screen today. GET:
+// the last 7 days' total.
+async function counts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const sent = await ownerAsk("counts", request, env, deps);
+  if (sent instanceof Response) return sent;
+  const visit = sent.body === null ? null : visitOf(sent.body, request.headers.get("user-agent") ?? "");
+  if (sent.body !== null && !visit) return json(400, { error: "the body must be a known screen and a known kind of device, and nothing else" });
+  const week = await askQueue(env, "/counts", { visit });
+  if (!week) throw new Unavailable("the use counts could not be read or written");
+  return sent.body ? json(202, { counted: true }) : json(200, { v: 1, ...week });
+}
+
+// The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.
+async function ownerAsk(name: "alerts" | "counts", request: Request, env: Env, deps: Deps): Promise<{ body: unknown } | Response> {
+  if (request.method !== "POST") {
+    const who = await accessClaims(request, env, deps);
+    if (typeof who === "string") return json(403, { error: who });
+    return routeAllows(`GET /${name}`, request, who, env, deps.now()) ? { body: null } : json(403, { error: "not the owner" });
+  }
+  const refused = await ownerWriteRefusal(`POST /${name}`, request, env, deps);
+  if (refused) return refused;
+  if ((request.headers.get(RESET_HEADER) ?? "").trim() !== name) return json(403, { error: `the ${RESET_HEADER} header must be "${name}" on this route` });
+  if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
+  const bytes = await readCapped(request, 2048);
+  return { body: (bytes && parseJson(bytes)?.value) ?? undefined };
 }
 
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
@@ -1225,6 +1340,8 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/devices") return await postQueue("devices", request, env, deps);
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
+        if (url.pathname === "/alerts") return await alerts(request, env, deps);
+        if (url.pathname === "/counts") return await counts(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });
