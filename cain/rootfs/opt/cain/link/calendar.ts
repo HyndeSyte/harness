@@ -181,6 +181,8 @@ export class SiteCalendar {
     const quiet = !!kept && ((kept.none ? outage || NOT_YET.includes(why) : why === NO_ROUTE && !kept.n) || (!kept.n && (this.gone || (!this.takes && outage))));
     if (!quiet) this.late ??= this.d.now();
     else if (!outage) this.late = null;
+    // A removal told of a calendar the site now says it never had is taken back.
+    if (why === NO_ROUTE && kept?.none && letIn(this.raised)) { this.raised = ""; this.d.clearAlarm(); }
     this.waits = w?.key ?? "";
     this.cancel?.();
     this.cancel = (this.d.later ?? timer)(() => { this.cancel = null; this.waits = ""; this.stepped = false; void this.send(); }, Math.min(RETRY_MS * 2 ** Math.min(this.fails++, 10), RETRY_MAX_MS));
@@ -191,7 +193,7 @@ export class SiteCalendar {
   // REMOVED when a device is known to be off his list, UNSURE when none is and the note can't say; "" for neither.
   private shut(): string {
     const { boxes, ids } = this, kept = this.kept();
-    if (!this.why || kept.none || (!kept.n && (this.why === NO_ROUTE || this.gone))) return "";
+    if (!this.why || kept.none || (this.why === NO_ROUTE && !kept.n)) return "";
     if ((kept.for ?? [...this.seen]).some((id) => (boxes ? !Object.hasOwn(boxes, id) : !ids.includes(id)))) return REMOVED;
     return !kept.for && this.waits === "none" ? UNSURE : "";
   }
@@ -248,7 +250,8 @@ export class SiteCalendar {
     let status: number, said: Record<string, unknown> = {};
     // It may have got there: noted as maybe there at once, but not while the site's last word was that it takes none.
     const mayBe = () => {
-      if (!before || before.n || before.maybe || !ids.length || this.gone) return;
+      this.gone = false;                           // it may have reached a route
+      if (!before || before.n || before.maybe || !ids.length) return;
       try { this.d.store.saveCalendarFor({ for: [...new Set([...(held ? before.for : []), ...ids])], n: 0, at: before.at, maybe: true }); } catch { /* the next send notes it */ }
     };
     try {
@@ -264,7 +267,12 @@ export class SiteCalendar {
     // Only the calendar's own route answers so, in the Worker's own shape; the same status from in front of it doesn't.
     const words = typeof said.error === "string", took = status === 200 && Number.isSafeInteger(said.stored);
     if (took || ((status === 409 || status === 400) && words)) this.takes = true;
-    if (status === 404) this.gone = true; else if (status < 500 || words) this.gone = false;
+    // In front of the site, which it never reached (Cloudflare's 522, 523, 530): as a send that never left.
+    if (status === 522 || status === 523 || status === 530) {
+      if (noted) try { this.d.store.saveCalendarFor(before!); } catch { /* more noted than need be */ }
+      return NEVER;
+    }
+    this.gone = status === 404;
     // An error after the whole of it went: the site may have kept it.
     if (status >= 500) mayBe();
     if (status === 200 && !took) return "status 200: not the site's own answer";
