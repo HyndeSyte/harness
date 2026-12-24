@@ -108,8 +108,8 @@ describe("a parcel as days", () => {
     expect(day.list.map((e) => times(e, day))).toEqual([["All day", null], ["Until 1:00 AM", null], ["9:00 AM", null], ["10:30 AM", "to 11:15"], ["11:00 AM", "to 1:00 PM"], ["10:00 PM", "to 1:00 AM"]]);
     // One that lasts a day or more ends on a date, and one the sender couldn't show has no time to say.
     const odd = one([ev("long", at(5, 15), at(7, 11)), ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" })]);
-    expect(odd.list.map((e) => times(e, odd))).toEqual([["Time not known", null], ["3:00 PM", "to Jan 7"]]);
-    expect(dayHeading(odd, "today", new Date(2027, 0, 5, 16, 0))).toBe("Thing long until Jan 7");
+    expect(odd.list.map((e) => times(e, odd))).toEqual([["Time not known", null], ["3:00 PM", "to 11:00 AM, Jan 7"]]);
+    expect(dayHeading(odd, "today", new Date(2027, 0, 5, 16, 0))).toBe("Thing long until 11:00 AM, Jan 7");
     const cabin = one([ev("cabin", at(3, 15), at(5, 11))]);
     expect(dayHeading(cabin, "today", now)).toBe("Thing cabin until 11:00 AM");
   });
@@ -140,8 +140,12 @@ describe("a parcel as days", () => {
   test("what he leaves for tonight is on tonight's day, whatever day it starts on", () => {
     const d = daysOf([ev("f", at(6, 0, 30), at(6, 3), { t: "Flight" }), ev("there", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "f" })]);
     const [today, tomorrow] = ["2027-01-05", "2027-01-06"].map((x) => dayOf(d, entries(d), x, now)!);
-    expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Flight at 12:30 AM", ["12:30 AM", "the next day"], ["12:30 AM", "to 3:00"]]);
-    expect([today, tomorrow].map((x) => leaveLine(x.list[0], now, x))).toEqual(["Leave by 11:15 PM", "Leave by 11:15 PM the day before"]);
+    expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Flight at 12:30 AM, Jan 6", ["12:30 AM, Jan 6", "to 3:00"], ["12:30 AM", "to 3:00"]]);
+    expect([today, tomorrow].map((x) => leaveLine(x.list[0], now, x))).toEqual(["Leave by 11:15 PM", "Leave by 11:15 PM, Jan 5"]);
+    // Two days on, it is still the day he left.
+    const stay = daysOf([ev("r", at(5, 15), at(7, 11)), ev("go", at(5, 14), at(5, 15), { c: "drive", o: "r" })]);
+    const last = dayOf(stay, entries(stay), "2027-01-07")!;
+    expect([times(last.list[0], last), leaveLine(last.list[0], null, last)]).toEqual([["Until 11:00 AM", null], "Planned to leave by 2:00 PM, Jan 5"]);
   });
 
   test("next is what he is due at: time to leave, then what is on, then what starts; never the family's own, never hidden by work", () => {
@@ -299,8 +303,33 @@ describe("the page", () => {
     const fresh = momentOf(noon.getTime() - 60_000);
     show(daysOf([ev("dinner", "2027-01-06T10:00:00Z", "2027-01-06T11:00:00Z", { t: "Dinner" })], { tz: "America/New_York", made: fresh, read: { me: fresh, family: fresh, work: null } }), {}, noon);
     expect(screen.getAllByTestId("missing").map((n) => n.textContent)).toEqual(["Work times aren't here yet.", "Days are home's, times this device's. Home is 5 hours behind."]);
-    expect([text("heading"), text("sec-tomorrow")]).toEqual(["Nothing on your own calendar or Family on Tuesday, January 5", "Wednesday, January 6"]);
+    expect([text("heading"), text("sec-tomorrow")]).toEqual(["Nothing on your own calendar or Family on Tuesday, January 5, home time", "Wednesday, January 6, home time"]);
+    expect(text("sub")).toBe("Tuesday, January 5, home time · as of 2:59 AM");
     expect(document.body.textContent).not.toMatch(/today|tomorrow/i);
+    cleanup();
+    show(daysOf([], { tz: "America/New_York", made: fresh, read: { me: null, family: null, work: null } }), {}, noon);
+    expect(text("heading")).toBe("Some of Tuesday, January 5, home time may be missing");
+  });
+
+  // This device is on UTC. Two things either side of midnight at home: 11:30 PM on the 5th and 12:30 AM on the 6th, with
+  // the drive to it from 11:45 PM.
+  test.each<[string, string, number, string[], string[]]>([
+    ["three hours behind home", "Africa/Nairobi", 3, ["8:30 PM to 8:40, Late call", "9:30 PM to 11:00, Flight. Leave by 8:45 PM"], ["9:30 PM, Jan 5 to 11:00, Flight. Leave by 8:45 PM, Jan 5"]],
+    ["five hours ahead of home", "America/New_York", -5, ["4:30 AM, Jan 6 to 4:40, Late call", "5:30 AM, Jan 6 to 7:00, Flight. Leave by 4:45 AM, Jan 6"], ["5:30 AM to 7:00, Flight. Leave by 4:45 AM"]],
+    ["nine and a half hours behind home", "Australia/Darwin", 9.5, ["2:00 PM to 2:10, Late call", "3:00 PM to 4:30, Flight. Leave by 2:15 PM"], ["3:00 PM, Jan 5 to 4:30, Flight. Leave by 2:15 PM, Jan 5"]],
+  ])("a time whose date here isn't the day it is listed under carries its own: %s", (_n, tz, ahead, first, second) => {
+    const home = (day: number, h: number, m: number) => momentOf(Date.UTC(2027, 0, day, h, m) - ahead * 3_600_000);
+    const noon = new Date(home(5, 12, 0));
+    const fresh = momentOf(noon.getTime() - 60_000);
+    show(daysOf([ev("call", home(5, 23, 30), home(5, 23, 40), { t: "Late call" }), ev("fly", home(6, 0, 30), home(6, 2, 0), { t: "Flight" }), ev("go", home(5, 23, 45), home(6, 0, 30), { c: "drive", o: "fly" })], { tz, made: fresh, read: { me: fresh, family: fresh, work: fresh } }), {}, noon);
+    expect([text("sec-today"), text("sec-tomorrow")]).toEqual(["Tuesday, January 5, home time", "Wednesday, January 6, home time"]);
+    expect(screen.getAllByTestId("spoken").map((n) => n.textContent!.replace(/^Next\. /, ""))).toEqual([...first, ...second]);
+    expect(text("heading")).toBe(`Late call at ${first[0].split(" to ")[0]}`);
+  });
+
+  test("at home the title says the date of a start after midnight", () => {
+    show(daysOf([ev("fly", at(6, 1, 30), at(6, 4), { t: "Flight" }), ev("go", at(5, 23, 45), at(6, 1, 30), { c: "drive", o: "fly" })]));
+    expect([text("heading"), text("sub")]).toEqual(["Flight at 1:30 AM, Jan 6", "Tuesday, January 5 · as of 8:59 AM"]);
   });
 
   const again = "It's tried again every few minutes.";

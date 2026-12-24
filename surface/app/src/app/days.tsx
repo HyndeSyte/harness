@@ -48,13 +48,14 @@ export default function Days() {
   const tomorrow = dayOf(days, all, plusDays(day, 1), live);
   const age = asOf(days.made, now);
   const next = today && live ? nextOf(today, live) : null;
-  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date.
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
   const away = awayLine(days, now);
-  const on = (d: Day, word: string) => (away ? `on ${longDay(d.day)}` : word.toLowerCase());
+  const name = (d: string) => (away ? `${longDay(d)}, home time` : longDay(d));
+  const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
     d && (d.list.length || !live || d !== today) ? (
       <>
-        <Section title={away ? longDay(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
         {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
       </>
     ) : null;
@@ -64,7 +65,7 @@ export default function Days() {
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
       heading={() => (today && live ? dayHeading(today, on(today, "Today"), live) : `Your calendar, ${age}`)}
-      sub={() => (live ? `${longDay(day)} · ${age}` : longDay(day))}
+      sub={() => (live ? `${name(day)} · ${age}` : name(day))}
       testID="days"
     >
       {() => (
