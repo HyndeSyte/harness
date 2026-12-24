@@ -1495,20 +1495,30 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
 
 **His calendar** (`shared/calendar.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
 own, never in the snapshot, so a paused feed never ages them. The Worker can't read it: the calendar is sealed for each
-added device, and padded. What it can see: how big (in 8 KB steps), when it was made and sealed, and the device ids.
+added device. What whoever runs the host can see, and nothing else:
+
+- `n`, when the parcel was sealed, to the millisecond, and so when and how often uploads come;
+- `at`, when the calendar App put the days together, to the second;
+- the id of each device it is sealed for, so how many there are and when one is added or leaves;
+- its size in 8 KB steps, so roughly how full the days are, never the number of events;
+- when, and from which address, home uploads it and a device asks for it, as with the rest of the site.
+
+The routes:
 
 - **PUT `/calendar`**, on the ingest hostname: the exporter's service token and publisher header, and the body
   `{parcel, key_id, sig}`, at most 96 KB, signed with the key that signs the snapshot (an active one of
-  `SNAPSHOT_PUBLIC_KEYS`). The push token alone is not enough. 400 for a wrong shape, or a parcel not sealed within 5
-  minutes of the Worker's clock; 403 for any other signature; 409 unless its number is higher than the one held and its
-  days are no older, so a parcel sent again never takes a newer one's place. The same days sealed again do: that is how a
-  removed device drops out at once.
+  `SNAPSHOT_PUBLIC_KEYS`), over bytes with a prefix of their own, so neither's signature passes for the other's. The
+  push token alone is not enough. 400 for a wrong shape, or a parcel not sealed within 5 minutes of the Worker's clock;
+  403 for any other signature; 409 unless its number is higher than the one held and its days are no older, so a parcel
+  sent again never takes a newer one's place. That refusal carries the held `n` and `at`, so the link can step past them. The same days sealed again are taken: a removed device drops
+  out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
   key yet), and the page then wipes the copy it keeps; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
-  reset of the snapshot leaves it. The time it was made is also inside the seal, so a page held back on an old one can
-  still show its true age.
+  reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
+  sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held
+  back on an old one can still show its true age.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
