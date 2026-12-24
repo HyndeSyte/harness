@@ -11,15 +11,19 @@ export interface Due {
   leave: number | null; // when the drive to it starts, when there is one
 }
 const minute = (s: string) => minuteOf(Date.parse(s));
-// A drive counts when it ends this near the event's start. Else the event moved and left it behind.
-const NEAR_MIN = 10;
+// A drive gets him there when it ends up to an hour before the start, or its own length if longer: time to park. Further
+// off, the event moved and left it behind: the reminder would come hours early. Not past an event between; nearest wins.
+const EARLY_MIN = 60, AFTER_MIN = 10;
 // By `at`, then start, then key. A drive has none of its own; all day, none chosen (null) or not known (left out): none.
 export function dueOf(events: readonly DayEvent[]): Due[] {
   const drives = new Map<string, string>(); // event -> the start of the drive there: it starts before the event does
-  const starts = new Map(events.map((e) => [e.k, e.s]));
+  const starts = new Map(events.map((e) => [e.k, e.s])), near = new Map<string, number>();
   for (const d of events) {
     const start = d.c === "drive" && d.o ? starts.get(d.o) : undefined;
-    if (d.o && start && d.s < start && Math.abs(minute(d.e) - minute(start)) <= NEAR_MIN && d.s > (drives.get(d.o) ?? "")) drives.set(d.o, d.s);
+    if (!d.o || !start || d.s >= start) continue;
+    const gap = minute(start) - minute(d.e), off = Math.abs(gap), was = near.get(d.o) ?? Infinity;
+    if (gap < -AFTER_MIN || gap > Math.max(EARLY_MIN, minute(d.e) - minute(d.s)) || events.some((x) => x.c !== "drive" && x.k !== d.o && x.s >= d.e && x.e <= start)) continue;
+    if (off <= was) near.set(d.o, off), drives.set(d.o, d.s); // by start, so of two alike the later
   }
   const out: Due[] = [];
   for (const e of events) {

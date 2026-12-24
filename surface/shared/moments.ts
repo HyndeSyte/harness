@@ -225,7 +225,7 @@ export interface Known {
 const mayBeOn = (word: Told) => word === "on" || word === "?";
 const unknown = (on: boolean): Known => ({ word: on ? "?" : "-", sure: false });
 // `word`: null if there is none, which is no word for off: a house may be new, or put back, over a site that is on.
-export const onStart = (word: string | null): Known => ({ word: ([...STATES, "?"] as const).find((s) => s === word) ?? "-", sure: false });
+export const onStart = (word: string | null): Known => ({ word: word === null ? "-" : ([...STATES, "-"] as const).find((s) => s === word) ?? "?", sure: false });
 // A list of another state may be taken and its answer lost. One that only asks never is.
 export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? unknown(list.state === "on" || mayBeOn(known.word)) : known);
 // Only a list that was taken settles the word: its number is over all that this house sent before, in this run or an
@@ -234,13 +234,14 @@ export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.e
 // The word to write, or null for none. By what is on disk, not by what the link remembers: a write may have failed.
 // None on disk says what "-" does.
 export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === (disk ?? "-") ? null : word);
-export const isLast = (a: Moments, b: Moments | null) => !!b && a.store === b.store && a.n === b.n && a.state === b.state && String(a.moments) === String(b.moments);
 // One run of the link: the order above, in one place. A try is next(), the request, then answered(); one at a time.
 export interface WordDisk {
-  read(): string | null; // null: there is none
+  read(): string | null; // null: none was ever written; "": can't be read
   write(word: Told): void; // throws unless it is synced
 }
 export class LinkStep {
+  private no = 0; // rises, and is never sent: two questions are alike
+  private made = new WeakMap<Moments, number>();
   known: Known;
   heard: Heard | null = null; // what the site last said, in this run
   last: Moments | null = null; // the list made last
@@ -271,11 +272,12 @@ export class LinkStep {
     if (!this.save(known) && list.state !== "off") return null;
     this.known = known;
     this.tries++;
+    this.made.set(list, ++this.no);
     return list;
   }
   // False: another list has gone since, and nothing of this answer counts.
   answered(list: Moments, a: Answer, steady: number): boolean {
-    if (!isLast(list, this.last)) return false;
+    if (this.made.get(list) !== this.no) return false;
     this.known = onAnswer(this.known, list, a);
     this.save(this.known);
     this.heard = { ...a, read: steady };
@@ -297,9 +299,9 @@ export class LinkStep {
   }
 }
 // The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started). Who hears of
-// it, until an answer settles it: Cain; for off he himself too, if it may be on there; only the log, if nothing here says
+// it, until an answer settles it: Cain; for off he himself too, if it may be on there; Cain alone, if nothing here says
 // it ever was: a new Pi, or one that lost its word, which can't be told apart.
-export const hears = (state: State, { word }: Known): "him" | "cain" | "log" => (state !== "off" || word === "dry" ? "cain" : word === "-" ? "log" : "him");
+export const hears = (state: State, { word }: Known): "him" | "cain" => (state === "off" && mayBeOn(word) ? "him" : "cain");
 export const unheard = (state: State, known: Known, since: number, steady: number) => state !== known.word && steady - since >= UNHEARD_MIN * 60_000;
 // What is said of the switch wherever he sees it. Off, by itself, only once a list of this run was answered with it.
 export const switchSays = (state: State, { word, sure }: Known): string =>

@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, isLast, type Known, LATE_MIN, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LATE_MIN, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -59,7 +59,7 @@ function house(holds: boolean, off = 0) {
   };
   // An answer, whenever it comes: one to a list given up on, with another sent since, is dropped whole.
   const got = (l: Moments, a: Answer, tries = 1): boolean => {
-    if (isLast(l, h.step.last)) point("after the answer, before its write");
+    if (l === h.step.last) point("after the answer, before its write");
     if (!h.step.answered(l, a, steady())) return false;
     point("after the answer's write"); h.then?.(); h.holds = a.holds;
     if (skewed(a, s.now + h.off) && !h.health.includes("clock")) h.health.push("clock");
@@ -329,7 +329,7 @@ describe("the kept word, over a restart that finds only the disk", () => {
         const what = pick(13); done.push(`${what}`);
         if (what < 3) restart(STATES[pick(3)]); else if (what === 3) h.dies = POINTS[pick(6)]; else if (what === 4) h.gate = !h.gate; else if (what === 5) h.lost = !h.lost;
         else if (what === 6) h.full = !h.full; else if (what === 7 && h.flight.length) s.put(h.flight[pick(h.flight.length)]); else if (what === 9) h.then = h.then ? null : () => { for (const l of h.flight.slice(-9)) { s.put(l); never(x, done.slice(-12)); } }; else if (what === 8) restart(h.state);
-        else if (what === 10 && h.given.length) { const [l, a] = h.given[pick(h.given.length)]; if (!isLast(l, h.step.last)) dropped++; alive(() => got(l, a)); }
+        else if (what === 10 && h.given.length) { const [l, a] = h.given[pick(h.given.length)]; if (l !== h.step.last) dropped++; alive(() => got(l, a)); }
         else if (what === 12) h.state = STATES[pick(3)];                    // in the same run, which the App never does
         never(x, done.slice(-12));
         s.now += 1 + pick(40_000); s.ring(); alive(turn);
@@ -351,18 +351,22 @@ describe("the kept word, over a restart that finds only the disk", () => {
     restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
   });
   test("review 5: a word that can't be read, or isn't there, is not known: never off", () => {
-    for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["-", "-"], ["", "-"], ["OFF", "-"], ["on\n", "-"], ["x", "-"], [null, "-"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
-    // A new house, or one put back without its word, over a site that is on and out of reach: nothing here says on, so it is only logged, and ends with the site's word.
+    for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["-", "-"], ["", "?"], ["OFF", "?"], ["on\n", "?"], ["x", "?"], [null, "-"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
+    // A new house, or one put back without its word, over a site that is on and out of reach: nothing here says on, so it is Cain's, and ends with the site's word.
     const { s, h, run, restart } = house(true); s.held = held({ n: 5, state: "on" }); h.gate = true; restart("off"); run(m + 5);
-    expect([switchSays("off", h.known), hears("off", h.known), h.disk.word]).toEqual(["Your site hasn't said off yet", "log", null]); h.gate = false; run(m + 80); expect([s.held.state, h.unheard.length, switchSays("off", h.known)]).toEqual(["off", 2, "Off"]);
+    expect([switchSays("off", h.known), hears("off", h.known), h.disk.word]).toEqual(["Your site hasn't said off yet", "cain", null]); h.gate = false; run(m + 80); expect([s.held.state, h.unheard.length, switchSays("off", h.known)]).toEqual(["off", 2, "Off"]);
   });
-  test("he is told that off isn't off yet only when something here says on: the site did, or this house sent one. Never on: a day with no answer says nothing", () => {
-    for (const [state, word, who] of [["off", "on", "him"], ["off", "?", "him"], ["off", "dry", "cain"], ["off", "-", "log"], ["on", "-", "cain"], ["on", "off", "cain"], ["dry", "?", "cain"], ["dry", "on", "cain"]] as const) expect([state, word, hears(state, { word, sure: false })]).toEqual([state, word, who]);
+  test("he is told that off isn't off yet only when something here says on: the site did, or this house sent one. Never on: a day with no answer is Cain's to know", () => {
+    for (const [state, word, who] of [["off", "on", "him"], ["off", "?", "him"], ["off", "dry", "cain"], ["off", "-", "cain"], ["on", "-", "cain"], ["on", "off", "cain"], ["dry", "?", "cain"], ["dry", "on", "cain"]] as const) expect([state, word, hears(state, { word, sure: false })]).toEqual([state, word, who]);
     for (const [word, state, is] of [["-", "on", "?"], ["off", "on", "?"], ["dry", "on", "?"], ["on", "off", "?"], ["on", "dry", "?"], ["?", "off", "?"], ["?", "dry", "?"], ["-", "off", "-"], ["-", "dry", "-"], ["off", "dry", "-"], ["dry", "off", "-"], ["on", "on", "on"], ["off", "off", "off"]] as const)
       expect([word, state, onSend({ word, sure: false }, list({ state })).word]).toEqual([word, state, is]);
     for (const word of ["-", "off", "?"] as const) expect(onSend({ word, sure: false }, list({ store: "", state: "on" })).word).toBe(word);   // a list that only asks
-    const { h, run, restart } = house(true); h.gate = true; restart("off"); run(m + 24 * 60); expect([hears("off", h.known), h.disk.word]).toEqual(["log", null]);
-    restart("off"); run(m + 24 * 60 + 5); expect([hears("off", h.known), h.disk.word]).toEqual(["log", null]);
+    const { h, run, restart } = house(true); h.gate = true; restart("off"); run(m + 24 * 60); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
+    restart("off"); run(m + 24 * 60 + 5); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
+  });
+  test("479: a word file that is damaged, cut off or can't be read may have said on: he is told; none at all is a new Pi's", () => {
+    for (const word of ["", "o", "off\n", "zebra", "\0\0"]) { const { h, run, restart } = house(true); h.disk.word = word; h.gate = true; restart("off"); run(m + 5); expect([word, h.known.word, hears("off", h.known), h.disk.word]).toEqual([word, "?", "him", "?"]); }
+    const one = new LinkStep({ read: () => "", write: () => {} }, "off", 0); expect([one.known, hears("off", one.known)]).toEqual([{ word: "?", sure: false }, "him"]);
   });
   test("review 5: what each answer makes of the word", () => {
     const say = (state: State, more: Partial<Answer> = {}): Answer => ({ store: "store1", n: 9, state, now: NOW, holds: true, fired: [], ...more }), no = { error: "n: not after the last one taken" };
@@ -480,11 +484,13 @@ describe("the step's limits", () => {
     }
   });
   test("the last list is told by what it says, not by being the same object; an answer for another store's, or an older one, touches nothing", () => {
-    const h = held({ n: 5 }), { step: one, disk } = step("on"), ask = one.next(due, 0)!; expect(one.answered(JSON.parse(JSON.stringify(ask)), take(ask, NOW, true, h).answer, 0)).toBe(true);
+    const h = held({ n: 5 }), { step: one, disk } = step("on"), a1 = one.next(due, 0)!, a2 = one.next(due, 10)!, said = take(a1, NOW, true, h).answer;
+    // Two questions on their way are the same list: the late answer to the first isn't the second's, and opens no limit.
+    expect(a1).toEqual(a2); expect([one.answered(a1, said, 9e6), one.heard, one.tries]).toEqual([false, null, 2]); expect(one.answered(a2, said, 20)).toBe(true);
     const first = one.next(due, 10)!, second = one.next(due, 20)!; const now = () => ({ known: one.known, heard: one.heard, tries: one.tries, word: disk.word }), before = structuredClone(now());
-    for (const l of [first, ask, { ...second, store: "store2" }, { ...second, n: second.n + 1 }, { ...second, state: "off" as const }, { ...second, moments: [] }]) { expect(isLast(l, second)).toBe(false); expect(one.answered(l, take(l, NOW, true, h).answer, 30)).toBe(false); }
-    expect(now()).toEqual(before); expect(isLast(second, null)).toBe(false);
-    const { moments, state, n, store } = second; expect(one.answered({ moments: moments.map((p) => [...p]), state, n, store, v: 1 }, take(second, NOW, true, h).answer, 30)).toBe(true); expect([one.says(), one.tries, disk.word]).toEqual(["On", 0, "on"]);
+    for (const l of [first, a1, a2, { ...second }, { ...second, moments: second.moments.map(([at, start]): Moment => [at + 1, start]) }]) expect(one.answered(l, take(second, NOW, true, h).answer, 30)).toBe(false);
+    expect(now()).toEqual(before); expect(Object.keys(second).sort()).toEqual(["moments", "n", "state", "store", "v"]);   // its own number never leaves
+    expect(one.answered(second, take(second, NOW, true, h).answer, 30)).toBe(true); expect([one.says(), one.tries, disk.word]).toEqual(["On", 0, "on"]);
   });
   test("a try is made for the store last heard: after another store answers, none is for the one before", () => {
     const { step: one } = step("on"), a = take(null, NOW, true, held({ n: NOW + 9e6 })).answer, b = { ...a, store: "store2", n: 0 };
