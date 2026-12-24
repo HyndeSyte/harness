@@ -59,7 +59,7 @@ def test_a_change_that_looks_a_day_long_goes_in_as_asked_and_only_cain_is_told(m
     out = says(m, "Pine Lodge Jan 10 to 16", change("gmail", "add", "Pine Lodge", "", "2027-01-10", "2027-01-17"))
     assert out["status"] == "executed" and on_gmail(m)["end"]["date"] == "2027-01-18", "written as asked"
     assert out["said"].startswith("Done. Added Pine Lodge, Jan 10 to Jan 17 (Gmail)"), out
-    assert out["said"].endswith(NOTE + " Check it against his message: if it is wrong, hand over one correction, "
+    assert out["said"].endswith(NOTE + " If his message doesn't mean that day too, hand over one correction, "
                                        "else nothing.") and not out["buttons"], out
     m.clock.advance(seconds=1200)
     m.c.tick()

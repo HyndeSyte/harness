@@ -7290,7 +7290,7 @@ class CalendarChange:
                     if day := provenance.day_past(c, his, date.fromisoformat(self._sent_day(job_id))):
                         out.append(f"{c['title']} is in through {_day_words(day + timedelta(days=1))}, and his words seem "
                                    f"to say {_day_words(day)}. ")
-        return "\nFor you, not him: " + "".join(out) + ("Check it against his message: if it is wrong, hand over one "
+        return "\nFor you, not him: " + "".join(out) + ("If his message doesn't mean that day too, hand over one "
                                                         "correction, else nothing.") if out else ""
 
     def _remove_words(self, name: str, picked: list[Found], days: list[date], where: str) -> tuple[str, str]:
