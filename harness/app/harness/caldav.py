@@ -155,16 +155,43 @@ SYNC_KEY = "X-HARNESS-SYNC-KEY"
 def build_sync_ics(uid: str, key: str, title: str, start, end, now: datetime) -> str:
     """A block the one sync owns (sync_write.py): build_copy_ics's fixed shape, times only, with the
     sync's key beside the marker so a read knows which want it follows."""
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//harness//onesync//EN",
+             "BEGIN:VEVENT", f"UID:{uid}", *_sync_lines(key, title, start, end, now), "END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(_fold(x) for x in lines) + "\r\n"
+
+
+def _sync_lines(key: str, title: str, start, end, now: datetime) -> list[str]:
+    """The only lines of a copy that are the sync's."""
     def when(name: str, value) -> str:
         if isinstance(value, datetime):
             return f"{name}:{_utc(value.isoformat())}"
         return f"{name};VALUE=DATE:{value:%Y%m%d}"
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//harness//onesync//EN",
-             "BEGIN:VEVENT", f"UID:{uid}",
-             f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-             when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
-             f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}", "END:VEVENT", "END:VCALENDAR"]
-    return "\r\n".join(_fold(x) for x in lines) + "\r\n"
+    return [f"DTSTAMP:{now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+            when("DTSTART", start), when("DTEND", end), f"SUMMARY:{_esc(title)}",
+            f"{MARKER}:1", f"{SYNC_KEY}:{_esc(key)}"]
+
+
+_SYNC_NAMES = frozenset({"DTSTAMP", "DTSTART", "DTEND", "DURATION", "SUMMARY", MARKER, SYNC_KEY})
+
+
+def edit_sync_ics(ics: str, key: str, title: str, start, end, now: datetime) -> str:
+    """The copy as it is on the calendar, with only the sync's own lines written again. Every other line stays as it
+    was read, whatever it is (a place, a note, an alert, a link, a file, a colour), so nothing a family member added
+    can be left out for want of a rule about it. One that was cancelled is no longer."""
+    lines, names = _lines(ics)
+    out, inside = [], []
+    for line, name in zip(lines, names):
+        if name == "BEGIN":
+            inside.append(line.partition(":")[2].strip().upper())
+        elif name == "END" and inside:
+            inside.pop()
+        elif inside == ["VCALENDAR", "VEVENT"] and (
+                name in _SYNC_NAMES or name == "STATUS" and line.strip().upper().endswith(":CANCELLED")):
+            continue                    # the event's own: an alert inside it has lines of these names too
+        out.append(line)
+        if name == "BEGIN" and inside == ["VCALENDAR", "VEVENT"]:
+            out += _sync_lines(key, title, start, end, now)
+    return "\r\n".join(_fold(x) for x in out) + "\r\n"
 
 
 _STAMPS = frozenset({"DTSTAMP", "LAST-MODIFIED", "CREATED", "SEQUENCE", "PRODID"})
@@ -359,6 +386,28 @@ def details(ics: str) -> tuple[str, ...]:
     """What someone can add that the reader's title and times don't show."""
     lines, names = _lines(ics)
     return tuple(x for x, name in zip(lines, names) if name in ("DESCRIPTION", "LOCATION"))
+
+
+_ADDED = frozenset({"DESCRIPTION", "LOCATION", "URL", "ATTACH", "CATEGORIES", "COLOR", "COMMENT", "CONTACT"})
+
+
+def added(ics: str) -> bool:
+    """Whether someone put something on a copy: a place, a note, a link, a file, a colour or an alert. A calendar app
+    may write an empty line, or its own default alert, by itself: those are no one's."""
+    lines, names = _lines(ics)
+    inside, alarm = [], []
+    for line, name in zip(lines, names):
+        value = line.partition(":")[2].strip()
+        if name == "BEGIN":
+            inside.append(value.upper())
+            alarm = []
+        elif name == "END" and inside:
+            if inside.pop() == "VALARM" and not any(x.startswith(("X-APPLE-DEFAULT-ALARM", "ACTION:NONE")) for x in alarm):
+                return True
+        elif inside == ["VCALENDAR", "VEVENT"] and name in _ADDED and value:
+            return True
+        alarm.append(line.upper())
+    return False
 
 
 def _is_ours(ics: str, uid: str) -> bool:

@@ -145,6 +145,7 @@ Classes for Family events: `kids` (her own appointment, or anything judged as hi
 Rules:
 1. **Copies to Family:** `family_copy.plan(personal occurrences, name, tz)` decides which events are
    copied, their titles, trips and quiet days. Each becomes a `Want(cal=FAMILY, role=copy or trip)`.
+   A trip's place goes through the rule for names (11, `_shared`): one that may not be shown is "away".
    Its key is the copy key plus the source key. A Personal source that is transparent, cancelled,
    declined or not answered (partstat `NEEDS-ACTION`) is dropped before plan().
 2. **Kids blocks on Personal:** a timed, opaque, not-cancelled Family event classed `kids` that
@@ -263,7 +264,8 @@ Rules:
 - `reconcile(cal, wants, owned, actual) -> list[Op]`, pure:
   - A want with no owned row: create.
   - An owned row whose live block differs from the want, by `written_hash` or by the block as
-    read: update back to the want. The owner decided that derived blocks are owned.
+    read: update back to the want. The owner decided that derived blocks are owned. (A Family copy:
+    only its times and the sync's own words, below.)
     An update is a PATCH: his note, colour or alert on a block stays. A change of name or look alone goes
     ten a cycle, soonest first (`paced`); a move never waits. One that hides a name (`hides`) goes before all
     else, also past an unreadable event or for one that is itself unreadable and marked private,
@@ -276,6 +278,37 @@ Rules:
   - An owned Personal row whose block was deleted by hand (a tombstone for our id): no op. The
     engine records an exception instead.
   - An owned Family copy deleted by hand: create again.
+- **Family copies: what the family adds stays** (0.29.10). A copy is changed where it is
+  (`caldav.edit_sync_ics`), never replaced: it is read at that moment, the sync's own lines (times, title,
+  marker, key) are written again, and every other line goes back as it was read. There is no list of what is
+  kept, so a place, a note, an alert, a link, a file or a colour can't be lost for not being on it. The write is
+  held to the version just read (If-Match): a word typed in between makes it fail, and the next cycle has it.
+  When both sides changed (`merged`, from what the sync last wrote):
+  - **Times: the event wins,** also over a copy moved by hand. A copy says when his event is; any other time
+    on it is wrong for everyone who reads it, and he can move the event itself.
+  - **The title: each side keeps its own words.** The sync's own words follow the event and what was typed round
+    them stays: "Sam - Dentist, bring forms" becomes "Sam - Checkup, bring forms". In a title reworded by hand
+    only the words that changed are changed, if they are there once; else it stays, and only the times
+    follow. A title edited while the event stays as it was is left. A blank one gets the sync's again.
+    When a trip's place must hide, every word of it leaves the title, in any case and wherever it stands. If part of it
+    may be left, or it is inside another word, the title is the sync's alone.
+  - **Everything else: the family wins.** The sync has nothing of its own to say there. A private event takes off
+    only what the sync wrote; what a person typed is theirs, is read by no rule and goes to no other
+    calendar, log or message.
+  - **A copy made their own** (it repeats, has people invited or a day of its own, or can't be read) is left
+    whole, not even taken off: a write could change days the sync knows nothing of, or send mail to those people.
+    Once it no longer matches its event he is told, once for each change, by day, all in one line with the day of each
+    and what happened; the family is asked nothing.
+  - **A cancelled event takes its copy off, with what was added to it.** The visit isn't happening, and a note can't
+    be left on an event that isn't there. The same when he marks it free, declines it, makes it all-day or moves it
+    more than 60 days out, when a visit becomes a trip, or when a series is split: that is a new event to the sync,
+    with a copy of its own. A copy that has to be made again comes back without the family's lines.
+  - **He is told when a copy with something added comes off** (`caldav.added`, or words in the title): one quiet line by
+    day, naming each event and its day, once for each removal. What was added isn't in it. It is said once the
+    removal was read back; until then it waits in meta (`sync_family_off`), through a lost answer or a restart.
+    A copy of an event that is over comes off a day later, but one with something added to it stays.
+  - Handing back to the old copier leaves a copy with something added or other words on it, and so does
+    switching over; the old copier no longer takes such a copy over.
 - **Ids:**
   - Google: `"hs" + sha256(f"onesync:{key}:{gen}")[:32]`, a fixed id, so a create is idempotent.
     Extended property private `harness=onesync`, `sync_key=<key>`.
@@ -328,7 +361,8 @@ Rules:
   4. Then **adoption**: each old block (a `family_copies` or `family_gmail` row, verified against
      what's on the calendar) whose role, start, end and title equal a want becomes owned under that
      want's key. It is not rewritten. Old blocks that are not adopted and are in the old tables are
-     deleted by the new writer. Blocks in neither table are left alone and listed.
+     deleted by the new writer (a Family copy with something added to it is left). A copy the old copier made for
+     the same event is adopted whatever it says now, and put right in place. Blocks in neither table are left alone and listed.
   5. The fence moves on, mode `active`, and he gets one line.
 - **Automatic rollback, in the first 24 hours of active:** 3 or more failed or conflicting writes in
   an hour, or a write or switch-over health item past its due time. A read outage alone doesn't roll

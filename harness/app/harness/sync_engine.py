@@ -25,9 +25,10 @@ from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
 from .sync_model import (CALENDARS, CLS_KIDS, CLS_SCHOOL, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK,
                          MAYBE, Issue, Plan, Src, Want, source_of)
-from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, READBACK, ROLLED_BACK, SHADOW, SyncStore
+from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, READBACK, ROLLED_BACK, SHADOW, SyncStore, when_of, when_text
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, hides, look_of, paced, reconcile, want_hash)
+                         caldav_block, google_block, hash_of, hides, look_of, paced, reconcile, strays,
+                         want_hash)
 
 log = logging.getLogger("harness.sync")
 
@@ -63,6 +64,8 @@ ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
 TOLD_DOWN = "sync_told_down"          # set while he has been told of a problem and not yet that all works again
+FAMILY_OFF = "sync_family_off"         # {key: [title, start, the last write before, or None once off]}: copies with additions
+FAMILY_LEFT = "sync_family_left"       # {key: what it should say}: copies left to the family that he was told of
 RUN_OFF_SAID = "sync_run_off_said"     # {sync_plan.standing(message): when last left off}: the runs he was told of
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
@@ -490,6 +493,8 @@ class SyncEngine:
                 wants = {k: w for k, w in wants.items() if test(w.source)}
                 owned = {k: r for k, r in owned.items() if test(r.source)}
             actual = self._actual(cal, views[cal], etags[cal], owned)
+            if cal == FAMILY and mode == ACTIVE:
+                self._left(wants, owned, actual, views[cal], sources, now)
             ops = reconcile(cal, wants, owned, actual, lambda row: self._may_delete(row, sources), held=plan.holds)
             if _OTHER[cal] in plan.blind:
                 # An unreadable event on the other calendar that can't be tied to its blocks: nothing here
@@ -497,6 +502,8 @@ class SyncEngine:
                 # old one it can't take off), as for an incomplete read. Only a name still comes off.
                 ops = [o for o in ops if hides(o) or o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
+            if cal == FAMILY and mode == ACTIVE:
+                self._coming_off([o for o in ops if o.kind == DELETE], actual, views[cal])
             if cal == PERSONAL:
                 for k, r in owned.items() if plan.bare else ():
                     b, title = actual.get(r.ext_id), sync_plan.PLAIN_TITLES.get(r.role)
@@ -526,6 +533,8 @@ class SyncEngine:
                     log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
                 if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
                     self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
+        if mode == ACTIVE:
+            self._came_off(now)
         if failures:
             why = f": {why}" if why.startswith("Google") else ""
             self._when["write|any"] = min(soon)
@@ -570,10 +579,81 @@ class SyncEngine:
                 except ValueError:
                     block = None
             else:
-                block = caldav_block(raw, etags.get(rid, ""))
+                # One there that can't be read isn't gone: left as it is, never made again over it.
+                block = caldav_block(raw, etags.get(rid, "")) or Block(row.title, row.start, row.end, row.all_day,
+                                                                       theirs=True)
             if block is not None:
                 out[rid] = block
         return out
+
+    def _left(self, wants: dict, owned: dict, actual: dict, view: dict, sources: dict, now: datetime) -> None:
+        """A Family copy the family made their own (Block.theirs) is left as it is. Once its event no longer matches
+        it, Family shows a wrong time: he is told once for each such change, by day. The family is asked nothing.
+        One that is over stays on Family when something was added to it, and is theirs from then on."""
+        said, left, how = self._meta(FAMILY_LEFT), {}, {}
+        for k, row in list(owned.items()):
+            rid, want = caldav.href_path(row.href or row.ext_id), wants.get(k)
+            block = actual.get(rid)
+            if not row.live or block is None or block.cancelled:
+                continue
+            if want is None and self._moment(row.end) < now and (
+                    block.theirs or block.title != row.title or caldav.added(view.get(rid, ""))):
+                self.store.mark_gone(k)
+                del owned[k]
+            elif block.theirs and (
+                    strays(row, want, block) if want is not None else self._may_delete(row, sources)):
+                left[k] = want_hash(want) if want is not None else "off"
+                how[k] = (" (cancelled, or moved more than 60 days out)" if row.source not in sources else
+                          " (no longer one to copy)") if want is None else " (renamed)" if (
+                    row.start, row.end) == (want.start, want.end) else " (moved)"
+        new = [(owned[k].title, owned[k].start, how[k]) for k in sorted(left) if said.get(k) != left[k]]
+        if new and (self._night(now) or not self._send(self._copies_line(
+                "Changed on your Gmail but not on Family, where someone made it repeat, invited people or it can't be "
+                "read: {}. I left it as it is.", new))):
+            return
+        if left != said:
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(FAMILY_LEFT, json.dumps(left), db)
+
+    def _coming_off(self, ops: list[Op], actual: dict, view: dict) -> None:
+        """Before the removals are sent: which of them take off something a family member added. Kept until he is told,
+        through a lost answer or a restart; a removal that never happened isn't kept."""
+        waiting = {j.key for j in self.store.unresolved(FAMILY)}
+        off = {k: v for k, v in self._off().items() if v[2] is None or k in waiting}
+        for o in ops:
+            rid = caldav.href_path(o.row.href or o.row.ext_id)
+            block = actual.get(rid)
+            if o.key not in off and block is not None and (
+                    block.title != o.row.title or caldav.added(view.get(rid, ""))):
+                last = max((j.id for j in self.store.journal_for(o.key)), default=0)
+                off[o.key] = [o.row.title, when_text(o.row.start), last]
+        self._keep_off(off)
+
+    def _came_off(self, now: datetime) -> None:
+        """One quiet line, by day, for all that came off with something added to them: once for each removal."""
+        off = self._off()
+        done = [(v[0], when_of(v[1]), "") for v in off.values() if v[2] is None]
+        if done and not self._night(now) and self._send(self._copies_line(
+                "Taken off Family, with what someone had added to it: {}.", done)):
+            off = {k: v for k, v in off.items() if v[2] is not None}
+        self._keep_off(off)
+
+    def _off(self) -> dict:
+        """Off only once a removal sent since was read back: a copy let go of for another reason is still on Family."""
+        return {k: [title, start, None if last is None or any(
+            j.op == DELETE and j.state == READBACK and j.id > last for j in self.store.journal_for(k)) else last]
+            for k, (title, start, last) in self._meta(FAMILY_OFF).items()}
+
+    def _keep_off(self, off: dict) -> None:
+        if off != self._meta(FAMILY_OFF):
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(FAMILY_OFF, json.dumps(off), db)
+
+    def _copies_line(self, words: str, copies: list[tuple]) -> str:
+        """One line for all of them: each by its name, its day and what happened."""
+        zone = ZoneInfo(self.tz)
+        return render.family_text(render.defang(render.no_dashes(words.format(
+            "; ".join(f"{title} on {sync_plan._at(start, zone)}{how}" for title, start, how in copies)))))
 
     def _may_delete(self, row: OwnedRow, sources: dict) -> bool:
         """An owned block with no want comes off only with both calendars read whole (the reconcile runs
@@ -802,8 +882,9 @@ class SyncEngine:
 
     def _adoption(self, plan: Plan) -> tuple[list[OwnedRow], list[OwnedRow]]:
         """The old copiers' blocks, as their tables list them and a read still finds them: each that
-        matches a want (same calendar, times and old words) becomes that want's, renamed in place later; each other
-        one comes off. Blocks in neither table (his own, a requested add) are never touched."""
+        matches a want (same calendar, times and old words) becomes that want's, renamed in place later, and so does
+        a copy made for the same event, whatever was typed on it; each other one comes off, unless the family added to
+        it. Blocks in neither table (his own, a requested add) are never touched."""
         views = self._views()
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         owned = {r.ext_id for c in CALENDARS for r in self.store.owned_in(c, live_only=True).values()}
@@ -817,9 +898,12 @@ class SyncEngine:
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
         # href (put_copy). One it found on Family (hand=1) carries the href it was found at.
         old = []
-        for r in self.ledger.db.execute("SELECT uid, href, hand FROM family_copies WHERE state='live'"):
+        names, of = {}, {w.source: k for k, w in free.items() if w.cal == FAMILY}
+        made_for = {family_copy._key(s.occurrence()): of[s.key] for s in self.last_sources.values() if s.key in of}
+        for r in self.ledger.db.execute("SELECT key, uid, href, hand, title FROM family_copies WHERE state='live'"):
             href = r["href"] or (self.client.href_for(r["uid"]) if r["uid"] else "")
             if href:
+                names[href] = (r["title"], made_for.get(r["key"]))
                 old.append((FAMILY, href, href))
         old += [(PERSONAL, r["event_id"], "") for r in self.ledger.db.execute(
             "SELECT event_id FROM family_gmail WHERE state='live' AND event_id!=''")]
@@ -835,15 +919,17 @@ class SyncEngine:
             if block is None or block.cancelled:
                 continue
             h = block.words_hash()
-            key = by_shape.pop((cal, h), None)
+            title, same = names.get(ext, ("", None))
+            key = same or by_shape.pop((cal, h), None)
+            key = None if any(key == r.key for r in adopted) else key
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
                 # One that already is as the want is, is kept as it is; else its name and look are put right once.
                 said = want_hash(w) if w.title == block.title and look_of(w) == block.look(w.free) else h
-                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, block.title,
+                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, title or block.title,
                                         w.start, w.end, w.all_day, w.source, w.day, LIVE, now, said))
-            else:
+            elif cal == PERSONAL or not (block.theirs or caldav.added(raw) or block.title != title):
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,
                                        "legacy", block.title, block.start, block.end, block.all_day, "", "",
                                        LIVE, now, h))
@@ -906,8 +992,10 @@ class SyncEngine:
                 block = actual.get(rid)
                 if writer is None:
                     continue
-                if block is None or not block.says(row.written_hash):
-                    self.store.mark_gone(row.key)       # gone already, or his edit: his now, never touched again
+                if block is None or block.theirs or not block.says(row.written_hash) or (
+                        cal == FAMILY and caldav.added(views[cal].get(rid, ""))):
+                    # Gone already, or edited by hand (a place or a note on a Family copy too): never touched again.
+                    self.store.mark_gone(row.key)
                     continue
                 got = writer.apply(Op(DELETE, cal, row.key, None, row, block.etag or row.etag), fence)
                 if got.state == CONFLICT:
