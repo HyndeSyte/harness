@@ -36,6 +36,8 @@ const workerDigest = () =>
   Response.json({ digest: "a".repeat(64), seq: 3, commit: "c".repeat(40), key_id: "k" }, { headers: { "cache-control": "private, no-store" } });
 const OUTAGES = "https://surface.example.com/outages";
 const outages = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
+const ALERTS = "https://surface.example.com/alerts";
+const COUNTS = "https://surface.example.com/counts";
 const BINDINGS = [
   { type: "plain_text", name: "STORE_NAME", text: "latest" },
   { type: "plain_text", name: "APP_ORIGIN", text: "https://surface.example.com" },
@@ -61,6 +63,10 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
     if (url === OUTAGES && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : outages({ v: 1, state: "off" });
+    if (url === ALERTS && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ v: 1, key: null, on: false, last: [], devices: 0 });
+    if (url === COUNTS && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ v: 1, days: 7, total: 12, screens: { home: 12 }, devices: { iPhone: 12 } });
     if (over[url]) return over[url]();
     if (url.startsWith(`${API}/access/apps?`)) return Response.json({ success: true, result: apps, result_info: { total_pages: 1 } });
     if (url.startsWith(`${API}/access/apps/`)) {
@@ -87,29 +93,29 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(24);
+    expect(lines).toHaveLength(30);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(25);
+    expect(r.text).toHaveLength(31);
   });
 
-  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest and the outage count", async () => {
+  test("it never writes: every request is a GET but the five anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest, the outage count, alerts and the use count", async () => {
     const { f, seen } = cloudflare();
     await checkLive(S, f, noWait);
     const posts = seen.filter((r) => r.method !== "GET");
-    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://ingest.example.com/answers/ack"]]);
+    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://surface.example.com/alerts"], ["POST", "https://surface.example.com/counts"], ["POST", "https://ingest.example.com/answers/ack"]]);
     for (const r of posts) {
       expect(r.body).toBe(INERT_BODY);
       expect(Object.keys(r.headers).sort()).toEqual(["content-type", "user-agent"]);
     }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
-      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]).toContain(r.url);
+      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS, COUNTS]).toContain(r.url);
       // Nothing of the exporter's credentials is ever sent.
       for (const h of ["cf-access-client-id", "cf-access-client-secret", "x-surface-publisher"]) expect(h in r.headers).toBe(false);
     }
-    // Exactly three asks carry the owner's token: the build id, the owner's digest and the outage count.
-    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]);
+    // Exactly five asks carry the owner's token: the build id, the owner's digest, the outage count, alerts and the use count.
+    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS, COUNTS]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
     expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);
@@ -198,6 +204,75 @@ describe("the after-deploy check", () => {
     const endless = () => new Response(new ReadableStream({ pull: (c) => (++sent > 50 ? c.close() : c.enqueue(new Uint8Array(1024).fill(32))) }), { headers: { "cache-control": "private, no-store" } });
     expect((await failures({ [`owner ${OUTAGES}`]: endless }))[0]).toMatch(/not one of the Worker's three answers/);
     expect(sent).toBeLessThan(10);
+  });
+
+  // The alerts line, the last line and the exit code, for what GET /alerts answers.
+  const alertsRun = async (more: object, s = S) => {
+    const lines = await checkLive(s, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, had: 0, failed: null, stopped: {}, ...more }) }).f, noWait);
+    const r = report(lines);
+    return [lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text.split("owner: ")[1], r.text.at(-1), r.code];
+  };
+  const PASSED = "ok   every check passed";
+  test("alerts: not set up, or that nobody turned them on yet, is said plainly and is no fault", async () => {
+    for (const [more, state] of [
+      [{ key: null, devices: 0 }, "not set up"],
+      [{ devices: 0 }, "set up, no device on: nobody has turned them on, which is no fault"],
+      [{ devices: 1 }, "set up, 1 device on"],
+      [{ devices: 3 }, "set up, 3 devices on"],
+    ] as const)
+      expect(await alertsRun(more)).toEqual([state, PASSED, 0]);
+  });
+
+  test("alerts that are broken exit 1 and are what the last line names, with no rollback", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    for (const [more, state, named] of [
+      [{ failed: { status: 403, at } }, `set up, 2 devices on, but alerts aren't getting through: the push service answered 403 at ${at}`, "the push service answered 403"],
+      [{ failed: { status: 0, at } }, `set up, 2 devices on, but alerts aren't getting through: no answer from the push service at ${at}`, "no answer from the push service"],
+      [{ devices: 0, had: 3 }, "set up, no device on, though 3 devices had them on before the sending key was lost or changed", "the site has to be opened on each"],
+      [{ devices: 0, stopped: { "Safari on iPhone": at } }, `set up, no device on; stopped on Safari on iPhone at ${at}`, "no device has them on any more"],
+      [{ key: null, devices: 0, had: 1 }, "not set up, though 1 device had them on before the sending key was lost or changed", "only if it was deleted on purpose"],
+    ] as const) {
+      const [line, last, code] = await alertsRun(more);
+      expect([line, code]).toEqual([state, 1]);
+      expect(last).toStartWith("FAIL the site itself is as it should be. Alerts are broken: ");
+      expect(last).toContain(named);
+      expect(last).not.toContain(ROLLBACK);
+    }
+    // With the site at fault too, both are named.
+    const both = report([{ ok: false, text: "a" }, { ok: false, text: "b", alerts: "no device has them on" }]);
+    expect(both.text.at(-1)).toContain(`${ROLLBACK} Alerts are broken: no device has them on.`);
+  });
+
+  test("alerts stopped on purpose (SURFACE_ALERTS_STOPPED=1): the key gone where devices were on passes, and says so; a key there after all fails, and so does anything else", async () => {
+    const stopped = { ...S, alertsStopped: true };
+    const gone = "not set up, though 2 devices had them on before the sending key was lost or changed";
+    expect(await alertsRun({ key: null, devices: 0, had: 2 }, stopped)).toEqual([gone, `${PASSED}, but alerts are stopped on purpose, as SURFACE_ALERTS_STOPPED says`, 0]);
+    expect(await alertsRun({ key: null, devices: 0 }, stopped)).toEqual(["not set up", PASSED, 0]);
+    for (const more of [{}, { devices: 0 }, { devices: 0, had: 2 }]) {
+      const [, last, code] = await alertsRun(more, stopped);
+      expect([code, last]).toEqual([1, expect.stringContaining("Alerts are broken: the sending key is there after all")]);
+    }
+    const old = await checkLive(stopped, cloudflare({ [`owner ${ALERTS}`]: () => new Response("<html>") }).f, noWait);
+    expect(report(old).code).toBe(1);
+  });
+
+  test("alerts that stopped on some devices only are named in the last line of a check that passes; fixed words alone are printed", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    expect(await alertsRun({ stopped: { "Safari on iPhone": at, "private words": at, "Chrome on Mac": "private" } })).toEqual([
+      `set up, 2 devices on; stopped on Safari on iPhone at ${at}`, `${PASSED}, but alerts stopped on Safari on iPhone; opening the site there turns them on again`, 0,
+    ]);
+  });
+
+  test("alerts: Pages' page, or a count that is none, fails", async () => {
+    const said = (more: object) => () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, ...more });
+    for (const body of [() => new Response("<html>"), said({ devices: "3 private words" }), said({ devices: -3 }), said({ had: -1 }), said({ devices: 1.5 })])
+      expect((await failures({ [`owner ${ALERTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
+  });
+
+  test("use counts: the last 7 days' total; Pages' page fails", async () => {
+    const lines = await checkLive(S, cloudflare().f, noWait);
+    expect(lines.find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`))).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days` });
+    for (const body of [() => new Response("<html>"), () => Response.json({ v: 1, days: 7, total: -1 })]) expect((await failures({ [`owner ${COUNTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {
@@ -290,6 +365,9 @@ describe("the settings", () => {
     expect(settingsFromEnv({ ...env, SURFACE_APP_HOST: "https://surface.example.com/" })).toEqual(["SURFACE_APP_HOST (not a plain hostname)"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "" })).toEqual(["SURFACE_PAGES_PROJECT"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "surface.pages.dev" })).toEqual(["SURFACE_PAGES_PROJECT (not a Pages project name)"]);
+    // Alerts stopped on purpose: said with 1 alone, and never needed.
+    expect([s.alertsStopped, settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "1" })]).toEqual([false, { ...s, alertsStopped: true }]);
+    expect(settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "0" })).toEqual(["SURFACE_ALERTS_STOPPED (1, or left out)"]);
   });
 });
 

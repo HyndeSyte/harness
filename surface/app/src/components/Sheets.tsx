@@ -11,6 +11,7 @@ import type { Board, Item } from "../snapshot";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
 import { TAP_MAIN, elevate, useTheme } from "../theme";
 import { clock } from "../time";
+import { useUnsent } from "../unsent";
 import { SetupCard } from "./Answer";
 import { Icon } from "./Icon";
 import { Chip } from "./Parts";
@@ -99,6 +100,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
   const Input = Platform.OS === "web" ? TextInput : BottomSheetTextInput;
+  useUnsent(text);
   const problem = textProblem(text);
   const mode = talking.mode;
   const watch = talking.watch;

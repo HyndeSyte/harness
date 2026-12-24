@@ -5,11 +5,9 @@ it, the step it is on, what it waits for, and when it last moved. Nothing on it 
 an agent at display time: agents write typed data in the record, the exporter copies it into a
 signed snapshot, and only code draws it.
 
-Stage 2 adds the **Roadmap**, one tap from Home (the control beside the state line, top right, on
-every screen size): In motion, then Next, then Later grouped by area and folded, so where anything
-stands is never a question. Home keeps its skeleton (the state line, Needs you, Next, In motion, the
-talk bar), and its Next is the Roadmap's first few. Which row goes where is decided by the exporter's
-code (The roadmap, below).
+The **Roadmap** is one tap from Home (its own row under In motion): how many are in motion, then Next, then Later
+grouped by area and folded, so where anything stands is never a question. Home keeps its order. Which
+item goes where is decided by the app's code (The Roadmap screen, below).
 
 Areas are a stage 2 view too: a tile per area of the owner's life on Home, each one tap from that
 area's own page (Areas, below).
@@ -101,7 +99,7 @@ term, <w> word, <o> other, <u> up, <v> by the vocabulary.` (in = the rest summed
 because of `vocabulary.txt`); since Cain 0.24.0 the report ends with one line of 16-digit digests of the rows up only
 through `vocabulary.txt` or the allow list (`rowPrint`, of each row's table line; never its text), so the feed can
 tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded, with exit 5 (`EXIT_DRY_REFUSED`,
-Cain 0.27.1) only when the bytes themselves are refused (no key, report or record revision is exit 1): the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
+Cain 0.27.1) only when the bytes themselves are refused (never for a row left out alone, which is warned of and counted in `<o>`, and the feed reads those warnings from the report, tells of each once and holds many of them; no key, report or record revision is exit 1): the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
 the terms Cain's App adds for its assistant in a file of their own, parsed only as plain private terms (letters,
 spaces, ' and -, one a line; any other line or a file over 64 KB refuses), committed and in the policy digest
 like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
@@ -286,7 +284,7 @@ revision, above: it is one of the files read from the commit's tree).
   `themes` lists every theme in order with its `count` and `paused` (a parked row), zeros included.
 - The counts: `excluded_rows` (a gate left the row out), `skipped_rows` (the row or its line can't be
   read, or there are two lines for it: a warning names the file and row, never the text, and fails
-  `--strict` and `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
+  `--strict` and an attended `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
   A line whose Id is not an open row is ignored. Without `state/surface.md` every open row is unwritten;
   a file with no such table refuses the run.
 
@@ -555,28 +553,45 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
-  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when no
-  promise was ever recorded, when an item is not
+  (`feed/core.ts`, `lateOf`): item and days only, null when no promise was ever recorded, when an item is not
   a code, when the keeper marked it stale, when it is over an hour old or when it is dated more than five minutes
   ahead. "Ever recorded" is the keeper's lifetime marker (`commitments.next` past 1), so clearing every promise still
-  counts zero late.
-- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
-- **The contract for the version 8 exporter** (the change after Cain 0.35.8, which signs version 8; this one only
-  prepares it):
-  - `overdue` travels to the exporter as `{count, list}` (`shared/v8.ts` `Overdue`), or null, on its own path: a
-    file of its own named on the command line, written by root beside the waiting file for the same run, not only
-    as a field inside the waiting file. Today's feed hands only the list, inside the waiting file, and the version 7
-    exporter reads past it; that field is groundwork, not the contract.
-  - `count` equals `list.length`, and a list that doesn't add up, or an unreadable file, signs `overdue: null`, never
-    an empty list.
+  counts zero late. Home says it in one
+  row that opens Overdue (`app/src/app/overdue.tsx`), and the line at the top never says all is clear, or in hand, above
+  it. "No overdue promises" is only ever a counted zero; null, or anything malformed, says it can't tell; a snapshot from before
+  version 8 shows no row at all. An old snapshot dates the count and the lateness. In Needs you the things to do run
+  most days late first, the rest in their order, on Home and on its own page; live rows still come before them.
+- **How `overdue` reaches the exporter**: as `{count, list}` (`shared/v8.ts` `Overdue`), or null, in a file of its own
+  named on the command line (`--overdue`), which root writes beside the waiting file for the same run and removes with
+  it. Version 8 is made only with that option; an `overdue` in the waiting file is not read.
+  - `count` equals `list.length`, and a list that doesn't add up, one of more than 500, or an unreadable file, signs
+    `overdue: null`, never an empty list, and never stops the upload.
   - Each entry's `item` is mapped before signing: kept only when that code is an item in the snapshot being signed,
     otherwise `null`. `days` goes as given. No other field of an entry is read or signed.
-  - The feed's rules stay as `feed/core.ts` `lateOf` states them (null with no promise ever recorded, stale, from
-    the future past `LATE_SKEW` or older than `LATE_MAX_AGE`), and `overdue-live` still gates it.
-- **Deploying.** In any order: the feed hands `overdue` on only while the Worker's `x-surface-reads` names 8 at the
-  link's last poll (`overdue-live`), and **this Worker never does**, since no app reads version 8 yet. The exporter
-  doesn't make it yet either: it reads past `overdue`, and the snapshot stays version 7. At one record revision versions
-  7 and 8 stand side by side in the Worker's order, so either can be put back to version 7 and still upload.
+- **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
+  one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
+  read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
+  the held ones by line. At most 300 are listed and the rest counted as held back.
+  An Asked or Written day still to come is null, as one that can't be read is, so no age is made up for it.
+  No file, or not exactly one such table, is null, and never stops the rest of the upload.
+- **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
+  open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
+  is tried alone as the list is built, and one whose text can't be sent is left out or held, and counted. Any other
+  fault still fails the export.
+- **Deploying.** In any order, and either can be put back. Each page says on every read, in `x-surface-reads`, the newest
+  version it reads. The Worker keeps what the last one said (`page:reads`) and names 8 to the link only after a page that
+  reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
+  (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
+- **A page that can't read version 8** (one left open on an older build, or an older app put back) is sent
+  a stored one all the same, and says it can't read it: "This page is out of date" with Reload, or on a build from before
+  that wording "The newest update is in a format this app doesn't know yet" with Retry. Never a 401, which every build
+  words as a sign-in that ran out. That read also stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
+  that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
+  overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
+  after the upload (Deploy by hand, step 6).
+- **Going back to a Worker from before version 8**: put the older app back first, open it
+  once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
+  version 8 it finds stored, so nothing Cain sends would go up.
 
 ### Privacy: it fails closed
 
@@ -607,8 +622,8 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   exits 2 naming the line number only, never the term, with no stack trace.
 - **Long cells fail closed.** Every term and pattern runs over a whole cell, never in chunks: a row
   with any cell (or the row's whole line) longer than 4,000 characters, in its normal form or folded,
-  is left out whole and counted, with a warning naming its path and row (so `--strict`, and `--put`,
-  fail on it). The chunked matcher is gone (seventh round): with every cell capped there is nothing to
+  is left out whole and counted, with a warning naming its path and row (so `--strict`, and an
+  attended `--put`, fail on it). The chunked matcher is gone (seventh round): with every cell capped there is nothing to
   chunk.
 - **One normal form.** Before any check, text is put in NFKC form with invisible formatting
   characters taken out (zero-width spaces and joiners, bidi controls, soft hyphens), and matched
@@ -770,7 +785,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **Counts.** `excluded_rows` (left out on purpose) and `skipped_rows` (no valid id or Since
   time) are signed with the snapshot; the app shows one line "N items not shown". Each skipped
   or oversized row is a warning on stderr with its path and row number (never its text);
-  `--strict` makes any of them an error, and nothing is written.
+  `--strict` makes any of them an error, and nothing is written; an unattended run leaves the row out and sends the rest.
 
 ### Config
 
@@ -797,9 +812,10 @@ the record; with no `areas` every area is `other`. Each part of a listed name is
 word, so a name part that is also a common word ("Rose", "Van") is replaced in its common use too. Tests use made-up values only
 (`export/fixtures/exporter.json`, `export/fixtures/private-terms.txt`).
 
-### The roadmap
+### The roadmap's phases (snapshot version 3)
 
-Each exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
+Version 4 on carries no `phase`: the app works the Roadmap out itself (The Roadmap screen). In version 3, each
+exported row's `phase` is worked out in code (`phaseOf` in `export/lib.ts`) from the row's own
 cells and the holds file only, never from text an agent writes for display, and after the privacy
 checks: a row left out or skipped has no phase and stays in the counts. The first rule that holds:
 
@@ -813,10 +829,7 @@ checks: a row left out or skipped has no phase and stays in the counts. The firs
    same.
 3. **next**: every other row: the assistant's, free to start, touched within 14 days.
 
-Threads keep the open table's order in the snapshot. The app draws In motion newest move first, as
-before; Next in the table's order, each with what it waits for (Home shows the first 3); Later grouped
-by area (areas in the order they first appear, `other` last), each area folded to its name and count
-until tapped. Every row shows when it last moved. `phase` is one of three fixed words, made only by
+Threads keep the open table's order in the snapshot. `phase` is one of three fixed words, made only by
 `gateFixed` and checked again by the run-time gate on every signing (anything else, a private term
 included, is refused naming the path only), so it adds no free text: no new field carries record text,
 and the excluded and skipped counts are unchanged.
@@ -983,7 +996,8 @@ What it shows when the read fails, each as one line: an opaque redirect, a 3xx, 
 redirect flag (an expired Access session) is "Sign in again", whose control reloads the whole page
 so Access can sign the owner in; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
 is "Offline." with a Retry control that fetches again; a 403 from the Worker itself (its JSON
-message) is "This account is not allowed to read the snapshot.", with no reload; any other failure
+message) is "This account is not allowed to read the snapshot.", with no reload; a view in a newer format than this
+build reads is "This page is out of date", whose Reload opens the whole page again; any other failure
 is "No snapshot could be read". A snapshot dated ahead of the device's
 clock says so, never a negative age. A who or state the app doesn't know is a plain "other"
 label, never dropped.
@@ -1024,6 +1038,34 @@ One set of tokens in `app/src/theme.ts`, and every screen is built from the piec
   alone, so it is 3:1 or better on every surface. Hairlines round rows and cards are decoration and fainter.
 - **Large text** (`BIG_TEXT`, from 1.2 times): a card's two answers stack at every width.
 
+### The Roadmap screen
+
+`/roadmap` (`app/src/app/roadmap.tsx`) draws what the snapshot already carries (version 4 on), and version 8's
+`later`. `roadmap` in `app/src/model.ts` puts every item that isn't his move in exactly one of three:
+
+- **In motion**: what has its proof (`isMoving`), as one row with the count. It opens In motion's own screen, which
+  lists the same items.
+- **Next**: the rest that aren't parked, each with what it waits on and its age. Oldest first by that age
+  (`asked`, else `since`, then the number in its code): the snapshot sorts its items
+  by move and last step, so the app sorts them again. Past eight, the rest fold under them with their count.
+- **Later**: what is parked, then the ideas put off that never reached the open list (`later`), by area in the
+  tiles' order, each area closed to its name and count until tapped. An idea is a title, and when he asked if that day is
+  known, with nothing more to open. The day the file was written is not its age, so it is not shown.
+- One fold is open at a time. The one he opens stays in view as the one above it closes.
+
+What is counted but not listed gets a line each: what needs him, rows still being written up, rows left out,
+and Cain's own fixes, and under Later the ideas with no title yet and the ones held back. With no `later` in the
+snapshot, or a null one, Later says the ideas can't be shown, never that there are none. Home's count for later is
+every one of these, listed or not; while the ideas can't be read it says it can't tell, and gives no number.
+
+### What an area's page shows
+
+Each of the nine (`app/src/app/area/[id].tsx`) lists its open items, one with an overdue promise saying how late it is
+in place of its last move, then **Saved for later**: that area's put-off ideas from `later`. An area with none has no
+such section; when the list is missing or can't be read, every area says the ideas can't be shown. Ideas with no title yet
+or held back carry no area, so only the Roadmap counts them. There are no money figures: nothing in the snapshot
+carries any.
+
 ### Opening with no signal
 
 With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
@@ -1033,7 +1075,7 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 - **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
   hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
   the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
-  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/alerts` and every
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
@@ -1051,16 +1093,138 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
---off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+--off`: that worker removes everything kept, ends this device's alerts, then removes itself, and the next normal
+deploy turns it on again (alerts he had on come back by themselves where the browser still allows them).
 **Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
 Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
 (offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
 files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
 in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
 
+### Alerts
+
+A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
+else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
+last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
+
+- **On and off are one tap, per device**, and the line says which this device is. Where alerts can't be on it says
+  why and shows no button: not set up, blocked in the device's settings, a browser without them, or an iPhone
+  or iPad outside the Home Screen app (Apple allows them nowhere else). Alerts the browser or its push service ended
+  are turned back on the next time he opens the site there, at a new push address, and the site says they had stopped.
+  Refused in the device's settings after he turned them on, the Worker lets go of that device the next time the site is
+  opened there, and allowing them again puts them back the same way.
+  Where the browser doesn't allow that, or the sending key is gone, it says they stopped. His own tap is always the last
+  word: a check still running then changes nothing.
+- **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
+  lose its address by itself while its push service goes on taking pushes for it, so nothing else would ever say it is dead.
+- **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
+  it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
+  are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
+  device until one does. The live check prints which stopped or fail, and when.
+- **What sends one**: an upload whose Needs you holds a question posted in Discord after
+  the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
+  question send none, and nor does a question already waiting when the key was set. Several at once are one
+  alert. The object's own alarm sends it, never the upload, so a slow push service can't slow one down. It
+  looks again first: a question answered meanwhile, here or in Discord, sends none (one answered here counts at once,
+  before Cain's next upload).
+- **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
+  if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
+  out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
+- **Told again once, at the next 7 AM**, when the question is still open and he hasn't had it on screen on the site,
+  from its alert or otherwise. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too. On screen means on Home, Needs you or the alert's own page, within a minute of his opening it,
+  coming back to it, an alert's tap, a touch or a key; a page left open says nothing.
+- **A push carries no payload**: the words are in `app/public/sw.js`, so neither the push service nor a lock screen
+  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+  sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **A tap** opens `/question`: the question alone. Already answered, it is Home, saying so, but only when a
+  whole view that came since the tap no longer holds it. With none (no signal, a weak one, an old view), it is
+  everything that needs him, and the question is still told again in the morning. A page already open is asked to go there, so
+  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens. One that holds
+  words he hasn't sent is never sent elsewhere (`app/src/unsent.ts`): it opens the question itself once it hears.
+- **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
+- **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
+  never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
+  one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
+  address. A device is named only in the site's own fixed words ("Safari on iPhone"). Any other failure is
+  tried again after 1, 5, 30 and 120 minutes, for the devices it failed on only; the log line is a count and the
+  status numbers. A send with no answer in 10 seconds may still have been taken, so that try can buzz a device twice.
+  Each device is crossed off as its push is taken, so a send that is cut off is finished for the
+  others, not started again.
+- **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
+  and are sent nothing; each device turns itself back on the next time he opens the site there.
+
+**Going live, in this order.** Nothing is sent before step 5, and before step 4 the site says "Alerts aren't
+set up yet." The live check (below) is Cain's to run, never the owner's: after step 3 and each step from there. Not
+between steps 2 and 3, when the Worker has no `/alerts` or `/counts` yet: it would fail there and name a rollback with
+nothing wrong.
+
+1. The change is on `main` and its checks passed.
+2. Deploy the app (Deploy by hand, below, steps 1, 2 and 4). Until the Worker follows, it says alerts aren't set up, and
+   use counts are dropped.
+3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
+4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
+   `bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
+   The alerts line reads `set up, no device on: nobody has turned them on, which is no fault`. Write down the id of the Worker version this made.
+5. **The owner**, on each device: open the site (on iPhone and iPad from the Home Screen), scroll to Alerts, tap
+   Turn on, then Allow. The alerts line counts them: `set up, 3 devices on`.
+6. The next real question proves it: one alert, and a tap opens that question. The alerts line shows nothing failing, and
+   GET `/counts`, which gives only the last 7 days' totals, one more `question` screen than before that tap.
+
+**The live check fails when alerts are broken**, and its last line says how: they aren't getting through, or no device is
+on though some were (a key lost or changed, or every push service said its address is no more). Each device counts again
+only once the site has been opened on it. No device on because nobody turned them on is no fault, and the line says that.
+Alerts that stopped on some devices only are named in the last line of a check that passes.
+
+To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
+kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
+The live check can't tell this from a lost key and fails for alerts: until a key is set again, run it with `SURFACE_ALERTS_STOPPED=1`, which passes this alone, says so, and fails if a key is there after all.
+
+**Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live
+check print alerts `not set up`, wait until the site shows a view newer than that, and only then roll anything back, the
+older app before the Worker (Going back to a Worker from before version 8, above). The
+older Worker knows nothing of the addresses and would leave them stored. Never go back past the version that brought the key with the key still set: assume that
+loses the key.
+
+**Going back on the site:** fix it forward too. If not, delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
+browser ends the alerts of a site that does that a few times. Then open the site once: a build from before version 8 may say
+the newest update is in a format it doesn't know yet. It is done once a newer view shows, after Cain's next upload.
+
+### Listen
+
+The button at the top of Home reads the state line and then each thing that needs him, in Home's order
+(`app/src/speech.ts`). It stops at each decision, the last one too, so he can answer it, and goes on when he taps Next;
+Next while it speaks moves on, and Stop (Done, after the last) ends it. The card it is on is scrolled into view and
+outlined, until the next one or Stop, and its line says to answer there; one that isn't on Home is marked at Show all, and
+once it is answered and gone nothing is. Its own buttons stay under the bar meanwhile. A double tap counts as one.
+
+- **It is the browser's own speech, with a voice that is on the device**: no service, no cost, and the words go
+  nowhere. A browser may also offer voices made by a service (Edge and Chrome do); those are never used. His language
+  comes first, then any English.
+- **It starts only from his tap** and stops when he opens another screen, leaves the site or closes it. Opening a sheet
+  silences it and keeps his place. A phone call can end the reading with no event, so it also looks every second whether
+  anything is still being said, and waits at that card when nothing is.
+- A link is read as its words or as "a link", never as an address.
+- What is read is what the page held at his tap, so an update never changes it midway.
+- A device with no voice of its own shows no button. A voice that fails says so in a line.
+
+### Use counts
+
+Each screen he opens adds one to a count, so it can be seen whether the site is used
+(`app/src/counts.ts`, `worker/src/counts.ts`). A count is a screen's name, a kind of device ("iPhone") and a day, and
+nothing else: no area, item, words, address or time of day. The Worker takes only the names it knows, adds the day
+itself (home's day), and with each count drops the days past 90; reading them changes nothing. Coming back after 5 minutes away counts as opening the screen again.
+The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
+
+The last 7 days' total is GET `/counts`, for the owner only; the live check prints it ("12 screens opened in the
+last 7 days"). To go live it needs only the usual deploy:
+until the Worker is up, a count is dropped. Counts are kept in the same Durable Object as the snapshot, never in a
+snapshot or a log.
+
 ### Areas
 
-Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
 tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
 and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
@@ -1170,10 +1334,10 @@ key offers set-up again; every new control is at least 44 points tall.
 and its order, every fixture row's phase, threads in the open table's order, a private or skipped row
 in no phase, the phase refused by the gate as anything but its three words (a private term included,
 the refusal naming the path only), version 3's shape under `wellFormed` and its signature (version 2 now
-refused), the Worker storing and serving it (in Bun and under workerd), and the app drawing Home's
-Next and the Roadmap (In motion, Next, Later folded by area) from the signed fixture snapshot
-(`app/__tests__/fixtures/snapshot.json`, made by `fixtures/make.ts`), and an older snapshot as In
-motion only.
+refused), and the Worker storing and serving it (in Bun and under workerd). The app's own Roadmap: every
+item in exactly one place whatever its move and last step, the open list's order, each row's words and age,
+Later closed until tapped, the counted lines, an empty list and a missing one, and Home's way in. An area's page: a
+late item's line, its saved ideas, none, and a missing or broken list; and Needs you with the latest first.
 
 **Areas** (`app/__tests__/areas.test.tsx`, `app/__tests__/screens.test.tsx`, and the dist check's
 tests): the tiles' order, the nine limit and its ties, each tile's line, dimming and Needs you keeping
@@ -1273,8 +1437,8 @@ and each failing by name (another build id, a route served without Access or wit
 over both, a policy with another action, a wider or second include, any exclude, require or extra rule, or
 a second policy, a `pages.dev` host or alias answering without Access, a blank or mismatched Worker
 hostname setting, Pages answering the owner's digest, an answer route taking an anonymous POST without
-Access's refusal or without `no-store`); every request a GET but the three anonymous POSTs with the inert
-body (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
+Access's refusal or without `no-store`); every request a GET but the five anonymous POSTs with the inert
+body (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname), the read-only API token sent
 only to the API, the owner's Access token only to the build id and the owner's digest, and nothing of the
 exporter's credentials anywhere.
 
@@ -1381,13 +1545,13 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's five routes, exactly `<app hostname>/snapshot`, `<app
-  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices` and `<app
-  hostname>/outages`, so the app reads
+  served by Pages, and the Worker's seven routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
+  hostname>/outages`, `<app hostname>/alerts` and `<app hostname>/counts`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, and GET `/outages`: Outages, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts`: Alerts, above, and GET and POST `/counts`: Use counts, above) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1404,14 +1568,14 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/counts` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices` and GET `/outages`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, and GET and POST `/alerts` and `/counts`; the ingest hostname takes PUT `/snapshot`, GET
 `/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
@@ -1463,6 +1627,19 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
 
+**The alerts route.** GET `/alerts` answers the owner `{"v":1,"key":<the public half, or null>,"on":false,
+"last":[<ids the last alert was about>],"devices":<how many alerts are on for>,"had":<how many were on for the key before this one, while none is on for it>,"failed":<null, or the {"status","at"} of the last
+send that failed>,"stopped":{<a device's name>:<when>}}`, a
+status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
+or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
+last alert (the site doesn't send it), and `{"opened":[<ids>]}` that he had those questions on screen on the site. It has the reset's checks (exact `Origin`,
+`X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
+key, 507 with 10 devices already on.
+
+**The counts route.** POST `/counts` `{"screen":<a known screen>,"device":<a known kind>}` answers 202, with the same
+checks (`X-Surface-Reset: counts`); anything else in the body is 400, and 503 when it can't be written down. GET `/counts` answers `{"v":1,"days":7,
+"total":<n>,"screens":{...},"devices":{...}}`.
+
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
 hostname ("Routes can fetch() Custom Domains and take precedence if configured on the same hostname"),
@@ -1505,7 +1682,8 @@ if this README names another). The Cloudflare token comes from the operator's ow
 Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
-and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.)
+and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
+needs no order (Overdue and put off, above), and alerts have their own (Alerts, above).
 
 **Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
 (step 4) first, then regenerate the Worker's deploy file with `deploy-config.ts` (step 3) and deploy the Worker.
@@ -1560,6 +1738,9 @@ revision).
    SURFACE_BUILD_ID="$SHA" bun surface/check-live.ts
    ```
 
+6. **Reload every page of the site left open** in any browser the operator can reach. A page still on the build before
+   reads an older snapshot version, and until it is reloaded it can take turns with the new one (version 8, above).
+
 The Worker's secrets are set by the operator with `"$W" secret put <NAME> --config
 surface/worker/wrangler.deploy.toml` (each value typed or piped in, never written to a file in the repository),
 once at setup and again when one changes (The Worker's settings, below); the key list is piped from the
@@ -1569,8 +1750,8 @@ preview deployment (Pages previews, below).
 
 ### After a deploy: the live check
 
-`surface/check-live.ts` is read-only: it makes only GET requests, apart from three anonymous POSTs whose
-body no route accepts (`/answers` and `/devices` on the app hostname, `/answers/ack` on the ingest hostname,
+`surface/check-live.ts` is read-only: it makes only GET requests, apart from five anonymous POSTs whose
+body no route accepts (`/answers`, `/devices`, `/alerts` and `/counts` on the app hostname, `/answers/ack` on the ingest hostname,
 each of which must get Access's refusal with `no-store`), writes nothing, and never reads or sends the
 exporter's credentials. Run it after every deploy:
 
@@ -1589,10 +1770,11 @@ It prints one plain line per check:
 
 1. the app hostname serves the expected build id (`/build-id.txt`, read through Access with the owner's
    own short-lived Access token, from `cloudflared access login https://<app hostname>`; it goes to that
-   file, the digest and the outage count, nowhere else); and the owner's GET `/snapshot/digest` there is the
+   file, the digest, the outage count, alerts and the use count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
-   GET `/outages` there is one of the Worker's three answers (the line prints which);
+   GET `/outages` there is one of the Worker's three answers (the line prints which), GET `/alerts` says whether alerts
+   are set up, on how many devices, and whether they are getting through, and GET `/counts` how many screens he opened in the last 7 days;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
@@ -1614,7 +1796,8 @@ It prints one plain line per check:
    policy, fails).
 
 Any failure exits 1, with a last line saying that Cloudflare's dashboard rollback restores the last good
-deployment.
+deployment; when only alerts are broken, with one saying what is wrong with them instead, since a rollback mends
+nothing there and can lose their key.
 
 ### One-time setup (the owner or Cain, once)
 
@@ -1766,6 +1949,8 @@ repository or GitHub.
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
+- `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
+  above). Without it nothing is noted or sent, and the site says alerts aren't set up.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the

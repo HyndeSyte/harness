@@ -62,6 +62,8 @@ describe("the state line, in Cain's voice", () => {
     expect(stateLine(board({ items: [] }))).toBe("Nothing needs you. Cain is working on his own fixes.");
     expect(stateLine(board({ items: [], themes: [] }))).toBe("All clear. Nothing is open.");
     expect(stateLine(board({ items: [fx.items[0]], themes: [] }))).toBe("One thing needs you.");
+    // Nor when this update couldn't count the overdue promises: what moves is said, and nothing is vouched for.
+    expect(stateLine({ ...board({ items: makeFixture(now).items.slice(1, 3) }), overdue: null })).toBe("Nothing needs you. Two are moving.");
     // Rows still being written up carry no proof: said neutrally, never "Cain has it in hand".
     expect(stateLine(board({ items: [], unwritten_rows: 2 }))).toBe("Nothing needs you. Two are being written up.");
     expect(stateLine(board({ items: [fx.items[0]] }))).toBe("One thing needs you. Cain is working on his own fixes.");
@@ -70,6 +72,14 @@ describe("the state line, in Cain's voice", () => {
 
 describe("where items go", () => {
   test("Needs you is every item that is his move", () => expect(needsYou(fx).map((i) => i.title)).toEqual(["Bike tune-up"]));
+  test("Needs you runs most days late first; a tie, one with no promise, and a promise on something not shown change nothing", () => {
+    const b = you(5);
+    const order = (list: { item: string | null; days: number }[]) => needsYou({ ...b, overdue: { count: list.length, list } }).map((i) => i.id);
+    expect(order([])).toEqual(["Y0", "Y1", "Y2", "Y3", "Y4"]);
+    // Y3 by its worst promise, not its first or its sum; Y1 and Y2 tie and keep their order.
+    expect(order([{ item: "Y2", days: 4 }, { item: "Y3", days: 1 }, { item: "Y3", days: 7 }, { item: "Y1", days: 4 }, { item: "Y4", days: 6 }, { item: null, days: 99 }])).toEqual(["Y3", "Y4", "Y1", "Y2", "Y0"]);
+    expect(b.items.slice(0, 5).map((i) => i.id)).toEqual(["Y0", "Y1", "Y2", "Y3", "Y4"]);
+  });
   test("Next from Cain is Cain's own work for him, outside Dry dock", () => expect(nextFromCain(fx).map((i) => i.title)).toEqual(["Roof rack for the car"]));
   test("Next from Cain lists the moving ones before the idle ones", () => {
     const f2 = fx.items[2];
@@ -327,6 +337,9 @@ describe("the calm notice", () => {
   test("a sign-in that ran out reloads; a refusal offers nothing to press", () => {
     expect(notice("failed", "signin", null, now)).toEqual({ text: "Your sign-in ran out.", action: "signin" });
     expect(notice("problem", "notallowed", at, now)?.action).toBeNull();
+  });
+  test("a page too old for the newest update says that, and offers Reload, never a sign-in", () => {
+    expect(notice("problem", "unsupported", at, now)).toEqual({ text: "This page is out of date, so it can't read the newest update. Showing what came in at 2:02 PM.", action: "reload" });
   });
   test("no word of the notices is an apology or an alarm", () => {
     const all = (["stale", "offline", "problem", "failed"] as const).flatMap((c) =>

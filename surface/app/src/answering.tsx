@@ -7,6 +7,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
+import { clearAlert } from "./alerts";
 import {
   ANSWERS_PATH,
   answerEnvelope,
@@ -214,11 +215,13 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [fast, q.refetch]);
 
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
-  const settle = useCallback((nonces: string[], posted: Posted) => {
+  const settle = useCallback((nonces: string[], cards: string[], posted: Posted) => {
     setPending((list) =>
       list.map((p) => (nonces.includes(p.nonce) ? (posted.ok ? { ...p, state: "sent", failure: undefined } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
-    if (posted.ok) void q.refetch();
+    if (!posted.ok) return;
+    void clearAlert(cards);
+    void q.refetch();
   }, [q.refetch]);
 
   const setUp = useCallback(() => {
@@ -278,7 +281,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
             },
           )
           .then(
-            (p) => settle([a.nonce], p),
+            (p) => settle([a.nonce], [a.card], p),
             () => add([{ ...entry, state: "failed", failure: "cancelled" }]),
           );
         return;
@@ -287,7 +290,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void answerEnvelope(a, d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle([a.nonce], p));
+        .then((p) => settle([a.nonce], [a.card], p));
     },
     [env, add, settle],
   );
@@ -303,7 +306,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       void batchEnvelope(batchOf(d.id, answers), d.pair.privateKey)
         .then((e) => postEnvelope(ANSWERS_PATH, e))
         .catch(() => ({ ok: false, failure: "other" }) as Posted)
-        .then((p) => settle(nonces, p));
+        .then((p) => settle(nonces, answers.map((a) => a.card), p));
     },
     [add, settle],
   );
