@@ -5,7 +5,7 @@
 // the site (src/talking.tsx) runs here too, with the same keys and board; the Talk sheet reads it with
 // useTalking, and with no provider Send copies and opens Discord as before.
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import {
   ANSWERS_PATH,
@@ -335,6 +335,14 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const raise = (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined);
     return { get: read, raise };
   }, [env, device?.id]);
+  // Another tab raised it: read again now, not at the next tick of the clock.
+  const [, look] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const on = (e: StorageEvent) => (e.key === floorOf(device?.id) ? look() : undefined);
+    window.addEventListener("storage", on);
+    return () => window.removeEventListener("storage", on);
+  }, [device?.id]);
   const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox, now });
   return (
     <AnsweringContext.Provider value={value}>
