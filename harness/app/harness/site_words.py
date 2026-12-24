@@ -32,6 +32,7 @@ FRESH_S = 5 * 60                       # a signed message older than this is ref
 AHEAD_S = 60                           # a device clock this far ahead still counts
 SEEN_KEEP = timedelta(days=2)
 ASK_AGAIN = timedelta(minutes=10)      # a new thumbs-up message at most this often
+ASK_REMOVED = timedelta(days=1)        # for a device the link called removed: asked again at most this often
 FIELDS = frozenset({"v", "purpose", "device", "box", "iv", "ct", "at", "nonce"})
 THUMBS_UP = "\U0001F44D"
 SITE_OPS = ("add", "move", "remove")
@@ -50,10 +51,11 @@ class Signed:
     key: str                           # the device's raw public key, base64, as the link gave it
     nonce: str
     at: datetime
-    text: str
-    about: str
+    text: str                          # his words, only when his device signed them (bound); else ""
+    about: str | None                  # what he had open, exactly as signed; None when none, or when not bound
     label: str
     bound: bool = False                # his words and `about` hashed to what the device signed (said_digest)
+    claimed: str = ""                  # not bound: what the link says he typed. Its word only, never his.
 
 
 def _b64(text) -> bytes:
@@ -113,10 +115,12 @@ def read(proof, now: datetime) -> Signed:
             same = False
         if not same:
             raise NotHis("its words aren't the ones his device signed")
-    about = said.get("about") if isinstance(said.get("about"), str) else ""
     label = proof.get("label") if isinstance(proof.get("label"), str) else ""
-    return Signed(m["device"], same_key(proof["key"]), m["nonce"], at.astimezone(timezone.utc), said["text"], about[:80],
-                  label if re.fullmatch(r"[A-Za-z][A-Za-z ]{0,39}", label) else "a device", bound)
+    # Words his device didn't sign are the link's claim: kept apart under that name, never in `text` or `about`.
+    return Signed(m["device"], same_key(proof["key"]), m["nonce"], at.astimezone(timezone.utc),
+                  said["text"] if bound else "", said.get("about") if bound else None,
+                  label if re.fullmatch(r"[A-Za-z][A-Za-z ]{0,39}", label) else "a device", bound,
+                  "" if bound else said["text"])
 
 
 def same_key(key) -> str:
@@ -155,11 +159,17 @@ def ask_text(s: Signed) -> str:
 def told_text(mark: dict, what: str) -> str:
     """This App's own line in his DM for a change made from his site, so he hears of it whatever the link does."""
     said = " ".join(str(mark.get("text") or "").split())[:200]
+    claimed = " ".join(str(mark.get("claimed") or "").split())[:200]
+    # `undo` is set by this App alone, on the line about an undo itself (controller._site_tell): there is nothing
+    # left to undo then. Words the device didn't sign are never given as what he sent.
     return (f"From your site on {mark.get('label') or 'a device'} (code {code(str(mark.get('device') or ''))}): "
-            f"{what}" + (f" It was sent as: \"{said}\"." if said else "")
+            f"{what}" + (f" It was sent as: \"{said}\"." if said else
+                         f" Your device didn't sign the words; they reached me as: \"{claimed}\"." if claimed else "")
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
 
 
+REMOVED = ("Not done: that device was removed from his site, so it needs his thumbs up again on a new message in "
+           "his Discord DM. That message comes at most once a day for one device. Nothing changed.")
 WAITING = ("Not done: that device isn't cleared to change his calendar from his site. A message in his Discord DM "
            "asks him for a thumbs up, once for each device; after it, what he asks from that device goes through. "
            "Nothing changed.")
@@ -167,7 +177,10 @@ WAITING = ("Not done: that device isn't cleared to change his calendar from his 
 
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
-    site_device:<id> = {"key", "state": "asked" | "listed", "ask": the message asking, "text": its words, "at"}."""
+    site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
+    words, "at": when it was asked}. "removed": the link said the device isn't added at his site. The row stays, so
+    the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
+    NEW message, asked at most once every ASK_REMOVED for that device."""
 
     def __init__(self, ledger, api, dm, owner):
         self.ledger, self.api, self.dm, self.owner = ledger, api, dm, owner
@@ -179,9 +192,25 @@ class Devices:
             row = {}
         return row if isinstance(row, dict) else {}
 
-    def listed(self, device: str, key: str | None = None) -> bool:
+    def _held(self, device: str, key: str | None = None) -> bool:
+        """On the list as the ledger has it. No gate rests on this alone: see listed and stands."""
         row = self._row(device)
         return row.get("state") == "listed" and (key is None or row.get("key") == same_key(key))
+
+    def listed(self, device: str, key: str | None = None) -> bool:
+        """On the list, with his thumbs up read from Discord just now (stands)."""
+        return self.stands(device, key if key is not None else self._row(device).get("key"))
+
+    def removed(self, device: str) -> None:
+        """The link says this device isn't added at his site: it counts for nothing here until a new thumbs up."""
+        row = self._row(device)
+        if row.get("state") in ("asked", "listed"):
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "state": "removed"}), db)
+                self.ledger.event("site_device_removed", {"device": device}, db=db)
+
+    def is_removed(self, device: str) -> bool:
+        return self._row(device).get("state") == "removed"
 
     def drop(self, device: str) -> None:
         with self.ledger.tx() as db:
@@ -192,7 +221,7 @@ class Devices:
         """Right before a write: listed, and his thumbs up still on the message that listed it, read just now.
         Taken off, the device is off the list. Raises the API's error when Discord can't be read."""
         row = self._row(device)
-        if not self.listed(device, key):
+        if not self._held(device, key):
             return False
         if not self._thumbed(row):
             self.drop(device)
@@ -231,6 +260,15 @@ class Devices:
                 return True
             row = {}
         now = self.ledger.now()
+        if row.get("state") == "removed":
+            # Removed at his site and said to be back: his old thumbs up no longer counts. A new message, with a
+            # new id, at most once every ASK_REMOVED for this device; and never for another key under its id.
+            try:
+                fresh = now - datetime.fromisoformat(row["at"]) >= ASK_REMOVED
+            except (KeyError, TypeError, ValueError):
+                fresh = True
+            if row.get("key") != s.key or not fresh:
+                return False
         if row.get("key") == s.key and row.get("state") == "asked":
             if self._thumbed(row):
                 with self.ledger.tx() as db:
