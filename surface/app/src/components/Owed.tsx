@@ -59,14 +59,13 @@ export function Matters({ list, today, first = false, open = OPEN_MAIL }: { list
   );
 }
 
-// The rest, behind one line that opens them.
-export function Fold({ list, today }: { list: Matter[]; today: string }) {
+// The rest, behind one line that opens them. The page holds whether it is open: only then has he been shown them.
+export function Fold({ list, today, open, onPress }: { list: Matter[]; today: string; open: boolean; onPress: () => void }) {
   const theme = useTheme();
-  const [open, setOpen] = useState(false);
   const says = `${list.length} more can wait`;
   return (
     <>
-      <Press onPress={() => setOpen(!open)} expanded={open} label={says} testID="fold" style={styles.fold}>
+      <Press onPress={onPress} expanded={open} label={says} testID="fold" style={styles.fold}>
         <T variant="subhead" color={theme.muted}>
           {says}
         </T>

@@ -1624,11 +1624,16 @@ opens the mail waits behind one constant (`OPEN_MAIL` in `src/owed.ts`) until a 
 app. It never says nothing is waiting unless the mail was read in the last two hours and this device's copy is under
 an hour old, both by the clock now: otherwise the title is the list's age and the reason is said. A matter he replied
 to or archived still counts as waiting, and its line says so; one that is settled has left. Home has one row, naming
-one sender; once this device has shown him the list, on the page itself and not in doubt, the row is one quiet line
-until a matter comes, goes or changes state, the number kept at home changes, or a last day is within three days. What
-it showed is kept under the device's id and goes when the device starts over or is removed. When the list can't be
-fetched or opened, Home says quietly that it isn't here. A site name in a line is plain text: the page makes no link
-of it. The phone itself may still make a number in it tappable, as on every page; nothing opens by itself. The
+one sender; once this device has shown him the list, on the page itself, in front and not in doubt, the row is one
+quiet line until a matter comes, goes or changes state, the number kept at home changes, or a last day is within three
+days. Only what was drawn counts as shown: while the fold is closed, a matter in it keeps the row a card that names it,
+unless it is one that stepped back. What was shown is kept under the device's id, through a reload and a list that
+can't be shown, and goes when the device starts over, when home's signed list no longer names it, or when it names
+another here. On a device that once opened a list, Home says quietly that it isn't here whenever it can't be shown:
+not fetched, not opened, too old, or none on the site any more. On one that never opened a list, on one being added,
+and on one that was removed, Home says nothing; the page says why. A site name in a line is plain text: the page makes no link
+of it, and the page's head asks the phone to make none of a number, a date, an address or an email (`format-detection`
+in `app/public/index.html`, on every page). The
 device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the calendar's
 (`src/sealed-live.ts`).
 

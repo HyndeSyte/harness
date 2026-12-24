@@ -6,7 +6,7 @@
 // and says "at least" when home stopped counting.
 import { MORE_MAX, type MailOwed, type Matter } from "../../shared/mail";
 import { late, longDay, plusDays, todayAt } from "./calendar";
-import { madeWhen, word } from "./time";
+import { madeWhen, oneTime, word } from "./time";
 
 // The most matters shown before the fold. The rest are one tap away, never hidden behind a number he can't open.
 export const SHOWN = 3;
@@ -62,7 +62,7 @@ const readAt = (list: MailOwed) => {
   const t = Date.parse(list.read ?? "");
   return t <= Date.parse(list.made) ? t : NaN;
 };
-const upTo = (list: MailOwed, now: Date) => (list.read && !Number.isNaN(readAt(list)) ? madeWhen(list.read, now).replace(/^(at|on) /, "") : null);
+const upTo = (list: MailOwed, now: Date) => (list.read && !Number.isNaN(readAt(list)) ? oneTime(madeWhen(list.read, now).replace(/^(at|on) /, "")) : null);
 const unread = (list: MailOwed) => (list.read ? "It isn't known when your mail was last read" : "Your mail hasn't been read yet");
 // Whether the list may be missing mail: the reading stopped, never began, or was over two hours ago, by the clock now.
 export const behind = (list: MailOwed, now: Date) => !!list.stop || !(now.getTime() - readAt(list) <= BEHIND_MS);
@@ -94,15 +94,19 @@ export const sub = (list: MailOwed, now: Date) => [longDay(todayAt(list, now)), 
 
 // --- Home's one row -----------------------------------------------------------------------------------------
 
-// What this device last showed him, so the row is a card only when something is new. It changes with any matter coming,
+// What this device has shown him, so the row is a card only when something is new. It changes with any matter coming,
 // going or changing state, with how many stayed home, and each day while a last day is within three days. Kept on this
-// device only (src/owed-live.ts).
-export function mark(list: MailOwed, now: Date): string {
+// device only (src/owed-live.ts). With the fold closed, one in it is left out unless an earlier look (`before`) had it, so
+// Home doesn't call it seen. One that stepped back has had its say, and is never what keeps Home loud.
+const entry = (m: Matter) => `${m.k}:${m.by ?? ""}:${m.st ?? ""}`;
+const had = (seen: string | null, m: Matter) => !!seen?.split("|").includes(entry(m));
+export function mark(list: MailOwed, now: Date, folded = false, before: string | null = null): string {
   const today = todayAt(list, now);
   const { first, wait } = sorted(list);
   const open = [...first, ...wait];
   const near = open.some((m) => m.by && m.by <= plusDays(today, 3));
-  return [...open.map((m) => `${m.k}:${m.by ?? ""}:${m.st ?? ""}`), `more:${list.more}`, near ? today : ""].join("|");
+  const shown = open.filter((m) => !folded || first.includes(m) || m.f || had(before, m));
+  return [...shown.map(entry), `more:${list.more}`, near ? today : ""].join("|");
 }
 export interface HomeRow {
   card: boolean; // a row with a title, or one quiet line
@@ -124,7 +128,8 @@ export function homeRow(list: MailOwed, now: Date, seen: string | null): HomeRow
   if (!open.length && list.more) return { card: true, link: true, title: "Mail is waiting on you", line: `${atLeast(list)}${list.more} kept at home and not shown here. ${read}`.replace(/^a/, "A") };
   if (!open.length) return { card: false, link: unsure.length > 0, title: unsure.length ? `Gmail: nothing clear is waiting. ${unsure.length} might need you.` : `${NONE}. ${read}` };
   if (seen === mark(list, now)) return { card: false, link: true, title: `Gmail: ${atLeast(list)}${count === 1 ? "one" : word(count)} still waiting, nothing new.` };
-  const top = open[0];
+  // The most pressing he hasn't been shown; the first of all when what is new is a day come near or a count.
+  const top = open.find((m) => !m.f && !had(seen, m)) ?? open[0];
   const why = top.by && top.by <= plusDays(today, 3) ? `${byLine(top, today)}.` : top.since === today ? "New today." : top.since <= plusDays(today, -7) ? "Waiting a week." : null;
   const rest = count - 1;
   return { card: true, link: true, title: `Mail: ${top.who} is waiting`, line: [why, rest ? `${list.more >= MORE_MAX ? `At least ${rest}` : rest === 1 ? "One" : rest} more waiting.` : null, read].filter(Boolean).join(" ") };

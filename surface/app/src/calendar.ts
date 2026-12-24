@@ -385,8 +385,7 @@ type Made = Pick<DaysAhead, "made">;
 export const late = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
 // Past a day old it is an old copy, never the plan.
 export const stale = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
-export const stale = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
-export const aged = (days: DaysAhead, now: Date) => `${cap(asOf(days.made, now))}. ${stale(days, now) ? "It may be wrong about today." : "Changes since may be missing."}`;
+export const aged = (days: Made, now: Date) => `${cap(asOf(days.made, now))}. ${stale(days, now) ? "It may be wrong about today." : "Changes since may be missing."}`;
 
 // Why the newest isn't shown, and that it is tried again: never something for him to do.
 export const FAILED: Record<Exclude<Trouble, "signin">, string> = {
@@ -400,13 +399,12 @@ export const FAILED: Record<Exclude<Trouble, "signin">, string> = {
 };
 export const AGAIN = "It's tried again every few minutes.";
 
-export function calendarNotice(days: Made, reason: Reason | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
-export function calendarNotice(days: DaysAhead, reason: Trouble | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
+export function calendarNotice(days: Made, reason: Trouble | null, offline: boolean, now: Date, why = FAILED): { text: string; action: NoticeAction } | null {
   if (!reason && !offline && !late(days, now)) return null;
   const when = madeWhen(days.made, now).replace(/^(at|on) /, "");
   const of = `This is from ${when}${stale(days, now) ? ", so it may be wrong about today" : late(days, now) ? ", and changes since may be missing" : ""}.`;
   if (reason === "signin") return { text: `Your sign-in ran out. ${of}`, action: "signin" };
-  return { text: `${offline ? FAILED.offline : reason ? FAILED[reason] : "No update has come for a while."} ${of} ${AGAIN}`, action: "retry" };
+  return { text: `${offline ? FAILED.offline : reason ? why[reason] : "No update has come for a while."} ${of} ${AGAIN}`, action: "retry" };
 }
 
 // The calendars that weren't, by the same rule.

@@ -6,7 +6,7 @@ import type { Sealed } from "../../shared/sealed";
 
 // Every sealed page's name in the app's cache. A page not here can't be fetched (src/sealed-live.ts takes no other), so
 // none is kept past its time by being forgotten.
-const PAGES = ["calendar"] as const;
+const PAGES = ["calendar", "owed"] as const;
 export type SealedKey = readonly [(typeof PAGES)[number]];
 export const isSealed = (key: readonly unknown[]) => PAGES.some((p) => p === key[0]);
 // What is kept, sealed: the newest parcel, or null when home hasn't sent one. stopped: the Worker said this isn't one

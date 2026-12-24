@@ -29,10 +29,9 @@ import {
   type Posted,
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
-import { OwedContext, useOwedLive } from "./owed-live";
-import { forgetFloors } from "./sealed-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
 import { TalkingContext, useTalkingLive } from "./talking";
@@ -261,6 +260,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const startOver = useCallback(() => {
     if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
     put(env.ls, OLD_FLOOR, null);
+    forgetSeen(env.ls);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -333,9 +333,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const code = device && enrollment === "yours" ? device.code : null;
   const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
-  const calendar = useCalendarLive({ device, phase, removed, ls: env.ls, inbox: board?.talk?.inbox });
-  const owed = useOwedLive({ device, phase, removed, ls: env.ls, inbox: board?.talk?.inbox });
-  const calendar = useCalendarLive({ device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now });
+  const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
+  const calendar = useCalendarLive(sealed);
+  const owed = useOwedLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
