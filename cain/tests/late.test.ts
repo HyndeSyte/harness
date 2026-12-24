@@ -296,9 +296,10 @@ test("both copies of Cain's rules retry a stuck build on a new branch, and his O
   const flat = (p: string) => readFileSync(join(import.meta.dir, "../rootfs/opt/cain", p), "utf8").replace(/\s+/g, " ");
   for (const rules of [flat("CLAUDE.md"), flat("legacy/CLAUDE.md")]) {
     const part = rules.slice(rules.indexOf("- Past its time"), rules.indexOf("Then delete its /data/jobs file"));
-    expect(part).toContain("a build starts once more on a new branch, claude/<slug>-retry; rename the stuck run's file stuck-<cse_X>");
-    expect(part).toContain("leave it, its branch and pull request till it ends or the retry lands.");
-    expect(part).toContain("his OK retries a build, but an install only gets a new Ship card: it still needs his Ship tap.");
+    expect(part).toContain("a build restarts on a new branch, claude/<slug>-retry-<stuck run id's last 6> (his OK's retry too); keep its file as stuck-<cse_X> till it ends or the retry lands.");
+    expect(part).toContain("Ends after all: no Ship card but the retry's; delete stuck-<cse_X>; its branch and pull request stay as a record.");
+    expect(part).toContain("his OK retries a build; an install only gets a new Ship card, for his Ship tap.");
+    expect(part).not.toContain("claude/<slug>-retry;");
     expect(part).not.toContain("try once more");
   }
 });
