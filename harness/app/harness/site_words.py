@@ -4,7 +4,6 @@ The link's word is never enough:
 
 - a device gets on that list only by his thumbs up on a message this App posted in his DM and reads back
   from Discord itself: the bot's, never edited, the exact words, his account among the thumbs up;
-- a signed message whose one-time id already came as another copy is refused (once);
 - the link can only take a device away.
 """
 from __future__ import annotations
@@ -17,7 +16,6 @@ from datetime import datetime, timedelta
 
 from .discord_api import DiscordError
 
-SEEN_KEEP = timedelta(days=2)
 ASK_AGAIN = timedelta(minutes=10)      # a new thumbs-up message at most this often
 ASK_REMOVED = timedelta(days=1)        # for a device the link called removed: asked again at most this often
 THUMBS_UP = "\U0001F44D"
@@ -75,13 +73,6 @@ def told_text(mark: dict, what: str) -> str:
     return (f"From your site on {mark.get('label') or 'a device'} (ID {code(str(mark.get('device') or ''))}): "
             f"{what}"
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
-
-
-REMOVED = ("Not done: that device was removed from his site, so it needs his thumbs up again on a new message in "
-           "his Discord DM. That message comes at most once a day for one device. Nothing changed.")
-WAITING = ("Not done: that device isn't cleared to change his calendar from his site. A message in his Discord DM "
-           "asks him for a thumbs up, once for each device; after it, what he asks from that device goes through. "
-           "Nothing changed.")
 
 
 class Devices:
@@ -203,18 +194,4 @@ class Devices:
                 {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat()}), db)
             self.ledger.event("site_device_asked", {"device": s.device}, db=db)
         return False
-
-
-def once(ledger, s: Signed, message: str) -> bool:
-    """One signed message is one copy: its device and one-time id are written down with the copy it came as. False
-    when it already came as another copy. Marks older than SEEN_KEEP go (a message is refused long before that)."""
-    key = f"site_seen:{s.device}:{s.nonce}"
-    now = ledger.now()
-    with ledger.tx() as db:
-        had = ledger.get_meta(key)
-        if had is not None:
-            return had.split(" ", 1)[-1] == message
-        db.execute("DELETE FROM meta WHERE key LIKE 'site_seen:%' AND value < ?", ((now - SEEN_KEEP).isoformat(),))
-        ledger.set_meta(key, f"{now.isoformat()} {message}", db)
-    return True
 
