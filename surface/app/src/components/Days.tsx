@@ -91,8 +91,8 @@ export function DayList({ day, now, next }: { day: Day; now: Date | null; next: 
   return (
     <View testID="day">
       {done.length ? (
-        <Press onPress={() => setOpen(!open)} expanded={open} label={`${done.length} earlier today`} testID="done" style={styles.done}>
-          <T variant="subhead" color={theme.muted}>{`${done.length} earlier today`}</T>
+        <Press onPress={() => setOpen(!open)} expanded={open} label={`${done.length} earlier`} testID="done" style={styles.done}>
+          <T variant="subhead" color={theme.muted}>{`${done.length} earlier`}</T>
           <View style={{ transform: [{ rotate: open ? "-90deg" : "90deg" }] }}>
             <Icon name="chev" size={18} color={theme.muted} />
           </View>

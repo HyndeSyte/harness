@@ -85,7 +85,7 @@ describe("a parcel as days", () => {
     expect(todayAt(d, night)).toBe("2027-01-05");
     expect(["2027-01-05", "2027-01-06"].map((n) => dayOf(d, entries(d), n)!).map((x) => [x.day, x.list.map((e) => e.k)])).toEqual([["2027-01-05", ["late"]], ["2027-01-06", ["trip"]]]);
     expect(todayAt({ ...d, tz: "Asia/Tokyo" }, new Date("2027-01-05T16:00:00Z"))).toBe("2027-01-06");
-    const line = (h: string) => `Times are on this device's clock. Home is ${h}.`;
+    const line = (h: string) => `Days are home's, times this device's. Home is ${h}.`;
     expect(["America/New_York", "UTC", "Asia/Tokyo", "Europe/Paris", "Asia/Kolkata"].map((tz) => awayLine({ ...d, tz }, night))).toEqual([line("5 hours behind"), null, line("9 hours ahead"), line("an hour ahead"), line("5.5 hours ahead")]);
     // The day the clocks go back has 25 hours.
     const fall = dayOf({ ...d, from: "2027-11-01", to: "2027-11-30" }, [], "2027-11-07")!;
@@ -109,7 +109,9 @@ describe("a parcel as days", () => {
     // One that lasts a day or more ends on a date, and one the sender couldn't show has no time to say.
     const odd = one([ev("long", at(5, 15), at(7, 11)), ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" })]);
     expect(odd.list.map((e) => times(e, odd))).toEqual([["Time not known", null], ["3:00 PM", "to Jan 7"]]);
-    expect(dayHeading(odd, null, new Date(2027, 0, 5, 16, 0))).toBe("Thing long until Jan 7");
+    expect(dayHeading(odd, "today", new Date(2027, 0, 5, 16, 0))).toBe("Thing long until Jan 7");
+    const cabin = one([ev("cabin", at(3, 15), at(5, 11))]);
+    expect(dayHeading(cabin, "today", now)).toBe("Thing cabin until 11:00 AM");
   });
 
   test("two of his things that overlap say so on the later one, the drive to it counted; the family's own don't", () => {
@@ -118,6 +120,27 @@ describe("a parcel as days", () => {
       ev("d", at(5, 10, 50), at(5, 12), { t: "Her lunch", c: "family" }), ev("e", at(5, 11), at(5, 12), { t: "Piano" }),
     ]);
     expect(day.list.map((e) => [e.title, clash(e, day)])).toEqual([["Vet", null], ["Call", "Starts before Vet ends"], ["Pickup", "Time to leave is before Call ends"], ["Her lunch", null], ["Piano", null]]);
+  });
+
+  test("of two things in its way, the one still on when it starts is named", () => {
+    const day = one([ev("a", at(5, 9), at(5, 12), { t: "Workshop" }), ev("b", at(5, 10), at(5, 10, 50), { t: "Call" }), ev("c", at(5, 11), at(5, 12)), ev("there", at(5, 10, 40), at(5, 11), { c: "drive", o: "c" })]);
+    expect(clash(day.list[2], day)).toBe("Starts before Workshop ends");
+  });
+
+  test("school isn't his to be at, its runs are: each has its own line, is next in its turn, and clashes for itself", () => {
+    const events = [
+      ev("school", at(5, 8), at(5, 15), { t: "School", c: "family" }), ev("drop", at(5, 7, 45), at(5, 8, 15), { t: "School drop-off", c: "school", o: "school" }), ev("pick", at(5, 14, 45), at(5, 15, 15), { t: "School pickup", c: "school", o: "school" }),
+      ev("dentist", at(5, 11), at(5, 12), { t: "Dentist" }),
+    ];
+    const day = one(events);
+    expect(day.list.map((e) => [e.title, e.his, clash(e, day)])).toEqual([["School drop-off", true, null], ["School", false, null], ["Dentist", true, null], ["School pickup", true, null]]);
+    expect([[7, 50], [10, 5], [14, 20], [15, 30]].map(([h, m]) => dayHeading(day, "today", new Date(2027, 0, 5, h, m)))).toEqual(["School drop-off until 8:15 AM", "Dentist at 11:00 AM", "School pickup at 2:45 PM", "Nothing else on your own calendar or Family today"]);
+  });
+
+  test("what he leaves for tonight is on tonight's day, whatever day it starts on", () => {
+    const d = daysOf([ev("f", at(6, 0, 30), at(6, 3), { t: "Flight" }), ev("there", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "f" })]);
+    const [today, tomorrow] = ["2027-01-05", "2027-01-06"].map((x) => dayOf(d, entries(d), x, now)!);
+    expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Flight at 12:30 AM", ["12:30 AM", "the next day"], ["12:30 AM", "to 3:00"]]);
   });
 
   test("next is what he is due at: time to leave, then what is on, then what starts; never the family's own, never hidden by work", () => {
@@ -141,7 +164,7 @@ describe("the page", () => {
     expect(text("heading")).toBe("Dentist at 10:30 AM");
     expect(text("sub")).toBe("Tuesday, January 5 · as of 8:56 AM");
     expect(screen.getAllByTestId("missing").map((n) => n.textContent)).toEqual(["Work times aren't here yet."]);
-    expect(text("done")).toBe("2 earlier today");
+    expect(text("done")).toBe("2 earlier");
     expect(screen.queryByText("Feed the hens")).toBeNull();
     tap("done");
     expect(screen.getByText("Feed the hens")).toBeTruthy();
@@ -170,7 +193,7 @@ describe("the page", () => {
     show(d, {}, new Date(now.getTime() + 60 * 60_000));
     expect(text("heading")).toBe("Your calendar, as of 8:59 AM");
     expect(screen.queryByTestId("done")).toBeNull();
-    expect(document.body.textContent).not.toMatch(/\bNow\b|\bNext\b|Leave by|Nothing (else )?on|every 15 minutes/);
+    expect(document.body.textContent).not.toMatch(/\bNow\b|\bNext\b|Leave by|Nothing (else )?on/);
     expect(document.body.textContent).toContain("This copy has nothing on this day.");
   });
 
@@ -207,7 +230,7 @@ describe("the page", () => {
     ["all over, everything read", [gone], {}, "Nothing else on your calendar today", null],
     ["all over, work never read", [gone], { work: null }, "Nothing else on your own calendar or Family today", null],
     ["all over, none read", [gone], { me: old, family: old, work: old }, "Some of today may be missing", null],
-    ["all over, tomorrow starts early", [gone, ev("f", at(6, 6), at(6, 7), { t: "Flight" })], { work: null }, "Tomorrow: Flight at 6:00 AM", null],
+    ["all over, tomorrow starts early", [gone, ev("f", at(6, 6), at(6, 7), { t: "Flight" })], { work: null }, "Nothing else on your own calendar or Family today", null],
     ["the family's own left, everything read", [gone, hers], {}, "Only Family events left today", null],
     ["the family's own left, Family read long ago", [gone, hers], { family: old }, "Only Family events left today", null],
     ["the family's own left, work never read", [gone, hers], { work: null }, "Family events left today", null],
@@ -241,7 +264,8 @@ describe("the page", () => {
 
   test("how lately is counted to now, not to when the copy was made", () => {
     const d = daysOf([], { read: { ...all, work: at(5, 6, 30) } });
-    expect([missing(d, now), missing(d, new Date(2027, 0, 5, 9, 45))]).toEqual([[], ["Some work times may be missing."]]);
+    expect(missing(daysOf([], { read: { ...all, me: at(5, 8, 10) } }), now)).toEqual(["Some of your own calendar may be missing."]);
+    expect([missing(d, now), missing(d, new Date(2027, 0, 5, 9, 40))]).toEqual([[], ["Some work times may be missing."]]);
   });
 
   test("one across midnight is on now tonight, and not under tomorrow", () => {
@@ -268,9 +292,14 @@ describe("the page", () => {
     expect(at_(null, daysOf([]), { state: "open" })).toContain("You're offline");
   });
 
-  test("away from home the page says whose clock its times are on", () => {
-    show(daysOf([], { tz: "America/New_York" }));
-    expect(screen.getAllByTestId("missing").map((n) => n.textContent)).toContain("Times are on this device's clock. Home is 5 hours behind.");
+  test("away from home a day goes by its date, never as today or tomorrow, and the page says whose clock its times are on", () => {
+    // Noon here is still yesterday evening at home; dinner is tonight here.
+    const noon = new Date("2027-01-06T03:00:00Z");
+    const fresh = momentOf(noon.getTime() - 60_000);
+    show(daysOf([ev("dinner", "2027-01-06T10:00:00Z", "2027-01-06T11:00:00Z", { t: "Dinner" })], { tz: "America/New_York", made: fresh, read: { me: fresh, family: fresh, work: null } }), {}, noon);
+    expect(screen.getAllByTestId("missing").map((n) => n.textContent)).toEqual(["Work times aren't here yet.", "Days are home's, times this device's. Home is 5 hours behind."]);
+    expect([text("heading"), text("sec-tomorrow")]).toEqual(["Nothing on your own calendar or Family on Tuesday, January 5", "Wednesday, January 6"]);
+    expect(document.body.textContent).not.toMatch(/today|tomorrow/i);
   });
 
   const again = "It's tried again every few minutes.";
@@ -454,6 +483,12 @@ describe("this device's copy", () => {
     await start(async () => ({ status: 404 }));
     expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here yet", "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes."]);
     expect(screen.queryByTestId("retry")).toBeNull();
+  });
+
+  test("a fault kept from an earlier visit isn't called an update that couldn't be read", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    await act(async () => x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!.setState({ error: JSON.parse('{"name":"LoadError","reason":"offline"}'), status: "error" }));
+    expect([shows("Zebra walk"), screen.queryByTestId("notice")]).toEqual([true, null]);
   });
 
   test("told it isn't a device with nothing held, it is never told it is added", async () => {

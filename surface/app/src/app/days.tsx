@@ -48,36 +48,36 @@ export default function Days() {
   const tomorrow = dayOf(days, all, plusDays(day, 1), live);
   const age = asOf(days.made, now);
   const next = today && live ? nextOf(today, live) : null;
-  const lines = [...missing(days, live), awayLine(days, now)].filter((l): l is string => !!l);
-  const list = (d: Day, when: string) => (d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} /> : <Empty>{live ? `${nothing(d, when)}.` : "This copy has nothing on this day."}</Empty>);
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date.
+  const away = awayLine(days, now);
+  const on = (d: Day, word: string) => (away ? `on ${longDay(d.day)}` : word.toLowerCase());
+  const section = (d: Day | null, word: string) =>
+    d && (d.list.length || !live || d !== today) ? (
+      <>
+        <Section title={away ? longDay(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
+      </>
+    ) : null;
   return (
     <Screen
       state={state}
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
-      heading={() => (today && live ? dayHeading(today, tomorrow, live) : `Your calendar, ${age}`)}
+      heading={() => (today && live ? dayHeading(today, on(today, "Today"), live) : `Your calendar, ${age}`)}
       sub={() => (live ? `${longDay(day)} · ${age}` : longDay(day))}
       testID="days"
     >
       {() => (
         <>
-          {lines.map((l) => (
-            <Empty key={l} testID="missing">
-              {l}
-            </Empty>
-          ))}
-          {today && (today.list.length || !live) ? (
-            <>
-              <Section title="Today" testID="sec-today" />
-              {list(today, "today")}
-            </>
-          ) : null}
-          {tomorrow ? (
-            <>
-              <Section title="Tomorrow" testID="sec-tomorrow" />
-              {list(tomorrow, "tomorrow")}
-            </>
-          ) : null}
+          {[...missing(days, live), away].map((l) =>
+            l ? (
+              <Empty key={l} testID="missing">
+                {l}
+              </Empty>
+            ) : null,
+          )}
+          {section(today, "Today")}
+          {section(tomorrow, "Tomorrow")}
         </>
       )}
     </Screen>

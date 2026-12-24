@@ -129,6 +129,6 @@ export function useCalendarLive({ device, phase, removed, floor, inbox }: { devi
     : kept && !parcel ? "waiting"
     : !q.error && !got ? "opening"
     : "none";
-  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : typeof got === "string" ? "unverified" : null;
+  const reason = q.error instanceof LoadError ? q.error.reason : typeof got === "string" ? "unverified" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }

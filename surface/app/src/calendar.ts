@@ -21,7 +21,7 @@ export interface Entry {
   allDay: boolean;
   family: boolean; // on the Family calendar, not his own
   work: boolean;
-  his: boolean; // his to be at: his own, work, or a Family event with a drive of his
+  his: boolean; // his to be at: his own, a school run, work, or a Family event with a drive of his
   leave: number | null;
   place: string | null;
 }
@@ -51,17 +51,17 @@ export const todayAt = (days: DaysAhead, now: Date) => nameOf(wall(now.getTime()
 // Whose clock the times are on, said when this device's isn't home's.
 export function awayLine(days: DaysAhead, now: Date): string | null {
   const h = Math.round((wall(now.getTime(), days.tz) - now.getTime()) / 60_000 + now.getTimezoneOffset()) / 60;
-  return h ? `Times are on this device's clock. Home is ${Math.abs(h) === 1 ? "an hour" : `${Math.abs(h)} hours`} ${h > 0 ? "ahead" : "behind"}.` : null;
+  return h ? `Days are home's, times this device's. Home is ${Math.abs(h) === 1 ? "an hour" : `${Math.abs(h)} hours`} ${h > 0 ? "ahead" : "behind"}.` : null;
 }
 
-// A drive or a school run names the event it is for (o): one before it says when to leave, one after it
-// adds nothing. One whose event isn't here keeps a line of its own. Work comes only as busy times: a line for each
+// A drive names the event it is for (o): one before it says when to leave, one after it adds nothing. One whose event
+// isn't here keeps a line of its own, and so does each school run: he is at the run, not at school. Work comes only as busy times: a line for each
 // stretch, those that touch joined.
 export function entries(days: DaysAhead): Entry[] {
   const out = new Map<string, Entry>();
   const allDay = (e: DayEvent) => e.s.length === 10;
   const at = (e: DayEvent, v: string) => (allDay(e) ? midnight(v, days.tz) : Date.parse(v));
-  const trips = new Set(days.events.filter((e) => e.o && (e.c === "drive" || e.c === "school") && !allDay(e)));
+  const trips = new Set(days.events.filter((e) => e.o && e.c === "drive" && !allDay(e)));
   const line = (e: DayEvent) =>
     out.set(e.k, {
       k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e), family: e.c === "family", work: false, his: e.c !== "family",
@@ -90,7 +90,7 @@ export function entries(days: DaysAhead): Entry[] {
 export type Read = Record<keyof DaysAhead["read"], boolean>;
 export function readOf(days: DaysAhead, now: Date | null): Read {
   const ok = (at: string | null, hours: number) => !!at && (now?.getTime() ?? Date.parse(days.made)) - Date.parse(at) <= hours * HOUR;
-  return { me: ok(days.read.me, 1), family: ok(days.read.family, 1), work: ok(days.read.work, 3) };
+  return { me: ok(days.read.me, 0.75), family: ok(days.read.family, 0.75), work: ok(days.read.work, 3) };
 }
 
 export interface Day {
@@ -104,20 +104,22 @@ export interface Day {
 export function dayOf(days: DaysAhead, all: Entry[], day: string, now: Date | null = null): Day | null {
   if (day < days.from || day > days.to) return null;
   const d: Day = { day, from: midnight(day, days.tz), to: midnight(plusDays(day, 1), days.tz), list: [], read: readOf(days, now) };
-  // All day first, then by time. One that began on an earlier day still counts, one that ends at midnight doesn't.
-  d.list = all.filter((e) => e.from < d.to && (e.to > d.from || e.from >= d.from)).sort((x, y) => Number(whole(y, d)) - Number(whole(x, d)));
+  // All day first, then by time. One that began on an earlier day still counts, and one he leaves for on this day; one that
+  // ends at midnight doesn't.
+  d.list = all.filter((e) => (e.leave ?? e.from) < d.to && (e.to > d.from || e.from >= d.from)).sort((x, y) => Number(whole(y, d)) - Number(whole(x, d)));
   return d;
 }
 export const whole = (e: Entry, d: Day) => e.allDay || (e.from <= d.from && e.to >= d.to);
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
 const full = (ms: number) => clock(new Date(ms).toISOString());
-// Its end; one that lasts a day or more ends on a date.
-const till = (e: Entry) => (e.to - e.from < 24 * HOUR ? full(e.to) : new Date(e.to - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
+// Its end: a date when that is a day away or more.
+const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : new Date(e.to - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
 const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${full(e.to)}` : full(e.from));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
-  const [a, b] = [full(e.from), till(e)];
+  const [a, b] = [full(e.from), till(e, d)];
+  if (e.from >= d.to) return [a, "the next day"];
   if (whole(e, d) || e.from < d.from || e.from === e.to) return [from(e, d), null];
   return [a, `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
 }
@@ -128,7 +130,8 @@ export const leaveLine = (e: Entry, now: Date | null): string | null =>
 export function clash(e: Entry, d: Day): string | null {
   if (!e.his || whole(e, d)) return null;
   const go = e.leave ?? e.from;
-  const o = d.list.slice(0, d.list.indexOf(e)).filter((x) => x.his && !whole(x, d) && x.to > go).pop();
+  const hit = d.list.slice(0, d.list.indexOf(e)).filter((x) => x.his && !whole(x, d) && x.to > go);
+  const o = hit.find((x) => x.to > e.from) ?? hit.pop();
   return o ? `${o.to > e.from ? "Starts" : "Time to leave is"} before ${cut(o.title)} ends` : null;
 }
 // The word a line carries: on now, on the day it is now; or next, only among what is here when something may be missing.
@@ -147,7 +150,6 @@ export function nextOf(day: Day, now: Date): Entry | null {
   const left = day.list.filter((e) => e.his && !whole(e, day) && !over(e, now));
   return left.find((e) => e.from > t && e.leave !== null && e.leave <= t) ?? left.find((e) => e.from <= t && !e.work) ?? left.find((e) => e.from > t) ?? left[0] ?? null;
 }
-export const firstOf = (day: Day | null) => day?.list.find((e) => e.his && !whole(e, day) && e.from >= day.from) ?? null;
 
 const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -159,16 +161,15 @@ export function nothing({ read }: Day, when: string, more = false): string {
   return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when} may be missing`;
 }
 
-export function dayHeading(day: Day, tomorrow: Day | null, now: Date): string {
+// `when`: "today", or its date where this device's today may be another day.
+export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
-  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${full(next.from)}` : `${cut(next.title)} until ${till(next)}`;
+  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${full(next.from)}` : `${cut(next.title)} until ${till(next, day)}`;
   const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
-  if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left today`;
+  if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
-  const first = firstOf(tomorrow);
-  if (timed.length && first) return `Tomorrow: ${cut(first.title)} at ${full(first.from)}`;
   if (on.length) return on.length === 1 ? `All day: ${cut(on[0].title)}` : `${cap(things(on.length))} all day`;
-  return nothing(day, "today", timed.length > 0);
+  return nothing(day, when, timed.length > 0);
 }
 
 export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
@@ -199,13 +200,12 @@ export function calendarNotice(days: DaysAhead, reason: Reason | null, offline: 
   return { text: `${offline ? FAILED.offline : reason ? FAILED[reason] : "No update has come for a while."} ${of} ${AGAIN}`, action: "retry" };
 }
 
-// The calendars that weren't, by the same rule. An old copy promises no reading: home may have stopped.
+// The calendars that weren't, by the same rule.
 export function missing(days: DaysAhead, now: Date | null): string[] {
   const read = readOf(days, now);
-  const again = now ? " It's read again every 15 minutes." : "";
   return [
-    !read.me && `Some of your own calendar may be missing.${again}`,
-    !read.family && `Some of Family may be missing.${again}`,
+    !read.me && "Some of your own calendar may be missing.",
+    !read.family && "Some of Family may be missing.",
     !read.work && (days.read.work ? "Some work times may be missing." : "Work times aren't here yet."),
   ].filter((l): l is string => !!l);
 }
