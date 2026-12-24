@@ -163,19 +163,19 @@ export class SiteStore {
       return (this.keyCache = k);
     } catch { return null; }
   }
-  devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : []; }
-  // False when that list can't be trusted: no file yet, a damaged one, or one that names no device at all. A single odd
-  // entry costs only itself.
-  devicesKnown(): boolean {
-    const d = readJson<unknown>(this.devicesPath, null);
-    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id)));
+  devices(): Device[] { return this.devicesRead().list; }
+  // `known` is false when that list can't be trusted: no file yet, a damaged one, or one with a device in it, or all of
+  // it, that isn't whole. What names no device costs only itself.
+  devicesRead(): { list: Device[]; known: boolean } {
+    const d = readJson<unknown>(this.devicesPath, null), list = Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : [];
+    return { list, known: Array.isArray(d) && (!d.length || list.length > 0) && list.every((x) => Number.isFinite(x.last_used)) };
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
   calendarFor(): CalendarKept | null {
     if (!existsSync(this.calendarForPath)) return { for: [], n: 0, at: "" };
     const f = readJson<any>(this.calendarForPath, null);
-    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at } : null;
+    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
   }
   saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }
@@ -263,8 +263,8 @@ export interface SiteDeps {
   relay?: (text: string) => void;
   // His calendar (calendar.ts): told the devices he has added, each with its box key, at the start, at every write and,
   // through refresh(), after every poll.
-  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out.
-  calendar?: { devices: (boxes: Record<string, string> | null) => void };
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
+  calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
   // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
   handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
@@ -308,7 +308,12 @@ export class SiteAnswers {
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
   }
   private tellCalendar(): void {
-    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null); }
+    // Read once, and what it names chosen as boxes() chooses: only a device with no readable last use stays, when it isn't known.
+    try {
+      const { list, known } = this.d.store.devicesRead(), now = this.d.now();
+      const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
+      this.d.calendar?.devices(known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null, on.map((x) => x.id));
+    }
     catch { this.log("his calendar couldn't be told his devices"); }
   }
   private boxes(): Record<string, string> {

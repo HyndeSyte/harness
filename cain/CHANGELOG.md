@@ -6,6 +6,23 @@
 - **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
 - **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
 
+## 0.35.23
+
+- Until your site has answered as one that takes a calendar, nothing about your calendar there is told: not an outage of the site or the network, however long, and not a removed device. Before, a first calendar sent into an outage could bring a message at night.
+- Once it has, a first calendar that may have landed with its answer lost counts as there: a device you remove then is told at once, and 10 minutes with no answer is told by day.
+- If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
+- A message about a removed device is no longer replaced by one about a late update.
+- A device file that can't be read at all is told like any list that can't be read.
+- The days ahead can carry two more marks on an event, that it is yours to be at and that you marked it free. Shared shape only: nothing shows or changes until your site's page and the calendar App have their halves.
+
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
+- While your site has no calendar yet, nothing is said of a removed device, a dropped connection or a site that isn't ready. If the site answers but refuses it, you hear by day after 10 minutes.
+- A list of your devices that has lost when any of them was last used counts as unreadable: nobody is shut out for it, and you are told. If Cain's own note of who can open your calendar is damaged too, the calendar leaves your site for every device until the list can be read.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When a removed device is shut out, its alarm is over even while that list can't be read: the alarm goes back to the list with no new message, and isn't called over before the list can be read, a restart included. When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
+
 ## 0.35.21
 
 - Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.

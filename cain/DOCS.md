@@ -293,15 +293,29 @@ them in memory only, seals them for the devices you added, signs the parcel with
 sends it to the site. Nothing of it is written to disk or to a log. A device added, removed or lapsed gets a new parcel
 at once. After a restart there are none until the calendar App's next post; the site keeps the last one meanwhile,
 unless a device it may be sealed for isn't added any more: then a parcel with no days, for no device, takes its place at
-once. While the device list can't be read, nothing new is sealed. `/data/link/calendar-for.json` keeps those ids and the
-number and time of the last parcel the site took, so the next goes past them after a restart or a clock set back.
+once. While the device list can't be read, or has no last use for one of its devices, nothing new is sealed.
+`/data/link/calendar-for.json` keeps those ids and the number and time of the last parcel the site took, so the next goes
+past them after a restart or a clock set back. If that note can't be read while the list can't be either, the
+parcel for no device goes up, since a removed one could not be told from the rest.
 
 An upload that fails is tried again after 30 seconds, then less often, up to every 5 minutes, and at once when something
 changes. One message reaches you, and one line Cain, when none has gone through for 10 minutes or the device list can't
 be read for that long; from 9 PM to 9 AM yours waits for the morning. When the one that failed leaves out a device the
-site's parcel is sealed for, it comes at once, at night too, and over an earlier one. It
-clears with the next upload the site takes. Until the site has taken its first calendar, a site that isn't ready for one
-raises nothing. The log says each reason once. (surface/README.md, His calendar.)
+site's parcel is, or may be, sealed for, it comes at once, at night too, and over an earlier
+one. With that note damaged it comes for a device removed or lapsed since the link started; and whenever the parcel for
+no device is the one that failed, since a device may have gone while Cain was down, though none is known to have: that
+one says it can't be told whether a device that left your list can still open the calendar, not that one can. A removal's
+message stays the standing one over a late update, so it never waits for the morning. It clears with the next upload
+the site takes; while the device list can't be read, only the removal is over then, and no new message comes. A device
+file that can't be read at all counts as a list that can't be read, whoever the site's calendar is for. Until the
+site has taken its first calendar, a removed device, no answer, or a site that isn't ready raises nothing; one that
+refuses it is told by day; an error of its own (a 5xx) is an outage like no answer, and holds none. Until the site has
+answered as only one that takes a calendar does (taken, older than the one held, or a field refused), in this run, a
+first one sent is noted only by who it went to, and nothing is told of it: not an outage, not a removed device. Once it
+has, that note counts as a calendar that may be there (and is written so): a removed device is told at once, and 10
+minutes with no answer by day. So does a note Cain 0.35.21 left (who it was for, no number). An answer that the site
+takes no calendar empties a note of the first kind, not one written as maybe there: a site put back to an older version
+still holds it. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
