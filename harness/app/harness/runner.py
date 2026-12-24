@@ -292,6 +292,7 @@ class Runner:
             calendar: list[str] = []
             if cc:
                 try:
+                    cc._ask_google_again(blocks=False)
                     calendar = cc.context_for(text, now, address)
                 except Exception as e:
                     log.warning("job %s: reading his calendar for context failed: %s", job_id, type(e).__name__)

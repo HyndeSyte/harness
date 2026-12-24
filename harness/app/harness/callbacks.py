@@ -75,6 +75,8 @@ class Callbacks:
             if not v.ok:
                 self._answer(inc, REFUSALS.get(v.reason, "Not valid."))
                 return v.reason
+            if self.calendar_change is not None:
+                self.calendar_change._ask_google_again()
             message = self._apply_choice(v.kind, v.target)
             # 0.28.10: a mail card whose Apply couldn't be checked stays live with its buttons.
             kept = isinstance(message, KeepCard) and self.mail_dates is not None \

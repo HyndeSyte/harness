@@ -26,7 +26,9 @@ GOOGLE_READS = {"events_between", "look", "really_gone", "gone_how", "list_ours"
 ALLOW = {
     "calendar_change_which": {"google": GOOGLE_READS, "caldav": {"PROPFIND", "REPORT", "GET"}},
     "calendar_change_propose_again": {"google": GOOGLE_READS, "caldav": {"PROPFIND", "REPORT", "GET"}},
-    "family_add_enable": {"google": GOOGLE_READS, "caldav": {"PROPFIND", "REPORT", "GET"}},
+    # His message runs again, and the model's look at his calendar forgets Google's old refusals first (ask_again:
+    # it makes no request, test_ask_again_makes_no_request). No other kind here gets that far.
+    "family_add_enable": {"google": GOOGLE_READS | {"ask_again"}, "caldav": {"PROPFIND", "REPORT", "GET"}},
     "family_add_loosen": {"google": {"configured"}, "caldav": {"PROPFIND", "REPORT", "GET"}},
 }
 NONE = {"google": set(), "caldav": set()}
@@ -90,6 +92,27 @@ def test_each_records_only_kind_makes_no_call_outside_its_allowance(m, monkeypat
     if kind not in ALLOW:
         assert seen.calls == [], (kind, seen.calls)                            # nothing at all
     assert not [c for c in seen.calls if c[0] in ("google_http", "transport")]  # never past the stand-ins
+
+
+def test_ask_again_makes_no_request():
+    """The one call in an allowance that isn't a read: on the real client it only forgets what Google refused, so
+    nothing is sent, no key is read and no token asked for. If it ever sends, the allowance above goes."""
+    from datetime import datetime, timezone
+    sent = []
+
+    class Sender:
+        def request(self, *a, **k):
+            sent.append(("request", a))
+            raise AssertionError("ask_again sent a request")
+
+    client = google_cal.GoogleCalendar(Sender(), lambda: sent.append("key") or "{}",
+                                       lambda: datetime(2026, 3, 2, 9, tzinfo=timezone.utc))
+    client._call = lambda *a, **k: sent.append(("call", a))
+    for blocks, left in ((False, {"block", ("block", "b1")}), (True, set())):
+        client._refused.update({w: ("limit", "") for w in ("his", "read", "block", ("block", "b1"), ("his", "e1"))})
+        assert client.ask_again(blocks) is None
+        assert set(client._refused) == left                    # without `blocks`, block writes still wait
+    assert sent == []
 
 
 # -- the receipt-state kind, then the real Gmail sync -----------------------------------------------------------------

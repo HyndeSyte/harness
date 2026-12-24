@@ -2716,6 +2716,8 @@ class FamilyGmail:
         if kind == "auth":
             return ("Blocks on Gmail from Family: Google refused the service account key, so "
                     "nothing changed.")
+        if out is not None and out.why not in ("", google_cal.READ_ONLY):
+            return f"Blocks on Gmail from Family: {out.why}. I'll try again at the next read."
         if kind == "denied":
             return ("Blocks on Gmail from Family: Google refused. Your Gmail calendar needs to be "
                     f"shared with {self.google.account()} on \"Make changes and see event "

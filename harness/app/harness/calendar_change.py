@@ -149,6 +149,8 @@ WORDS = {"unknown": "I couldn't confirm it yet",
          "no_credentials": "the calendar's sign-in isn't set on the Harness page",
          "no_key": "the Google key isn't set on the Harness page",
          "denied": "Google says this calendar isn't shared for changes",
+         "off": google_cal.OFF,
+         "refused": "Google turned the change down",
          "exists": "that one is already there",
          "not_made": "that event was there before the add, so Undo leaves it",
          "read_back": "the calendar doesn't read back that way",
@@ -1345,6 +1347,12 @@ class Stopped(Exception):
         self.unsent = False              # eighth round: stale before any write went out (_card_etag)
 
 
+def _no(out, entry: dict | None) -> Stopped:
+    """A write Google didn't take: a refusal in its own words, or a lost answer, read back by its entry."""
+    return Stopped(out.kind, out.status, words=getattr(out, "why", "") if out.kind == "refused" else "",
+                   undo=entry if out.kind == "unknown" else None)
+
+
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # how a note of Cain's is fenced in a request's text (controller)
 
 
@@ -1705,6 +1713,7 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         settle = self._settle_of(job["id"])
+        self._ask_google_again(blocks=False)
         try:
             parts, _ = self._plan_all(params, "preview", settle=settle)
         except Unclear as why:
@@ -4664,6 +4673,11 @@ class CalendarChange:
                           " ('proposed','superseded') LIMIT 1", (*ids, p["id"])).fetchone() is not None
 
     # -- the change --------------------------------------------------------------------------
+    def _ask_google_again(self, blocks: bool = True) -> None:
+        """What he asks for is never answered from Google's last no (google_cal._call)."""
+        if self.google is not None:
+            self.google.ask_again(blocks)
+
     def _execute(self, p, paused: bool) -> None:
         params = json.loads(p["params_json"])
         if paused:
@@ -4745,6 +4759,7 @@ class CalendarChange:
             return
         if not took:
             return                                   # his tap or a newer card got there first
+        self._ask_google_again()
         self._smoke_now = self._smoke_tag(p)         # the run's adds are tagged as tests (_add_part)
         self._smoke_nonce = self._step_nonce(p) if self._smoke_now else ""
         try:
@@ -5304,6 +5319,7 @@ class CalendarChange:
         # Seventh round: every open card of the change family comes off, not only the one it was
         # offered again on: the fresh card after a stale refusal is one of them.
         members = [x for x in self.family_members(pid) if x != pid]
+        self._ask_google_again()
         for e in entries:
             self._version_now(e)
         revert_ok = bool(entries) and all(e.get("how") in ("drop", "delete") and self._add_as_written(e)
@@ -6283,6 +6299,7 @@ class CalendarChange:
         pid = row["proposal_id"]
         parts = self._parts_followed(plan)
         last = len(due) == 1
+        self._ask_google_again()
         verdict = (self._by_id_done(parts) if last else self._reads_done(parts)) if parts else "unread"
         rest = due[1:]
         log.info("calendar change %s: %s, read again%s: %s", render.short(pid), row["state"],
@@ -8405,7 +8422,7 @@ class CalendarChange:
         if out.kind == "changed" and title:
             self._fenced("family", "", {"kind": check.get("kind"), "check": check}, title, href, guard)
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
         entry["etag"] = out.etag or ""
         back, body = self.client.fetch(href)
         if back.kind != "ok":
@@ -8451,7 +8468,7 @@ class CalendarChange:
         if out.kind == "changed" and title:
             self._fenced("family", "", {"kind": "gone"}, title, href, guard)
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
         back, _ = self.client.fetch(href)
         if back.kind != "gone":             # still there, or the read failed: a read settles it
             raise Stopped("unknown", back.status, undo=entry)
@@ -8656,7 +8673,7 @@ class CalendarChange:
             if out.kind in ("exists", "changed") and c.get("anyway"):
                 raise Stopped("exists", out.status, words=ANYWAY_THERE)   # If-None-Match refused: it's there
             if out.kind != "ok":
-                raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+                raise _no(out, entry)
             entry["etag"] = out.etag or ""
             back, body = self.client.fetch(href)
             if back.kind != "ok":
@@ -8774,7 +8791,7 @@ class CalendarChange:
     def _gmail_send(self, out, entry: dict) -> None:
         """A write's answer: "no" means it never landed; a lost one leaves it to a read."""
         if out.kind != "ok":
-            raise Stopped(out.kind, out.status, undo=entry if out.kind == "unknown" else None)
+            raise _no(out, entry)
 
     def _gmail_fresh(self, address: str, e: dict) -> dict:
         """As it is now. A change to another day of a series can give this day a new version,
@@ -8995,6 +9012,7 @@ class CalendarChange:
         what reads can't tell yet is read again a minute later."""
         p = self.ledger.db.execute("SELECT * FROM proposals WHERE id=?", (row["proposal_id"],)).fetchone()
         pid, now = row["proposal_id"], self.ledger.now()
+        self._ask_google_again()
         recs = [rec for part in plan["parts"] for rec in part["steps"]]
         for rec in recs:                       # cut short mid-write: read it if it was sent
             if rec["status"] == "trying":
@@ -9614,6 +9632,7 @@ class CalendarChange:
                                            self._undo_words([row]), db)
                 self._say(db, self.chat_id, row["job_id"], STOPPED_UNDO)
             return
+        self._ask_google_again()
         with self.ledger.tx() as db:
             db.execute("UPDATE calendar_changes SET undo_state='undoing', updated_at=? WHERE proposal_id=?",
                        (iso(self.ledger.now()), row["proposal_id"]))

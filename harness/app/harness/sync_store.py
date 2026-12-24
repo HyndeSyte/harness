@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Iterable
 
+from .google_cal import Waits
 from .ledger import Ledger, iso
 
 # Owned row states.
@@ -161,6 +162,7 @@ def _health(r) -> HealthRow:
 class SyncStore:
     def __init__(self, ledger: Ledger):
         self.ledger = ledger
+        self.waits = Waits()  # by journal id: unsettled writes
 
     @property
     def db(self):

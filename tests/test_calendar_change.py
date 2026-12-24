@@ -117,6 +117,9 @@ class FakeGmail:
         self._bump(uid)
         return inst
 
+    def ask_again(self, blocks=True):
+        pass
+
     def really_gone(self, address, uid):
         e = self.events.get(uid)
         return e is None or e.get("status") == "cancelled"

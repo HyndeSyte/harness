@@ -133,8 +133,10 @@ def test_one_that_landed_with_its_answer_lost_is_written_once_and_what_shows_is_
 @pytest.mark.parametrize("how", ["drop", 401, 408, 412, 429, 500])
 def test_one_that_never_landed_goes_again_to_the_same_version(mail, raw, word, how):
     start(mail, {1: raw})
-    lost(mail, how)
-    lost(mail, how)
+    for _ in range(2):
+        lost(mail, how)
+        if how == 429:                         # "slow down": Google may be left alone for a while before the next try
+            mail.advance(minutes=5)
     read(mail)
     read(mail)
     assert len(mail.google.wrote()) == 3 and (event(mail)["status"], event(mail)["location"]) in (
