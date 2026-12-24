@@ -424,7 +424,8 @@ def test_a_mark_gives_no_address_away_and_a_new_secret_makes_new_ones(site):
 
 def test_the_marks_are_the_same_from_the_store_and_from_the_read_before_the_write(site):
     w = site
-    w.g.edit("weekly1", recurrence=["RRULE:FREQ=DAILY;COUNT=3", "EXDATE;TZID=America/New_York:20270101T090000"])
+    w.g.edit("weekly1", recurrence=[
+        "RRULE:FREQ=DAILY;COUNT=3;BYDAY=MO,TU,WE,TH,FR,SA,SU", "EXDATE;TZID=America/New_York:20270101T090000,20270102T090000"])
     tick(w, 60, 2)
     rows, day, marks_of = w.e.store.source(PERSONAL), shown(w, "Weekly")[0], lambda e: w.e.invites._marks(e, "recurrence" in e)
     for eid, title in (("dinner1", "Team dinner"), ("weekly1", "Weekly")):
@@ -432,9 +433,11 @@ def test_the_marks_are_the_same_from_the_store_and_from_the_read_before_the_writ
         marks = marks_of(json.loads(rows[eid].raw))
         assert kind == "ok" and marks_of(read) == marks == tuple(shown(w, title)[0]["i"].get(k, "") for k in ("f", "q"))
         other = {**read, "organizer": {"email": " " + SAM.upper()}, **({"recurrence": [
-            "EXDATE;TZID=America/New_York:20270101T090000", "RRULE:COUNT=3; FREQ=daily"]} if "recurrence" in read else {})}
+            "EXDATE;TZID=America/New_York:20270102T090000,20270101T090000", "RRULE:COUNT=3; BYDAY=SU,sa,MO,WE,TU,FR,TH; FREQ=daily"]} if "recurrence" in read else {})}
         assert marks_of(other) == marks                     # written another way, and still the same
     base = w.g.events["weekly1"]
+    assert len({marks_of({**base, "recurrence": [r]})[1] for r in (          # a list's own days still count, and whose they are
+        "RRULE:BYDAY=MO,TU", "RRULE:BYDAY=MO", "RRULE:BYDAY=MO,WE", "RRULE:WKST=MO,TU", "RRULE:BYDAY=MO;WKST=TU")}) == 5
     _, one = w.gc.look(ADDRESS, "weekly1_" + next(s.inst for s in w.e.last_sources.values() if s.ext_id == "weekly1"))
     assert marks_of(one)[0] == day["i"]["f"]                # a day's sender is its series'
     assert len({marks_of({**base, x: {**base[x], "timeZone": "Europe/Paris"}})[1] for x in ("start", "end")} | {day["i"]["q"]}) == 3
@@ -481,15 +484,16 @@ def test_what_cant_be_read_after_the_claim_is_answered_at_once(site, monkeypatch
     assert w.e.invites._rows() == {} and w.g.patches == 0               # so nothing stands in the way of his next tap
 
 
-def test_a_secret_that_cant_be_read_sends_nothing(site, monkeypatch):
+def test_a_secret_that_cant_be_read_sends_nothing(site, monkeypatch, caplog):
     w = site
     t, claim = tapped(w, "yes"), w.e.invites.claim
     monkeypatch.setattr(w.e.invites, "claim", lambda *a: (claim(*a), setattr(w.e.invites, "mark", lambda *x: open("/none/such")))[0])
     assert w.door.take(t) == words(invites.CHANGED) and w.e.invites._rows() == {} and w.g.patches == 0
+    assert caplog.text.count("couldn't be compared (FileNotFoundError)") == 1 and "/none" not in caplog.text   # its type, no text
 
 
 @pytest.mark.parametrize("zone", ["Not/A_Zone", "", 7])
-def test_a_time_zone_that_doesnt_read_stops_no_answer_half_way(site, zone):
+def test_a_time_zone_that_doesnt_read_stops_no_answer_half_way(site, zone, caplog):
     w = site
     t = tapped(w, "yes", "all", event=shown(w, "Weekly")[0])
     w.g.edit("weekly1", start={**w.g.events["weekly1"]["start"], "timeZone": zone})
@@ -497,6 +501,9 @@ def test_a_time_zone_that_doesnt_read_stops_no_answer_half_way(site, zone):
     day = {**w.g.events["weekly1"], "id": "x", "recurringEventId": "weekly1"}
     day.pop("recurrence")
     assert w.door.take(t) == words(invites.CHANGED) and w.e.invites._rows() == {} and w.g.patches == 0
+    w.g.events["weekly1"].pop("start")                                  # an event with no time is expected: no line for it
+    assert w.e.invites._as_shown({"scope": "all"}, "", day, w.g.events["weekly1"], set()) is False
+    assert "couldn't be compared" not in caplog.text
 
 
 def test_an_event_that_didnt_change_is_answered_once_whatever_it_holds(site):

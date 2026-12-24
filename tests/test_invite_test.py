@@ -425,8 +425,9 @@ class Box:
     def select(self, name, readonly): assert readonly                    # noqa: E704
 
     def search(self, *a):
-        assert '"Test, ignore"' in a and a[a.index("FROM") + 1].lower() == f'"{ME}"'
-        return "OK", [b" ".join(str(n).encode() for n in range(len(self.mails)))]
+        assert '"Test, ignore"' in a
+        who = a[a.index("FROM") + 1].lower().strip('"').encode()         # as a server looks: any part of the line
+        return "OK", [b" ".join(str(n).encode() for n, m in enumerate(self.mails) if who in m.lower().split(b"\r\n")[0])]
 
     def fetch(self, n, what):
         assert what.startswith("(BODY.PEEK[")
@@ -477,6 +478,43 @@ def test_only_the_mail_of_this_very_run_counts(world, clock):
     w.x["mine"] = []
     with pytest.raises(Stop):
         cloud.ready(ME)
+
+
+GM, OLD = "@".join(("guest", "gmail.com")), "@".join(("Guest", "GoogleMail.com"))      # one mailbox, by both its names
+
+
+@pytest.mark.parametrize("sender", [GM, OLD])
+@pytest.mark.parametrize("his", [
+    f"PARTSTAT=TENTATIVE:MAILTO:{OLD}", f"PARTSTAT=TENTATIVE:mailto:{GM}?subject=x", f"PARTSTAT=TENTATIVE:mailto:{GM};X-A=1",
+    f"PARTSTAT=TENTATIVE:mailto:{GM} ", f"CN=A;PARTSTAT=TENTA\r\n TIVE:mai\r\n\tlto:{GM[:8]}\r\n {GM[8:]}",
+    f"PARTSTAT=TENTATIVE:mailto:{GM[:8]}\n {GM[8:]}"])
+def test_his_line_in_a_reply_is_found_however_it_is_written(world, clock, his, sender):
+    w = world()
+    cloud = invite_test.Cloud(w.client, w)
+    cloud.ready(GM)
+    for gmail in (GM, OLD):
+        assert cloud.mailed(gmail, UID, clock(), Box(answer(clock() + timedelta(minutes=2), sender, his=his))) == "yes"
+        said = f"ATTENDEE;{his}\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:{HOST}?x=1\r\n".encode()      # and on iCloud's own copy
+        assert invite_test._says(invite_test._lines(said), gmail, cloud.mine) == "yes"
+        assert invite_test._says(invite_test._lines(said.replace(b"ACCEPTED", b"DECLINED")), gmail, cloud.mine) == "guests"
+    other = invite_test._lines(b"ATTENDEE;PARTSTAT=TENTATIVE:mailto:a@example.org\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:" + OLD.encode())
+    assert invite_test._says(other, "a@example.org", {OLD.lower()}) == invite_test._says(other, "a@example.org", {GM}) == "yes"
+
+
+@pytest.mark.parametrize("his", [
+    "PARTSTAT=TENTATIVE:mailto:", "PARTSTAT=TENTATIVE:mailto:?x=1", "PARTSTAT=TENTATIVE", f"PARTSTAT=TENTATIVE:mailto:{GM[:-1]}",
+    f"PARTSTAT=TENTATIVE:mailto:x{GM}", f"PARTSTAT=TENTATIVE:mailto:{GM}.example.org",
+    f"PARTSTAT=TENTATIVE:mailto:{GM}\r\nATTENDEE;PARTSTAT=DECLINED:mailto:{OLD}",          # two entries of his that differ
+    f"PARTSTAT=DECLINED:mailto:{OLD}\r\nATTENDEE;PARTSTAT=TENTATIVE:mailto:{GM}"])
+def test_no_match_is_never_it_works(world, clock, his):
+    w = world()
+    cloud = invite_test.Cloud(w.client, w)
+    cloud.ready(GM)
+    assert cloud.mailed(GM, UID, clock(), Box(answer(clock() + timedelta(minutes=2), GM, his=his))) == "untold"
+    for gmail in (GM, "", "?"):                                          # nor when there is no address to look for
+        for mine in (None, cloud.mine):
+            assert invite_test._says(invite_test._lines(f"ATTENDEE;{his}\r\n".encode()), gmail, mine) in ("", "guests")
+            assert invite_test._says([], gmail, mine) == ""
 
 
 def test_an_earlier_runs_late_mail_never_proves_a_second_run(world):

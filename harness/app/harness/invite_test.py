@@ -173,7 +173,7 @@ class Cloud:
         with box("imap.mail.me.com", ssl_context=ssl.create_default_context(), timeout=20) as m:
             m.login(self.me, base64.b64decode(self.client._auth()[0]["Authorization"][6:]).decode().split(":", 1)[1])
             m.select("INBOX", readonly=True)
-            found = m.search(None, "SINCE", (asked - timedelta(days=1)).strftime("%d-%b-%Y"), "FROM", f'"{gmail}"',
+            found = m.search(None, "SINCE", (asked - timedelta(days=1)).strftime("%d-%b-%Y"), "FROM", f'"{gmail.split("@")[0]}@"',
                              "SUBJECT", f'"{TITLE}"')[1][0].split()
             read = lambda n, what: email.message_from_bytes(m.fetch(n, f"(BODY.PEEK[{what})")[1][0][1])      # noqa: E731
             for n in found[-20:]:                # nothing is marked as read
@@ -181,14 +181,14 @@ class Cloud:
                     for part in read(n, "]<0.262144>").walk():
                         lines = _lines(part.get_payload(decode=True) or b"") if part.get_content_type() == "text/calendar" else ()
                         if "method:reply" in lines and f"uid:{uid.lower()}" in lines:
-                            said.add(_says([x for x in lines if x.endswith(":mailto:" + gmail.lower())], gmail, set()))
+                            said.add(_says(lines, gmail))
         return next((s for s in ("yes", "name", "guests") if s in said), "untold")
 
 
 def _his(head, gmail: str, asked: datetime) -> bool:
     """Whether his Gmail sent a mail, after his tap."""
     try:
-        return email.utils.parseaddr(str(head["From"]))[1].lower() == gmail.lower() \
+        return _address(email.utils.parseaddr(str(head["From"]))[1]) == _address(gmail) \
             and email.utils.parsedate_to_datetime(str(head["Date"])) >= asked
     except (TypeError, ValueError):              # no date, or none with a zone
         return False
@@ -198,20 +198,25 @@ def _lines(ics: bytes) -> list[str]:
     return re.sub(r"\r?\n[ \t]", "", ics.decode("utf-8", "replace")).lower().splitlines()
 
 
-def _says(lines: list[str], gmail: str, mine: set) -> str:
+def _address(who: str) -> str:
+    """An address however it is written: any casing, Gmail by either of its names, and nothing that trails it."""
+    return re.sub("@googlemail[.]com$", "@gmail.com", re.split("[?;]", who.lower())[0].strip())
+
+
+def _says(lines: list[str], gmail: str, mine: set | None = None) -> str:
     """What a calendar's text says of his answer: "yes" when his Gmail answered Maybe, in its own name and with no other entry
-    changed; "name", "guests", or "" while it shows no answer. The one other guest is himself, by any address of his iCloud
-    (`mine`), and accepted: the test wrote him so, and iCloud may leave that out."""
-    guests = {}
+    changed; "name", "guests", or "" while it shows no answer, or no entry of his. The one other guest is himself, by any
+    address of his iCloud (`mine`), and accepted: the test wrote him so, and iCloud may leave that out. A mail's reply has no
+    word on others (no `mine`)."""
+    me, his, others, own = _address(gmail), [], [], {_address(a) for a in mine or ()}
     for line in lines:
         if line.startswith("attendee"):
             about, _, who = line.rpartition(":mailto:")
-            guests[who.strip()] = about + ";"
-    his = guests.pop(gmail.lower(), "")
-    if "partstat=tentative;" not in his:
+            (his if _address(who) == me else others).append((_address(who), about + ";"))
+    if not me or not his or not all("partstat=tentative;" in about for _, about in his):
         return ""
-    return "name" if "sent-by=" in his else "yes" if set(guests) <= mine \
-        and all("partstat=accepted;" in g or "partstat=" not in g for g in guests.values()) else "guests"
+    return "name" if any("sent-by=" in about for _, about in his) else "yes" if mine is None or all(
+        who in own and ("partstat=accepted;" in about or "partstat=" not in about) for who, about in others) else "guests"
 
 
 class InviteTest:

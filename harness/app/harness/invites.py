@@ -121,8 +121,9 @@ def _who(event: dict) -> str:
 
 
 def _series(e: dict) -> list:
-    """How a series repeats, however Google writes it."""
-    rule = sorted(sorted(re.split("[;:]", "".join(str(r).upper().split()))) for r in e.get("recurrence") or [])
+    """How a series repeats, however Google writes it: its lines, their parts and the lists in those in any order."""
+    part = lambda p: [p.rpartition("=")[0], sorted(p.rpartition("=")[2].split(","))]                  # noqa: E731
+    rule = sorted(sorted(map(part, re.split("[;:]", "".join(str(r).upper().split())))) for r in e.get("recurrence") or [])
     return [rule, *_span(_when(e["start"]), _when(e["end"])), *(str(e[x].get("timeZone") or "") for x in ("start", "end"))]
 
 
@@ -297,8 +298,11 @@ class Invites:
             return _guest(day, mine) and _guest(e, mine) and bool(e.get("recurrence")) == every \
                 and digest(strings(*_seen(day)[:-1], *self._marks(e, every), row["scope"], row["whole"])) == shown \
                 and (title, rest) == (its, others) and (not every or day.get("recurringEventId") == row["base"])
-        except Exception:                        # noqa: BLE001
+        except (KeyError, TypeError, ValueError, AttributeError):
             return False                         # it can't be read, so nobody knows that it is
+        except Exception as x:                   # noqa: BLE001: the same, but not one that Google's answer explains
+            log.warning("an invitation couldn't be compared (%s)", type(x).__name__)
+            return False
 
     def _mark(self, shown: str, row: dict, stands: Callable[[], str]) -> tuple[Word, dict]:
         """What came of the claimed tap, and its row as it stands then."""
