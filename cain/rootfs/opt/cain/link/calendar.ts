@@ -101,7 +101,7 @@ export class SiteCalendar {
   }
 
   // The devices he has added now, each with its box key; null when that can't be told: then nothing is sealed. `ids`:
-  // those a list like that still names, so one that is gone from it is shut out all the same.
+  // those a list like that still names, so one that is gone from it is shut out all the same, and everyone is when the note of who can open it can't be read either.
   devices(boxes: Record<string, string> | null, ids: string[] = []): void {
     this.boxes = boxes; this.ids = ids;
     const kept = this.kept();
@@ -114,7 +114,7 @@ export class SiteCalendar {
   private wanted(): { days: DaysAhead; boxes: Record<string, string>; key: string } | null {
     const { boxes } = this, kept = this.kept();
     if (boxes && this.days && this.days.made >= kept.at) return { days: this.days, boxes, key: canonical([this.days, boxes]) };
-    if (boxes ? kept.for?.every((id) => Object.hasOwn(boxes, id)) : !this.ids.length || !kept.for || kept.for.every((id) => this.ids.includes(id))) return null;
+    if (boxes ? kept.for?.every((id) => Object.hasOwn(boxes, id)) : !this.ids.length || kept.for?.every((id) => this.ids.includes(id))) return null;
     // Made when the last one was, never now: days made before this went up, but after those, still replace it.
     const made = kept.at || momentOf(this.d.now()), day = made.slice(0, 10);
     return { days: { v: 1, made, tz: "UTC", from: day, to: day, read: { me: null, family: null, work: null }, events: [], work: [] }, boxes: {}, key: "none" };

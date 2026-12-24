@@ -521,6 +521,19 @@ test("a list whose devices have no readable last use counts as unreadable: nothi
   expect(s.alarms.raised).toEqual([UNREAD]);
 });
 
+test("neither the list nor the note of who the parcel is for can be read: it goes for no device, and is told at once if that fails", async () => {
+  for (const down of [0, 503]) {
+    const s = await setup();
+    await s.add(A); await s.add(B);
+    s.take(days()); await idle(s.calendar);
+    writeFileSync(s.store.calendarForPath, "{");
+    s.store.saveDevices(s.store.devices().map((d: any) => { const { last_used, ...rest } = d; return rest; }));
+    s.w.down = down;
+    const again = s.make(); expect(s.answers(again).remove(B)).toBe(true); await idle(again);
+    expect([Object.keys(s.w.held!.keys), s.alarms.raised]).toEqual(down ? [[A, B], [REMOVED]] : [[], []]);
+  }
+});
+
 test("an alarm from before a restart is cleared once the site is heard to hold later days than these, and not before that is known", async () => {
   const s = await setup();
   await s.add(A);
