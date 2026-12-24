@@ -56,6 +56,10 @@
       #root:empty + #opening {
         display: grid;
       }
+      /* The app is there and its fonts aren't: no #app yet (src/app/_layout.tsx). */
+      #root:not(:has(#app)) + #opening {
+        display: grid;
+      }
       #opening > * {
         grid-area: 1 / 1;
         margin: auto;
@@ -94,7 +98,7 @@
     <div id="root"></div>
     <div id="opening" role="status">
       <p>Opening…</p>
-      <div class="late">The page hasn't opened yet.<a href="">Open again</a></div>
+      <div class="late">The page hasn't opened yet. <a href="">Open again</a></div>
     </div>
   </body>
 </html>
