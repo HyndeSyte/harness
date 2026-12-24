@@ -322,3 +322,6 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     return null;
   }
 }
+
+// For the calendar parcel (calendar.ts), sealed the same way.
+export { agreed, b64Bytes, enc, exactly, isB64, isIv, jsonOf, openWith, own, sealWith };

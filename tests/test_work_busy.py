@@ -56,7 +56,7 @@ def test_moments_only_cut_joined_and_sorted(caplog):
     assert found == [["2027-01-05T05:00:00Z", "2027-01-05T06:00:00Z"], ["2027-01-05T15:00:00Z", "2027-01-05T17:30:00Z"],
                      ["2027-01-06T15:00:00Z", "2027-01-06T16:00:00Z"]]
     asked = json.loads(g.queries()[0][3])
-    assert asked == {"timeMin": "2027-01-05T05:00:00Z", "timeMax": "2027-02-16T05:00:00Z", "items": [{"id": WORK.lower()}]}
+    assert asked == {"timeMin": "2027-01-05T05:00:00Z", "timeMax": "2027-02-17T05:00:00Z", "items": [{"id": WORK.lower()}]}
     assert len(g.queries()) == 1 and "work's busy times are read: 3 stretches" in caplog.text
 
 
@@ -241,7 +241,7 @@ def test_the_message_leaves_out_his_copies_and_keeps_works_own():
 from harness import site_days, sync_engine                                  # noqa: E402
 from harness.sync_model import DRIVE_THERE, FAMILY                          # noqa: E402
 from test_site_days import ADDRESS, src, u, want                            # noqa: E402
-from test_sync_engine import TOMORROW, activate, at, store, tick            # noqa: E402
+from test_sync_engine import TOMORROW, activate, at, store, tick, timed     # noqa: E402
 from test_sync_engine import w as world                                     # noqa: E402,F401
 
 READ = "2027-01-05T14:00:00Z"
@@ -325,9 +325,12 @@ def test_an_ask_that_never_came_back_is_given_up_and_its_late_answer_is_dropped(
     r.latest(NOW, TZ, 42)
     r.latest(NOW + timedelta(seconds=30), TZ, 42)
     assert len(jobs) == 1                                                     # one at a time while it may still answer
-    later = NOW + work_busy.DEAD
+    gave_up = NOW + work_busy.DEAD
+    r.latest(gave_up, TZ, 42)
+    assert len(jobs) == 1 and r._kind == "failed"                             # given up on: a failure like any other
+    later = gave_up + work_busy.AGAIN
     r.latest(later, TZ, 42)
-    assert len(jobs) == 2                                                     # given up on: asked again
+    assert len(jobs) == 2                                                     # and asked again after a failure's wait
     jobs[1]()
     held = r.latest(later + timedelta(seconds=1), TZ, 42)
     assert held[0] and held[1]
@@ -376,3 +379,130 @@ def test_in_the_sync_a_change_in_work_alone_sends_and_times_too_old_go_and_a_lon
     tick(world, 20, 16 * 3)
     after = store(world).health(site_days.WORK_HEALTH)
     assert world.sent[-1]["read"]["work"] and (after is None or after.cleared_at)
+
+
+# --- After the second review: an answer stands only for the days it was asked for. ---
+
+def asked(g):
+    """(timeMin, timeMax) of each question put to Google."""
+    return [(json.loads(c[3])["timeMin"], json.loads(c[3])["timeMax"]) for c in g.queries()]
+
+
+def test_a_held_answer_covers_the_new_day_after_midnight_and_one_that_doesnt_is_unread_and_asked_again_at_once():
+    late = datetime(2027, 1, 6, 4, 50, tzinfo=timezone.utc)                   # 11:50 PM on Jan 5 at home
+    g = Google(answer={"busy": [{"start": "2027-01-06T15:00:00Z", "end": "2027-01-06T16:00:00Z"},
+                                {"start": "2027-02-16T15:00:00Z", "end": "2027-02-16T16:00:00Z"}]})   # the day after the last
+    r = reader(g)
+    at, held = r.latest(late, TZ, 42)
+    assert asked(g) == [("2027-01-05T05:00:00Z", "2027-02-17T05:00:00Z")]     # Jan 5 to Feb 15, and a day more
+    # Four minutes past midnight the page's days are Jan 6 to Feb 16. No new ask is due, and the answer held covers them.
+    after = late + timedelta(minutes=14)
+    assert r.latest(after, TZ, 42) == (at, held) and len(asked(g)) == 1
+    body, _ = build([], now=after, work=(at, held))
+    assert (body["from"], body["to"]) == ("2027-01-06", "2027-02-16") and body["work"] == held and body["read"]["work"] == at
+    # An answer that was asked for fewer days (the days sent grew, or the clock jumped): unread, and asked again at once.
+    short = reader(Google())
+    short.latest(NOW, TZ, 7)
+    n = len(short.transport.queries())
+    assert short.latest(NOW + timedelta(minutes=1), TZ, 7)[0] and len(short.transport.queries()) == n
+    got = short.latest(NOW + timedelta(minutes=2), TZ, 42)
+    assert len(short.transport.queries()) == n + 1 and got[0]                 # asked at once, not at the next quarter hour
+    # While Google can't be reached, the old answer never stands for days it wasn't asked for.
+    down = reader(Google())
+    down.latest(NOW, TZ, 7)
+    down.transport.down = True
+    assert down.latest(NOW + timedelta(minutes=1), TZ, 42) == (None, [])
+    n = len(down.transport.calls)
+    assert down.latest(NOW + timedelta(minutes=2), TZ, 42) == (None, []) and len(down.transport.calls) == n   # not hammered
+    assert down.latest(NOW + timedelta(minutes=3), TZ, 7)[0]                  # for the days it does cover it still stands
+
+
+def test_two_days_on_with_no_answer_between_the_held_one_no_longer_covers(monkeypatch):
+    monkeypatch.setattr(work_busy, "STALE", timedelta(days=5))                # so only the days asked decide
+    g = Google()
+    r = reader(g)
+    r.latest(NOW, TZ, 42)
+    g.down = True
+    assert r.latest(NOW + timedelta(days=1), TZ, 42)[0]                       # the day more that was asked
+    assert r.latest(NOW + timedelta(days=2), TZ, 42) == (None, [])
+
+
+def test_through_the_night_the_clocks_change_the_days_asked_are_whole_days_at_home():
+    # March 13 2027, 11:50 PM at home; the clocks go forward at 2 AM on March 14.
+    late = datetime(2027, 3, 14, 4, 50, tzinfo=timezone.utc)
+    g = Google(answer={"busy": [{"start": "2027-03-14T15:00:00Z", "end": "2027-03-14T16:00:00Z"}]})
+    r = reader(g)
+    at, held = r.latest(late, TZ, 3)
+    assert asked(g) == [("2027-03-13T05:00:00Z", "2027-03-17T04:00:00Z")]     # midnight to midnight at home, an hour short
+    for minutes in (20, 60 * 3, 60 * 23):                                     # past midnight, past the change, the next night
+        g.down = True
+        assert r.latest(late + timedelta(minutes=minutes), TZ, 3) == ((at, held) if minutes < 120 else (None, []))
+    g.down = False
+    g.answer = {"busy": [{"start": "2027-03-15T15:00:00Z", "end": "2027-03-15T16:00:00Z"}]}
+    again = r.latest(late + timedelta(hours=24), TZ, 3)                       # 12:50 AM on the 15th, summer time
+    assert again[0] and asked(g)[-1] == ("2027-03-15T04:00:00Z", "2027-03-19T04:00:00Z")
+    # And in November, the night they go back.
+    fall = datetime(2027, 11, 7, 3, 50, tzinfo=timezone.utc)                  # 11:50 PM on Nov 6
+    g2 = Google(answer={"busy": [{"start": "2027-11-07T15:00:00Z", "end": "2027-11-07T16:00:00Z"}]})
+    r2 = reader(g2)
+    first = r2.latest(fall, TZ, 3)
+    assert asked(g2) == [("2027-11-06T04:00:00Z", "2027-11-10T05:00:00Z")]
+    assert r2.latest(fall + timedelta(minutes=14), TZ, 3) == first and first[0]
+
+
+def test_asks_that_never_come_back_are_failures_and_open_the_health_item():
+    r = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=lambda job: None)     # every ask hangs
+    t = NOW
+    while t < NOW + timedelta(hours=2, minutes=30):
+        r.latest(t, TZ, 42)
+        t += timedelta(seconds=40)
+    assert r.trouble(NOW + timedelta(hours=1)) is None and r.trouble(t) == "failed"
+
+
+def test_a_failures_time_starts_again_when_its_kind_changes():
+    g = Google(answer={"errors": [{"reason": "notFound"}]})
+    r = reader(g)
+    r.latest(NOW, TZ, 42)
+    day = NOW + timedelta(hours=25)
+    assert r.trouble(day) == "refused"
+    g.down = True
+    r.latest(day, TZ, 42)
+    assert r.trouble(day + timedelta(minutes=5)) is None                      # five minutes of failing, not two hours
+    assert r.trouble(day + timedelta(hours=2, minutes=1)) == "failed"
+
+
+def test_a_stretch_that_cant_be_read_is_logged_once_for_its_kind(caplog, monkeypatch):
+    monkeypatch.setattr(work_busy, "_unread", set())
+    with caplog.at_level(logging.WARNING, logger="harness.work_busy"):
+        for _ in range(3):
+            build([], work=(READ, [["soon", "later"]]))
+    said = [r.message for r in caplog.records if "couldn't be read" in r.message]
+    assert len(said) == 1 and "soon" not in said[0]
+
+
+def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the_case_and_the_health_words_follow_the_kind(world):
+    world.sent = []
+    world.e.site = site_days.SiteDays(world.e, lambda body: world.sent.append(json.loads(json.dumps(body))), spawn=lambda job: job())
+    hours = [{"start": moment(at(TOMORROW, 10)), "end": moment(at(TOMORROW, 11))}]
+    g = Google(answer={"busy": hours})
+    world.e.site.work = reader(g, "work: Pat.Example@WORK.example\nhours: 08:00-18:00")
+    # As Google gives it: guests are objects, and the address is written another way than in his settings.
+    world.g.put(timed("review1", "Review", at(TOMORROW, 10), at(TOMORROW, 11),
+                      attendees=[{"email": ADDRESS, "self": True}, {"email": "PAT.example@work.EXAMPLE"}]))
+    activate(world)
+    tick(world, 20, 6)
+    assert [e["t"] for e in world.sent[-1]["events"]] == ["Review"]
+    assert world.sent[-1]["work"] == [[moment(at(TOMORROW, 10)), moment(at(TOMORROW, 11))]] and "work_same" not in world.sent[-1]["read"]
+    # A day refused, then failing: the item's words are the kind's that is going on.
+    g.answer = {"errors": [{"reason": "notFound"}]}
+    tick(world, 20, 16 * 3)
+    world.clock.advance(hours=25)
+    tick(world, 20, 3)
+    assert store(world).health(site_days.WORK_HEALTH).detail == site_days.WORK_SAID["refused"]
+    g.down = True
+    world.clock.advance(hours=24)
+    tick(world, 20, 3)
+    world.clock.advance(hours=3)
+    tick(world, 20, 3)
+    item = store(world).health(site_days.WORK_HEALTH)
+    assert not item.cleared_at and item.detail == site_days.WORK_SAID["failed"]

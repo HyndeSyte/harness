@@ -82,6 +82,11 @@ def _others(src, me=frozenset()) -> bool:
                for p in people)
 
 
+def _guests(src) -> set:
+    """The addresses on an event, lower-cased. The sync stores each as text; one still in Google's form is read too."""
+    return {str(p.get("email", "") if isinstance(p, dict) else p).strip().lower() for p in src.attendees}
+
+
 def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
     """The one day of a single event the sync couldn't read whole. None when it repeats, runs past that day, names a
     time zone that isn't one, or says no day: then nothing can say which days it covers."""
@@ -161,7 +166,7 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
     # among them, but none cancelled, declined, marked free or with work as a guest; and no block only planned.
     copied = {}
     for x in [*(s for s in sources.values() if s.cal == PERSONAL and not s.cancelled and not s.transparent
-                and s.partstat.upper() != "DECLINED" and not (guest and guest in {str(p).lower() for p in s.attendees})),
+                and s.partstat.upper() != "DECLINED" and not (guest and guest.strip().lower() in _guests(s))),
               *(x for key, x in wants.items() if x.cal == PERSONAL and on(key))]:
         if isinstance(x.start, datetime) and isinstance(x.end, datetime):
             copied[work_busy.hours(x.start, x.end)] = (x.start, x.end)
@@ -187,8 +192,9 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         shown = {work_busy.hours(e["s"], e["e"]) for e in events if len(e["s"]) > 10}
         try:
             at, near = work[0], work_busy.in_days(work[1] if work[0] else [], first, last, zone)
-        except (TypeError, ValueError, IndexError, KeyError, OverflowError):
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError) as e:
             at, near = None, []              # a stretch that can't be read: work's times weren't read whole
+            work_busy.unreadable(type(e).__name__)
         left = work_busy.not_his(near, [copied[h] for h in shown if h in copied])
         return {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
                 "read": {**whole, "work": at, **({"work_same": len(near) - len(left)} if len(near) > len(left) else {})},
@@ -250,7 +256,7 @@ class SiteDays:
         self._off = 0                            # drives and school runs planned and not listed, logged when it changes
         self.work = None                         # work_busy.WorkBusy, set by the caller: when work is busy
         self._work = None                        # work's answer as last put together
-        self._work_ill: bool | None = None       # whether work's health item is open; None until looked at once
+        self._work_ill: str | bool | None = None # the kind work's health item is open for, or False; None until looked at
 
     def look(self, now: datetime) -> None:
         try:
@@ -277,9 +283,11 @@ class SiteDays:
             sync._raise_once(Issue(HEALTH, "site", "His days ahead haven't reached his site for over half an hour.", now))
             self._ill = True
         trouble = self.work.trouble(now) if self.work and meant else None
-        if trouble and not self._work_ill:
+        if trouble and trouble != self._work_ill:
+            if self._work_ill:
+                store.clear_health(WORK_HEALTH)      # its kind changed: the item says the new one
             sync._raise_once(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
-            self._work_ill = True
+            self._work_ill = trouble
         elif not trouble and self._work_ill is not False:
             store.clear_health(WORK_HEALTH)
             self._work_ill = False

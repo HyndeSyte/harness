@@ -1955,7 +1955,13 @@ aren't there, the log says which of the two it was, and Harness asks again in a 
 answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
 free because Google didn't answer. Two hours of errors, or a day of Google showing nothing of the calendar, opens one
 health item (`site|work`), which closes on the next whole answer. An empty answer or no work address opens none. An
-ask that hasn't come back after 80 seconds is given up on and asked again; its answer, if it comes, is not used.
+ask that hasn't come back after 80 seconds is given up on and counts as a failure; its answer, if it comes, is not
+used. The two hours or the day start again when the kind of trouble changes.
+
+An answer stands only for the days it was asked about. Each question covers the days in the message and one more, so
+the answer held at midnight covers the new last day. If the days in the message ever reach past what was asked, work
+counts as unread (the page says work times aren't there) and Harness asks again at once, not at the next quarter
+hour. The days are whole days at home, through the nights the clocks change too.
 
 Your work calendar also holds copies of your own events and drives, as Busy. Those are left out so each thing shows
 once: a work time whose start and end, to the minute, are exactly those of one of your own timed events or blocks, or of
@@ -1964,7 +1970,7 @@ left out with it; your own event shows at that time, so the time never looks fre
 
 Only an event that is both copied to work and shown in the same message can be the match. Copied to work: a timed
 event on your own calendar, Harness's blocks there among them, that isn't cancelled, declined, marked free or one
-with your work address as a guest (work has that one itself). Shown: in the message as it is sent, so not the
+with your work address as a guest, in capitals or not (work has that one itself). Shown: in the message as it is sent, so not the
 sync's own test event, not a drive that is only planned, and not an event cut for size. `read.work_same` counts the
 stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
 when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
