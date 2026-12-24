@@ -183,7 +183,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
-    sync.invites = invites.Invites(sync, lambda: invites.road(data_dir, ledger), lambda: invites.secret(data_dir))
+    sync.invites = invites.Invites(sync, lambda: invites.allowed(data_dir, ledger))
     sync.site = site_days.SiteDays(sync, chat.link.calendar, invites=sync.invites)
     sync.site.me = lambda: {vault.get("family_apple_id")}
     # A transport of its own, with no outward record: asking Google when work is busy writes nothing anywhere.

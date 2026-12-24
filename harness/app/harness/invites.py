@@ -3,30 +3,23 @@
 The tap is one of site_taps.py, of the kind "invitation": what it is on, the answer, and that it is his are checked there.
 Its id says which event of his page it is, and whether it answers this one or every one (`tap_id`).
 
-Who sets the answer is `road`'s to say, in one place. "app": this App itself, once a live test showed that Google lets
-it and that whoever invited him is told (PROOF). "script": it leaves a private mark on his copy of the event, and the
-script in his Google account (family-calendar/work-holds/Reply.gs) answers and takes the mark off, once for an id. It
-takes only a mark signed with a secret kept here (`secret`): the Google key alone can't write one that counts. So that
-nobody ever gets two mails for one tap:
+This App sets the answer itself, once a live test showed that Google lets it and that whoever invited him is told
+(`allowed`); until then his site has no buttons. So that nobody ever gets two mails for one tap:
 
 - a tap's place as the one answer out for that event is claimed in the write that keeps the tap, before Google is asked
-  anything; a mark is never written a second time, whatever Google said;
+  anything; an answer is never written a second time, whatever Google said;
 - while an answer to an event or its series may still go out, no other tap for it is taken;
-- it "went" only once the event itself is read back with the answer he tapped on it;
-- it "didn't go" only once the mark is read as gone: the script says it sent nothing, or its whole time for one is over
-  and no answer is there. With another answer there, or on the "app" road, it isn't confirmed ("unsure").
+- it "went" only once the event itself is read back with the answer he tapped on it; when it can't be seen there, it
+  isn't confirmed ("unsure").
 
 Logs hold no title and no name: whoever invites him writes those.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import os
 import re
-import secrets
 from datetime import datetime, timedelta
 from typing import Callable
 
@@ -40,17 +33,14 @@ from .sync_model import PERSONAL, Src
 log = logging.getLogger("harness.invites")
 
 OPTION, PROOF = "invitations", "invite_alone"
-A_DAY = 20                                   # answers sent in a day, at most; the script keeps the same number
-ASK, MARK, DONE = "cainAsk", "cainReply", "cainReplied"      # Reply.gs: REPLY_ASK, REPLY_MARK, REPLY_DONE
-OFF = {"extendedProperties": {"private": {ASK: None, MARK: None}}}
+A_DAY = 20                                   # answers sent in a day, at most
 NOT_PEOPLE = (".gserviceaccount.com", "calendar.google.com")     # a program; a group's, a room's or a feed's calendar
 SCOPES = {"one": "This one", "all": "Every one"}
 ANSWERS = {"yes": "accepted", "maybe": "tentative", "no": "declined"}
 SAID = {"ACCEPTED": "yes", "TENTATIVE": "maybe", "DECLINED": "no"}
-SETTLE = timedelta(minutes=5)                # the script looks every minute; past this its mark is taken back
-MARK_LIFE = timedelta(minutes=13)            # it drops one over 10 minutes old, takes one 2 minutes ahead
+SETTLE = timedelta(minutes=5)                # past this one that can't be seen on the event isn't confirmed
 SOON = timedelta(minutes=2)                  # "sending" until then, "checking" after
-LATE = timedelta(hours=1)                    # how long one that didn't go is still read
+LATE = timedelta(hours=1)                    # how long one not confirmed is still read
 KEEP = timedelta(days=1)                     # how long the page still shows how an answer went
 EVERY = timedelta(seconds=15)                # how often an answer on its way is looked at
 TRIES = 3                                    # when the event changed between the read and the write
@@ -70,53 +60,19 @@ NOT_KNOWN = Word("error", "Harness stopped while it sent that answer and can't s
                           "shows your answer as it is now.")
 
 
-def road(data_dir: str, ledger) -> str:
-    """Who sets his answer: "app" once the live test proved it, else "script" once that option says the script's job is
-    in, else "" (no buttons on his site). "off" stops both. Only `_write` differs between the two."""
+def allowed(data_dir: str, ledger) -> bool:
+    """Whether his site may have the buttons: once the live test proved it, and not while the option says off."""
     try:
         with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
-            option = json.load(f).get(OPTION)
+            return json.load(f).get(OPTION) != "off" and ledger.get_meta(PROOF) == "yes"
     except (OSError, ValueError, AttributeError):
-        return ""
-    if option == "off":
-        return ""
-    return "app" if ledger.get_meta(PROOF) == "yes" else "script" if option == "script" else ""
+        return False
 
 
 def answer_body(e: dict, status: str) -> dict:
     """His own entry with the new answer, and no other guest: all that Google is asked to change."""
     me = next(a for a in e["attendees"] if a.get("self"))
     return {"attendees": [{**me, "responseStatus": status}], "attendeesOmitted": True}
-
-
-def secret(data_dir: str) -> str:
-    """What the marks are signed with, made here once; the same text goes into the script's own properties. Apart from
-    the Google key, never in the options (Home Assistant shows those) and never in the log. "" when it can't be had."""
-    path = os.path.join(data_dir, "invite-secret")
-
-    def read() -> str:
-        try:
-            with open(path, encoding="ascii") as f:
-                got = f.read().strip()
-            return got if len(got) >= 32 else ""
-        except FileNotFoundError:
-            return ""
-    try:
-        if not read():
-            fresh = f"{path}.{secrets.token_hex(4)}"
-            with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as f:
-                f.write(secrets.token_hex(32))
-            os.replace(fresh, path)
-        return read()
-    except (OSError, ValueError) as e:
-        log.warning("the secret for answering invitations can't be read or made (%s): nothing is answered", type(e).__name__)
-        return ""
-
-
-def signature(key: str, mark: dict) -> str:
-    """Over everything the mark says; the script works out the same."""
-    text = "\n".join(["heycain-mark v1", *(str(mark[k]) for k in ("id", "answer", "scope", "event", "at"))])
-    return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 def tap_id(k: str, scope: str) -> str:
@@ -127,10 +83,6 @@ def tap_id(k: str, scope: str) -> str:
 def strings(title: str, start: str, end: str, place: str, who: str, scope: str, whole: bool) -> tuple[str, ...]:
     """What his page shows of an invitation he answers, as the days say it; surface/shared/invite.ts makes the same."""
     return (title, start, end, place, who, *([SCOPES[scope]] if whole else []), "Answers: Yes / Maybe / No")
-
-
-def _private(event: dict) -> dict:
-    return (event.get("extendedProperties") or {}).get("private") or {}
 
 
 def _status(event: dict) -> str:
@@ -156,19 +108,11 @@ class Invites:
     """invite:<the event's or its series' id> in the ledger's meta is the last tap for it. Taps come in the controller's one
     thread (site_taps.Kind), `look` in the sync's: each write of a row is made only while the row is as it was read."""
 
-    def __init__(self, sync, road: Callable[[], str], key: Callable[[], str]):
+    def __init__(self, sync, on: Callable[[], bool]):
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
-        self.road, self.key = road, key
+        self.on = on
         self._looked: datetime | None = None
         self.me: Callable[[], set] = lambda: set()       # his own addresses, lower-cased; set by the caller
-
-    def _by(self) -> str:
-        """The road, read once a call."""
-        road = self.road()
-        return road if road == "app" or road == "script" and self.key() else ""
-
-    def on(self) -> bool:
-        return bool(self._by())
 
     # -- what his page is told -------------------------------------------------------------------
     def _rows(self) -> dict[str, dict]:
@@ -227,7 +171,7 @@ class Invites:
             row = rows.get(base)
             if row and row["state"] != "gone" and (row["scope"] == "all" and whole or row["k"] == _name(src.key)):
                 st = self._state(row, now)
-                out.update(st=st, w=row["answer"], **({"why": row["why"]} if row.get("why") and st in ("checking", "failed") else {}))
+                out.update(st=st, w=row["answer"], **({"why": row["why"]} if row.get("why") else {}))
             elif row and row["state"] == "out":
                 out["st"] = "wait"               # another day of its series: no buttons until that one is settled
             return out
@@ -266,8 +210,8 @@ class Invites:
                              _who(e), scope, bool(e.get("recurrence"))), frozenset(ANSWERS))
 
     def claim(self, tap: Tap, db) -> Word | str:
-        got, now, by = self._event(tap.id), self.ledger.now(), self._by()
-        if got is None or not by:
+        got, now = self._event(tap.id), self.ledger.now()
+        if got is None:
             return CHANGED
         base, day, scope, src, _ = got
         was = self._row(base)
@@ -280,7 +224,7 @@ class Invites:
             return no
         self.ledger.set_meta(f"invite:{base}", json.dumps(
             {"id": tap.nonce, "k": _name(src.key), "scope": scope, "answer": tap.answer, "tapped": tap.at.isoformat(),
-             "by": by, "state": "out", "at": now.isoformat(), "event": base if scope == "all" else day, "base": base,
+             "state": "out", "at": now.isoformat(), "event": base if scope == "all" else day, "base": base,
              "day": day, "s": _span(src.start, src.end)[0],
              "was": was and {k: v for k, v in was.items() if k != "was"}}), db)
         return (f"your {tap.answer.title()} to \"{escape(_line(src.title, 80) or '(no title)')}\""
@@ -323,19 +267,16 @@ class Invites:
                 return NOT_WRITTEN, row
             if kind != "ok" or not _guest(e, mine) or bool(e.get("recurrence")) != (row["scope"] == "all"):
                 return CHANGED, row
-            at = self.ledger.now()
-            if self._live(e, at):
-                return BUSY, row                 # left by a tap this App has no record of
             if _status(e) == ANSWERS[row["answer"]]:
                 return ALREADY, row
             why = stands()
             if why:
                 return Word("refused", f"That answer wasn't sent: {why}."), row
-            out = {**row, "at": at.isoformat(), "event": e["id"], "wrote": True}
-            if not self._swap(base, row, out):   # before the mark, never after it, and only while the claim holds
+            out = {**row, "at": self.ledger.now().isoformat(), "event": e["id"], "wrote": True}
+            if not self._swap(base, row, out):   # before the write, never after it, and only while the claim holds
                 return NOT_WRITTEN, row
             row = out
-            got = self._write(address, e, row, at)
+            got = self.google.answer(address, e["id"], answer_body(e, ANSWERS[row["answer"]]), e.get("etag"))
             if got.kind in ("ok", "unknown"):
                 return GOING, row                # unknown: it may be there, so it counts as there until it is read
             # Google said no, so nothing is on the event and this tap has sent nothing.
@@ -343,36 +284,9 @@ class Invites:
             self._swap(base, row, out)
             row = out
             if got.kind != "changed":
-                log.warning("Google didn't take what an answer to an invitation needs (%s)", got.kind)
+                log.warning("Google didn't take an answer to an invitation (%s)", got.kind)
                 break
         return NOT_WRITTEN, row
-
-    def _write(self, address: str, e: dict, row: dict, at: datetime):
-        """What the road says, only on the event as just read."""
-        if row["by"] == "app":
-            return self.google.answer(address, e["id"], answer_body(e, ANSWERS[row["answer"]]), e.get("etag"))
-        mark = {"id": row["id"], "answer": row["answer"], "at": round(at.timestamp() * 1000), "scope": row["scope"],
-                "event": e["id"]}
-        mark["sig"] = signature(self.key(), mark)
-        return self.google.change(address, e["id"], {"extendedProperties": {"private": {ASK: "1", MARK: json.dumps(mark)}}},
-                                  e.get("etag"))
-
-    @staticmethod
-    def _live(e: dict, now: datetime) -> bool:
-        """Whether a mark on the event might still be acted on. An old or unreadable one isn't, and is written over."""
-        try:
-            return now.timestamp() - json.loads(_private(e)[MARK])["at"] / 1000 < MARK_LIFE.total_seconds()
-        except (KeyError, TypeError, ValueError):
-            return False
-
-    @staticmethod
-    def _done(e: dict, tap: str) -> str:
-        """What the script noted it did with this tap, or ""."""
-        try:
-            note = json.loads(_private(e)[DONE])
-            return note["result"] if note["id"] == tap else ""
-        except (KeyError, TypeError, ValueError):
-            return ""
 
     @staticmethod
     def _starts(e: dict) -> str:
@@ -391,8 +305,7 @@ class Invites:
         try:
             for base, row in self._rows().items():
                 age = now - datetime.fromisoformat(row["at"])
-                if row["state"] == "out" or row["state"] in ("failed", "unsure") and row.get("wrote") \
-                        and row.get("why") != "calendar" and age < LATE:
+                if row["state"] == "out" or row["state"] == "unsure" and age < LATE:
                     self._settle(base, row, now)
                 elif age > KEEP:
                     self._swap(base, row, None)
@@ -400,40 +313,18 @@ class Invites:
             log.warning("how an answer to an invitation went couldn't be read (%s); tried again", type(e).__name__)
 
     def _settle(self, base: str, row: dict, now: datetime) -> None:
-        def ends(state: str, why: str = "") -> None:
-            if (state, why) != (row["state"], row.get("why", "")):
-                self._swap(base, row, {**row, "state": state, "why": why})
-        age, out = now - datetime.fromisoformat(row["at"]), row["state"] == "out"
+        def ends(state: str, **why) -> None:
+            if state != row["state"]:
+                self._swap(base, row, {**row, "state": state, **why})
+        late = now - datetime.fromisoformat(row["at"]) >= SETTLE
         if not row.get("wrote"):
-            if age >= SETTLE:
-                ends("failed", "calendar")       # the App stopped after the claim: nothing was written, so nothing went
+            if late:
+                ends("failed", why="calendar")   # the App stopped after the claim: nothing was written, so nothing went
             return
-        address = self.sync.address_fn() or ""
-        kind, e = self.google.look(address, row["event"])
+        kind, e = self.google.look(self.sync.address_fn() or "", row["event"])
         if kind == "gone" or (kind == "ok" and e.get("status") == "cancelled"):
             ends("gone")
-            return
-        if kind != "ok":
-            return                               # not read says nothing: it stays "checking"
-        if _private(e).get(MARK) or _private(e).get(ASK):
-            if out and age >= SETTLE:
-                # The script never came. Only on the event as just read, as the script does: one of the two is first.
-                self.google.change(address, row["event"], OFF, e.get("etag"))
-                ends("out", "script")
-            return
-        said = self._done(e, row["id"])
-        if _status(e) == ANSWERS[row["answer"]]:
-            # The script sent nothing for it, and he answered another way: nothing is said of the tap.
-            ends("gone" if said and said != "sent" else "sent")
-        elif said == "sent":
-            ends("changed")                      # it went, and the event or his answer changed after
-        elif out and (said or age >= (MARK_LIFE if row["by"] == "script" else SETTLE)):
-            # Nothing can go any more. Another answer stands, or the App wrote it itself: it may have gone before that.
-            if not said and (row["by"] == "app" or _status(e) in ANSWERS.values()):
-                ends("unsure")
-                return
-            # One the script wouldn't send is for him to answer himself.
-            why = "script" if said.startswith("refused") else row.get("why", "")
-            ends("failed", why)
-            log.warning("an answer to an invitation didn't go through%s", ": " + said if said else
-                        ": the script in his Google account didn't come for it" if why else "")
+        elif kind == "ok" and _status(e) == ANSWERS[row["answer"]]:
+            ends("sent")
+        elif kind == "ok" and late:
+            ends("unsure")                       # it may have gone before another answer; not read says nothing at all

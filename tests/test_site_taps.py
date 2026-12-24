@@ -251,6 +251,17 @@ def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):
     assert r.told() == told                                             # nothing done, so nothing said
 
 
+def test_a_thumbs_up_taken_off_between_the_check_and_the_write_stops_it(r):
+    claim = r.kind.claim
+
+    def off(tap, db):
+        r.d.reacted.clear()
+        return claim(tap, db)
+    r.kind.claim = off
+    out = r.hands()
+    assert out["status"] == "refused" and "no longer counts" in out["him"] and r.kind.acts == 0 and r.told() == []
+
+
 @pytest.mark.parametrize("what", ["link", "discord"])
 def test_what_cant_be_read_settles_nothing_and_the_same_tap_goes_through_later(r, what):
     p = r.tap()

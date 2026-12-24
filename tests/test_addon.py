@@ -46,7 +46,7 @@ def test_config_denies_every_api_and_mapping():
                                            '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
-                                           "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  mail_judge: bool?\n  invitations: list(auto|script|off)?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
+                                           "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  mail_judge: bool?\n  invitations: list(auto|off)?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
                                            "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"

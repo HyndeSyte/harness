@@ -1,13 +1,13 @@
 # Changelog
 
-## 0.29.12
+## 0.29.13
 
-- **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Harness can answer for you, or the small script in your Google account that does it instead is in.
-- **This will be looser than before:** once that is so, a tap on your site has Harness email your answer to whoever invited you. The new `invitations` setting, on `off`, stops all of it.
+- **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
+- **This will be looser than before:** once that test says yes, a tap on your site has Harness email your answer to whoever invited you. The new `invitations` setting, on `off`, stops all of it.
 - **One tap is one answer.** A tap counts for one event only, just as your site showed it, and nobody ever gets a second email for it. While one answer is on its way, another to the same invitation isn't taken.
-- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 15 minutes.
-- **Only Harness can ask the script for an answer.** Each request is signed with a secret of its own, so a stolen Google key alone can't make the script answer anyone. If Harness answers by itself, that key could: Google then lets the key do it. Invitations that a program put on your calendar can't be answered from your site.
+- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 5 minutes, or once your calendar can be read again.
 - **A repeating invitation asks "This one" or "Every one".** Only what you chose is answered.
+- **Some can't be answered from your site:** an invitation that a program put on your calendar, or one from a group's or a room's calendar.
 - **Harness tells you itself.** Every answer made from your site gets a line in your Discord DM from Harness: which device, which invitation, what you answered.
 
 ## 0.29.11
