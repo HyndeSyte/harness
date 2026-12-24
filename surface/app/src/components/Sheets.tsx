@@ -3,8 +3,12 @@
 // device can talk from the site.
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
-import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
+import { aged, directions, entries, eventAway, eventDrive, eventWhen, isStreet, late, opens, over } from "../calendar";
+import { useCalendar } from "../calendar-live";
+import { useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
@@ -39,6 +43,63 @@ function Fact({ label, children, note }: { label: string; children: string; note
       {note ? (
         <T variant="footnote" color={theme.muted}>
           {note}
+        </T>
+      ) : null}
+    </View>
+  );
+}
+
+// The map gets the place he taps for and nothing else: on the web, not even the address of this site.
+const openMaps = async (place: string) => (Platform.OS === "web" ? void window.open(directions(place), "_blank", "noopener,noreferrer") : void (await Linking.openURL(directions(place))));
+
+// One event, only as the newest copy has it, so nothing here outlasts days the page has hidden (the sheet goes with them). It
+// only shows: Cain takes no calendar change from the site, so it offers none.
+export function EventSheet({ k }: { k: string }) {
+  const theme = useTheme();
+  const { days } = useCalendar();
+  const now = useNow();
+  const [shut, setShut] = useState(false);
+  if (!days) return null;
+  const e = entries(days).find((x) => x.k === k);
+  const old = late(days, now);
+  const [away, done] = [e && eventAway(e, days, now), !!e && !old && over(e, now)];
+  const drive = e && eventDrive(e, old ? null : now);
+  return (
+    <View testID="event-sheet">
+      <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
+        {e?.title ?? "This event isn't here"}
+      </T>
+      <T variant="subhead" color={theme.muted} testID="event-when" {...(e ? null : { role: "status" as const })}>
+        {e ? eventWhen(e) : "It isn't in the newest update of your calendar."}
+      </T>
+      {away ? (
+        <T variant="subhead" color={theme.muted} testID="event-away">
+          {away}
+        </T>
+      ) : null}
+      {e && (old || done) ? (
+        <T variant="subhead" testID="event-age">
+          {old ? aged(days, now) : "This is over."}
+        </T>
+      ) : null}
+      {e ? (
+        <View style={[styles.facts, elevate(theme, 2)]}>
+          {drive ? <Fact label="The drive">{drive}</Fact> : null}
+          {e.place ? <Fact label="Where">{e.place}</Fact> : null}
+          {e.trip || !opens(e) ? null : <Fact label="Calendar">{e.family ? "Family" : "Yours"}</Fact>}
+        </View>
+      ) : null}
+      {/* The place in an old copy may have changed, so it gets no button. */}
+      {e && !old && isStreet(e.place) ? (
+        <Press role="link" onPress={() => void openMaps(e.place!).then(() => setShut(false), () => setShut(true))} label={`Directions to ${e.place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
+          <T variant="bodyStrong" color={theme.app}>
+            Directions
+          </T>
+        </Press>
+      ) : null}
+      {shut ? (
+        <T variant="subhead" role="status" testID="maps-shut">
+          Maps didn't open.
         </T>
       ) : null}
     </View>
@@ -95,6 +156,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
+  const { id } = useAnswering();
   const [text, setText] = useState(prefill ?? "");
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
@@ -170,6 +232,12 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.edge, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
+      {/* The same ID is in the Discord message that asks about a change sent from this device. */}
+      {id ? (
+        <T variant="footnote" color={theme.muted} testID="talk-device-id" style={{ marginTop: 6 }}>
+          {`This device's ID: ${id.match(/.{4}/g)?.join(" ")}`}
+        </T>
+      ) : null}
       {mode !== "copy" && problem === "long" ? (
         <T variant="footnote" color={theme.muted} role="alert" testID="talk-long" style={{ marginTop: 6 }}>
           {`That's more than one message holds (${TEXT_MAX.toLocaleString("en-US")} characters). Shorten it, or send the rest next.`}
@@ -240,6 +308,7 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
     const secs = Math.round(box.retryMs / 1000);
     const mins = Math.round(secs / 60);
     const when = secs < 60 ? `${secs} second${secs === 1 ? "" : "s"}` : `${mins} minute${mins === 1 ? "" : "s"}`;
+    if (box.failure === "unconfirmed") return `Home hasn't confirmed this device's message key yet. Trying again in ${when}. ${wait}`;
     return `This device's message key didn't reach home${why ? ` (${why})` : ""}. Trying again in ${when}. ${wait}`;
   }
   if (box?.kind === "refused") return `Home couldn't take this device's message key: ${box.why} It tries again within the hour. ${wait}`;

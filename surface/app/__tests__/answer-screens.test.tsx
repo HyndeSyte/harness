@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
 import type { Offer } from "../../shared/v6";
-import { PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
+import { ENROLL_AGAIN_MS, PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, type Answering, type WebEnv } from "../src/answering";
 import type { BoardState } from "../src/data";
 import { BOARD_KEY } from "../src/data";
@@ -24,6 +24,7 @@ import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { countCrypto, settle } from "./fixtures/settle";
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;
@@ -115,6 +116,8 @@ describe("as drawn", () => {
       ["home", "Your code shows here within a minute or two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."],
       ["another", "Another device is waiting for your OK in Discord. Tap No on that card, then start over here."],
       ["ended", "This set-up ended without your OK in Discord. Start over to try again."],
+      ["unsure", "Not confirmed yet: this set-up may not have reached home. It's sent again by itself, so there's no need to start over."],
+      ["lost", "No word from home about this set-up, so it may never have got there. Start over to try again."],
     ] as const) {
       const a = answering({ phase: "waiting", enrollment });
       const { unmount } = showWith(a, <NeedsYou />);
@@ -224,7 +227,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   set(board);
   // A tap is stamped with the real clock, so the screens' minute clock is the real one here too.
   mockState = { ...mockState, now: new Date() };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   client.setQueryData(BOARD_KEY, board);
   const full: WebEnv = {
     credentials: like<CredentialsContainer>({ create: jest.fn(), get: jest.fn(), preventSilentAccess: jest.fn(), store: jest.fn() }),
@@ -241,9 +244,12 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   );
   return { ...utils, env: full, client };
 }
-const flush = () => act(async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-});
+// An answer is signed before it is posted: a test looks only once that is done, so its post is its own.
+let last: QueryClient;
+const flush = () => settle(last);
+beforeAll(countCrypto);
+// Far above any wait in here, as in calendar.test.tsx.
+jest.setTimeout(60_000);
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
@@ -322,15 +328,37 @@ describe("the real provider", () => {
     expect(posts().length).toBe(0);
   });
 
+  test("an answer whose post got no answer back isn't said to have failed, whatever the browser says of a signal; with nothing sent it says so", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const d = await storedDevice();
+    live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+    await flush();
+    const sent = () => posts().filter(([u]) => u === "/answers").length;
+    try {
+      // The read that asks the site first fails: nothing went.
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · You're offline, so it didn't send.", 0, true]);
+      // It gets through, home takes the answer, and only the word back is lost.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · Not confirmed yet. Checking with home.", 1, false]);
+    } finally {
+      line.mockRestore();
+    }
+  });
+
   test("a full queue (507) and too many (429) say so", async () => {
     const d = await storedDevice();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · The answer queue is full, so it didn't send. Try again in a while.");
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-1`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Not needed · Too many at once. Wait a minute, then try again.");
@@ -436,14 +464,156 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
-    expect(text("answer-setup-error")).toBe("A device is already waiting for your OK in Discord.");
+    expect(text("answer-setup-error")).toBe("An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.");
     expect(save).not.toHaveBeenCalled();
     expect(screen.queryByTestId("answer-code")).toBeNull();
+  });
+
+  describe("adding a device when its post gets no answer", () => {
+    const [no, taken, held] = [
+      async () => { throw new TypeError("Failed to fetch"); },
+      async () => ({ ok: true, status: 202, type: "basic", redirected: false }),
+      async () => ({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "held" }) }),
+    ];
+    // Set up by a real tap, over a store that keeps what it is given. `again` is one turn of the page's own repeat.
+    async function adding(first: () => Promise<unknown>) {
+      let site = first;
+      fetchMock.mockImplementation(async (u: string) => (u === "/devices" ? site() : navigator.onLine ? taken() : no()));
+      const every = new Map<unknown, () => void>();
+      const [set0, clear0] = [globalThis.setInterval, globalThis.clearInterval];
+      const spies = [
+        jest.spyOn(globalThis, "setInterval").mockImplementation(((f: () => void, ms: number) => {
+          const t = set0(ms === ENROLL_AGAIN_MS ? () => {} : f, ms);
+          if (ms === ENROLL_AGAIN_MS) every.set(t, f);
+          return t;
+        }) as never),
+        jest.spyOn(globalThis, "clearInterval").mockImplementation(((t: never) => (every.delete(t), clear0(t))) as never),
+      ];
+      const pk = (await crypto.subtle.generateKey(P256, true, ["sign"])) as CryptoKeyPair;
+      const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
+      const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
+      let stored: StoredDevice | null = null;
+      const env = {
+        credentials: like<CredentialsContainer>({ create, get: jest.fn() }),
+        store: { load: async () => stored, save: async (d: StoredDevice) => void (stored = d), clear: async () => void (stored = null) },
+        ls: memoryStorage(),
+      };
+      let page = live(env, boardOf());
+      const from = Date.now();
+      const show = async (over: Partial<Board>, minutes = 0) => {
+        const b = boardOf({ answers: [{ nonce: String(minutes), state: "applied", why: null }], ...over }); // each a new one
+        await act(async () => {
+          set(b);
+          mockState = { ...mockState, now: new Date(from + minutes * 60_000) };
+          page.client.setQueryData(BOARD_KEY, b);
+        });
+        await flush();
+        return screen.queryByTestId("answer-code") ? "code" : text("answer-setup-line")!;
+      };
+      await flush();
+      fireEvent.click(screen.getByTestId("answer-setup-go"));
+      await flush();
+      return {
+        show,
+        device: () => stored!,
+        sent: () => posts().filter(([u]) => u === "/devices").map(([, i]) => i.body),
+        repeating: () => every.size,
+        again: async (now: () => Promise<unknown>) => {
+          site = now;
+          await act(async () => every.forEach((f) => f()));
+          await flush();
+        },
+        reopen: async () => {
+          page.unmount();
+          page = live(env, boardOf());
+          await flush();
+        },
+        done: () => spies.forEach((s) => s.mockRestore()),
+      };
+    }
+
+    test("it never left: the same one is sent again by itself, after a reopening too, until the site has it", async () => {
+      const x = await adding(no);
+      try {
+        expect(await x.show({})).toMatch(/^Not confirmed yet: this set-up may not have reached home/);
+        await x.again(no);
+        await x.reopen();
+        expect(await x.show({}, 9)).toMatch(/^Not confirmed yet/);
+        await x.again(taken);
+        expect([x.sent().length, new Set(x.sent()).size, x.repeating()]).toEqual([3, 1, 0]);
+        expect(await x.show({})).toMatch(/^Your code shows here within a minute or two/);
+        await x.reopen();
+        expect([await x.show({}), x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 0]);
+      } finally {
+        x.done();
+      }
+    });
+
+    test("tapped with no signal at all: nothing is posted, the card says so, and it goes by itself once the line is back", async () => {
+      const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      const x = await adding(taken);
+      try {
+        await x.again(taken);
+        expect([await x.show({}), x.sent().length]).toEqual([expect.stringMatching(/^Not confirmed yet: this set-up may not have reached home/), 0]);
+        line.mockReturnValue(true);
+        await x.again(taken);
+        expect([await x.show({}, 1), x.sent().length, x.repeating()]).toEqual([expect.stringMatching(/^Your code shows here/), 1, 0]);
+      } finally {
+        x.done();
+        line.mockRestore();
+      }
+    });
+
+    test("it never left and never does: past the time home would take it, it stops and offers to start over", async () => {
+      const x = await adding(no);
+      try {
+        expect([await x.show({}, 12.1), x.repeating()]).toEqual(["No word from home about this set-up, so it may never have got there. Start over to try again.", 0]);
+        fireEvent.click(screen.getByTestId("answer-start-over"));
+        await flush();
+        expect([x.device(), screen.queryByTestId("answer-setup-go") !== null]).toEqual([null, true]);
+      } finally {
+        x.done();
+      }
+    });
+
+    test("it went and the answer was lost: home's own word shows the code and ends the repeat, and his No isn't asked again", async () => {
+      const x = await adding(no);
+      try {
+        await x.again(held); // the first is still in the site's queue
+        expect(await x.show({})).toMatch(/^Not confirmed yet/);
+        const { id, code } = x.device();
+        expect([await x.show({ enrolling: { id, code } }, 1), x.repeating()]).toEqual(["code", 0]);
+        expect([await x.show({ enrolling: null }, 2), x.repeating()]).toEqual(["This set-up ended without your OK in Discord. Start over to try again.", 0]);
+        await x.reopen();
+        expect([x.repeating(), x.sent().length]).toEqual([0, 2]);
+      } finally {
+        x.done();
+      }
+    });
+
+    test("home is down for an hour: once it is too late for home to take it, the page says so and offers to start over", async () => {
+      for (const [first, early, late] of [
+        [taken, /^Your code shows here/, /^This set-up ended without your OK in Discord/],
+        [no, /^Not confirmed yet/, /^No word from home about this set-up/],
+      ] as const) {
+        const x = await adding(first);
+        try {
+          expect(await x.show({}, 11)).toMatch(early);
+          for (const m of [12.1, 60]) expect([await x.show({}, m), x.repeating(), screen.queryByTestId("answer-start-over") !== null]).toEqual([expect.stringMatching(late), 0, true]);
+          // One home did take in time, named late: the code, whatever this page said before.
+          const { id, code } = x.device();
+          expect(await x.show({ enrolling: { id, code } }, 13)).toBe("code");
+        } finally {
+          x.done();
+          cleanup();
+        }
+      }
+    });
   });
 
   test("a stored key that is gone (Safari evicted it) offers set-up again", async () => {

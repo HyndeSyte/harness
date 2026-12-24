@@ -8,8 +8,9 @@ import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AnsweringProvider } from "../answering";
+import { Press } from "../components/Press";
 import { TalkBar } from "../components/TalkBar";
-import { FontScale } from "../components/Text";
+import { FontScale, T } from "../components/Text";
 import { Clock, makeQueryClient, persistOptions, useNow, wireDevice } from "../data";
 import { useFontScale } from "../fontScale";
 import { keepOffline } from "../offline";
@@ -19,6 +20,19 @@ import { ToastProvider } from "../toast";
 
 wireDevice();
 if (!__DEV__) keepOffline();
+
+// A fault that stops the app is said as that, never as opening.
+export function ErrorBoundary() {
+  const theme = useTheme();
+  return (
+    <View id="app" role="alert" style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: theme.bg }}>
+      <T>The page stopped working.</T>
+      <Press label="Open again" onPress={() => window.location.reload()} style={{ minHeight: 44, justifyContent: "center" }}>
+        <T variant="bodyStrong">Open again</T>
+      </Press>
+    </View>
+  );
+}
 
 // The app: the data cache (persisted, so it opens on the last good snapshot), answering from the site
 // (this device's keys and the answers it sent: src/answering.tsx), the type scale, the toast,
@@ -39,7 +53,7 @@ export default function Layout() {
   });
   return (
     <Clock.Provider value={now}>
-      <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.bg }}>
+      <GestureHandlerRootView id={fontsLoaded || fontError ? "app" : undefined} style={{ flex: 1, backgroundColor: theme.bg }}>
         <SafeAreaProvider>
           <PersistQueryClientProvider client={client} persistOptions={persistOptions}>
             <AnsweringProvider>
@@ -60,9 +74,7 @@ export default function Layout() {
                           />
                           <TalkBar />
                         </>
-                      ) : (
-                        <View style={{ flex: 1, backgroundColor: theme.bg }} />
-                      )}
+                      ) : null /* the page's own first line stays (public/index.html) */}
                     </SheetProvider>
                   </BottomSheetModalProvider>
                 </ToastProvider>
