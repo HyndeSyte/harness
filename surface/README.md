@@ -1091,15 +1091,11 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
   (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
-  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id
+  A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
+  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id
   as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
-- A copy home made more than 3 days ago by the device's own clock (`KEEP_MS`) isn't drawn and is taken out of the app's cache,
-  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. Opening the app adds nothing to that, and
-  one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
-  A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
-  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id.
 - A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing

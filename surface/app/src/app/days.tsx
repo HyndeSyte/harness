@@ -2,8 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
 import { useAnswering } from "../answering";
-import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, eventAt, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
-import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, noCard, nothing, plusDays, todayAt, type Day } from "../calendar";
+import { CLOCK_WRONG, TOO_OLD, WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, eventAt, failed, late, missing, nextOf, noCard, nothing, plusDays, todayAt, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard, settable } from "../components/Answer";
 import { DayList } from "../components/Days";
@@ -44,8 +43,7 @@ export default function Days() {
     const line = WHY[why] ?? (unadded && !card ? noCard(answering.phase) : null);
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "none" || why === "stopped" || why === "nohome" || why === "noboard" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" || why === "joining" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "clock" ? CLOCK_WRONG : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" || why === "joining" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "clock" ? CLOCK_WRONG : why === "none" || why === "stopped" || why === "nohome" || why === "noboard" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (
           <View style={styles.why}>
             {line ? <Empty testID="why">{line}</Empty> : null}

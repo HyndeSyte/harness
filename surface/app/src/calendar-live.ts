@@ -23,8 +23,7 @@ const JOIN_MS = 3 * 60_000; // how long a device counts as just added
 // fault: the site answered with an error, or something failed that has no name of its own.
 export type Trouble = Reason | "fault";
 export interface Calendar {
-  state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "old" | "stopped" | "open";
-  state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
+  state: "off" | "add" | "removed" | "nokey" | "nohome" | "noboard" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
   days: DaysAhead | null;
   reason: Trouble | null;
   offline: boolean;
@@ -45,16 +44,13 @@ export interface Floor {
 }
 export async function fetchParcel(device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
   const held = kept?.parcel ?? null;
-  const same = (stopped: boolean): Kept => ({ parcel: held, stopped, old: kept?.old });
-  // Only what came can be unreadable: an error page isn't an update.
-  let came = false;
-  const get: NonNullable<Parameters<typeof loadJson>[2]> = async (u, init) => {
-    const res = await (fetchImpl ?? fetch)(u, init);
-    came = !!res.ok;
   const same = (stopped: boolean): Kept => ({ parcel: held, stopped, gone: kept?.gone });
+  // Only what came can be unreadable: an error page isn't an update.
+  let fine = false;
   let site = NaN; // the site's own time (Date), only from an answer nothing on the way may keep
   const ask: typeof fetchImpl = async (url, init) => {
     const res: { headers?: Headers } & Awaited<ReturnType<NonNullable<typeof fetchImpl>>> = await (fetchImpl ?? fetch)(url, init);
+    fine = !!res.ok;
     site = /\bno-store\b/i.test(res.headers?.get("cache-control") ?? "") ? Date.parse(res.headers?.get("date") ?? "") : NaN;
     return res;
   };
@@ -62,17 +58,11 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
   const got = await loadJson<Got>(
     CALENDAR_PATH,
     (raw) => (parcelProblem(raw) ? { ok: false, reason: "unreadable" } : { ok: true, kept: { parcel: raw as Parcel, stopped: false } }),
-    get,
-    { [DEVICE_HEADER]: device },
-    { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
-  );
-  if (!got.ok) throw got.reason === "unreadable" && !came ? new Error("the site answered with an error") : new LoadError(got.reason);
-  if (got.kept.stopped && held) floor.raise(held.n + 1);
     ask,
     { [DEVICE_HEADER]: device },
     { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
   );
-  if (!got.ok) throw new LoadError(got.reason);
+  if (!got.ok) throw got.reason === "unreadable" && !fine ? new Error("the site answered with an error") : new LoadError(got.reason);
   const notFor = (): Kept => {
     if (held) floor.raise(held.n + 1);
     return { parcel: null, stopped: true };
@@ -116,8 +106,6 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   const stopped = !!kept?.stopped;
   // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
   const under = !!kept?.parcel && kept.parcel.n < floor.get();
-  const old = !!kept && (kept.parcel ? spent(kept.parcel, now) : !!kept.old);
-  const parcel = stopped || under || old ? null : kept?.parcel;
   const parcel = stopped || under ? null : kept?.parcel;
   const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened } | null>(null);
   useEffect(() => {
@@ -159,15 +147,12 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
       setBusy(false);
     }
   }, [refetch, ready]);
-  // Another tab took a newer one: this one asks for it now, not at its next turn.
-  useEffect(() => {
-    if (ready && under) void refetch();
-  }, [ready, under, refetch]);
   // The last one opened stays up while a newer one opens, and only for the keys it was opened with.
   const got = ready && parcel && opened?.box === box ? opened.got : null;
   const days = got && typeof got === "object" ? got : null;
-  // A kept one that can't be shown is no fresh answer, however lately it came, so the site is asked at once, once. One is
-  // under the lowest number when the app was closed before its cache took the last one.
+  // A kept one that can't be shown is no fresh answer, however lately it came, so the site is asked at once, once
+  // each time that comes about. One is under the lowest number when the app was closed before its cache took the last one, or
+  // when another tab took a newer one.
   const useless = ready && (under || !!kept?.gone || typeof got === "string");
   const asked = useRef(false);
   useEffect(() => {
