@@ -360,6 +360,14 @@ yet. Cain has been reminded; it may be in Discord." until one joins; still none 
 phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
 change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
 
+**Tapping something on your site (0.35.24).** An answer you tap on your site comes the same sealed way as what you type,
+with your device's own signed tap inside: what it was on, your answer, and a digest of what the page showed. The link posts
+its copy in your DM ("Tapped on your site: ..."), gives that copy's id to Harness, and never leaves it for Cain's session.
+Harness fetches the signed tap from the link and checks it itself; the link's word counts for nothing but that a device was
+removed. When Harness takes it, the page shows how it goes. When it doesn't, the reason joins your talk as the answer.
+While Harness says nothing the link asks again, and Harness says the same of a tap it already has, so asking twice never
+acts twice. The signed tap is kept only until Harness has settled it.
+
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own
 notices. Adding a device: your site sends its keys, and a card in Discord asks "Add Safari on iPhone so you can

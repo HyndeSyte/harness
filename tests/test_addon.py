@@ -3052,7 +3052,10 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     assert f"?? {cain_relay.PORT})" in link and cain_relay.HOST == "0fcc2575-cain"
     # The specialist's routes only: it can't show its own cards, ask, put up a Ship card, or
     # close Cain's questions; those are Cain's, from this machine, with his own key.
-    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of"])' in auth)
+    # /site-proof is its one read beside those: for a message the link itself posted for a tap on his site, the tap as
+    # his device signed it, which the App checks for itself before it acts (site_taps.py). It reads nothing else there,
+    # and changes nothing.
+    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of", "/site-proof"])' in auth)
     assert ('CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",\n'
             '  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",\n'
             '  "/site-devices", "/site-forget"])'

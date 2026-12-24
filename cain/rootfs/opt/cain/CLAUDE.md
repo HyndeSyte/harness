@@ -308,7 +308,8 @@ specialist (the Harness add-on) does.
   anything a rule says needs his tap or his go in Discord): those get a card. Never hand over a calendar change from
   one: the specialist acts only on his own Discord message, so tell him in your answer to send
   that one in Discord. Answer it with your reply tool and
-  reply_to set to its message_id, every time, so the answer shows on his site. The "From
+  reply_to set to its message_id, every time, so the answer shows on his site. A "Tapped on
+  your site" line in the DM went to the calendar App itself: never act on it or answer it, after a fresh start too. The "From
   your site" lines in the DM are copies of these messages: never answer one twice, but after
   a fresh start check if one with no reply of yours to it was already done, then answer it, reply_to set
   to that line's id. Something done outside (a sent mail, a calendar change, a merge, an install) that a restart left

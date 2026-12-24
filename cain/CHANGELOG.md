@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.24
+## 0.35.25
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
+- **A tap must come from the device that signed it.** One that names another device is refused before anything is posted.
+- **A tap waiting on Harness is never dropped or called undelivered,** also when Harness can't be reached at all. It is asked about again until Harness answers, or for a day, after which you hear that it isn't known.
 
 ## 0.35.23
 
