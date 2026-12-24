@@ -321,7 +321,7 @@ describe("the kept word, over a restart that finds only the disk", () => {
     expect([cases, buzzing > 0]).toEqual([1440, true]);
   });
   test("review 5: any mix of changes, deaths, late lists, lost answers, a site out of reach and a disk that takes no write: the same", () => {
-    let seed = 7; let dropped = 0; const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let seed = 7; let dropped = 0; const pick = (n: number) => (seed = (seed * 48271) % (2 ** 31 - 1)) % n;
     for (let round = 0; round < 60; round++) {
       const x = house(round % 2 === 0), { s, h, got, turn, restart } = x, done: string[] = []; const alive = (f: () => unknown) => { try { f(); } catch (e) { if (!(e instanceof Dead)) throw e; restart(h.state); } };
       h.due = Array.from({ length: 40 }, (_, i): Moment => [m + i * 7, m + i * 7 + 30]);
