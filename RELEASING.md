@@ -779,5 +779,8 @@ couldn't show a Ship card):
 ## Rules for every session
 
 - No secrets in code, commits, logs, pull requests or reports. Don't print tokens.
+- Samples in tests, comments and examples are invented: take them from `tests/samples.py` or make up your own. The
+  laptop's push guard reads every line a push adds against the private-terms list (`PUBLIC_TEXT_TERMS`) and
+  names the file, the line and the entry's number, never the words.
 - Dane's App options are his to change; say which one in the report if one is needed.
 - Plain, short reports: what changed, tests and CI, what isn't verified.

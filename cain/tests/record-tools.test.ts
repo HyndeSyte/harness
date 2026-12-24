@@ -201,8 +201,8 @@ describe("the pre-push hook", () => {
     // Over ssh it's the same repository, and guarded the same way.
     expect(l.tool("record-prepush.ts", ["origin", "git@github.com:HyndeSyte/harness.git"], { session: SA, input: pushLine("claude/link-cards") }).code).toBe(1);
     // Any other repository passes through, session or not: the hook is installed for all of them.
-    // Without a private-terms list, one line says the privacy check didn't run (not for the record's own repository).
-    const notRun = "privacy check did not run: PUBLIC_TEXT_TERMS is unset, so the text this push makes public (commit messages, authors, ref and tag names) was not checked";
+    // Without a private-terms list, a warning says the privacy check didn't run (not for the record's own repository).
+    const notRun = "WARNING: nothing this push makes public was checked.\nprivacy check did not run: PUBLIC_TEXT_TERMS is unset, so its commit messages, authors, ref and tag names, added lines and file names went unread. Set it to the private-terms list's path.";
     for (const [url, err] of [["https://github.com/HyndeSyte/org.git", ""], ["https://github.com/HyndeSyte/harness-notes.git", notRun], [join(l.root, "elsewhere.git"), notRun]])
       expect(l.tool("record-prepush.ts", ["origin", url], { input: pushLine("main") })).toEqual({ code: 0, out: "", err });
     // A record clone that follows anything but main is refused.
