@@ -11,6 +11,13 @@
 - **Words your device didn't sign are kept apart,** as what Cain's link says you typed, never as your words.
 - **Your words can be signed too.** Your site's page can have the device sign the very words you typed, with no change to the message's shape, so an older page, Cain or Harness still takes it. Harness checks the words against what was signed (96 bits). Words that weren't signed are kept apart and nothing may rest on them.
 
+## 0.29.9
+
+- **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
+- **The hours you have the kids are on your site's calendar.** When Harness has blocked your calendar because you have the kids during a Family event, the page lists "You have the kids" as a line of yours, with the hours that are blocked. It is listed only while that block is really on your calendar. A block Harness made because it couldn't tell what a Family event means is not listed.
+- **A calendar with an event that can't be placed says so at once.** When an event that repeats, runs over several days or names no day can't be read, that calendar counts as not read whole from the moment the event comes until it reads again. Before, the page could go up to 45 minutes without saying some of it may be missing.
+- **Work times: smaller fixes.** A health item that is open stays one item when the reason changes, with the new words in it, and closes when an answer comes. A question to Google is not given up early when the clock is set back, and one that never comes back counts as failing from when it was asked. The log says again that a work time couldn't be read if that comes back after a good answer. The hours of a drive, a school run or "You have the kids" are the ones really on your calendar, not a newer plan that isn't written yet, and a work time is taken for your own copy only against those. When the reason work's times can't be read changes, you are told once in the new words; a restart never tells you the same reason again. The log counts events left out only because they carry Harness's mark with no record of them, as a number and never a title.
+
 ## 0.29.8
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.

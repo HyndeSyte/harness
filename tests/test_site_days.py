@@ -6,14 +6,15 @@ import logging
 import pathlib
 import re
 import threading
+import types
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from harness import caldav, site_days, sync_engine
+from harness import caldav, calendar_change, google_cal, mail_dates, site_days, sync_engine, sync_write
 from harness.cain_relay import CainLink, LinkError
 from harness.site_days import UNSHOWN
-from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, Src, Want,
+from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, MAYBE, PERSONAL, SCHOOL_DROP, Src, Want,
                                 want_key)
 from fake_caldav import FAMILY_PATH
 from test_sync_engine import ADDRESS, TOMORROW, activate, at, fam_ics, settle, store, tick, timed, w  # noqa: F401
@@ -186,17 +187,113 @@ def test_the_old_copiers_copies_and_an_add_he_asked_for(site):
     w.ic.seed(FAMILY_PATH + stray + ".ics", fam_ics(stray, "Dane - Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))
     now = w.clock().isoformat()
 
-    def row(table, **given):
-        cols = [r for r in w.ledger.db.execute(f"PRAGMA table_info({table})")]
-        vals = {r["name"]: given.get(r["name"], 0 if "INT" in r["type"] else now) for r in cols if r["notnull"] or r["name"] in given}
-        with w.ledger.tx() as db:
-            db.execute(f"INSERT INTO {table}({','.join(vals)}) VALUES({','.join('?' * len(vals))})", list(vals.values()))
-    w.ledger.db.execute("PRAGMA foreign_keys=OFF")
+    row = lambda table, **given: _row(w, table, **given)   # noqa: E731
     row("family_copies", key="k1", uid="hand1", href="", hand=1, state="live")
     row("family_gmail", key="g1", event_id="block1", state="live")
     row("family_adds", proposal_id="p1", job_id="j1", uid=asked, state="added")
     tick(w)
     assert titles(w) == ["Book fair", "Dentist"]
+
+
+def _row(w, table, **given):
+    now = w.clock().isoformat()
+    cols = [r for r in w.ledger.db.execute(f"PRAGMA table_info({table})")]
+    vals = {r["name"]: given.get(r["name"], 0 if "INT" in r["type"] else now) for r in cols if r["notnull"] or r["name"] in given}
+    w.ledger.db.execute("PRAGMA foreign_keys=OFF")           # a row alone, without the rows it hangs from
+    try:
+        with w.ledger.tx() as db:
+            db.execute(f"INSERT INTO {table}({','.join(vals)}) VALUES({','.join('?' * len(vals))})", list(vals.values()))
+    finally:
+        w.ledger.db.execute("PRAGMA foreign_keys=ON")
+    assert w.ledger.db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def asked(n, title, start, end):
+    """What calendar_change really sends to Gmail for an add he asked for: its own code makes the body."""
+    change, sent = calendar_change.CalendarChange, []
+    me = types.SimpleNamespace(tz=TZ, google=types.SimpleNamespace(insert=None), _uid=lambda key, prefix: change._uid(None, key, prefix), _new_times=lambda c: (start, end, ""),
+                               _new_words=lambda *a: "", _gmail_address=lambda: ADDRESS, _attempt=lambda entry: None,
+                               _bounded=lambda what, fn, address, event: sent.append(event) or types.SimpleNamespace(kind="ok", status=200),
+                               _gmail_send=lambda *a: None, _gmail_reread=lambda *a: {})
+    me._gmail_side = lambda when: change._gmail_side(me, when)
+    change._gmail_add(me, {"title": title, "location": "", "op": "add"}, f"p{n}:0").run()
+    return sent[0]
+
+
+def test_a_blocks_hours_are_those_on_his_calendar_and_work_folds_only_against_what_copies_to_work():
+    hers, party = src("h1", "Her class", u(6, 15), u(6, 17), cal=FAMILY), src("p1", "Party", u(7, 18), u(7, 19), cal=FAMILY)
+    free = src("f1", "Bins out", u(7, 15), u(7, 16), transparent=True)
+    key, wish = want(KIDS, hers, u(6, 15), u(6, 17))                  # the plan now wants two hours
+    there = types.SimpleNamespace(start=u(6, 15, 30), end=u(6, 16, 30))  # the block on his calendar still has one
+    busy = [[site_days._moment(a), site_days._moment(b)] for a, b in
+            ((u(6, 15), u(6, 17)), (u(6, 15, 30), u(6, 16, 30)), (u(7, 15), u(7, 16)), (u(7, 18), u(7, 19)))]
+    body = build([hers, party, free], [(key, wish)], held={key: there}, work=(site_days._moment(NOW), busy))[0]
+    kids = events(body)["You have the kids"]
+    assert (kids["s"], kids["e"]) == ("2027-01-06T15:30:00Z", "2027-01-06T16:30:00Z")
+    # Only the stretch on the block's real hours is his copy. One on the plan's wish, on a free event's hours or on a
+    # Family event's hours is work's own: none of those is copied to work.
+    assert body["work"] == [busy[0], busy[2], busy[3]] and body["read"]["work_same"] == 1
+
+
+def test_every_kind_of_thing_the_app_writes_is_shown_folded_or_left_out(site, monkeypatch, caplog):
+    """Each with the id and the mark the code really gives it. Shown: what is his. Left out: what the App made from
+    something else, which is on the page already as that something. Nothing is folded into another line by its title
+    or its hours: an event he asked for on both calendars is two events, and both show."""
+    w = site
+    monkeypatch.setattr(sync_engine.sync_classes, "classes", lambda ledger, family, raw, tz, name="": {
+        s.key: "attend" if s.title == "Recital" else "kids" if s.title == "Her class" else "none" for s in family})
+    day, hour = TOMORROW, lambda h: (at(TOMORROW, h), at(TOMORROW, h + 1))
+    g, fam = w.g.put, lambda uid, title, h: w.ic.seed(FAMILY_PATH + uid + ".ics", fam_ics(uid, title, *hour(h)))
+    block = {"extendedProperties": {"private": dict(google_cal.MARK)}}
+    # -- on his Gmail calendar
+    g(timed("plain1", "His own", *hour(8)))
+    due, appt, bare = (mail_dates.note_id(k) for k in ("m1", "m2", "m3"))
+    g(google_cal._note_body(due, "Due: Library books", day))                                    # from his mail, all day and free
+    _row(w, "mail_dates", key="m1", event_id=due, state="live")
+    g(google_cal._note_body(appt, "Appt: Eye exam", day, at(day, 9), busy=True))                # timed and busy; the record lost
+    g({k: v for k, v in google_cal._note_body(bare, "Last day: Return a parcel", day).items() if k != "extendedProperties"})
+    _row(w, "mail_dates", key="m3", event_id=bare, state="live")                                # the mark not read; the record there
+    old, old_lost = google_cal.event_id("f1"), google_cal.event_id("f2")
+    g(timed(old, "Busy (old copier)", *hour(10), **block))                                      # the old copier's block
+    _row(w, "family_gmail", key="f1", event_id=old, state="live")
+    g(timed(old_lost, "Busy (old copier, no record)", *hour(11), **block))
+    g(timed(sync_write.google_id("made-up", 1), "Busy (drive there)", *hour(12),               # a block of the sync's, no record
+            extendedProperties={"private": {"harness": "onesync"}}))
+    ask = lambda n, cal: calendar_change.CalendarChange._uid(None, f"p{n}:0", "hm-" if cal == "family" else "cm")   # noqa: E731
+    mine_only = asked(1, "Asked, mine only", *hour(13))
+    assert mine_only["id"] == ask(1, "gmail") and "extendedProperties" not in mine_only     # no mark of the App's on it
+    g(mine_only)                                    # an add he asked for
+    # -- on Family
+    fam("fam1", "Family's own", 8)
+    fam("rec1", "Recital", 18)                                                                  # one he goes to: the sync blocks his hour
+    fam("hand1", "Copied by hand", 9)
+    _row(w, "family_copies", key="k1", uid="hand1", href="", hand=1, state="live")              # the old copier follows it
+    fam("hx-" + "7" * 32, "Dane - stray copy", 10)                                              # a copy's id and no record
+    fam(sync_write.caldav_uid("made-up"), "Dane - the sync's copy", 12)                     # the sync's copy, no record
+    added = caldav.uid_for("made-up")
+    fam(added, "Added to Family", 11)                                                           # family_add: his ask
+    _row(w, "family_adds", proposal_id="pf", job_id="j1", uid=added, state="added")
+    fam(ask(2, "family"), "Asked, Family only", 14)
+    fam("class1", "Her class", 13)                                                              # he has the kids meanwhile
+    # -- the same thing asked for on both calendars: two events, and both lines stay, alike in every field or not
+    g(asked(3, "On both", *hour(15))), fam(ask(3, "family"), "On both", 15)
+    with caplog.at_level(logging.INFO, logger="harness.site_days"):
+        activate(w)
+        settle(w, 20)
+    # Left out by the App's mark alone, with no record: two on Gmail and two on Family. Counted, never named.
+    said = [r.getMessage() for r in caplog.records if "mark alone" in r.getMessage()]
+    assert said[-1].startswith("his days ahead: 4 ") and len(said) == len(set(said)) and not re.search("Busy|stray|copy", " ".join(said))
+    made = {r.role for cal in (PERSONAL, FAMILY) for r in store(w).owned_in(cal, live_only=True).values()}
+    assert {ATTEND, KIDS} <= made                                      # the sync's own blocks are really there
+    got = sorted((e["t"], e["c"]) for e in w.sent[-1]["events"])
+    assert got == sorted([
+        ("His own", "me"), ("Due: Library books", "me"), ("Appt: Eye exam", "me"), ("Last day: Return a parcel", "me"),
+        ("Asked, mine only", "me"), ("Family's own", "family"), ("Recital", "family"), ("Added to Family", "family"),
+        ("Asked, Family only", "family"), ("Her class", "family"), ("You have the kids", "me"),
+        ("On both", "me"), ("On both", "family")])
+    # The hours he has the kids are a line of his, with his blocked hours, naming the Family event it is for.
+    kids, hers = (next(e for e in w.sent[-1]["events"] if e["t"] == t) for t in ("You have the kids", "Her class"))
+    assert kids["o"] == hers["k"] and "p" not in kids and len(kids["s"]) > 10
 
 
 def test_sent_on_a_change_and_every_fifteen_minutes_and_not_between(site):
@@ -263,19 +360,20 @@ def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
     one = w.sent[-1]["events"]
     assert [(e["t"], e["s"], e["c"]) for e in one] == [(UNSHOWN, TOMORROW.isoformat(), "family")]
     settle(w, 20)
-    good = w.sent[-1]["read"]["family"]
-    # One that repeats has no one day: Family isn't read whole any more, and keeps the time from before it came.
+    good, n = w.sent[-1]["read"]["family"], len(w.sent)
+    # One that repeats has no one day, so it could be today: Family has no time of reading from the moment it came.
     w.ic.seed(FAMILY_PATH + "odd2.ics", odd.replace("odd1", "odd2").replace("SUMMARY", "RRULE:FREQ=WEEKLY\r\nSUMMARY"))
-    settle(w, 30)
-    kept = w.sent[-1]["read"]
-    assert good <= kept["family"] < kept["me"] and len(w.sent[-1]["events"]) == 1
+    settle(w, 3)
+    assert good and w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"] and len(w.sent[-1]["events"]) == 1
+    # No message between says Family was read at a time from before it came.
+    assert [b["read"]["family"] for b in w.sent[n:] if b["read"]["family"] and b["read"]["family"] <= good] == []
     old, w.e = w.e.site, w.make()                                      # and over a restart
     w.e.site = site_days.SiteDays(w.e, old.send, spawn=old.spawn)
     settle(w, 20)
-    assert w.sent[-1]["read"]["family"] == kept["family"] < w.sent[-1]["read"]["me"]
+    assert w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"]
     w.ic.seed(FAMILY_PATH + "odd2.ics", fam_ics("odd2", "Swim", at(TOMORROW, 9), at(TOMORROW, 10)))
-    settle(w, 20)
-    assert w.sent[-1]["read"]["family"] > kept["family"] and titles(w) == [UNSHOWN, "Swim"]
+    settle(w, 3)
+    assert w.sent[-1]["read"]["family"] > good and titles(w) == [UNSHOWN, "Swim"]
     assert not any("Secret" in json.dumps(b) for b in w.sent)
 
 
@@ -285,8 +383,32 @@ def test_an_event_in_a_time_zone_that_isnt_one_has_no_day_so_family_isnt_read_wh
     good = w.sent[-1]["read"]["family"]
     bad = fam_ics("odd1", "Secret", at(TOMORROW, 11), at(TOMORROW, 12))
     w.ic.seed(FAMILY_PATH + "odd1.ics", re.sub(r"(DTSTART|DTEND):(\d+T\d+)Z", r"\1;TZID=Nowhere/Made-up:\2", bad))
-    settle(w, 30)
-    assert w.sent[-1]["events"] == [] and good <= w.sent[-1]["read"]["family"] < w.sent[-1]["read"]["me"]
+    settle(w, 3)
+    assert good and w.sent[-1]["events"] == [] and w.sent[-1]["read"]["family"] is None and w.sent[-1]["read"]["me"]
+
+
+def test_a_read_that_fails_for_a_while_never_turns_the_time_of_reading_off_or_on(site):
+    w = site
+    w.ic.seed(FAMILY_PATH + "f1.ics", fam_ics("f1", "Picnic", at(TOMORROW, 11), at(TOMORROW, 12)))
+    settle(w, 20)
+    n = len(w.sent)
+    for minutes in (2, 6, 30):                                         # Family can't be reached, three times over
+        w.ic.fail_reports = True
+        settle(w, minutes)
+        w.ic.fail_reports = False
+        settle(w, 6)
+    assert len(w.sent) > n + 3 and all(b["read"]["family"] and b["read"]["me"] for b in w.sent[n:])
+    odd = re.sub(r"DTEND:(\d+)T\d+Z", r"DTEND;VALUE=DATE:\1", fam_ics("odd2", "Secret", at(TOMORROW, 11), at(TOMORROW, 12)))
+    w.ic.seed(FAMILY_PATH + "odd2.ics", odd.replace("SUMMARY", "RRULE:FREQ=WEEKLY\r\nSUMMARY"))
+    settle(w, 3)
+    n = len(w.sent)
+    assert w.sent[-1]["read"]["family"] is None
+    for minutes in (2, 6, 30):                                         # and with an event that has no day: never back on
+        w.ic.fail_reports = True
+        settle(w, minutes)
+        w.ic.fail_reports = False
+        settle(w, 6)
+    assert len(w.sent) > n + 2 and all(b["read"]["family"] is None and b["read"]["me"] for b in w.sent[n:])
 
 
 def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
@@ -352,6 +474,14 @@ def test_a_block_only_planned_is_not_listed_and_one_on_the_calendar_is():
     key, block = want(DRIVE_THERE, visit, u(6, 14, 30), u(6, 15))
     assert [e["t"] for e in build([visit], [(key, block)], on=lambda k: False)[0]["events"]] == ["Dentist"]
     assert [e["t"] for e in build([visit], [(key, block)], on={key}.__contains__)[0]["events"]] == ["Drive there", "Dentist"]
+    # The hour he has the kids: a line of his with the block's own hours, only when it is there; "maybe" never is.
+    hers = src("c1", "Her class", u(6, 14), u(6, 17), cal=FAMILY)
+    (kk, kids), (mk, maybe) = want(KIDS, hers, u(6, 14), u(6, 15, 30)), want(MAYBE, hers, u(6, 14), u(6, 15, 30))
+    assert [e["t"] for e in build([hers], [(kk, kids), (mk, maybe)], on=lambda k: k == mk)[0]["events"]] == ["Her class"]
+    got = events(build([hers], [(kk, kids), (mk, maybe)])[0])
+    assert {t: (e["c"], e["s"], e["e"], e.get("o")) for t, e in got.items()} == {
+        "Her class": ("family", "2027-01-06T14:00:00Z", "2027-01-06T17:00:00Z", None),
+        "You have the kids": ("me", "2027-01-06T14:00:00Z", "2027-01-06T15:30:00Z", got["Her class"]["k"])}
 
 
 def test_the_days_sent_are_inside_what_the_sync_reads():
