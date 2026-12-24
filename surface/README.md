@@ -1128,6 +1128,9 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. The mark comes
   off as the page starts (`app/entry.ts`, before the router reads the address), so a later reload waits 4 seconds
   again. With no kept page and no network, a plain page says there's no signal.
+- **Until the app draws, the page says "Opening…"**, from its own HTML (`app/public/index.html`) and then while the
+  fonts come (`app/src/app/_layout.tsx`): a first open on a slow line takes seconds, and was blank for all of them. After 20 seconds with
+  nothing drawn it says "The page hasn't opened yet." with "Open again". Styles alone do that, so it holds when the app's code never comes or fails to start.
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it
