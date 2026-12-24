@@ -469,6 +469,25 @@ def test_a_tap_on_apply_that_cant_be_checked_keeps_the_card_live(m):
     assert state(m, key) == "family" and len(family_titles(m)) == len(before[1]) + 1
 
 
+def test_his_apply_in_words_asks_google_again(m, monkeypatch):
+    """Google said no a moment ago and says yes now: he isn't told his calendar can't be read."""
+    key = found(m)
+    cid = card_out(m)
+    gmail_down(m)
+    asked = []
+    monkeypatch.setattr(m.gmail, "ask_again", lambda *a: asked.append(1) or gmail_up(m))
+    assert he_replies(m, cid, "Add it")["status"] == "ok" and asked and state(m, key) != "ask"
+
+
+def test_a_tap_asks_google_again_whatever_the_button(m, monkeypatch):
+    found(m)
+    card_out(m)
+    asked = []
+    monkeypatch.setattr(m.gmail, "ask_again", lambda *a: asked.append(1))
+    m.tap("Leave it")
+    assert asked
+
+
 def test_a_word_apply_that_cant_be_checked_changes_nothing(m):
     key = found(m)
     cid = card_out(m)

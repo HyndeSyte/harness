@@ -375,7 +375,7 @@ def apply(google, address: str, inv: Invite, frm: str, tz: str, authenticated: b
         return "done", _done(inv, name, tz)
     if inv.method == "CANCEL" and out.status in (404, 410):   # already gone: done, but not by this
         return "gone", f"“{name}” was cancelled by its organizer. {shown(None, tz)}"
-    if out.kind != "unknown" and refused(out.status):
+    if out.kind not in ("unknown", "off") and refused(out.status):
         return "refused", (f"Google refused the update to “{inv.summary or name}” from its organizer, so your Gmail "
                            "calendar wasn't changed.")
     return "unknown", ""

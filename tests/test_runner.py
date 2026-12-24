@@ -371,7 +371,8 @@ def test_reading_his_calendar_counts_against_the_jobs_deadline(ledger, config, m
         clock[0] += 100.0
         return ""
     eng_r.calendar_change = SimpleNamespace(on=lambda: True, context_for=slow_context, recent=lambda job: [],
-                                            context_address=lambda: "owner@gmail.com")
+                                            context_address=lambda: "owner@gmail.com",
+                                            _ask_google_again=lambda blocks: None)
     seen = {}
     real = runner_mod.call_with_retries
 

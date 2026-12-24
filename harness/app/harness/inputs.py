@@ -123,6 +123,9 @@ ADVICE = {
     DENIED: "To fix it: open https://calendar.google.com in your phone's browser and switch to the "
             "desktop site. Open Settings, pick your calendar, then Shared with, Add people and groups. "
             "Add {account} and choose Make changes and see event details.",
+    "off": "To fix it from your phone's browser: open "
+           "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com , pick the project "
+           "Harness's key was made in, and tap Enable, or do what a notice there says. A new key won't help.",
     "engine": "Harness keeps trying. If it goes on, check Claude's billing at "
               "https://platform.claude.com/settings/billing . If that's fine, paste a new Anthropic API "
               "key on the Harness page (Settings > Apps > Harness > Open Web UI).",

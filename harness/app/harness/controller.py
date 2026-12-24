@@ -1196,6 +1196,8 @@ class Controller:
         op = op or {}
         effect = op.get("effect") or "records"
         try:
+            if self.calendar_change is not None:
+                self.calendar_change._ask_google_again()
             if effect == effects.CALENDAR_CHANGE and self.calendar_change is not None:
                 got = self.calendar_change.tap_parts(op)
                 names = [str((c or {}).get("title") or "that change") for c in op.get("changes") or []]

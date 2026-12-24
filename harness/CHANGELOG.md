@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.7
+
+- A plain town, or a street with no number, is found without asking you when it names its state, is near home and is the only one it could be. If there are two, or it is far away, you are still asked.
+- A school event at only a town or a street gets its drives to the school, not to the middle of the town.
+- When Google turns a change down, you are told why: too many requests for now, calendar access turned off, the calendar not shared for changes, or only the organizer may change it.
+- Harness tries a refused change again more and more slowly, up to every 5 minutes, and tells you once.
+- What you ask for yourself is always tried again with Google, never answered from its last refusal.
+
 ## 0.29.6
 
 - A note, a color or an alert you add to a block Harness keeps on your Gmail calendar stays when the block is updated.

@@ -2286,6 +2286,7 @@ class MailDates:
         if self.to_family is None or not self.family_on():
             return ("Nothing changed: adding it to Family needs the calendar_changes option, which is "
                     "off."), False
+        self.google.ask_again()
         seen = self._on_calendars(row)
         if seen is None:
             return KeepCard(UNCHECKED), False
