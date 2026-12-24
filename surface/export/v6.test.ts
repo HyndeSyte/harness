@@ -140,6 +140,7 @@ describe("version 6: answering from the site", () => {
     for (const label of ["Do it", "Drop it", "Filed", "Not now", "Not yet called", "Approve", "Mark done"]) expect([label, labelProblem(label, policy)]).toEqual([label, null]);
     for (const label of ["Call Morgan", "Do Morgan", "Ask Juniper", "Ask Bartholomew"]) expect(labelProblem(label, policy)).not.toBeNull();
     expect(answerWhy("Answered in Discord first", policy)).toEqual({ why: "Answered in Discord first", held: false });
+    expect(answerWhy("Answer in Discord, or reload and tap again", policy).held).toBe(false);
     expect(answerWhy("Morgan answered first", policy)).toEqual({ why: WHY_HELD, held: true });
     // The rows keep their own gate: a capitalised word that is also a name still fails there.
     for (const text of ["Do it", "Call someone about the fence?"]) expect(liveTextProblem(text, policy)).toBe("a capitalised word off the lists");

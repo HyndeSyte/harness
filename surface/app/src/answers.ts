@@ -248,7 +248,8 @@ const FAILED: Record<Failure, string> = {
   fault: "It didn't send. Try again.",
   signin: "Your sign-in ran out, so it didn't send.",
   offline: "You're offline, so it didn't send.",
-  cancelled: "Not sent.",
+  // A browser says the same for his cancel and for a passkey that is gone, so the line serves both.
+  cancelled: "Not sent. If Face ID or Windows Hello didn't ask, answer in Discord, and ask Cain to remove this device so you can set it up again.",
   outdated: "It didn't send. Reload the page, then try again, or answer in Discord.",
   other: "It didn't send. Try again, or answer in Discord.",
 };

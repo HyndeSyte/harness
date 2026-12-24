@@ -324,14 +324,14 @@ describe("the real provider", () => {
     expect(text(`wait-${card(2)}-status`)).toMatch(/^Ship it · Sent, waiting for home since /);
   });
 
-  test("a strong tap he cancels says Not sent and brings the buttons back", async () => {
+  test("a strong tap he cancels says Not sent, and what to do if nothing asked him, and brings the buttons back", async () => {
     const d = await storedDevice();
     const credentials = like<CredentialsContainer>({ create: jest.fn(), get: jest.fn(async () => { throw new DOMException("no", "NotAllowedError"); }) });
     live({ credentials, store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
     fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
     await flush();
-    expect(text(`wait-${card(2)}-status`)).toBe("Ship it · Not sent.");
+    expect(text(`wait-${card(2)}-status`)).toBe("Ship it · Not sent. If Face ID or Windows Hello didn't ask, answer in Discord, and ask Cain to remove this device so you can set it up again.");
     expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
     expect(posts().length).toBe(0);
   });
@@ -377,7 +377,7 @@ describe("the real provider", () => {
     const cred = like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } });
     const store = { load: async () => d, save: async () => {}, clear: async () => {} };
     for (const [got, answers, sent, line, closed] of [
-      [null, 202, 0, /^Ship it · Not sent\.$/, 0],
+      [null, 202, 0, /^Ship it · Not sent\. If Face ID or Windows Hello didn't ask, answer in Discord/, 0],
       [cred, 400, 1, /^Ship it · It didn't send\. Reload the page, then try again, or answer in Discord\.$/, 0],
       [cred, 202, 1, /^Ship it · Sent, waiting for home since /, 1],
     ] as const) {
