@@ -122,6 +122,16 @@ export const DRILL_PREFIX = "k:drill:";
 // Keeper 0.1.15 item 8: the refused-drill page's one button: his tap clears the refused intent, so installs go as usual again.
 export const DRILL_CLEAR_LABEL = "Clear the drill";
 export const DRILL_CLEAR = "k:drill-clear";
+// Cain 0.35.7: the site feed's dry run card (feed/main.ts askCard). Only his tap on it turns that dry run on.
+export const FEED_LABEL = "Turn it on";
+export const FEED_PREFIX = "k:feed-on:";
+export const FEED_STALE = "that filter run is no longer the one waiting";
+// Review round 1, point 4: what a retired card says, and what a tap on one is told.
+export const FEED_REPLACED = "Replaced by a newer filter run. Nothing was turned on.";
+export const FEED_BACK = "Your site is updating again. Nothing to tap.";
+export const FEED_STALE_TAP = "That filter run is no longer the newest one, so nothing was turned on.";
+const FEED_BACK_WHY = "the site is updating again";
+const FEED_ID = /^[0-9a-f]{16}$/;
 // Keeper 0.1.15 item 21: quiet hours for the owner's keeper cards (the drill, rotation, retry and free-space cards): none goes out
 // from 22:00 to 07:00 local; they wait and go at 07:00. Pages (the drill pages: a drill that installed nothing) and rollbacks
 // (Keeper's own alerts, which never pass through the link) are never held.
@@ -514,6 +524,7 @@ export interface Shown {
   values?: string[];                 // an ask: the values it quoted ("..."), as the link posted it, for owner reuse (0.12.0, askValues)
   rotation?: { id: string };        // the link's card for the keeper's old Healthchecks key (Keeper 0.1.9, rotation.ts)
   drill?: { mode: DrillMode; version?: string };   // the link's drill card (Keeper 0.1.13, drill.ts): his tap sets the one-shot drill flag (0.1.14: for that version)
+  feedDry?: { id: string };                        // (Cain 0.35.7) the site feed's dry run card: his tap turns that dry run on (feedTap)
   drillPage?: { key: string; clear?: boolean };   // (Keeper 0.1.14) a drill that installed nothing, told to him once per key (drill.ts); 0.1.15: clear, its Clear button
   space?: { pr: number; head: string; app: string; version: string };   // the free-space card (Keeper 0.1.10, ship-pass.ts; 0.1.11: no button)
   retry?: { attempt: string; what: "claim" | "cancel" };   // the card offering a retry after a keeper answer that wasn't a plain success (Keeper 0.1.11)
@@ -904,6 +915,8 @@ export function retiredCard(m: Shown): "decision" | "grant" | null {
 }
 function outcomeLine(m: Shown | undefined): string {
   if (!m) return EXPIRED;
+  // Review round 1, point 4: a retired site dry run card says why, though it is a notice.
+  if (m.feedDry && m.outcome === "replaced") return m.why === FEED_BACK_WHY ? FEED_BACK : FEED_REPLACED;
   if (m.kind === "morning" || m.kind === "notice" || m.kind === "plain" || m.why === MOVED || m.why === REPOSTED) return "";
   if (m.outcome === "answered") return m.label ? `You answered: ${m.label}` : m.words ? "You answered in a message" : "Answered";
   // An older Stop notice, once a newer one carries the button that counts.
@@ -993,6 +1006,8 @@ export interface Deps {
   attestRotation?: (id: string) => Promise<{ ok: boolean; why: string }>;
   // Keeper 0.1.13: his tap on the drill card, signed by the link's Ship key and kept by root as the drill flag (drill.ts armFlag)
   armDrill?: (mode: DrillMode, version: string) => { ok: boolean; why: string };   // (Keeper 0.1.14) bound to the version the card names
+  // Cain 0.35.7: his Turn it on tap, kept by root as the feed's enabled file, only for the id the feed is waiting on (feedtap.ts)
+  enableFeed?: (id: string) => { ok: boolean; why: string };
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
   land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
@@ -2135,6 +2150,84 @@ export class Link {
     this.d.save(s);
     this.log(`his rotation tap for the keeper's old key ${id} was taken by the keeper`);
     return "rotation attested";
+  }
+
+  // -- the site feed's dry run (Cain 0.35.7) --
+  // Root's feed asks, on root's socket only (/feed-dry): one card for the dry run it names, in the link's own words and
+  // six whole numbers, with one button. A card for another dry run is replaced and loses its button; with no id every
+  // open one is retired (the site is updating again). It turns nothing on: only his tap does (feedTap).
+  // Review round 1, point 4: retire, why an open card comes off with no id ("replaced": a newer filter run, or a newer
+  // dry run that failed; otherwise the site is updating again); its words say which.
+  // 0.35.8 review round 1, point 5: the six are rows in, private term, word, up, vocabulary, allow list; the rest left
+  // out is other (rows in less up, term and word), so the card's total is every row that stays home. Counts that don't
+  // add up are refused. Find, post and retire run under one lock (feed:card), so overlapping calls leave one live card.
+  // 0.35.8 review round 2, point 4: mixed, numbers from a notice from before 0.35.8, whose word count holds other too: the
+  // card names them together instead of claiming none for words.
+  feedCard(id?: unknown, n?: unknown, retire?: unknown, mixed = false): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
+    return this.underKey("feed:card", () => this.feedCardLocked(id, n, retire, mixed));
+  }
+  private async feedCardLocked(id?: unknown, n?: unknown, retire?: unknown, mixed = false): Promise<{ status: "posted" | "open" | "stopped" | "retired"; message?: string }> {
+    const ask = id !== undefined && id !== null;
+    if (ask && (typeof id !== "string" || !FEED_ID.test(id))) throw new Refusal("a dry run's id is 16 hex digits");
+    const c = Array.isArray(n) && n.length === 6 && n.every((x) => Number.isSafeInteger(x) && x >= 0) ? n as number[] : null;
+    if (ask && !c) throw new Refusal("a dry run card takes six whole numbers");
+    if (ask && c && (c[0] - c[3] - c[1] - c[2] < 0 || c[4] > c[3] || c[5] > c[3])) throw new Refusal("a dry run card's counts don't add up");
+    const open = Object.entries(this.d.load().messages).filter(([, m]) => m.feedDry && !m.outcome);
+    const prior = ask ? open.find(([, m]) => m.feedDry!.id === id) : undefined;
+    if (prior) return { status: "open", message: prior[0] };
+    if (ask && this.stopped().stopped) return { status: "stopped" };
+    let msg: any;
+    if (ask && c) {
+      const [rowsIn, term, word, up, vocab, allow] = c, other = rowsIn - up - term - word;
+      const text = `**Your site is paused: turn the new filter run on?**\nOf ${rowsIn} rows, ${up} would go up and ${rowsIn - up} stay home (${term} for a private term, ${mixed ? `${word + other} for an unknown word or another reason` : `${word} for an unknown or name-like word${other ? `, ${other} for another reason, such as a row skipped or with no line yet` : ""}`}).`
+        + (vocab || allow ? ` Of those going up, ${vocab} pass only through the large word list and ${allow} only through your allow list.` : "")
+        + " Your site stays as it is until you tap.";
+      msg = await this.post(text, rows([[[FEED_LABEL, `${FEED_PREFIX}${id}`]]], "k:"), { nonce: stableNonce("feed-dry", String(id)) });
+    }
+    const s = this.d.load();
+    for (const [old] of open) { const m = s.messages[old]; if (m && !m.outcome) { m.outcome = "replaced"; m.why = ask || retire === "replaced" ? "replaced by a newer filter run" : FEED_BACK_WHY; } }
+    if (msg) this.remember(s, msg, { kind: "notice", item: "none", question: `feed-dry:${id}`, posted: this.d.now(), expires: null, buttons: true,
+      labels: [FEED_LABEL], feedDry: { id: String(id) } });
+    this.d.save(s);
+    await this.stripAll(open.map(([old]) => old));
+    if (!msg) return { status: "retired" };
+    this.log(`a card to turn the site's dry run ${id} on went to him`);
+    return { status: "posted", message: String(msg.id) };
+  }
+  // His tap: the sender checked here too (only the owner, in his DM), never while stopped, and only for the dry run
+  // the feed is waiting on now (root's pending file, read by enableFeed). Anything else is a dead tap: nothing written.
+  private async feedTap(it: any, msgId: string): Promise<string> {
+    const rec = this.d.load().messages[msgId];
+    if (!rec?.feedDry || rec.outcome) return this.deadTap(it, msgId, rec?.why ?? "answered", rec?.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
+    const id = rec.feedDry.id;
+    let who = "";
+    try { who = await this.who(it); } catch { who = "check failed"; }
+    if (who) { await this.answer(it, ACK); this.log(`a tap to turn the site's dry run on was refused: ${who}`); return `refused: ${who}`; }
+    if (this.stopped().stopped) { await this.answer(it, ACK); await this.ephemeral(it, "Everything is stopped, so your site stays paused. The card is still up: tap it again once you turn things back on."); return "refused: stopped"; }
+    let r: { ok: boolean; why: string };
+    try { r = this.d.enableFeed ? this.d.enableFeed(id) : { ok: false, why: "the link can't reach the site feed here" }; }
+    catch (e) { r = { ok: false, why: String(e).slice(0, 60) }; }
+    if (!r.ok && r.why === FEED_STALE) {
+      const s = this.d.load(), m = s.messages[msgId];
+      if (m) { m.outcome = "replaced"; m.why = FEED_STALE; this.d.save(s); }
+      return this.deadTap(it, msgId, FEED_STALE, FEED_STALE_TAP);
+    }
+    await this.answer(it, ACK);
+    if (!r.ok) {
+      this.log(`his tap to turn the site's dry run ${id} on wasn't kept: ${r.why}`);
+      await this.ephemeral(it, `Your site wasn't turned on: ${r.why.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}. The card is still up: tap it again once that's fixed.`);
+      return "refused";
+    }
+    const content = withLine(String(it.message?.content ?? ""), "Turned on. Your site updates within a few minutes.");
+    let edited = false;
+    try { const { dm } = await this.identity(); await this.rest("PATCH", `/channels/${dm}/messages/${msgId}`, { content, components: [], allowed_mentions: { parse: [] } }); edited = true; }
+    catch (e) { this.log(`couldn't mark the site's dry run card done: ${String(e).slice(0, 80)}`); }
+    const s = this.d.load();
+    const m = s.messages[msgId];
+    if (m) { m.outcome = "answered"; m.why = "answered"; m.label = FEED_LABEL; m.buttons = !edited; if (edited) m.digest = digest(content, []); }
+    this.d.save(s);
+    this.log(`his tap turned the site's dry run ${id} on`);
+    return "feed on";
   }
 
   // -- the drill switch (Keeper 0.1.13, drill.ts) --
@@ -3518,7 +3611,7 @@ export class Link {
     // Component taps only ever come for the app's own messages, so one the link doesn't
     // know is an old card of ours: take its buttons off.
     if (!rec) return this.deadTap(it, msgId, "not a card the link knows");
-    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome);
+    if (rec.outcome) return this.deadTap(it, msgId, rec.why ?? rec.outcome, rec.feedDry && rec.outcome === "replaced" ? FEED_STALE_TAP : EXPIRED_TAP);
     if (digest(it.message.content ?? "", it.message.components) !== rec.digest) {
       await this.answer(it, ACK);
       this.log("tap refused: card was changed after it was posted");
@@ -3532,6 +3625,8 @@ export class Link {
     if (rec.rotation && cid === `${ROTATION_PREFIX}${rec.rotation.id}`) return this.underKey(`rotation:${rec.rotation.id}`, () => this.rotationTap(it, msgId));
     // Keeper 0.1.13: his tap on a drill card, under that card's own lock
     if (rec.drill && cid === `${DRILL_PREFIX}${rec.drill.mode}`) return this.underKey(`drill:${rec.drill.mode}`, () => this.drillTap(it, msgId));
+    // Cain 0.35.7: his tap on the site feed's dry run card, under that card's own lock
+    if (rec.feedDry && cid === `${FEED_PREFIX}${rec.feedDry.id}`) return this.underKey(`feed:${rec.feedDry.id}`, () => this.feedTap(it, msgId));
     // Keeper 0.1.15: his Clear tap on a refused-drill page, under the drill's own lock
     if (rec.drillPage?.clear && cid === DRILL_CLEAR) return this.underKey("drill:clear", () => this.drillClearTap(it, msgId));
     // Keeper 0.1.11: his tap on a retry card, under that card's own lock
@@ -4041,7 +4136,7 @@ export class Link {
 
   // A tap on a card that stopped mattering: the card shows what happened, loses its
   // buttons in place, and he's told, to him alone, that nothing was done.
-  private async deadTap(it: any, msgId: string, why: string): Promise<string> {
+  private async deadTap(it: any, msgId: string, why: string, say: string = EXPIRED_TAP): Promise<string> {
     const rec = this.d.load().messages[msgId];
     const line = outcomeLine(rec);
     const content = String(it.message?.content ?? "");
@@ -4056,7 +4151,7 @@ export class Link {
     if (ok) { r.digest = digest(shown, []); r.off = this.d.now(); }
     if (!r.labels) r.labels = labelsOf(it.message?.components);
     this.d.save(s);
-    await this.ephemeral(it, EXPIRED_TAP);
+    await this.ephemeral(it, say);
     this.log(`tap on a card that stopped mattering (${why}): answered in place`);
     return `dead: ${why}`;
   }

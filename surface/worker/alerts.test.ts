@@ -72,11 +72,11 @@ function restart() {
 
 // An upload showing these questions, newest first; `more` more are only counted.
 let seq = 0;
-async function upload(ids: number[], { more = 0, words = "Which day?", same = false } = {}) {
+async function upload(ids: number[], { more = 0, words = "Which day?", same = false, view = {} as object } = {}) {
   if (!same) seq++;
   const at = new Date(now).toISOString();
   const waiting = ids.map((n) => ({ text: words, link: `https://discord.com/channels/@me/${q(0)}/${q(n)}`, posted: at, item: null }));
-  const candidate = { id: seq.toString(16).padStart(64, "0"), made_at: at, received_at: at, key_id: "k", revision: { seq, commit: "c".repeat(40), policy: "7".repeat(64) }, snapshot: { version: 5, waiting, waiting_more: more } };
+  const candidate = { id: seq.toString(16).padStart(64, "0"), made_at: at, received_at: at, key_id: "k", revision: { seq, commit: "c".repeat(40), policy: "7".repeat(64) }, snapshot: { version: 5, waiting, waiting_more: more, ...view } };
   const res = await store.fetch(new Request("https://store/latest", { method: "PUT", body: JSON.stringify({ candidate, active_keys: ["k"] }) }));
   return ((await res.json()) as { result: string }).result;
 }
@@ -154,6 +154,18 @@ test("several at once are one alert; an old one coming into view past the 50 sho
   await ring();
   await upload([9, 8, 6], { more: 2 });
   expect(await ring()).toEqual([]);
+});
+
+test("a version 8 view brings alerts for its questions alone: what is overdue or put off, or that it can't be told, never does", async () => {
+  await post(PHONE, true);
+  const [none, late] = [{ count: 0, list: [] }, { count: 1, list: [{ item: null, days: 3 }] }];
+  await upload([1], { view: { version: 8, overdue: null, later: null } });
+  for (const overdue of [none, late, null]) {
+    await upload([1], { view: { version: 8, overdue, later: overdue && { unwritten: 1, excluded: 0, list: [] } } });
+    expect([overdue, alarm, await ring()]).toEqual([overdue, null, []]);
+  }
+  await upload([2, 1], { view: { version: 8, overdue: null, later: null } });
+  expect([await ring(), await last()]).toEqual([[PHONE], [q(2)]]);
 });
 
 test("answered before it goes out: in the new snapshot, or on its way from the site, brings nothing", async () => {

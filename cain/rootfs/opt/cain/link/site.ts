@@ -1062,14 +1062,15 @@ export class SiteAnswers {
         this.log("the site's Worker reads the conversation; talking from his site is on");
         void this.talkRefresh();
       }
+      const j: any = await r.json();
+      const list = Array.isArray(j) ? j : j?.entries;
+      if (!Array.isArray(list)) throw new Error("not a list of entries");
+      // Review of 0.35.8: only an answer whose body passed its checks moves overdue-live; a malformed one changes nothing.
       const eight = readsVersion(r.headers.get(READS_HEADER), 8);
       if (eight !== this.d.store.overdueLive()) {
         this.d.store.markOverdueLive(eight, this.d.now());
         this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
       }
-      const j: any = await r.json();
-      const list = Array.isArray(j) ? j : j?.entries;
-      if (!Array.isArray(list)) throw new Error("not a list of entries");
       entries = (list as QueueEntry[]).filter((e) => e && Number.isSafeInteger(e.seq)).sort((x, y) => x.seq - y.seq);
     } catch (e) { this.failed(String(e)); return 0; }
     let n = 0;

@@ -1,5 +1,5 @@
 // Snapshot version 8 (shared/v8.ts): version 7 plus the overdue promises and what is put off. Built only when the
-// waiting file carries `overdue`, which the App's feed adds once the Worker reads version 8.
+// overdue promises are handed in (--overdue), which the App's feed does once the Worker reads version 8.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, cpSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { canonical, SCHEMA_V8, wellFormed } from "../shared/canonical";
 import { keyList, verifyVerdict } from "../shared/snapshot";
 import { SIGNED_FIELDS_V8 } from "../shared/v8";
-import { buildSnapshot, checkSigned, laterOf, LATE_MAX, LATER_MAX, makeKeyPair, makePolicy, parseSite, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
+import { buildSnapshot, checkSigned, laterOf, LATE_MAX, LATER_MAX, makeKeyPair, makePolicy, parseOverdue, parseSite, parseWaiting, plainSignedCopy, privateKey, signSnapshot, type LateIn, type SignedV7 } from "./lib";
+import { overdueFile } from "../../cain/rootfs/opt/cain/feed/core";
+import { main } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
 const policy = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
@@ -18,7 +20,7 @@ const inbox = Buffer.alloc(65, 4).toString("base64");
 const HEAD = "# Later\n\n| Id | Area | Title | Asked | Written |\n|---|---|---|---|---|\n";
 const day = (d: string) => `${d}T00:00:00.000Z`;
 const read = (rows: string) => laterOf(HEAD + rows, policy, NOW.getTime());
-const waiting = (overdue: unknown, talk: unknown = { inbox, thread: [] }) => JSON.stringify({ live: 7, dm: "100000000000000001", rows: [], ...(overdue === undefined ? {} : { overdue }),
+const waiting = (talk: unknown = { inbox, thread: [] }) => JSON.stringify({ live: 7, dm: "100000000000000001", rows: [],
   site: { v: 1, seq: 3, offers: {}, answers: [], devices: [], pending: null, talk } });
 const record = (later: string | null) => {
   const dir = mkdtempSync(join(tmpdir(), "later-"));
@@ -26,7 +28,7 @@ const record = (later: string | null) => {
   if (later !== null) writeFileSync(join(dir, "state", "later.md"), later);
   return dir;
 };
-const build = (later: string | null, overdue: LateIn[] | null | undefined, talk?: unknown) => buildSnapshot(record(later), policy, NOW, null, undefined, null, parseWaiting(waiting(overdue, talk)));
+const build = (later: string | null, overdue: LateIn[] | null | undefined, talk?: unknown) => buildSnapshot(record(later), policy, NOW, null, undefined, null, { ...parseWaiting(waiting(talk)), overdue });
 
 describe("what is put off, from the record", () => {
   test("each row is listed with its days, or counted: no title yet, or held back", () => {
@@ -94,10 +96,26 @@ describe("version 8 built, signed and checked", () => {
     ] as const) expect(() => checkSigned(bad, policy)).toThrow(why);
   });
 
-  test("the waiting file's overdue is null or a list of items and days late; anything else is null, and holds nothing up", () => {
-    expect([parseWaiting(waiting(null)).overdue, parseWaiting(waiting([{ item: "P1", days: 2, text: "x" }])).overdue, "overdue" in parseWaiting(waiting(undefined))]).toEqual([null, [{ item: "P1", days: 2 }], false]);
-    expect(parseWaiting(waiting(Array(LATE_MAX).fill({ item: "P1", days: 2 }))).overdue).toHaveLength(LATE_MAX);
-    for (const bad of [3, {}, [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }], Array(LATE_MAX + 1).fill({ item: "P1", days: 2 })]) expect(parseWaiting(waiting(bad)).overdue).toBeNull();
+  test("the overdue file is null or a count with its list; one that doesn't add up or can't be read is null, never an empty list, and holds nothing up; the feed's own file reads back", () => {
+    for (const l of [null, [], [{ item: "P1", days: 2 }]]) expect(parseOverdue(() => overdueFile(l))).toEqual(l);
+    const late = (list: unknown, count: unknown = Array.isArray(list) ? list.length : 1) => parseOverdue(() => JSON.stringify({ count, list }));
+    expect([late([]), late([{ item: "P1", days: 2, text: "x" }]), late(Array(LATE_MAX).fill({ item: "P1", days: 2 }))?.length]).toEqual([[], [{ item: "P1", days: 2 }], LATE_MAX]);
+    for (const bad of [null, {}, [null], [{ item: "P1" }], [{ item: 1, days: 2 }], [{ item: "P1", days: 0 }], Array(LATE_MAX + 1).fill({ item: "P1", days: 2 })]) expect(late(bad)).toBeNull();
+    for (const n of [0, 2, "1", null]) expect(late([{ item: "P1", days: 2 }], n)).toBeNull();
+    for (const text of ["null", "[]", "3", "{", ""]) expect(parseOverdue(() => text)).toBeNull();
+  });
+
+  test("with no rows waiting on him, on the command line: version 8 only with --overdue, read from that file alone; the feed's own file reads back, and a missing one is null", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "overdue-")), at = (f: string) => join(dir, f), rec = record(ROWS);
+    writeFileSync(at("key"), key.privatePem);
+    writeFileSync(at("waiting"), JSON.stringify({ ...JSON.parse(waiting()), overdue: [{ item: "P206", days: 40 }] }));
+    writeFileSync(at("late"), overdueFile([{ item: "P206", days: 9 }, { item: "P999", days: 1 }]));
+    const run = async (...more: string[]) => [await main(["--record", rec, "--private-terms", join(FIX, "private-terms.txt"), "--config", join(FIX, "exporter.json"), "--key", at("key"), "--out", at("out"), ...more]),
+      JSON.parse(readFileSync(at("out"), "utf8"))].map((x) => (typeof x === "number" ? x : [x.version, x.overdue]));
+    expect(await run("--waiting", at("waiting"))).toEqual([0, [7, undefined]]);
+    expect(await run("--waiting", at("waiting"), "--overdue", at("late"))).toEqual([0, [8, { count: 2, list: [{ item: "P206", days: 9 }, { item: null, days: 1 }] }]]);
+    expect(await run("--waiting", at("waiting"), "--overdue", at("gone"))).toEqual([0, [8, null]]);
+    expect((await run("--overdue", at("late")))[0]).toBe(2);
   });
 });
 
@@ -105,7 +123,7 @@ describe("version 8 built, signed and checked", () => {
 describe("one bad row never stops an upload", () => {
   const BAD = ["Cafe\u200d\u0301 plan", "Cafe\u00ad\u0301", "\u0301x", "a\u0007b", "x\u0085y", "\ufeffTitle", "\ufdfa\ufdfa\ufdfa\ufdfa", "a\u2028b", "\u202eabc", "\ud800", "\u1100\u00ad\u1161",
     "+275760-09-12T00:00:00Z", "-000001-01-01", "0000-00-00", "Feb 31", "__proto__", "x".repeat(5000), "#private", "$5", "|", "\\"];
-  const signs = (dir: string, w = waiting([{ item: "P206", days: 9 }])) => signSnapshot(buildSnapshot(dir, policy, NOW, null, undefined, null, parseWaiting(w)).snapshot, pk, policy) as SignedV7;
+  const signs = (dir: string, w = waiting()) => signSnapshot(buildSnapshot(dir, policy, NOW, null, undefined, null, { ...parseWaiting(w), overdue: [{ item: "P206", days: 9 }] }).snapshot, pk, policy) as SignedV7;
   test("a bad text in any cell of a put-off row: it signs, and the rows beside it are there (an open row's: v4.test.ts)", () => {
     for (const n of [0, 1, 2, 3, 4]) for (const bad of BAD) {
       const cells = ["L002", "home", "Sort the garage", "Nov 20", "2026-12-05"].map((c, i) => (i === n ? bad : c));
@@ -125,7 +143,7 @@ describe("one bad row never stops an upload", () => {
       const rows = [bad, "Is this one?", "And this one?"].map((text, i) => ({ message: m(i + 1), text, posted: NOW.getTime() - i * 1000, item: null }));
       let got: unknown;
       try {
-        const s = signs(record(null), JSON.stringify({ live: 7, dm: "100000000000000001", rows, overdue: [], site }));
+        const s = signs(record(null), JSON.stringify({ live: 7, dm: "100000000000000001", rows, site }));
         got = [s.waiting.length, s.waiting.slice(1).map((r) => r.text), s.devices.some((d) => d.label === "Phone")];
       } catch (e) { got = String(e); }
       expect([bad, got]).toEqual([bad, [3, ["Is this one?", "And this one?"], true]]);
