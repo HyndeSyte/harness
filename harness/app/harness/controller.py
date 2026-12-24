@@ -44,6 +44,7 @@ from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAbort
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
+from .undo_target import Asked
 
 log = logging.getLogger("harness.controller")
 
@@ -3356,7 +3357,7 @@ class Controller:
                 + ("" if h.message else " Name the message it rests on with --message <its id>."))
             return
         if h.undo:
-            self._undo_handover(h, str(m["id"]))
+            self._undo_handover(h, self._undo_asked(h, m, msgs, owner))
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
         if reply_to and self.mail_dates is not None:
@@ -3447,17 +3448,35 @@ class Controller:
             self.ledger.event("job_change_again", {"job": job_id}, db=db)
         return True
 
-    def _undo_handover(self, h, asked_in: str) -> None:
+    def _undo_asked(self, h, m: dict, msgs: list[dict], owner: int) -> Asked:
+        """When he asked for an undo, and what that message answers."""
+        card = self._discord_words(m, msgs, owner)[2]
+        ref = m.get("message_reference") or {}
+        to = str(ref.get("message_id") or "") if ref.get("type", 0) == 0 else ""
+        if card is not None:
+            row = self.ledger.outbound(owner, card)
+            job = row["job_id"] if row is not None else ""
+        else:                                                # a message of his that he answers himself
+            row = self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND chat_id=?",
+                                         (int(to), owner)).fetchone() if to.isdigit() else None
+            job = row["id"] if row is not None else ""
+        return Asked(
+            id=str(m["id"]), at=datetime.fromisoformat(m["timestamp"]), ref_at=snowflake_time(h.undo),
+            reply_at=snowflake_time(to), job=job or "", card=card is not None,
+            mail=card is not None and self.mail_dates is not None and self.mail_dates.card_row(card) is not None)
+
+    def _undo_handover(self, h, asked: Asked) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
         the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
-        did; Cain hears how it went once its receipt is out. Review fix: `asked_in` is his message asking for it
-        (read and found fresh above). What it took is kept as undo_for:<that id>, and a repeat for the same message
-        is answered from that record, never resolved again (a retried "undo that" never undoes a second change)."""
+        did; Cain hears how it went once its receipt is out. Review fix: `asked` is his message asking for it
+        (read and found fresh above). What it took is kept as undo_for:<its id>, and a repeat for the same message
+        is answered from that record, never resolved again (a retried "undo that" never undoes a second change). An
+        answer that nothing was undone is never kept: it may be asked again, better."""
         cc = self.calendar_change
         if cc is None or not cc.on():
             h.finish("refused", "Changing calendar events is off, so nothing was undone.")
             return
-        key = f"undo_for:{asked_in}"
+        key = f"undo_for:{asked.id}"
         try:
             done = json.loads(self.ledger.get_meta(key) or "null")
         except ValueError:
@@ -3479,8 +3498,8 @@ class Controller:
                 h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
                          + "). Nothing more was undone.")
             return
-        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
-        if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
+        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id, asked)
+        if status not in ("stopped", "nothing"):     # nothing taken: asked again once he turns back on, or says which
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
                                                       "ref": h.undo}), db)
@@ -3504,7 +3523,7 @@ class Controller:
             if any(r["state"] not in ("sent", "dead") for r in rows):
                 continue
             sent = [r for r in rows if r["state"] == "sent"]
-            said = "\n\n".join(render.plain(r["text"]) for r in sent) or words
+            said = "\n\n".join([words] + [render.plain(r["text"]) for r in sent])     # which change, then how it went
             state = (row["undo_state"] if row is not None else "") or "none"
             h.finish("undone" if state == "undone" else "undo " + state, said,
                      cards=[int(r["message_id"]) for r in sent if r["message_id"]],

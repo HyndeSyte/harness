@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, undo_target)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -9469,39 +9469,14 @@ class CalendarChange:
                 return "There's nothing to undo there."
         return "Undoing it now."
 
-    def undo_by_words(self, ref: str, chat_id: int | None = None) -> tuple[str, str, str | None]:
-        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the last change still open to undo,
-        or (`ref` a Discord message id of his) the newest one made from that message. (status, words for Cain, the
-        change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
-        carried out on the next tick (_undo), with its receipt."""
-        args: tuple = ()
-        where = ""
-        if ref and ref != "last":
-            job = self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND (? IS NULL OR chat_id=?)",
-                                         (int(ref), chat_id, chat_id)).fetchone() if ref.isdigit() else None
-            if job is None:
-                return "nothing", "I have no change from that message of his, so nothing was undone.", None
-            ids = self._family_ids(job["id"])
-            where = f" AND x.job_id IN ({','.join('?' * len(ids))})"
-            args = tuple(ids)
-        if not where:
-            # Review fix: "last" is the newest change whose undo is open or already under way, so a second "undo
-            # that" while the first is requested or settling never reaches past it to the next older change.
-            row = self.ledger.db.execute(
-                "SELECT x.* FROM calendar_changes x WHERE x.undo_state IN ('open','requested','undoing','settling')"
-                " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1").fetchone()
-            if row is not None and row["undo_state"] != "open":
-                return "undoing", "That undo is already under way.", None
-        else:
-            row = self.ledger.db.execute(
-                "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
-                + " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1", args).fetchone()
+    def undo_by_words(self, ref: str, chat_id: int | None = None,
+                      asked: undo_target.Asked = undo_target.Asked()) -> tuple[str, str, str | None]:
+        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the one change he can mean
+        (undo_target.find: `ref` is "last", a Discord message id or a change's number), or nothing. (status, words for Cain, the change's proposal id or None when nothing is undone). It runs
+        like a tap on Undo did: undo_state 'requested', carried out on the next tick (_undo), with its receipt."""
+        row, status, words = undo_target.find(self, ref or "last", asked, chat_id, timedelta(seconds=UNDO_TTL_S))
         if row is None:
-            busy = self.ledger.db.execute(
-                "SELECT 1 FROM calendar_changes x WHERE x.undo_state IN ('requested','settling')" + where + " LIMIT 1",
-                args).fetchone()
-            return ("undoing", "That undo is already under way.", None) if busy else \
-                ("nothing", "There's no change of his left to undo there, so nothing was undone.", None)
+            return status, words, None
         what = self._undo_words([row])
         if commands.is_paused(self.ledger):
             with self.ledger.tx() as db:
@@ -9514,7 +9489,7 @@ class CalendarChange:
                 self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
         if not took:
             return "nothing", "There's nothing to undo there.", None
-        return "undoing", f"Undoing {what}.", row["proposal_id"]
+        return "undoing", f"Undoing {what}, from {self._local(row['created_at'])}.", row["proposal_id"]
 
     def start_over(self, pid: str, again: bool) -> str:
         """His Try again (after the calendar refused its own safety check) or Start again from now (after

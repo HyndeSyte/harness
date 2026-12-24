@@ -112,7 +112,8 @@ def _message_id(value) -> str:
 
 def _undo_ref(value) -> str:
     """0.28.0: what an undo handover names: "last" (his last change still open to undo) or one of his Discord message
-    ids (the newest change made from that message), or nothing."""
+    ids (the newest change made from that message), or the number an earlier answer gave a change
+    (undo_target.number), or nothing."""
     text = str(value or "").strip().lower()
     return text if text == "last" else _message_id(text)
 

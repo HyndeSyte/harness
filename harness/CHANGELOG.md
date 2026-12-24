@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.6
+
+- **"Undo that" now works for a change you made by tapping a card.** Before, it could answer that nothing was undone, and asking again gave the same answer. If you reply to a message with "undo that", the change that message is about is the one undone.
+- **It undoes only what you can have meant.** When more than one change fits, when your last request changed nothing, when a date from your mail went on since, or when the newest change is over a week old, nothing is undone and Cain asks which one you mean.
+- **You're told which change was undone,** with the time it was made.
+- **Dates that go on from your mail by themselves** still come off with the Undo button on their own message.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.

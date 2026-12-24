@@ -333,7 +333,8 @@ for the Family calendar. The app can't turn that off. Each phone's own Calendar 
 
 Since 0.29.0, with Cain in front: Cain builds each change from your words and hands it over, and it
 is done with no card and no button; Cain tells you "Done" with what changed, and "undo that" puts it
-back. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
+back, a change you made by tapping a card too. When it can't tell which change you mean, nothing is
+undone and Cain asks you. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
 change that reaches past the day you named when your message didn't say "every week", "from now on"
 or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
 with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
