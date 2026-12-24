@@ -235,6 +235,18 @@ describe("the page", () => {
     expect(text("find-o")).toBe("Find it in your mail: “<img src=x onerror=alert(1)>”, from <i>Sender</i>.");
     expect(container.querySelectorAll("b, i, img, a[href], script").length).toBe(0);
   });
+  test("a site name, a number or an address in a line stays text: the page makes no link of it", () => {
+    const named = listOf([m("z", { what: "Reply to Zebra.example", who: "Zebra.example", subj: "form.pdf for dana@zebra.example, call 555 0100" })]);
+    const { container } = show(named);
+    tap("matter-z");
+    expect([label("matter-z"), text("find-z")]).toEqual(["First. Reply to Zebra.example. Zebra.example · since Tuesday · keeps waiting", "Find it in your mail: “form.pdf for dana@zebra.example, call 555 0100”, from Zebra.example."]);
+    const links = "a, [href]";
+    expect(container.querySelectorAll(links).length).toBe(0);
+    cleanup();
+    show(named, {}, <Home />);
+    const row = screen.getByTestId("mail-row");
+    expect([row.textContent, row.matches(links), row.querySelectorAll(links).length]).toEqual([expect.stringContaining("Mail: Zebra.example is waiting"), false, 0]);
+  });
   test("only seeing the list quiets Home's row: not a page behind another, a hidden tab, or a list in doubt", () => {
     const l = listOf([school, dana]);
     const see = jest.fn();
