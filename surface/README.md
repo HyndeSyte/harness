@@ -1085,11 +1085,14 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - The week counts events, never work: a day's work is one quiet line. A day is "Busy" by what is his to be at. A week with
   nothing in it is one line, and it says plainly that there is nothing only when every calendar was read whole and lately.
+  When the copy ends before the seventh day, or before the end of the five weeks, the title says "through Thursday" or
+  "through January 7". A day that holds only work still says what may be missing on it.
   On a desktop the five weeks sit beside today and tomorrow, and the week's days side by side.
 - Five weeks start on this week's Sunday. Each day is its date and a dot for each event, never told apart; work is not a dot, and
   the line under the grid says so. What lasts several days is a band, two deep at most (a third is counted as a dot). Its name is
   said once, whole: in the first piece it fits (`nameAt`), else on a line of its own under the widest. A screen reader hears each
-  day in words, its trips named on every one. A day gone by, or one past the end of the copy, is only a date.
+  day in words, every trip named on each of its days, the third too. A day gone by, or one past the end of the copy, is only a
+  date, and a screen reader is told which. The line under the grid says when his own calendar or Family wasn't read.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
   It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
   old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is
@@ -1118,7 +1121,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
-  One of his own marked free (`f`) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
+  One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
   day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
   time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.

@@ -7,9 +7,9 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
+import { awayLine, bandsOf, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
 import { CALENDAR_KEY } from "../src/calendar-keep";
-import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
+import { CalendarContext, CALENDAR_OFF, fetchParcel, useCalendar, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeDays, makeFixture } from "../src/dev/fixture";
@@ -25,7 +25,8 @@ jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchPar
 let mockWidth = 390;
 Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 let mockState: BoardState;
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
+const mockNow = jest.fn(() => mockState.now);
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockNow() }));
 
 import Days from "../src/app/days";
 import Home from "../src/app/index";
@@ -94,6 +95,27 @@ describe("a parcel as days", () => {
     expect(times(day.list[0], day)[0]).toBe("All day");
   });
 
+  test("an all-day event ends the day before its end: one day is never two, over the clocks changing and a year's end too", () => {
+    // Each day that lists it, and what it says there. Home is New York, whose clocks change on March 14 and November 7.
+    const days = (s: string, e: string, from = plusDays(s, -2)) => {
+      const d: DaysAhead = { ...daysOf([], { tz: "America/New_York" }), events: [ev("t", s, e)], from, to: plusDays(from, 12) };
+      return Array.from({ length: 13 }, (_, n) => dayOf(d, entries(d), plusDays(from, n))!).flatMap((x) => (x.list.length ? [`${x.day.slice(5)} ${dayCount(x.list[0], x)}`] : []));
+    };
+    const one = ["2027-01-05", "2027-03-13", "2027-03-14", "2027-11-06", "2027-11-07", "2026-12-31"];
+    expect(one.map((s) => days(s, plusDays(s, 1)))).toEqual(one.map((s) => [`${s.slice(5)} null`]));
+    expect(days("2027-01-06", "2027-01-08")).toEqual(["01-06 Day 1 of 2", "01-07 Day 2 of 2"]);
+    expect(days("2027-03-13", "2027-03-16")).toEqual(["03-13 Day 1 of 3", "03-14 Day 2 of 3", "03-15 Day 3 of 3"]);
+    expect(days("2027-11-06", "2027-11-09")).toEqual(["11-06 Day 1 of 3", "11-07 Day 2 of 3", "11-08 Day 3 of 3"]);
+    expect(days("2026-12-30", "2027-01-02", "2026-12-31")).toEqual(["12-31 Day 2 of 3", "01-01 Day 3 of 3"]);
+  });
+
+  test("a mark counts only as true itself, and free only on his own calendar", () => {
+    const his = (over: object) => entries({ ...daysOf([]), events: [ev("a", at(5, 10), at(5, 11), over)] })[0].his;
+    expect([{}, { f: true }, { f: "no" }, { f: 1 }].map(his)).toEqual([true, false, true, true]);
+    expect([{}, { h: true }, { h: "false" }, { h: 1 }, { h: true, f: true }].map((o) => his({ c: "family", ...o }))).toEqual([false, true, false, false, true]);
+    expect(["drive", "school"].map((c) => his({ c, f: true }))).toEqual([true, true]);
+  });
+
   // Every calendar read whole and lately, work with a time in it or none.
   const all = { read: { me: made, family: made, work: made } };
   const week = (d: DaysAhead, at = now) => weekOf(d, entries(d), todayAt(d, at), at);
@@ -113,7 +135,16 @@ describe("a parcel as days", () => {
     // Busy is by what is his to be at: a day full of Family's own, or of things marked free, isn't his busy day.
     const five = (o: Partial<DayEvent>) => daysOf([1, 2, 3, 4, 5].map((n) => ev(`e${n}`, at(8, 8 + n), at(8, 9 + n), o)), all);
     expect([five({}), five({ c: "family", h: true }), five({ c: "family" }), five({ f: true })].map((d) => say(d))).toEqual(["Busy Friday", "Busy Friday", "Five things this week", "Five things this week"]);
-    // A week the copy doesn't reach the end of is only as long as it holds.
+    // A week the copy doesn't reach the end of says how far it goes, whatever is in it.
+    const short = { to: "2027-01-07" };
+    expect([daysOf(two, { ...work, ...short }), daysOf([], { ...all, ...short }), daysOf([], { ...work, ...short }), daysOf([], { ...all, to: "2027-01-10" })].map((d) => say(d))).toEqual([
+      "Two things through Thursday", "Nothing on your calendar through Thursday", "Only work through Thursday", "Nothing on your calendar through Sunday",
+    ]);
+    // What was read is asked of every day, not the first.
+    const later = week(daysOf([], work)).map((d, n) => (n < 6 ? d : { ...d, read: { ...d.read, family: false } }));
+    expect(weekHeading(later, false)).toBe("Some of this week may be missing");
+    expect(weekHeading(later.map((d) => ({ ...d, list: [] })), false)).toBe("Nothing on your own calendar or your work calendar this week");
+    // Only as long as it holds.
     expect(week(daysOf([], { ...work, to: "2027-01-07" })).map(workLine)).toEqual([null, "Work from 9:00 AM to 10:00 AM", null]);
   });
 
@@ -470,6 +501,25 @@ describe("the page", () => {
     expect(label("day-8")).toBe("Friday, January 8. Nothing in this copy");
   });
 
+  test("a day with only work still says what may be missing, on the week and in the five weeks", () => {
+    const say = (read: Partial<DaysAhead["read"]>, clock = now) => {
+      cleanup();
+      show(daysOf([], { read: { me: made, family: made, work: made, ...read }, work: [[at(6, 13), at(6, 14)]] }), {}, clock);
+      tap("view-week");
+      const week = [text("day-6")!.replaceAll("\u00a0", " "), label("day-6")];
+      tap("view-five");
+      return [...week, label("cell-2027-01-06")];
+    };
+    const [day, work] = ["Wednesday, January 6. ", "Work from 1:00 PM to 2:00 PM"];
+    const told = (line: string) => [`Wed6${line}${work}`, `${day}${line}. ${work}`, `${day}${line}. ${work}`];
+    expect(say({ family: null })).toEqual(told("Events may be missing"));
+    expect(say({ me: null })).toEqual(told("Events may be missing"));
+    expect(say({ work: at(5, 1) })).toEqual(told("Work times may be missing"));
+    expect(say({})).toEqual([`Wed6${work}`, `${day}${work}`, `${day}${work}`]);
+    // An old copy, all read when it was made, claims nothing more.
+    expect(say({}, new Date(now.getTime() + 2 * 3_600_000))).toEqual([`Wed6${work}`, `${day}${work}`, `${day}${work}`]);
+  });
+
   test("a week with nothing in it is one line, by what was read", () => {
     const one = (d: DaysAhead, at = now) => {
       show(d, {}, at);
@@ -516,6 +566,62 @@ describe("the page", () => {
     expect(text("heading")).toBe("Thursday, January 7");
     tap("all-week");
     expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-07"));
+  });
+
+  test("three trips on one day: two are bands, the third a dot, and every one is named to a screen reader", () => {
+    const trip = (k: string, s: string, e: string) => ev(k, s, e, { t: `Trip ${k}` });
+    show(daysOf([trip("a", "2027-01-02", "2027-01-08"), trip("b", "2027-01-05", "2027-01-09"), trip("c", "2027-01-06", "2027-01-08"), ev("d", "2027-01-06", "2027-01-07")], { read: { me: made, family: made, work: made } }));
+    tap("view-five");
+    expect(screen.getAllByTestId("band")).toHaveLength(2);
+    expect(within(screen.getByTestId("cell-2027-01-06")).getAllByTestId("dot")).toHaveLength(2);
+    // The first began before the copy and the grid.
+    expect(label("cell-2027-01-06")).toBe("Wednesday, January 6. Four things. Trip a, Day 5 of 6. Trip b, Day 2 of 4. Trip c, Day 1 of 2");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. One thing. Trip b, Day 4 of 4");
+  });
+
+  test("a trip's band covers its own days over a year's end and the clocks changing", () => {
+    const bands = (today: string, s: string, e: string) => {
+      const d: DaysAhead = { ...daysOf([], { tz: "America/New_York" }), events: [ev("t", s, e)], from: today, to: plusDays(today, 40) };
+      return fiveWeeks(d, entries(d), today, null).flatMap((row) => bandsOf(row).map((b) => [row[b.from].date, row[b.to].date]));
+    };
+    expect(bands("2026-12-29", "2026-12-24", "2027-01-05")).toEqual([["2026-12-29", "2027-01-02"], ["2027-01-03", "2027-01-04"]]);
+    expect(bands("2027-03-01", "2027-03-13", "2027-03-16")).toEqual([["2027-03-13", "2027-03-13"], ["2027-03-14", "2027-03-15"]]);
+    expect(bands("2027-11-01", "2027-11-06", "2027-11-09")).toEqual([["2027-11-06", "2027-11-06"], ["2027-11-07", "2027-11-08"]]);
+  });
+
+  test("the five weeks say what isn't there: a day gone by, a day past the copy, a calendar not read", () => {
+    show(daysOf([ev("a", at(6, 9), at(6, 10))], { to: "2027-01-07", read: { me: made, family: made, work: made } }));
+    tap("view-five");
+    expect(text("heading")).toBe("One thing through January 7");
+    const bare = screen.getAllByTestId("bare").map((n) => n.textContent);
+    expect(bare).toHaveLength(32);
+    expect(bare.slice(0, 3)).toEqual(["Sunday, January 3. Gone by", "Monday, January 4. Gone by", "Friday, January 8. Not in this copy"]);
+    const key = (read: DaysAhead["read"]) => {
+      cleanup();
+      show(daysOf([ev("a", at(6, 9), at(6, 10))], { read }));
+      tap("view-five");
+      return text("five")!.slice(text("five")!.indexOf("Each dot"));
+    };
+    expect(key({ me: made, family: made, work: made })).toBe("Each dot is an event. Work times aren't counted.");
+    expect(key({ me: made, family: null, work: made })).toBe("Each dot is an event. Work times aren't counted. Not every calendar was read lately, so events may be missing.");
+    // Work is no dot, so an unread one leaves none out.
+    expect(key({ me: made, family: made, work: null })).toBe("Each dot is an event.");
+  });
+
+  test("away from home each day of the week and the five weeks says it is home's", () => {
+    show(daysOf([ev("a", at(6, 9), at(6, 10))], { tz: "Asia/Tokyo" }));
+    tap("view-week");
+    expect(label("day-6")).toMatch(/^Wednesday, January 6, home time\. One thing\. /);
+    tap("view-five");
+    expect(label("cell-2027-01-06")).toBe("Wednesday, January 6, home time. One thing");
+    expect(screen.getAllByTestId("bare")[0].textContent).toBe("Sunday, January 3, home time. Gone by");
+  });
+
+  test("the sample's clock runs only for the sample: what reads his calendar isn't drawn again each minute", () => {
+    const Reads = () => <>{useCalendar().state}</>;
+    mockNow.mockClear();
+    render(<Reads />);
+    expect(mockNow).not.toHaveBeenCalled();
   });
 
   test("a trip's name goes where all of it fits first, else under the widest piece", () => {

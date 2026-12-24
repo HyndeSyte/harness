@@ -308,6 +308,8 @@ describe("item words", () => {
     expect(askLine(first, now)).toBe("Outdoors · you asked 18 days ago");
     const listed = fx.items.find((i) => i.title === "Renew library card")!;
     expect(whenLine(listed, now)).toBe("Everything else · On the list 18 days");
+    // A time that can't be read gives no age at all.
+    expect(whenLine({ ...listed, since: "soon", last_moved: "soon" }, now)).toBe("Everything else");
   });
   test("what Send copies", () => {
     expect(talkText("Bike tune-up", " Yes, book me a tune-up slot this week. ")).toBe("About Bike tune-up: Yes, book me a tune-up slot this week.");

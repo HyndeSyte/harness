@@ -65,7 +65,7 @@ export function entries(days: DaysAhead): Entry[] {
   const trips = new Set(days.events.filter((e) => e.o && e.c === "drive" && !allDay(e)));
   const line = (e: DayEvent) =>
     out.set(e.k, {
-      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, e.e > e.s ? plusDays(e.e, -1) : e.s] : null, family: e.c === "family", work: false, his: e.c === "family" ? !!e.h : !e.f,
+      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, e.e > e.s ? plusDays(e.e, -1) : e.s] : null, family: e.c === "family", work: false, his: e.c === "family" ? e.h === true : e.c !== "me" || e.f !== true,
       leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
@@ -196,7 +196,9 @@ export function nameAt(rooms: number[], width: number | undefined): { at: number
   const fits = width === undefined ? -1 : rooms.findIndex((r) => r >= width);
   return fits >= 0 ? { at: fits, under: false } : { at: rooms.indexOf(Math.max(...rooms)), under: width !== undefined };
 }
-export const fiveHeading = (days: Day[]) => countHeading(days, "in five weeks", "the five weeks");
+// Up to its last day when the copy ends before the grid.
+export const fiveHeading = (days: Day[]) =>
+  countHeading(days, days.length + new Date(utcOf(days[0].day)).getUTCDay() < 35 ? `through ${monthDay(days[days.length - 1].day)}` : "in five weeks", "the five weeks");
 
 // Where a day stands in something that lasts several: "Day 2 of 4".
 export const dayCount = (e: Entry, d: Day) =>
@@ -259,21 +261,22 @@ export function workLine(d: Day): string | null {
   return `Work${w.length > 1 ? `, ${word(w.length)} times` : ""} from ${stamp(a, d)} to ${stamp(z, d)}`;
 }
 // An empty day in the week, short: "nothing" alone only when every calendar was read whole and lately. The page says above
-// the days which one wasn't. An old copy speaks only for itself.
-export const emptyDay = (d: Day, now: Date | null) => (!now ? "Nothing in this copy" : sure(d) ? "Nothing" : d.read.me || d.read.family ? "Nothing here" : "Events may be missing");
+// the days which one wasn't. An old copy speaks only for itself. With work on it, only what may be missing.
+export const emptyDay = (d: Day, now: Date | null) => (workLine(d) ? (!d.read.me || !d.read.family ? "Events may be missing" : d.read.work ? null : "Work times may be missing") : !now ? "Nothing in this copy" : sure(d) ? "Nothing" : d.read.me || d.read.family ? "Nothing here" : "Events may be missing");
 // The week in one line, by count alone: the one day that stands out (five things or more that are his to be at, and more
 // than any other), or how many things are here, Family's own included.
 export function weekHeading(week: Day[], away: boolean): string {
   const count = (d?: Day) => (d ? eventsOf(d).filter((e) => e.his).length : 0);
   const [first, second] = [...week].sort((a, b) => count(b) - count(a));
   if (count(first) >= 5 && count(first) > count(second)) return `Busy ${first === week[0] && !away ? "today" : weekday(first.day)}`;
-  return countHeading(week, "this week", "this week");
+  return countHeading(week, week.length < 7 ? `through ${weekday(week[week.length - 1].day)}` : "this week", "this week");
 }
 function countHeading(days: Day[], when: string, span: string): string {
   const n = new Set(days.flatMap((d) => eventsOf(d).map((e) => e.k))).size;
   if (n) return `${cap(things(n))}${days.every(sure) ? "" : " here"} ${when}`;
-  const { me, family, work } = days[0].read;
-  return days.some(workLine) ? (me && family ? `Only work ${when}` : `Some of ${span} may be missing`) : me || family || work ? nothing(days[0], when) : `Some of ${span} may be missing`;
+  const on = (k: keyof Read) => days.every((d) => d.read[k]);
+  const read = { me: on("me"), family: on("family"), work: on("work") };
+  return days.some(workLine) ? (read.me && read.family ? `Only work ${when}` : `Some of ${span} may be missing`) : read.me || read.family || read.work ? nothing({ ...days[0], read }, when) : `Some of ${span} may be missing`;
 }
 // Away from home a date is home's, and says so.
 export const dayName = (day: string, away: boolean) => `${longDay(day)}${away ? ", home time" : ""}`;

@@ -428,7 +428,7 @@ export const askedLine = (asked: string | null, now: Date) => asked && (Number.i
 // read); null when it says neither.
 export function ageLine(item: Item, now: Date): string | null {
   const asked = askedLine(item.asked, now);
-  if (!item.since || Number.isFinite(instant(item.asked))) return asked;
+  if (!Number.isFinite(instant(item.since)) || Number.isFinite(instant(item.asked))) return asked;
   const since = daysAgo(item.since, now);
   const listed = since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
   return asked ? `${asked} · ${listed[0].toLowerCase()}${listed.slice(1)}` : listed;

@@ -1,7 +1,7 @@
 // The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
 import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance, type LayoutChangeEvent } from "react-native";
-import { bandsOf, cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, monthShort, nameAt, opens, over, spoken, things, times, weekday, whole, workLine, type Band, type Cell, type Day, type Entry } from "../calendar";
+import { bandsOf, cap, clash, dayCount, dayName, emptyDay, eventsOf, leaveLine, mark, monthShort, nameAt, opens, over, spoken, things, times, weekday, whole, workLine, type Band, type Cell, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -149,7 +149,7 @@ export function Week({ week, today, now, columns, from, onDay }: { week: Day[]; 
   return (
     <View style={columns ? styles.columns : null} testID="week">
       {week.map((d) => (
-        <WeekDay key={d.day} day={d} today={d.day === today} empty={emptyDay(d, now)} column={columns} focus={from === d.day} onDay={onDay} />
+        <WeekDay key={d.day} day={d} today={d.day === today} name={dayName(d.day, !today)} empty={emptyDay(d, now)} column={columns} focus={from === d.day} onDay={onDay} />
       ))}
     </View>
   );
@@ -158,14 +158,14 @@ export function Week({ week, today, now, columns, from, onDay }: { week: Day[]; 
 // Work's line breaks before its times, so no "PM" stands alone. In a narrow column or large text it may break between the two times as well.
 const kept = (line: string, narrow: boolean) => line.replace(/from .*$/, (t) => (narrow ? t.replace(/ (?!to )/g, "\u00a0") : t.replaceAll(" ", "\u00a0")));
 
-function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today: boolean; empty: string; column: boolean; focus: boolean; onDay: (day: string) => void }) {
+function WeekDay({ day, today, name, empty, column, focus, onDay }: { day: Day; today: boolean; name: string; empty: string | null; column: boolean; focus: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const max = column ? 6 : 4;
   const [list, work, both] = [eventsOf(day), workLine(day), day.list.some((e) => clash(e, day)) ? "Some overlap" : null];
   const shown = list.length > max ? list.slice(0, max - 1) : list;
   const more = list.length > shown.length ? `${list.length - shown.length} more` : null;
-  const said = [today && "Today", longDay(day.day), list.length ? cap(things(list.length)) : !work && empty, ...shown.map((e) => spoken(e, day, null, null)), more, both, work];
+  const said = [today && "Today", name, list.length ? cap(things(list.length)) : empty, ...shown.map((e) => spoken(e, day, null, null)), more, both, work];
   return (
     <Press
       pressRef={useFocus(focus)}
@@ -194,7 +194,7 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
         ))}
         {more ? <T variant="subheadStrong" color={theme.muted}>{more}</T> : null}
         {both ? <T variant="subheadStrong">{both}</T> : null}
-        {list.length || work ? null : (
+        {list.length || !empty ? null : (
           <T variant="subhead" color={theme.muted}>
             {empty}
           </T>
@@ -224,6 +224,8 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
   const measure = (key: string, side: "width" | "height") => ({ nativeEvent: { layout } }: LayoutChangeEvent) =>
     setSize((was) => (Math.abs((was[key] ?? -1) - layout[side]) < 0.5 ? was : { ...was, [key]: layout[side] }));
   const banded = rows.map(bandsOf);
+  const start = today ?? rows.flat().find((c) => c.day)?.date ?? "";
+  const missed = rows.flat().some((c) => c.day && !(c.day.read.me && c.day.read.family));
   const trips = [...new Set(banded.flat().map((b) => b.e))];
   const names = new Map(
     trips.map((e) => {
@@ -261,7 +263,7 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
           <View key={row[0].date} style={{ borderTopWidth: 1, borderColor: theme.line }}>
             <View style={styles.cells}>
               {row.map((c, i) => (
-                <DayCell key={c.date} cell={c} today={c.date === today} now={now} banded={bands.filter((b) => b.from <= i && b.to >= i).map((b) => b.e)} height={CELL * scale + one + two} focus={from === c.date} onDay={onDay} />
+                <DayCell key={c.date} cell={c} today={c.date === today} name={dayName(c.date, !today)} gone={c.date < start} now={now} banded={bands.filter((b) => b.from <= i && b.to >= i).map((b) => b.e)} height={CELL * scale + one + two} focus={from === c.date} onDay={onDay} />
               ))}
             </View>
             <View {...unread} style={styles.bands}>
@@ -287,13 +289,13 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
         );
       })}
       <T variant="footnote" color={theme.muted} style={styles.key}>
-        {`Each dot is an event.${work ? " Work times aren't counted." : ""}`}
+        {`Each dot is an event.${work ? " Work times aren't counted." : ""}${missed ? " Not every calendar was read lately, so events may be missing." : ""}`}
       </T>
     </View>
   );
 }
 
-function DayCell({ cell: { date, day }, today, now, banded, height, focus, onDay }: { cell: Cell; today: boolean; now: Date | null; banded: Entry[]; height: number; focus: boolean; onDay: (day: string) => void }) {
+function DayCell({ cell: { date, day }, today, name, gone, now, banded, height, focus, onDay }: { cell: Cell; today: boolean; name: string; gone: boolean; now: Date | null; banded: Entry[]; height: number; focus: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   const ref = useFocus(focus);
@@ -306,10 +308,18 @@ function DayCell({ cell: { date, day }, today, now, banded, height, focus, onDay
       </T>
     </View>
   );
-  if (!day) return <View style={[styles.cellBox, styles.cell, { height }]}>{number}</View>;
+  if (!day) {
+    const bare = `${name}. ${gone ? "Gone by" : "Not in this copy"}`;
+    return (
+      <View {...(web ? null : { accessible: true, accessibilityLabel: bare })} style={[styles.cellBox, styles.cell, { height }]}>
+        {web ? <T style={styles.spoken} testID="bare">{bare}</T> : null}
+        {number}
+      </View>
+    );
+  }
   const list = eventsOf(day).filter((e) => !banded.includes(e));
   const all = eventsOf(day).length;
-  const said = [today && "Today", longDay(date), all ? cap(things(all)) : !workLine(day) && emptyDay(day, now), ...banded.map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day)];
+  const said = [today && "Today", name, all ? cap(things(all)) : emptyDay(day, now), ...day.list.filter((e) => dayCount(e, day)).map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day)];
   return (
     <Press pressRef={ref} onPress={() => onDay(date)} label={said.filter(Boolean).join(". ")} testID={`cell-${date}`} containerStyle={styles.cellBox} style={[styles.cell, { height }]}>
       {number}

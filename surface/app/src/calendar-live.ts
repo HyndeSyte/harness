@@ -34,16 +34,15 @@ export interface Calendar {
 export const CALENDAR_OFF: Calendar = { state: "off", days: null, reason: null, offline: false, busy: false, refresh: async () => {} };
 export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 
-export function useCalendar(): Calendar {
-  const live = useContext(CalendarContext);
+// Dev only, as fetchBoard's: made-up days, by the minute clock.
+function useSample(): Calendar {
   const now = useNow();
   return useMemo(() => {
-    if (!config.fixture) return live;
-    // Dev only, as fetchBoard's: made-up days.
     const { makeDays } = require("./dev/fixture") as typeof import("./dev/fixture");
     return { ...CALENDAR_OFF, state: "open", days: makeDays(now) };
-  }, [live, now]);
+  }, [now]);
 }
+export const useCalendar: () => Calendar = config.fixture ? useSample : () => useContext(CalendarContext);
 
 type Opened = Awaited<ReturnType<typeof openCalendar>>;
 // The lowest number a parcel may have, kept apart from the copy so a wipe leaves it: once a parcel opened here, no older
