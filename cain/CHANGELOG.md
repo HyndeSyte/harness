@@ -1,10 +1,18 @@
 # Changelog
 
-## 0.35.10
+## 0.35.11
 
 - Your training log can come straight from your training app, copied into your record once a week. A session you delete there is marked deleted, never removed. If the copy is a week late, your morning message says so in one small line.
 - The quarterly look at your training plan (next on January 25) can start by itself from that log. You get one card at most, and none when nothing should change.
 - Both stay off until the training app's export address and read-only key are in the App's options (`train_export_url`, `train_export_key`).
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.9
 
