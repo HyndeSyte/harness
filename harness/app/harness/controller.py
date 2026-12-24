@@ -3660,9 +3660,8 @@ class Controller:
                          + "). Nothing more was undone.")
             return
         if site is not None and h.undo != "last":
-            # Which older change is Cain's reading, not his signed words: from his site only the last one goes.
-            h.finish("refused", "Not undone: from his site only his last change from there can be undone. He can "
-                     "say which one in Discord. Nothing changed.")
+            # Which older change is Cain's reading, not his signed words.
+            h.finish("refused", "Not undone: from his site only his last change there can be undone. Nothing changed.")
             return
         if site is not None:
             why = self._site_stands(site.device, asked_in)

@@ -5702,8 +5702,7 @@ class CalendarChange:
         try:
             return self._plan_every(params, pid, run=run, keys=keys, settle=settle)
         except Refuse:
-            # The calendar's own check said no before anything was written: the message has not made its one
-            # change, so the mark set just now goes (one an earlier run set stays).
+            # Refused before anything was written: the mark set just now goes (an earlier run's stays).
             if fresh:
                 with self.ledger.tx() as db:
                     db.execute("DELETE FROM meta WHERE key=?", (fresh,))
@@ -6165,7 +6164,7 @@ class CalendarChange:
             wrote = [part for part in done if not part.already]
             partly = [x.what for _, landed, _, _ in failed for x in landed]
             if site is not None and not (done or partly or undo):
-                db.execute("DELETE FROM meta WHERE key=?", (f"site_wrote:{site.get('message', '')}",))   # nothing landed
+                db.execute("DELETE FROM meta WHERE key=?", (f"site_wrote:{site.get('message', '')}",))
             if site is not None and (wrote or partly):
                 # From his site: this message has made its one write, and this App's own line about it is written
                 # down with the write, to go out with its own token until Discord took it (controller._site_tell).
