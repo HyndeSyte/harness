@@ -67,7 +67,7 @@ import {
 } from "./core";
 import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
 import type { SigninState } from "../c1/signin-facts";
-import { HEAL_PASS_S } from "./core";
+import { HEAL_PASS_S, STOP_BOUND_S } from "./core";
 import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
 import { relay } from "../data-upkeep";
@@ -400,17 +400,23 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api" || out !== undefined
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
-  const hj = h as Hourly & { judged?: number }, judged = hj.judged;   // the last pass that judged
-  if (!hold) hj.judged = now;
+  const judged = h.judged;
+  if (!hold) h.judged = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
   const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
   // His transcript's own time (its sig's end), not the pass that saw it change.
   const wrote = Number(tx?.sig.split(" ")[2]) / 1000 || (h.grew ?? 0);
   const alive = Math.max(h.answered ?? 0, Math.min(Math.ceil(wrote), now), h.since, run?.at ?? 0);
+  // The probe alarm tells of this very outage while a part, or the model's API, still fails at this pass and it was
+  // raised no earlier than the bound before the freeze. Its time in alarmed is its raise's: standing, it is never
+  // written again (another kind is a raise of its own). Any other one standing holds the freeze only for the hour: one for
+  // nothing typed going in too (input), for it says nothing of a freeze.
+  const heard = had !== "" && (result.status === "api" || result.failed.some((l) => l !== "answer" && l !== "input"))
+    && +(text(p.alarmed) ?? "").split(" ")[0] >= st.at! - STOP_BOUND_S;
   const passId = randomBytes(8).toString("hex");
-  const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
-    elsewhere: told || appStopped || +(text(p.alarmed) ?? "").split(" ")[0] >= st.at! ? 2 : +(out !== undefined || had !== ""), prev: judged,
+  const judge = () => stopJudge(st, { now, h, limit, hint: limitHint(v?.capture ?? "", tx?.tail), excused, judge: !hold, alive, since: h.since,
+    elsewhere: told || appStopped || heard ? 2 : +(out !== undefined || had !== ""), prev: judged,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();
@@ -533,12 +539,12 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     if (rc <= 1) io.rm(p.signinTold);
     else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : rc === 5 || rc === 7 ? "his bot hasn't taken its end yet" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
   }
-  // Told ahead (ahead.ts), kept when changed.
+  // Told ahead (ahead.ts), kept when changed; of his sign-in nothing while the App itself holds his session (signinOn).
   const keep = <T>(name: string, judge: (k: T | null) => T | null) => {
     const f = join(p.dir, name), k = json<T>(f), next = judge(k);
     if (JSON.stringify(next) !== JSON.stringify(k)) io.write(f, JSON.stringify(next));
   };
-  if (own && d.signinEnds) keep<SigninKept>("signin.json", (k) => signinAhead(k ?? {}, d.signinEnds!(), told || out === "proven" || (out === "open" ? false : undefined), now, d.tz, d.notice));
+  if (signinOn && d.signinEnds) keep<SigninKept>("signin.json", (k) => signinAhead(k ?? {}, d.signinEnds!(), told || out === "proven" || (out === "open" ? false : undefined), now, d.tz, d.notice));
   if (d.usage && !appStopped && readStuck(p).raised !== "usage-limit") keep<UsageKept>("usage.json", (k) => usageAhead(k, d.usage!(), now, d.tz, d.notice));
   return result;
 }

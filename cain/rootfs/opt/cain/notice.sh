@@ -642,12 +642,13 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
   # (0.35.8, round 1, 6 and 7) The sign-in alarm's end still owed to his bot, under way, or maybe never said: its state
   # stays, and so does Home Assistant's notification, but (round 2, 4) in plain words (ease), never the refusal's text:
   # the tick puts them up if that couldn't be done at once. Owed, its caller clears it again. Maybe never said
-  # (unsure), it stays a day (UNSURE_S from when it went), then the tick lets it go: the words already up stay.
-  if [ "$kind" = needs-signin ]; then case "$over" in owed|sending|unsure)
-    [ "$over" = sending ] || ease || return 1
-    if [ "$over" = unsure ] && [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ]; then
-      rm -f "$DIR/$G"; echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day"; fi
-    return 0 ;; esac; fi
+  # (unsure), it stays a day (UNSURE_S from when it went), then (0.35.11) comes down below as any cleared alarm, its
+  # state kept until Home Assistant took that.
+  if [ "$kind" = needs-signin ]; then case "$over" in
+    sending) return 0 ;;
+    owed) ease; return ;;
+    unsure) [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ] || { ease; return; }
+      echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day" ;; esac; fi
   if [ "$shown" != 1 ]; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared"; return 0; fi
   if ha_send clear "$CT" "$CM"; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared, and Home Assistant's notification came down"; return 0; fi
   echo "[cain] alarm '$kind' cleared, but Home Assistant's notification is still up: taking it down is tried again in 10 minutes" >&2
@@ -745,7 +746,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
       cleared_text "$G"
       if [ "$G" = login ]; then bad=6; else bad=1; fi
       if [ "$over" = sending ]; then
-        echo "[cain] warning: alarm '$kind': its end was going to his bot at $(date -d "@$overat" '+%F %T' 2>/dev/null || echo "an unknown time") and may not have reached it; it isn't said again (at most once)$([ "$shown" != 1 ] || echo ", and Home Assistant's notification stays up")" >&2
+        echo "[cain] warning: alarm '$kind': its end was going to his bot at $(date -d "@$overat" '+%F %T' 2>/dev/null || echo "an unknown time") and may not have reached it; it isn't said again$([ "$shown" != 1 ] || echo ", and Home Assistant's notification stays up")" >&2
         # With no notification shown there is nothing to keep up: it goes as any cleared alarm.
         discord=0; if [ "$shown" = 1 ]; then over=unsure; else over=sent; fi
         # (Round 2, 4) A day from when it went; a time unknown or ahead of the clock counts from now.
@@ -868,12 +869,18 @@ tick() {
     if [ $((now - c)) -gt "$by" ] && ! stands surfaceoff surfacelock surfacesetup; then why="behind your list since $(date -d "@$c" '+%A at %-I:%M %p')"; fi
   fi
   # An owed lag alarm gives way to a stop.
-  if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && { ! stands surfacewd || { [[ "$why" != behind* ]] && load surfacewd && [[ "$cause" = behind* ]] && [ "$discord$sent" = 00 ]; }; }; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
+  if [ -n "$why" ] && [ $((now - boot)) -gt "$FEED_STALE_S" ] && { ! stands surfacewd || { [[ "$why" != behind* ]] && ( load surfacewd && [[ "$cause" = behind* ]] && [ "$discord$sent" = 00 ] ); }; }; then tell surface-stopped "$why" || [ $? = 4 ] || rc=1; fi
   for g in $GROUPS_ALL; do
     load "$g" || continue
     if [ "$clear" = 1 ]; then finish_clear || rc=1
-    # One cause, one alarm, on a retry too.
-    elif [ "$g" = usage ] && stands stuck && grep -qx 'kind usage-limit' "$DIR/stuck"; then [ "$discord$sent" != 00 ] || rm -f "$DIR/usage"
+    # One cause, one alarm, on a retry too: what of the 80 percent notice hasn't gone when the limit's alarm is up never
+    # does. Wholly unsent, it goes; one way done, the other counts as done, and it stays for the line at its reset.
+    elif [ "$g" = usage ] && stands stuck && grep -qx 'kind usage-limit' "$DIR/stuck"; then
+      if [ "$discord$sent" = 00 ]; then rm -f "$DIR/usage"
+      elif [ "$discord" != 1 ] || [ "$sent" = 0 ]; then
+        discord=1; if [ "$sent" = 0 ]; then sent="$now"; if h="$(hook)"; then fp="$(hash16 "$h")"; fi; fi
+        save || rc=1
+      fi
     elif ! waits "$kind" && ! { [[ "$cause" = behind* ]] && stands surfaceoff surfacelock surfacesetup; }; then deliver || rc=1; fi
   done
   return "$rc"
