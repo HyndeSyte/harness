@@ -56,6 +56,9 @@ test("the owner hears 2 hours after Cain, once, in words with no title or id; a 
   r.end("cse_gone");
   expect(r.run(T + 6 * H, T + 12 * H)).toEqual([1, 1]);   // Cain hears that he was told, so an OK makes sense
   expect(r.owner).toEqual(["A build that started at 9:05 AM still isn't done, and Cain hasn't sorted it out. Reply OK to have him try again."]);
+  // His OK is never his go to install: a build is retried on a new branch, an install only gets a new Ship card.
+  expect(r.cain.at(-1)).toStartWith("Dane was just told this isn't done: ");
+  expect(r.cain.at(-1)).toEndWith(". This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
 test("each job has its own time, and several owed at once are one line", () => {
@@ -118,6 +121,7 @@ test("a line that didn't reach the owner is tried until it does; one that may ha
   r.how.rc = 28;
   expect(r.run(T + 7 * H, T + 9 * H)).toEqual([2, 2]);
   expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this isn't done: ");
+  expect(r.cain.at(-1)).toEndWith("If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
 test("the owner gets one line an hour at most: what is owed meanwhile joins the next", () => {
@@ -287,3 +291,14 @@ test.skipIf(process.platform === "win32")("the probe's loop tells Cain once, its
   await loop(() => lines(queue) > 1);
   expect([lines(queue), lines(passes), readFileSync(join(root, "probe", "late.json.bad"), "utf8")]).toEqual([2, 3, "{"]);
 }, 60_000);
+
+test("both copies of Cain's rules retry a stuck build on a new branch, and his OK never installs", () => {
+  const flat = (p: string) => readFileSync(join(import.meta.dir, "../rootfs/opt/cain", p), "utf8").replace(/\s+/g, " ");
+  for (const rules of [flat("CLAUDE.md"), flat("legacy/CLAUDE.md")]) {
+    const part = rules.slice(rules.indexOf("- Past its time"), rules.indexOf("Then delete its /data/jobs file"));
+    expect(part).toContain("a build starts once more on a new branch, claude/<slug>-retry; rename the stuck run's file stuck-<cse_X>");
+    expect(part).toContain("leave it, its branch and pull request till it ends or the retry lands.");
+    expect(part).toContain("his OK retries a build, but an install only gets a new Ship card: it still needs his Ship tap.");
+    expect(part).not.toContain("try once more");
+  }
+});
