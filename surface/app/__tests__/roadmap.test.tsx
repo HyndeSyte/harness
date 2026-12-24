@@ -54,6 +54,13 @@ test("Next runs in the open list's order, not the snapshot's: oldest first, then
   expect(ids(roadmap(b).next)).toEqual(["A3", "A20", "A100", "A7"]);
 });
 
+test("oldest first goes by the date each row shows: the day he asked, as that day here, before its time on the list", () => {
+  const day = (d: number) => ({ asked: `2026-11-${d}T00:00:00.000Z` });
+  const eve = { asked: null, since: new Date(2026, 10, 19, 23).toISOString() };   // late the evening before the 20th
+  const b = board([item("A1", "queued", 90, 9, day(25)), item("A2", "queued", 1, 9, day(10)), item("A3", "queued", 1, 9, day(20)), item("A4", "queued", 1, 9, eve)]);
+  expect(ids(roadmap(b).next)).toEqual(["A2", "A4", "A3", "A1"]);
+});
+
 test("one whose time on the list can't be read goes last, with no age, and leaves the others in their order", () => {
   const lost = { since: "x", asked: null, title: "Undated" };
   const b = board([item("A1", "queued", 1, 9, lost), item("A9", "queued", 4, 9), item("A5", "queued", 2, 9), item("A2", "queued", 6, 9)]);
@@ -67,7 +74,7 @@ test("each row says what it waits on and its age, and opens its sheet; Later sta
   expect(text("sub")).toBe("2 in motion, 3 next. Can't tell how many are for later.");
   expect(text("needs-line")).toBe("One thing needs you, up top on Home.");
   expect(["sec-moving", "sec-next", "sec-later"].map(text)).toEqual(["In motion", "Next", "Later"]);
-  expect(rows()).toEqual(["F4", "F5", "F7"]);
+  expect(rows()).toEqual(["F7", "F4", "F5"]);
   expect(text("row-F4")).toBe("Renew library cardWaiting on: Other Cain work firstOn the list 18 days");
   expect(screen.getByTestId("row-F7").getAttribute("aria-label")).toBe("Cain keeps a reading list. Waiting on: Other Cain work first. You asked 18 days ago.");
   const fold = screen.getByTestId("fold-home");

@@ -1743,9 +1743,8 @@ export function lineProblem(l: SurfaceLine, madeAt: number): string | null {
 // gate an open item's does, or a row with no fixed Area, is only counted (`held`: its line, for the dry run); so is one
 // with no Title yet. No file, or not exactly one such table, is null, never an empty list, and never stops the rest.
 export const LATER_FILE = "state/later.md";
-// Past these, the rest of the ideas are only counted and the overdue count is not known, so neither list can grow an
-// upload past what the Worker takes.
-export const LATER_MAX = 300, LATE_MAX = 500;
+// Past this, the rest of the ideas are only counted, so the list can't grow an upload past what the Worker takes.
+export const LATER_MAX = 300;
 export const LATER_COLUMNS = ["id", "area", "title", "asked", "written"] as const;
 export interface ExportLater extends Later {
   list: (LaterRow & { area: GatedText; title: GatedText; asked: GatedText | null; since: GatedText | null })[];
@@ -1881,9 +1880,12 @@ export interface ExportSignedV4 extends Omit<SignedV4, "key_id"> {
   themes: ExportThemeCount[];
 }
 
+// The one error a row's own text raises when it can't be sent as written (gatePlain). buildWith leaves that row
+// out alone; any other error fails the whole export, so a fault in the code or its inputs never drops rows quietly.
+export class UnsendableText extends Error {}
 // A plain cell for the snapshot: a line of at most `max` characters in the one normal form.
 export function gatePlain(text: string, max: number): GatedText {
-  if (!isLine(text, max) || normalise(text) !== text) throw new Error("gatePlain: not a line in the normal form");
+  if (!isLine(text, max) || normalise(text) !== text) throw new UnsendableText("gatePlain: not a line in the normal form");
   return mark(text);
 }
 
@@ -1967,6 +1969,7 @@ export function itemOf(
   if (linePrivate(line)) return { kind: "excluded" };
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
+  if ([hold?.taken, hold?.renewed].some((t) => t && typeof t !== "string")) return { kind: "skipped", reason: "its hold has a time that isn't text" };
   const at = (t: string | undefined) => toTime(t, madeAt);
   const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed), changed !== null && changed <= madeAt ? changed : null].filter(
     (t): t is number => t !== null,
@@ -2031,6 +2034,8 @@ export interface BuiltV4 {
   upPrints?: string[];
   // Cain 0.29.1, review round 2: how many of the held rows have no well-formed id (their digest is of the raw line).
   heldNoId?: number;
+  // 0.35.8 review round 1, point 4: the stable digest of each open row with no line in state/surface.md yet.
+  noLinePrints?: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2065,7 +2070,7 @@ export interface WaitingRowIn { message: string; text: string | null; posted: nu
 export interface LateIn { item: string; days: number }
 export interface WaitingInput {
   live: number;
-  // The overdue promises from root's feed (feed/core.ts lateOf), null with no current count: a version 7 is then an 8.
+  // The overdue promises, from a file of their own (parseOverdue), null with no current count: a version 7 is then an 8.
   overdue?: LateIn[] | null;
   dm: string;
   run?: string;   // fix round 1 of 0.28.2: the run root wrote it in (shared/v5.ts isRunId), checked against its records copy
@@ -2074,6 +2079,19 @@ export interface WaitingInput {
   // (/data/link/site.json, shared/v6.ts SiteFile), handed in beside the rows as the file's `site` field. With
   // it the snapshot is version 6; without it, version 5 as before. Cain 0.29.0: with its `talk` set, version 7.
   site?: SiteFile;
+}
+
+// The overdue file (--overdue, `{count, list}` or null). One that can't be read or doesn't add up is null, never an
+// empty list, and never holds up his cards; so is one past LATE_MAX, which could grow an upload past what the Worker takes.
+export const LATE_MAX = 500;
+export function parseOverdue(read: () => string): LateIn[] | null {
+  try {
+    const { count, list } = JSON.parse(read());
+    const ok = Array.isArray(list) && count === list.length && count <= LATE_MAX && list.every((e) => typeof e.item === "string" && isCount(e.days) && e.days > 0);
+    return ok ? list.map((e: LateIn) => ({ item: e.item, days: e.days })) : null;
+  } catch {
+    return null;
+  }
 }
 
 // The file's text, checked: a malformed file is refused whole (exit 2 in index.ts), never half read. Its
@@ -2107,15 +2125,9 @@ export function parseWaiting(text: string): WaitingInput {
     const full = typeof t === "string" && !oversize(t) ? t : null;
     out.push({ message, text: full, posted, item: item as string | null, ...(title ? { title } : {}) });
   }
-  let late: Pick<WaitingInput, "overdue"> = {};
-  if (v.overdue !== undefined) {
-    // Unreadable is null: it never holds up his cards.
-    const ok = Array.isArray(v.overdue) && v.overdue.length <= LATE_MAX && v.overdue.every((e) => isPlainObject(e) && typeof e.item === "string" && isCount(e.days) && e.days > 0);
-    late = { overdue: ok ? (v.overdue as LateIn[]).map((e) => ({ item: e.item, days: e.days })) : null };
-  }
-  if (v.site === undefined) return { live, dm, rows: out, ...run, ...late };
+  if (v.site === undefined) return { live, dm, rows: out, ...run };
   try {
-    return { live, dm, rows: out, ...run, ...late, site: parseSite(v.site) };
+    return { live, dm, rows: out, ...run, site: parseSite(v.site) };
   } catch (e) {
     throw new Error(`the waiting file's site: ${(e as Error).message}`);
   }
@@ -2701,7 +2713,7 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
-  const heldPrints = new Set<string>(), upPrints = new Set<string>();
+  const heldPrints = new Set<string>(), upPrints = new Set<string>(), noLinePrints = new Set<string>();
   let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
@@ -2719,12 +2731,15 @@ function buildWith(
     }
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
-    // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone.
+    // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone. Only
+    // UnsendableText is caught: anything else (a broken word list, bad holds or notes, a bug) fails the export.
     let out: OutcomeV4 = { kind: "skipped", reason: "it can't be sent as written" };
     try {
       const o = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
       if (o.kind !== "item" || !itemProblem(o.item)) out = o;
-    } catch {}
+    } catch (e) {
+      if (!(e instanceof UnsendableText)) throw e;
+    }
     const where = `${path}:${row.line}`;
     if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
     else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }
@@ -2737,7 +2752,7 @@ function buildWith(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
-    } else if (out.kind === "unwritten") unwritten++;
+    } else if (out.kind === "unwritten") { unwritten++; noLinePrints.add(rowIdPrint(row)); }
     else if (out.kind === "excluded") {
       excluded++;
       if (out.term) leftOut.term++;
@@ -2827,6 +2842,7 @@ function buildWith(
     heldPrints: [...heldPrints].sort(),
     upPrints: [...upPrints].sort(),
     heldNoId,
+    noLinePrints: [...noLinePrints].sort(),
     themed,
     stale,
     seen: seen ? nextSeen : null,

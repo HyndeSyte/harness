@@ -10,7 +10,7 @@ import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
-import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, parseSite, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
+import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, openTable, parseSite, rowIdPrint, SURFACE_FILE, surfaceLines, toOpenRow, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
 import type { SiteFile } from "../surface/shared/v6.ts";
 
 export interface Env {
@@ -21,6 +21,9 @@ export interface Env {
   oldKey: { path: string; id: string }; pending: string; probeNew?: (t: Tokens) => Promise<C.Answer>;
   asSurface: string[]; asCain: string[]; notice: string[]; rootUid: number; surfaceIds: [number, number];
   gitExtra: string[]; now: () => number; fetch: typeof fetch;
+  // Cain 0.35.7: the link's card route (linkCard; the tests' stand-in). Review round 1, point 5: relay, a line for Cain
+  // through the link's own relay (linkRelay), true only once the link took it.
+  card?: (body: { id?: string; n?: number[]; retire?: "replaced" | "back" }) => string | null; relay?: (text: string) => boolean;
 }
 const id = (n: string, f: string) => Number(Bun.spawnSync(["id", f, n]).stdout.toString().trim() || -1);
 export const defaults = (): Env => ({
@@ -205,14 +208,18 @@ export function readOptions(e: Env): Options {
 
 // A dry run's record: the owner digest it was made under, whether it passed, its counts and row digests, and when.
 // carried: the enabled id a carried check rested on (Cain 0.29.1).
-export interface Dry { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number; carried?: string }
+// basis (review round 1, point 2): the counting basis of left (C.BASIS); none, a count made before 0.35.7. w (round 2,
+// point 5): the words of its held rows, the ones he approves with it. g (round 3, point 1): the token of this one run's
+// ask, new at each run, so a card asked for an earlier run of the same report turns nothing on.
+export interface Dry { owner: string; pass: boolean; left: number; vocab?: number; prints?: string[]; at: number; carried?: string; n?: number[]; basis?: number; w?: C.Texts; g?: string }
 export interface State {
   firstStart: number; keyMade?: boolean; addedMade?: boolean; oldTried?: number; nextLook?: number; fetchedAt?: number; force?: string;
   dryFail?: { key: string; at: number; n: number }; setup?: { why: string; since: number };
   // Cain 0.29.1: filter (the filter digest, C.mayCarry) and enabled (the owner's enabled file) as they stood at the
   // upload; held, the stable digests of the rows it held back; noCarry, set for good once a tick saw the enabled file,
   // the filter or the added terms move since (C.endsCarry).
-  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean };
+  // Review round 1: basis, as Dry's (point 2); upRows, the stable digests of its rows up, the rows on his site (point 3).
+  last?: { commit: string; owner: string; added: string; left: number; at: number; up: number; prints?: string[]; waiting?: string; filter?: string; enabled?: string; held?: string[]; noCarry?: boolean; basis?: number; upRows?: string[] };
   // Cain 0.29.1: an approval carried to a new exporter (code only moved): the owner's enabled id, the filter and added
   // terms digests it was made under, the new exporter's owner digest, and the dry run id its first check made. Kept
   // only once its upload succeeded; checked on every use (C.carryStands), and any change of those ends it for good.
@@ -221,6 +228,12 @@ export interface State {
   // Review round 2: the held rows of the upload that followed his own approval of a dry run (C.baseRefuses); carried
   // uploads never replace it.
   base?: C.Base;
+  // Cain 0.35.7: card, the dry run his Turn it on card is up for (the link took it); pause, since when an upload has
+  // been due and not sent, and whether Cain was told (C.pauseStep). Review round 1, point 4: cardOff, why the card is
+  // to come off (the pending file is gone already), kept until the link takes it.
+  card?: string; cardOff?: "replaced" | "back"; pause?: C.Pause; refused?: string;
+  // 0.35.8 review round 2, point 2: the pending file couldn't be read (logged once; the card stays).
+  pendErr?: boolean;
   // Cain 0.27.0: what waits on his tap, as last read (its key), the live number for it, and his DM's id.
   // Round 2 of review, point 2: gen, the highest saveGen of the link's records used; a copy below it is never used.
   live?: { key: string; n: number; dm?: string; gen?: number };
@@ -229,7 +242,13 @@ export interface State {
   siteWhy?: string; devicesHeld?: number;
   // Since when the link's records have been unusable (neither copy usable) once a live list was started.
   linkBad?: { since: number };
-  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry>;
+  wait?: { key: string; at: number; kind?: "change" | "retry"; n?: number }; dry: Record<string, Dry & { unread?: number }>;
+  // Cain 0.35.13: the rows that can't be read (C.unreadOf), each with when he and Cain were last told, when it broke again
+  // (back) and whether it can be read now (gone, kept a day); and the last try to tell.
+  unread?: Record<string, { name: string; told?: number; cain?: number; back?: number; gone?: boolean }>; unreadTried?: number;
+  // What their count is held against, since the last upload's moves with every one: the dry run he last turned on, or
+  // the fewest since. A state from before has none: such a row refused every upload then.
+  good?: { unread: number };
   raised: Record<string, string>; started?: boolean; ready?: boolean; asked?: number;
   // Review round 1 of 0.27.1: a notice notice.sh didn't take (a refusal, a gate hold, its lock), per kind, tried again
   // on the retry backoff while uploads stay held, apart from the upload wait.
@@ -295,6 +314,42 @@ export function siteInput(site: SiteFile, rows: { message: string; t: { text: st
   };
 }
 
+// Cain 0.35.7: each row's words as the exporter judges them (the title, status, waits and done of its one line in the
+// record's site file), as a digest under the row's stable digest. Root reads them itself from the pinned commit, never
+// from the uploader's report. A row with no line or more than one has none, and a file that can't be read gives none.
+export function rowTexts(text: string | null): C.Texts {
+  const out: C.Texts = {}, twice = new Set<string>();
+  try {
+    for (const l of (text === null ? null : surfaceLines(text)) ?? []) {
+      const k = rowIdPrint({ id: l.id, raw: l.raw });
+      if (Object.hasOwn(out, k)) twice.add(k);
+      out[k] = sha(JSON.stringify([l.title, l.status, l.waits, l.done])).slice(0, 16);
+    }
+  } catch { return {}; }
+  for (const k of twice) delete out[k];
+  return out;
+}
+// The open rows' stable digests in the record's PENDING.md at the pinned commit (the exporter's own reading), or null
+// when its open table can't be read.
+export function openPrints(text: string | null): Set<string> | null {
+  if (text === null) return null;
+  try { return new Set(openTable(text).rows.map(toOpenRow).map(rowIdPrint)); } catch { return null; }
+}
+// The link's card for a dry run, or with no id the retirement of the open one: root's own socket (link/http.ts
+// /feed-dry), which Cain can't open. The link's status, or null when it didn't answer.
+export const linkCard = (body: object) => linkPost("/feed-dry", body);
+// Review round 1, point 5: a line for Cain goes through the link's own relay (/relay on root's socket), the one way
+// the App's services queue lines, never a direct append by root here. True only when the link says it took it.
+export const linkRelay = (text: string) => linkPost("/relay", { text }) === "ok";
+export function linkPost(path: string, body: object, sock = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock"): string | null {
+  try {
+    const p = Bun.spawnSync(["curl", "-q", "-sS", "-m", "20", "--noproxy", "*", "--unix-socket", sock, "-H", "Content-Type: application/json", "--data-binary", "@-", `http://link${path}`],
+      { stdin: Buffer.from(JSON.stringify(body)), stdout: "pipe", stderr: "ignore", env: childEnv() });
+    const st = (JSON.parse(p.stdout.toString()) as { status?: unknown }).status;
+    return typeof st === "string" ? st : null;
+  } catch { return null; }
+}
+
 export function makeFeed(e: Env) {
   const F = e.feed, [SU, SG] = e.surfaceIds;
   const p = (...a: string[]) => join(F, ...a);
@@ -335,6 +390,26 @@ export function makeFeed(e: Env) {
   const clear = (kind: string) => {
     if (st.owed) delete st.owed[kind];
     if (kind in st.raised && notice("clear", C.GROUPS[kind]) === 0) delete st.raised[kind];
+  };
+  // Cain 0.35.13: each row that can't be read is told to him, and to Cain, who keeps the list, by its item's id: once
+  // each, and again only once it was readable between (back), a day after the last time at the soonest. One not taken is
+  // tried again after 5 minutes. With no rows given, only what is owed.
+  const tellUnread = (rows?: C.Unread[]) => {
+    const now = e.now(), was = st.unread ?? {};
+    if (rows) st.unread = { ...Object.fromEntries(Object.entries(was).filter(([, x]) => now - Math.max(x.told ?? 0, x.cain ?? 0) < C.DAY).map(([k, x]) => [k, { ...x, gone: true }])),
+      ...Object.fromEntries(rows.map((r) => [r.key, { ...was[r.key], name: r.name, gone: false, ...(was[r.key]?.gone ? { back: now } : {}) }])) };
+    else if (now - (st.unreadTried ?? 0) < 5 * C.MIN) return;
+    for (const who of ["told", "cain"] as const) {
+      const fresh = Object.values(st.unread ?? {}).filter((x) => !x.gone && now - (x[who] ?? 0) >= C.DAY && (x.back ?? 1) > (x[who] ?? 0));
+      // 20 to a line, which notice.sh cuts at 400 characters.
+      while (fresh.length) {
+        const some = fresh.splice(0, 20), names = some.map((x) => x.name).join(", ");
+        st.unreadTried = now;
+        if (who === "told" ? notice("say", `Cain can't read ${names} on your list, so your site leaves ${some.length > 1 ? "them" : "it"} out until that is fixed.`, "quiet") !== 0
+          : !(e.relay ?? linkRelay)(`His site leaves out what can't be read on his list: ${names}. Fix each in the record: its row in state/PENDING.md, its line in state/surface.md or its hold. The App tells him itself.`)) break;
+        for (const x of some) x[who] = now;
+      }
+    }
   };
   // A good upload clears the failure groups, always (round 2, point 8: one raised outside st.raised too, the
   // lock failure's); surface-stale and surface-setup clear on their own evidence.
@@ -495,11 +570,13 @@ export function makeFeed(e: Env) {
     own(join(rec, ".git", "FETCH_HEAD"), SU, SG); chmodSync(join(rec, ".git", "FETCH_HEAD"), 0o600);
   }
 
-  // Cain 0.27.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send.
-  let waitingPinned = false;
+  // Cain 0.27.0: the pinned rows of what waits on his tap (run/waiting.json), when there are any to send; and the
+  // overdue promises beside them, in a file of their own (run/overdue.json), once the Worker reads version 8.
+  let waitingPinned = false, overduePinned = false;
   const base = (reset = false) => ["--record", join(run, "record"), "--private-terms", join(run, "policy", "private-terms.txt"),
     "--added-terms", join(run, "policy", "added-terms.txt"), "--config", join(run, "policy", "exporter.json"), "--key", keyFile, "--unattended",
-    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : [])];
+    ...(reset ? ["--history-reset"] : []), ...(waitingPinned ? ["--waiting", join(run, "waiting.json")] : []),
+    ...(overduePinned ? ["--overdue", join(run, "overdue.json")] : [])];
 
   // What waits on his tap (Cain 0.27.0): the link's open asks and cards with buttons, from its own records,
   // read only (feed/core.ts waitingOf, each copy checked strictly and whole by linkRead). A usable read with no
@@ -517,7 +594,7 @@ export function makeFeed(e: Env) {
   // new enrollment makes an upload due. Review round 2: the `site` field always goes, C.EMPTY_SITE when the
   // site file is missing or malformed, so the snapshot is version 6 whenever rows go up and never falls back to
   // a version 5 the Worker would refuse at a stored version 6's revision.
-  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
+  function waiting(now: number, d: Digests): { key: string; file: string | null; records?: string; overdue?: C.Late[] | null; bad?: string; older?: string; held: string[]; offersHeld?: string[] } {
     const rd = (f: string) => { const b = readNoFollow(f, 8 << 20); return typeof b === "string" ? null : b.toString("utf8"); };
     const r = C.linkRead(rd(e.link), rd(`${e.link}.2`));
     const hold = (why: string) => ({ key: st.live?.key ?? "none", file: null, bad: why, held: [] });
@@ -569,8 +646,8 @@ export function makeFeed(e: Env) {
     // very copy these rows came from. Fix round 1: both name one fresh run id, which the reader checks, so a copy left
     // from another run never speaks for these rows.
     const runId = randomBytes(16).toString("hex");
-    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...late, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
-      held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
+    return { key, file: JSON.stringify({ live: st.live.n, dm: w.dm, run: runId, rows, ...(live ? { site } : {}) }), records: C.recordsCopy(r.state, w.dm, now, runId),
+      ...late, held, offersHeld: live ? offersHeld : [], ...(older ? { older } : {}) };
   }
   // The exporter's rules for live text, on the policy root pinned for this run and the exporter run's own
   // environment (liveFilter).
@@ -580,11 +657,11 @@ export function makeFeed(e: Env) {
   // ended in (an upload, a failure, a skip), so no copy outlives the run that read it.
   // Cain 0.28.2: root's copy of the link's records (C.recordsCopy) goes and comes with it, at the path the exporter's
   // signing path reads (export/link-records.ts LINK_RECORDS: this run folder's link-records.json), 0640 root:surface.
-  const unpinWaiting = () => { waitingPinned = false; rmSync(join(run, "waiting.json"), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
+  const unpinWaiting = () => { waitingPinned = overduePinned = false; for (const f of ["waiting.json", "overdue.json"]) rmSync(join(run, f), { force: true }); rmSync(join(run, C.RECORDS_COPY), { force: true }); };
   // Fix round 1: the copy is written in its own try. A failure takes away whatever of it was written, says so in root's
   // report (recordsWhy), and the waiting file still goes: its rows then show the generic line, and the upload goes on.
   let recordsWhy: string | null = null;
-  const pinWaiting = (file: string, records?: string) => {
+  const pinWaiting = (file: string, records?: string, overdue?: C.Late[] | null) => {
     recordsWhy = null;
     if (records !== undefined) {
       try { writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG); }
@@ -594,34 +671,137 @@ export function makeFeed(e: Env) {
         log(`root's copy of the link's records wasn't written (${recordsWhy}): held rows show the generic line this run`);
       }
     }
+    // Its own try: the exporter reads a missing file as not known (null), and the snapshot keeps its version.
+    if (overdue !== undefined) {
+      overduePinned = true;
+      try { writeAtomic(join(run, "overdue.json"), C.overdueFile(overdue), 0o640, SG); }
+      catch (x) { log(`the overdue promises weren't written (${(x as Error).message}): not known this run`); }
+    }
     writeAtomic(join(run, "waiting.json"), file, 0o640, SG); waitingPinned = true;
   };
   // The check (the dry run): counts, the approval of the exact bytes, and the report root keeps. Point 5:
   // the same reset flag as the put that follows, so the bytes approved are the bytes put.
-  function check(reset = false) {
+  // Review round 1, point 3: a row that was on his site at the last upload and has lost its line still counts as left
+  // out (C.lineRows, C.lostRows).
+  // Round 3, point 2: `ref`, the rows up in the dry run he approved, stands in for the rows on his site while those are
+  // unknown, so a row up then that has lost its line since still counts.
+  function check(reset = false, ref: Set<string> | null = null) {
     const report = p("key", "report.txt");
     const r = (beat(), side<{ code: number; err: string }>(e.asSurface, "export", { args: [...base(reset), "--dry-run", "--report", report] }, e));
-    const counts = r ? C.countsOf(r.err) : null, approval = r ? C.approvalOf(r.err) : null;
     const text = existsSync(report) ? readFileSync(report) : Buffer.from("");
+    // Cain 0.35.13: the rows that can't be read come out of the counts, into their own; a report without them counts nothing.
+    const list = readNoFollow(join(run, "record", "state", "PENDING.md"), 8 << 20);
+    const bad = C.unreadOf(text.toString("utf8"), typeof list === "string" ? "" : list.toString("utf8"));
+    const all = r && bad ? C.readable(C.countsOf(r.err), bad.length) : null;
+    if (all) tellUnread(bad!);
     rmSync(report, { force: true });
+    const counts = r ? C.lineRows(all, r.err, C.lostRows(onSite() ?? ref, C.rowsOf(text.toString("utf8")))) : null, approval = r ? C.approvalOf(r.err) : null;
     // The id names the counts too (round 2, point 4): the same report with more rows up only through the
     // vocabulary is another dry run, for the owner to turn on again.
     return { code: r?.code ?? 99, counts, approval, prints: C.printsOf(text.toString("utf8")), rows: C.rowsOf(text.toString("utf8")), id: sha(Buffer.concat([Buffer.from(`${JSON.stringify(counts)}\0`), text])).slice(0, 16), text, err: r?.err ?? "" };
   }
   // `again`: the same filter run again because the approved dry run predates row digests (Cain 0.24.0).
-  function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again = false) {
+  function dryLine(c: ReturnType<typeof check>, owner: string, now: number, again: boolean, texts: C.Texts) {
     const pass = c.code === 0 && !!c.counts && !!c.approval && !!c.prints && c.counts.rowsIn > 0 && c.counts.up > 0;
-    st.dry[c.id] = { owner, pass, left: c.counts ? C.leftOf(c.counts) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now };
+    // Round 3, point 2: while the rows on his site are unknown, the count saved leaves out every row with no line, so
+    // none of them is slack for a row that turns private before his tap.
+    const sure = onSite() !== null, nc = c.counts && !sure ? saved(c) : c.counts;
+    st.dry[c.id] = { owner, pass, g: gen(), left: nc ? C.leftOf(nc) : 0, vocab: c.counts?.vocab ?? 0, prints: c.prints ?? undefined, at: now, basis: C.BASIS,
+      unread: c.counts?.unread,
+      w: Object.fromEntries((c.rows?.held ?? []).filter((x) => texts[x]).map((x) => [x, texts[x]])) };
     writeAtomic(p("dry-run", `${c.id}.txt`), c.text.toString("utf8"));
-    const n = c.counts;
-    raise("surface-dryrun", pass && n ? `${c.id} ${n.rowsIn} ${n.term} ${n.word + n.other} ${n.up} ${n.vocab} ${n.allow}${again ? " again" : ""}`
+    // 0.35.8 review round 1, point 5: the card takes word alone (the link works other out); the notice keeps its words.
+    // Cain 0.35.13: both count the rows that can't be read too, among the other reasons.
+    const n = C.readable(c.counts, -(c.counts?.unread ?? 0)), six = pass && n ? [n.rowsIn, n.term, n.word, n.up, n.vocab, n.allow] : undefined;
+    st.dry[c.id].n = six;
+    // Review round 1, point 4: a newer dry run that failed leaves no older one to turn on.
+    if (!six) retireCard("replaced");
+    // Cain 0.35.7: his card with its one button is the ask; the plain notice goes only when the link didn't take it.
+    if (six && askCard(c.id, six, st.dry[c.id].g!, false)) return pass;
+    raise("surface-dryrun", six && n ? `${c.id} ${[n.rowsIn, n.term, n.word + n.other, n.up, n.vocab, n.allow].join(" ")}${again ? " again" : ""}`
       : `failed ${c.code !== 0 ? `exit ${c.code}` : !n ? "no counts" : !c.prints && c.approval ? "no row digests" : "nothing to upload"}`);
     return pass;
   }
+  // The run he may turn on is root's pending file, written before the card is asked for: the link turns on nothing else.
+  // Round 3, point 1: the file names the run's token and its dry run id; the card carries only the token.
+  const gen = () => randomBytes(8).toString("hex");
+  // 0.35.8 review round 2, point 4: mixed, numbers read from a notice from before 0.35.8, whose third count is word and
+  // other together: the card says so instead of claiming none for words.
+  function askCard(id: string, n: number[] | undefined, g: string, mixed: boolean): boolean {
+    if (!n) return false;
+    try { writeAtomic(p("pending"), `${g} ${id}\n`); } catch { return false; }
+    const r = (beat(), (e.card ?? linkCard)({ id: g, n, ...(mixed ? { mixed } : {}) }));
+    if (r === "posted" || r === "open") { st.card = g; st.cardOff = undefined; }
+    return st.card === g;
+  }
+  // Review round 1, point 4: only the newest filter run can be turned on. When nothing waits on his tap any more (an
+  // upload: "back"), or the run his card is for is no longer the newest (a newer filter, a newer dry run that failed:
+  // "replaced"), the pending id goes first, so a tap on it writes nothing; then the card's button comes off, in words
+  // that say why, tried each tick until the link takes it.
+  function retireCard(why: "replaced" | "back") {
+    rmSync(p("pending"), { force: true });
+    if (!st.card && !st.cardOff) return;
+    st.cardOff = st.cardOff === "replaced" ? "replaced" : why;
+    if ((beat(), (e.card ?? linkCard)({ retire: st.cardOff })) !== null) { st.card = undefined; st.cardOff = undefined; }
+  }
+  // The pending id, when it names the newest dry run since the last upload, under any filter (C.standingDry); otherwise it is retired.
+  // 0.35.8 review round 2, point 2: only a pending file confirmed gone, or a stale token read whole, retires the card; a
+  // file there that can't be read keeps pending and the card, logged once, and is read again next tick.
+  function pendingCheck(owner: string) {
+    let gone = false;
+    try { lstatSync(p("pending")); } catch (x) { gone = (x as NodeJS.ErrnoException).code === "ENOENT"; }
+    const raw = gone ? "" : readNoFollow(p("pending"), 64), m = typeof raw === "string" ? null : /^([0-9a-f]{16}) ([0-9a-f]{16})$/.exec(raw.toString().trim());
+    if (gone) { st.pendErr = undefined; if (st.card || st.cardOff) retireCard(st.cardOff ?? "replaced"); return; }
+    if (!m) { if (!st.pendErr) log(`the pending file couldn't be read (${typeof raw === "string" ? raw : "not a token and an id"}): the card stays, read again next tick`); st.pendErr = true; return; }
+    st.pendErr = undefined;
+    const [, g, id] = m;
+    if (C.standingDry(st.dry, owner, st.last?.at ?? 0)?.[0] !== id || st.dry[id].g !== g) { log(`the dry run ${id} his card was for is no longer the newest: its card comes off`); retireCard("replaced"); }
+  }
+  // Point 3: the rows on his site, the last upload's rows up. A last upload from before 0.35.7 kept none: they are read
+  // from its report (left-out.txt), when that report is the one the upload sent (its held rows are the upload's).
+  function onSite(): Set<string> | null {
+    const l = st.last;
+    if (!l) return new Set();
+    if (l.upRows) return new Set(l.upRows);
+    try {
+      const r = C.rowsOf(readFileSync(p("left-out.txt"), "utf8"));
+      const same = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+      return r && l.held && same(r.held, l.held) ? new Set(r.up) : null;
+    } catch { return null; }
+  }
+  // Point 2: the rows left out the stop check counts against, on this version's basis: the dry run's (its report by its
+  // id when it was made before), or the last upload's; null when it can't be worked out.
+  const dryRows = (id: string | undefined) => { if (!id || !/^[0-9a-f]{16}$/.test(id)) return null; try { return C.rowsOf(readFileSync(p("dry-run", `${id}.txt`), "utf8")); } catch { return null; } };
+  const dryHeld = (id: string | undefined) => dryRows(id)?.held ?? null;
+  const dryUp = (id: string) => { const u = dryRows(id)?.up; return u ? new Set(u) : null; };
+  // 0.35.8 review round 2, point 3: the count of rows left out to keep. An exporter from before 0.35.8 gives no digests of
+  // its rows with no line, so none of them can be told never on the site: they are counted in, said in one log line.
+  function saved(c: { counts: C.Counts | null; err: string; rows: { noLine?: string[] } | null }): C.Counts | null {
+    const all = C.readable(C.countsOf(c.err), c.counts?.unread), out = C.lineRows(all, c.err, 0) ?? c.counts;
+    if (c.rows?.noLine || !all || out === all) return out;
+    log("the exporter's report gives no digests of its rows with no line (an exporter from before 0.35.8): they are counted as left out");
+    return all;
+  }
+  // 0.35.8 review round 2, point 1: the way back by hand writes the dry run's id alone. Written after the pending file and
+  // naming the run it waits on, it is that run's tap: root binds it to the run's token, as the link's tap writes it.
+  function byHand() {
+    const en = readNoFollow(p("enabled"), 64), pd = readNoFollow(p("pending"), 64);
+    if (typeof en === "string" || typeof pd === "string") return;
+    const id = en.toString().trim(), [g, pid] = pd.toString().trim().split(" ");
+    try {
+      if (!/^[0-9a-f]{16}$/.test(id) || id !== pid || lstatSync(p("enabled")).mtimeMs < lstatSync(p("pending")).mtimeMs) return;
+      writeAtomic(p("enabled"), `${id} ${g}\n`, 0o644);
+      log(`the dry run ${id} was turned on from the command at the Pi`);
+    } catch (x) { log(`the enabled file written at the Pi couldn't be bound to its run: ${(x as Error).message}`); }
+  }
+  const lastLeft = () => (st.last ? C.leftBase(st.last, st.last.held) : null);
+  const baseOf = (a: Dry, id: string | undefined) => (a.at > (st.last?.at ?? 0) ? C.leftBase(a, dryHeld(id)) : lastLeft());
   // Point 4: a blocked prerequisite alarms once it has stood its grace, and clears once it is gone. Round 2,
   // point 3: `since` stands from the first blocked tick until a tick passes every prerequisite; only `why`
   // changes, and the alarm goes once for the episode.
+  let setupWait = false;
   const blocked = (why: string, now: number) => {
+    setupWait = true;
     st.setup = { why, since: st.setup?.since ?? now };
     // Cain 0.24.0: raised again when its cause changes (raise sends nothing for the same cause).
     if (now - st.setup.since >= C.SETUP_GRACE) raise("surface-setup", why);
@@ -632,6 +812,7 @@ export function makeFeed(e: Env) {
   async function tick(): Promise<string> {
     const now = e.now();
     layout();
+    tellUnread();
     const o = readOptions(e);
     const entry = key(), old = oldKey(now);
     if (o.github) look(o, now);
@@ -653,7 +834,13 @@ export function makeFeed(e: Env) {
     mergeTerms(d);
     const d2 = digests();
     if ("why" in d2) return (raise("surface-off", d2.why), `held: ${d2.why}`);
+    byHand();
     const en = readNoFollow(p("enabled"), 64), last = st.last, enabled = typeof en === "string" ? "" : en.toString().trim();
+    // 0.35.8 review round 2, point 1: enabled is `<dry run id> <its run's token>`, so a later run of the same report (a
+    // new token) needs a new tap. An id alone is an approval from before 0.35.8: it stands for a dry run that never had a
+    // token (before 0.35.7), or as the one already in force at the last upload, with no run of that report since.
+    const [enId = "", enG] = enabled.split(" ");
+    pendingCheck(d2.owner);
     // Cain 0.29.1, review round 1: a carry rests on the enabled file, the filter and the added terms as they stood. A
     // tick that sees any of them empty, unreadable or moved ends the carry and the last upload as a carry source, for
     // good (saved with this tick's state): putting the old value back brings neither back.
@@ -689,7 +876,7 @@ export function makeFeed(e: Env) {
     // Cain 0.27.0: an ask posted, answered or expired, or a card's buttons coming off, is a change too.
     const due = !last || gone || last.owner !== d2.owner || last.added !== d2.addedHash || last.waiting !== live.key || (last.commit !== tip && diff());
     if (!due) return "up to date";
-    const flag = st.dry[enabled];
+    const fl = st.dry[enId], flag = fl && (enG ? fl.g === enG : !fl.g || (enabled === last?.enabled && fl.at <= (last?.at ?? 0))) ? fl : undefined;
     // Cain 0.24.0: an approval from before row digests (0.21.0: none, or no vocabulary count either) runs the
     // dry run once again, for the owner to turn on.
     const stale = !!flag && flag.pass && flag.owner === d2.owner && !flag.prints;
@@ -699,6 +886,11 @@ export function makeFeed(e: Env) {
     const cf = st.carry && C.carryStands(st.carry, live0) === "ok" ? st.carry.dry : undefined;
     if (enabledOk && st.carry) st.carry = undefined;
     let appr: Dry | undefined = enabledOk ? flag : cf && cf.pass && cf.prints ? cf : undefined;
+    // Review round 1, point 2: an approval whose count of rows left out can't be set against one made now (made before
+    // 0.35.7, with no report to work it out again from) waits on a fresh dry run, as one from before row digests does.
+    const apprId = appr === flag ? enId : st.carry?.id;
+    const recount = !!appr && baseOf(appr, apprId) === null;
+    if (recount) { said.push("the approved count of rows left out was made before 0.35.7: a fresh dry run"); appr = undefined; }
     // Round 2 of review, point 6: a change in the live rows is a change for the waits too, so it retries at once.
     const k = [d2.owner, d2.addedHash, enabled, live.key];
     // Cain 0.27.1: no wait is a day. A refused check waits only for the record to change (the same record is refused
@@ -711,7 +903,14 @@ export function makeFeed(e: Env) {
     const retry = () => { st.wait = { key: k.join(), at: now, kind: "retry", n: w?.kind === "retry" && w.key === k.join() ? (w.n ?? 1) + 1 : 1 }; };
     // Only a dry run with row digests holds here: one from before them (0.23.0 and earlier) is run again below,
     // and counting it would block that rerun for good.
-    if (!appr && Object.values(st.dry).some((x) => x.pass && !!x.prints && x.owner === d2.owner && x.at > (st.last?.at ?? 0))) return "uploads are off until the owner enables the dry run";
+    // An approval being recounted is never the run asked for again: a fresh dry run is.
+    const waits = appr ? null : C.standingDry(recount ? Object.fromEntries(Object.entries(st.dry).filter(([x]) => x !== apprId)) : st.dry, d2.owner, st.last?.at ?? 0);
+    if (waits) {
+      // Cain 0.35.7: asked each tick while it waits (the link posts only when none is up, so a card it lost comes
+      // again), for a dry run from before this version too.
+      askCard(waits[0], waits[1].n ?? C.dryNumbers(st.raised["surface-dryrun"] ?? st.owed?.["surface-dryrun"]?.cause, waits[0]), waits[1].g ??= gen(), !waits[1].n);
+      return "uploads are off until the owner enables the dry run";
+    }
     // Point 4: a failed dry run runs again on the next relevant change, or after its backoff.
     const dk = [tip, d2.owner, d2.addedHash, live.key].join();
     if (!appr && st.dryFail?.key === dk && now - st.dryFail.at < C.dryBackoff(st.dryFail.n)) return "the dry run failed; it runs again later";
@@ -720,9 +919,11 @@ export function makeFeed(e: Env) {
       pin(tip, d2);
       unpinWaiting();
       // Nothing to pin leaves no waiting.json behind; what is pinned is filtered rows only.
-      if (live.file !== null) pinWaiting(live.file, live.records);
+      if (live.file !== null) pinWaiting(live.file, live.records, live.overdue);
     } catch (x) { raise("surface-off", `${(x as Error).message}; ${C.SOON}`, C.RETRYING); retry(); return "the run copy failed"; }
-    const c = check(gone);
+    const open = openPrints(g(mirror, ["show", `${tip}:state/PENDING.md`]));
+    const seen = appr && appr === flag && appr.at > (last?.at ?? 0) ? dryUp(enId) : null;
+    const c = check(gone, seen), texts = rowTexts(g(mirror, ["show", `${tip}:${SURFACE_FILE}`]));
     // Round 2 of review: the texts root held, with their rule, in root's own report (never the uploader's).
     if (live.held.length) c.text = Buffer.concat([c.text, Buffer.from(`\nlive texts held by the feed (each sent only as the generic line, with its link):\n${live.held.join("\n")}\n`)]);
     if (recordsWhy) c.text = Buffer.concat([c.text, Buffer.from(`\nroot's copy of the link's records wasn't written (${recordsWhy}): each held row shows the generic line\n`)]);
@@ -734,20 +935,27 @@ export function makeFeed(e: Env) {
     // successful upload; a failed upload leaves the state as it was, so a retry runs this whole check again against the
     // last successful upload with the inputs as they are then.
     const may = !appr && C.mayCarry(last, live0, gone);
-    const held = may ? (c.code === 0 && c.counts && c.approval && c.prints ? C.carryHolds(c.counts, c.prints, last!, c.rows) : "the check failed") : null;
+    const ll = may ? lastLeft() : null;
+    const held = may ? (c.code === 0 && c.counts && c.approval && c.prints ? (ll === null ? "the last upload's count of rows left out was made before 0.35.7 and can't be worked out again"
+      : C.carryHolds(c.counts, c.prints, { ...last!, left: ll }, c.rows)) : "the check failed") : null;
     let cand: C.Carry & { dry: Dry } | undefined;
     if (may && held === null) {
       cand = { enabled, owner: d2.owner, id: c.id, filter: d2.filter, added: d2.addedHash,
-        dry: { owner: d2.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled } };
+        dry: { owner: d2.owner, pass: true, left: C.leftOf(c.counts!), vocab: c.counts!.vocab, prints: c.prints!, at: now, carried: enabled, basis: C.BASIS } };
       appr = cand.dry;
       log(`the approval ${enabled} may carry to the new exporter (filter unchanged): ${c.counts!.rowsIn} rows in, ${C.leftOf(c.counts!)} left out, ${c.counts!.up} up`);
     } else if (may) log(`the approval didn't carry to the new exporter: ${held}`);
     // Review round 2: every upload under a carry, the one that makes it and every later one, is checked against the
     // baseline; a refusal ends the carry and the dry run ask goes out.
-    const refuse = !enabledOk && appr && c.code === 0 && c.counts && c.approval && c.prints ? C.baseRefuses(st.base, c.rows) : null;
-    if (refuse) { log(`the carried approval ended: ${refuse}`); st.carry = undefined; cand = undefined; appr = undefined; }
+    // Cain 0.35.7: by its words (C.baseRefuses), read by root from the pinned commit. Only a carry that uploaded before
+    // (no candidate this tick) lets a baseline row up for new words; the words each is held with now are kept.
+    const good = !!appr && c.code === 0 && !!c.counts && !!c.approval && !!c.prints;
+    const refuse = !enabledOk && good ? C.baseRefuses(st.base, c.rows, texts, !cand) : null;
+    // 0.35.8 review round 1, point 7: its cause is kept for the pause line until an upload goes.
+    if (refuse) { const w = C.whyRefused(st.base, c.rows, texts, !cand); st.refused = `${refuse}${w.length ? `: ${w.join("; ")}` : ""}`; log(`the carried approval ended: ${st.refused}`); st.carry = undefined; cand = undefined; appr = undefined; }
+    else if (good) C.noteHeld(st.base, c.rows, texts, "held", open);
     if (!appr) {
-      if (dryLine(c, d2.owner, now, stale)) st.dryFail = undefined;
+      if (dryLine(c, d2.owner, now, stale || recount, texts)) st.dryFail = undefined;
       else st.dryFail = { key: dk, at: now, n: st.dryFail?.key === dk ? st.dryFail.n + 1 : 1 };
       if (stale) said.push("the approved dry run predates row digests: it ran again");
       return "dry run sent";
@@ -765,20 +973,24 @@ export function makeFeed(e: Env) {
       else retry();
       return "the check failed";
     }
-    const B = flagIn.at > (last?.at ?? 0) ? flagIn.left : last!.left;
+    // Point 2: on this version's basis (resolved above: an approval it can't be worked out for never gets here).
+    const B = baseOf(flagIn, flagIn === flag ? enId : cand?.id ?? st.carry?.id) ?? 0;
+    // Cain 0.35.13: the rows that can't be read have a count of their own, held against st.good, or the dry run he turned
+    // on since the last upload (never a carried one, which he didn't see).
+    const newer = enabledOk && flag!.at > (last?.at ?? 0), could = (newer ? flag!.unread : st.good?.unread) ?? 0, unread = c.counts.unread ?? 0;
     // Cain 0.24.0: rows already seen (the approved dry run's, the last upload's) never count; the reference is
     // the newer of the two, as B is.
     const known = [...flagIn.prints!, ...(last?.prints ?? [])];
     const ref = (flagIn.at > (last?.at ?? 0) ? flagIn.prints! : last?.prints ?? flagIn.prints!).length;
-    const gt = C.gate(c.counts, B, c.prints, known, ref);
+    const g1 = C.gate(c.counts, B, c.prints, known, ref), lost = g1 !== "empty" && C.isJump(unread, could), gt = lost ? "jump" : g1;
     if (gt !== "ok") {
       st.wait = { key: [tip, ...k].join(), at: now, kind: "change" };
       // The hold is always raised with its cause (raise sends nothing for the same cause), so a hold after a good
       // upload cleared the alarm is never silent; at most one dry run ask a day because of the word-list gate.
       raise(gt === "empty" ? "surface-empty" : "surface-dropped", gt === "vocab" ? `${C.newRows(c.prints, known)} new rows up only through a word list, ${ref} before`
-        : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
+        : lost ? `${unread} rows on your list can't be read` : `${C.leftOf(c.counts)} rows left out, ${c.counts.up} up`);
       if (gt === "vocab" && now - (st.asked ?? 0) < C.ASK_GAP) return "held: many new rows up only through a word list; asked already today";
-      if (gt !== "empty") dryLine(c, d2.owner, now);
+      if (gt !== "empty") dryLine(c, d2.owner, now, false, texts);
       if (gt === "vocab") st.asked = now;
       return gt === "jump" ? "held: rows left out jumped" : gt === "vocab" ? "held: many new rows up only through a word list" : "held: the list is empty";
     }
@@ -801,9 +1013,22 @@ export function makeFeed(e: Env) {
       if (st.last) st.last.waiting = "unknown";
       return "the upload failed";
     }
-    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
-      ...(c.rows ? { held: c.rows.held } : {}) };
-    if (enabledOk && st.base?.id !== enabled) st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 };
+    // Round 2, point 2: counted against this upload's own rows up, so none with no line was on the site.
+    st.last = { commit: tip, owner: d2.owner, added: d2.addedHash, left: C.leftOf(saved(c) ?? c.counts), up: c.counts.up, prints: c.prints, at: now, waiting: live.key, filter: d2.filter, enabled,
+      basis: C.BASIS, ...(c.rows ? { held: c.rows.held, upRows: c.rows.up } : {}) };
+    st.good = { unread: Math.min(could, unread) };
+    // Review round 1, point 1, and round 2, point 5: the words of the dry run he approved are marked so; other words now
+    // are only held.
+    // 0.35.8 review round 2, point 1: keyed by the whole enabled line, its token too, so each tap's run is a new baseline.
+    if (enabledOk && st.base?.id !== enabled) {
+      st.base = { id: enabled, held: c.rows?.held, noId: !c.rows || c.rows.noId !== 0 };
+      if (flag.w) C.noteHeld(st.base, c.rows, flag.w, "approval", open);
+      C.noteHeld(st.base, c.rows, texts, "held", open);
+    }
+    C.noteUp(st.base, c.rows, texts);
+    // Cain 0.35.7: nothing waits on his tap now, so the pending id and any card still up are retired.
+    retireCard("back");
+    st.refused = undefined;
     if (cand) {
       st.carry = cand;
       st.dryFail = undefined;
@@ -844,10 +1069,22 @@ export function makeFeed(e: Env) {
       try {
         load();
         said.length = 0;
+        setupWait = false;
         try { unpinWaiting(); why = await tick(); } catch (x) { why = `stopped: ${(x as Error).message}`; raise("surface-off", why); }
         finally {
           try { unpinWaiting(); } catch (x) { said.push(`the live rows' input couldn't be removed: ${(x as Error).message}`); }
           const t = (ms?: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "never");
+          // Cain 0.35.7: a site that has uploaded before and stays behind is told to Cain once, for his record, and
+          // once when it clears (C.pauseStep). Counts and the status words only, never a row's text.
+          const ps: ReturnType<typeof C.pauseStep> = st.last ? C.pauseStep(st.pause, C.tickKind(why, setupWait), e.now()) : {};
+          const line = ps.say === "paused" ? `His site has not updated since ${t(ps.pause!.since)} UTC: ${why.replace(/[^\x20-\x7e]/g, " ").slice(0, 200)}${st.refused ? ` (the carried approval ended: ${st.refused.replace(/[^\x20-\x7e]/g, " ").slice(0, 300)})` : ""}. The App told him itself${st.card ? ", on a card with a Turn it on button" : ""}. `
+            + "Open an item for it in your record, so it is seen at every check-in until it clears; the App tells you when it does. Nothing to tell him now."
+            : `His site is updating again (it had not since ${t(st.pause?.since)} UTC). Close the item you opened for it in your record. Nothing to tell him.`;
+          // Review round 1, point 5: through the link's own relay; told only once the link took the line.
+          let queued = false;
+          if (ps.say) { try { queued = (e.relay ?? linkRelay)(line); } catch { queued = false; } if (!queued) log("Cain couldn't be told of the site's pause: the link didn't take the line; tried again at the next tick"); }
+          // 0.35.8 review round 1, point 2: a back the link didn't take keeps the told pause, so it is said again next tick.
+          st.pause = ps.say === "back" ? (queued ? undefined : st.pause) : queued ? { ...ps.pause!, told: true } : ps.pause;
           const entry = existsSync(p("key", "surface.pub.entry")) ? readFileSync(p("key", "surface.pub.entry"), "utf8").trim() : "none yet";
           writeAtomic(p("status.txt"), `surface feed: ${why}${said.length ? ` (${said.join("; ")})` : ""}; key-list line ${entry}; old material: ${rot.a?.verdict === "pass" ? "checked live" : "not checked"}; ` +
             `rotation: ${rot.b?.pass ? "proven" : "not proven"}; last upload ${t(st.last?.at)}${st.last ? ` (${st.last.up} up, ${st.last.left} left out)` : ""}\n`, 0o644);
