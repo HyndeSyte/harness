@@ -1,6 +1,5 @@
 """His tap on an invitation, from his device's signature to the organizer's mail: the whole road through the App
-(site_taps.py, controller.py, invites.py). His site, Cain's link, Discord, Google and the script in his account are
-fakes. All names, ids and keys are invented."""
+(site_taps.py, controller.py, invites.py). His site, Cain's link, Discord and Google are fakes. All names, ids and keys are invented."""
 import json
 
 import pytest
@@ -46,15 +45,13 @@ def test_one_tap_one_mail_one_line_however_often_it_is_handed_over(road):
     line = w.r.told()[0]                                                # the App's own line, whatever the link does
     assert 'your Yes to "Team dinner" is on its way' in line and "undo that" not in line and "Chrome on Windows" in line
     assert f"(ID {site_words.code(w.r.dev.id)})" in line
-    w.script.run()
     w.clock.advance(minutes=8)                                          # its first answer got lost: asked again
-    w.road = ""                                                         # and the setting was turned off since
+    w.on = False                                                        # and the setting was turned off since
     assert w.r.hands(copy=w.r.last)["status"] == w.r.hands(yes)["status"] == "sending" and w.g.patches == 1
-    w.road = "script"
-    w.script.run()
+    w.on = True
     tick(w, 20)
     w.m.c.site_taps.tell(lambda text: w.r.d.send("", text))
-    assert w.script.mails == [("dinner1", "yes")] and st(w) == ["sent"] and his(w) == "accepted" and len(w.r.told()) == 1
+    assert w.g.mails == [("dinner1", "accepted")] and st(w) == ["sent"] and his(w) == "accepted" and len(w.r.told()) == 1
 
 
 def test_a_tap_not_taken_says_why_and_leaves_no_line(road):
@@ -81,7 +78,7 @@ def test_a_tap_is_never_the_ground_for_a_change_or_an_undo(road):
     assert w.r.hands(copy=copy)["status"] == "sending"
 
 
-def test_a_device_taken_away_right_before_the_mark_sends_nothing(road, monkeypatch):
+def test_a_device_taken_away_right_before_the_write_sends_nothing(road, monkeypatch):
     w = road  # noqa: F811
     cleared(w)
     proof, look = tap(w, "yes"), w.gc.look
