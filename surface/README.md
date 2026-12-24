@@ -583,8 +583,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
   (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
 - **A page that can't read version 8** (one left open on an older build, or an older app put back) gets a 401 for a
-  stored one. A build from before Cain 0.35.16 answers that with "Sign in again", a later one with "Reload"; both load
-  today's build. A page that says a lower version in `x-surface-reads` also stops the Worker naming 8, so Cain's next
+  stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. A page that says a lower version in `x-surface-reads` also stops the Worker naming 8, so Cain's next
   upload, a minute or so later, is a version 7 it reads, until the next page that reads 8. A page that says nothing (every
   build from before the header) changes nothing: it can't take the overdue row and the saved ideas off a new page beside
   it, and shows nothing newer until it is reloaded. Reload every open page after the upload (Deploy by hand, step 6).
@@ -994,8 +993,7 @@ Its settings, all from `EXPO_PUBLIC_` variables (see `app/src/config.ts`):
 
 What it shows when the read fails, each as one line: an opaque redirect, a 3xx, a 401 or a
 redirect flag (an expired Access session) is "Sign in again", whose control reloads the whole page
-so Access can sign the owner in; a 401 from the Worker itself (its JSON message: this page is too old for the stored
-snapshot) is "Reload"; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
+so Access can sign the owner in; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
 is "Offline." with a Retry control that fetches again; a 403 from the Worker itself (its JSON
 message) is "This account is not allowed to read the snapshot.", with no reload; any other failure
 is "No snapshot could be read". A snapshot dated ahead of the device's

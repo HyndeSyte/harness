@@ -938,8 +938,7 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const reads = Math.max(7, said);
   const current = await readStored(env, said > 0 ? reads : undefined);
   if (!current) return json(404, { error: "no snapshot yet" });
-  // A build from before Cain 0.35.16 answers a 401 with "Sign in again", which reloads the page; Retry would not help it. A
-  // later one tells this 401 from Access's own by its message, and says to reload.
+  // Every build answers a 401 with "Sign in again", which reloads the page; Retry would not help it.
   if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so

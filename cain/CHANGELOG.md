@@ -4,7 +4,7 @@
 
 - Three fixes to your site, there once the site itself is updated. An old page left open somewhere no longer takes the overdue promises and your saved ideas off the page you are using.
 - The line at the top of Home always says how many promises are overdue, also when something stands still or can't be checked. Before, only the row below said it then.
-- An area's page says nothing about saved ideas until Cain sends them. And a page too old for the newest update says to reload it, not that your sign-in ran out; that starts with pages opened after this update.
+- An area's page says nothing about saved ideas until Cain sends them.
 - If Cain's check of your list reports a problem in a form the App doesn't know, nothing goes up and you are told that updates stopped. Before, such a problem could pass without a word.
 
 ## 0.35.15

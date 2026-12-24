@@ -448,7 +448,7 @@ export function talkText(title: string | null, message: string): string {
 
 // The one calm line under a screen's title when something is off, and its one action. Never red or
 // amber, never an apology: what happened and what he can do.
-export type NoticeAction = "retry" | "signin" | "reload" | null;
+export type NoticeAction = "retry" | "signin" | null;
 export function notice(
   condition: "loading" | "ready" | "stale" | "offline" | "problem" | "failed",
   reason: Reason | null,
@@ -469,7 +469,6 @@ export function notice(
     case "problem":
     case "failed":
       if (reason === "signin") return { text: `Your sign-in ran out.${shown}`, action: "signin" };
-      if (reason === "oldpage") return { text: `This page was opened before the site was updated. Reload it to go on.${shown}`, action: "reload" };
       if (reason === "notallowed") return { text: `This account can't read Cain's updates.${shown}`, action: null };
       if (reason === "unsupported") return { text: `The newest update is in a format this app doesn't know yet.${shown}`, action: "retry" };
       if (reason === "unverified") return { text: `The newest update couldn't be checked, so it isn't shown.${shown}`, action: "retry" };

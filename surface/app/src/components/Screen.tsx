@@ -192,9 +192,8 @@ function Bar({
   );
 }
 
-function Notice({ text, action, onRetry, busy }: { text: string; action: NoticeAction; onRetry: () => void; busy: boolean }) {
+function Notice({ text, action, onRetry, busy }: { text: string; action: "retry" | "signin" | null; onRetry: () => void; busy: boolean }) {
   const theme = useTheme();
-  const label = action === "signin" ? "Sign in again" : action === "reload" ? "Reload" : "Retry";
   return (
     <View style={[styles.notice, { backgroundColor: theme.soft }]} testID="notice">
       <T variant="subhead" color={theme.ink} style={{ flex: 1 }} testID="notice-text">
@@ -202,13 +201,13 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: NoticeA
       </T>
       {action ? (
         <Press
-          onPress={action === "retry" ? onRetry : reloadPage}
-          label={label}
-          testID={action === "signin" ? "sign-in" : action}
+          onPress={action === "signin" ? reloadPage : onRetry}
+          label={action === "signin" ? "Sign in again" : "Retry"}
+          testID={action === "signin" ? "sign-in" : "retry"}
           disabled={busy}
           style={[styles.noticeBtn, { backgroundColor: theme.card, borderColor: theme.edge }]}
         >
-          <T variant="subheadStrong">{label}</T>
+          <T variant="subheadStrong">{action === "signin" ? "Sign in again" : "Retry"}</T>
         </Press>
       ) : null}
     </View>

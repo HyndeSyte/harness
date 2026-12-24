@@ -302,11 +302,6 @@ describe("loading, stale, offline and failing, calmly", () => {
     show(<Home />);
     expect(text("sign-in")).toBe("Sign in again");
   });
-  test("a page too old for the stored update offers Reload, not a sign-in", () => {
-    set(null, "failed", "oldpage");
-    show(<Home />);
-    expect([text("reload"), screen.queryByTestId("sign-in"), screen.queryByTestId("retry")]).toEqual(["Reload", null, null]);
-  });
 
   test("no red or amber anywhere in either theme", () => {
     const { light, dark } = require("../src/theme");
