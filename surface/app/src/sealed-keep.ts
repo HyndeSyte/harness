@@ -2,6 +2,8 @@
 // show it for good. By this device's clock against when home made it (`at`, sealed in with it), so neither
 // opening the app nor its cache being saved again adds a day. src/sealed-live.ts holds a copy to it on the screen and as
 // one comes in; src/data.ts as the app's cache is read back, before anything is drawn and whichever screen he is on.
+import { CALENDAR } from "../../shared/calendar";
+import { MAIL } from "../../shared/mail";
 import type { Sealed } from "../../shared/sealed";
 
 // Every sealed page's name in the app's cache. A page not here can't be fetched (src/sealed-live.ts takes no other), so
@@ -9,6 +11,12 @@ import type { Sealed } from "../../shared/sealed";
 const PAGES = ["calendar", "owed"] as const;
 export type SealedKey = readonly [(typeof PAGES)[number]];
 export const isSealed = (key: readonly unknown[]) => PAGES.some((p) => p === key[0]);
+// Every sealed page's name in the app's cache, by its road. useSealedLive takes no road that isn't here, nor one under
+// another name, and a test holds this to the Worker's own list: a page can't be fetched and then kept past its time.
+export const PAGES = { [CALENDAR.purpose]: "calendar", [MAIL.purpose]: "owed" } as const;
+export type SealedKey<P extends keyof typeof PAGES> = readonly [(typeof PAGES)[P]];
+const NAMES: readonly unknown[] = Object.values(PAGES);
+export const isSealed = (key: readonly unknown[]) => NAMES.includes(key[0]);
 // What is kept, sealed: the newest parcel, or null when home hasn't sent one. stopped: the Worker said this isn't one
 // of the devices, so nothing it holds is shown, with or without a signal, until a parcel comes for it again.
 export interface Kept<P extends string = string> {

@@ -10,7 +10,7 @@ import { DEVICE_HEADER, open, parcelProblem, replaces, type Names, type Road, ty
 import type { Phase } from "./answering";
 import { BOARD_KEY, LoadError, useNoSignal } from "./data";
 import type { StoredDevice } from "./device";
-import { clockWrong, dropSpent, goneWhy, spent, type Kept, type SealedKey } from "./sealed-keep";
+import { clockWrong, dropSpent, goneWhy, spent, type Kept, type PAGES, type SealedKey } from "./sealed-keep";
 import { loadJson, type Reason } from "./snapshot";
 
 export const SOON_MS = 30_000;
@@ -112,7 +112,7 @@ export async function fetchSealed<P extends string>(road: Names<P>, device: stri
   return got.kept;
 }
 
-export function useSealedLive<B, P extends string>(road: Road<B, P>, name: SealedKey, { device, phase, removed, ls, board, inbox, now }: LiveArgs): Live<B> {
+export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>, name: SealedKey<P>, { device, phase, removed, ls, board, inbox, now }: LiveArgs): Live<B> {
   const client = useQueryClient();
   const box = device?.box?.privateKey;
   const id = device?.id;
