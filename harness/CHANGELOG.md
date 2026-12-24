@@ -17,6 +17,8 @@
 - **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
 - **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
 - **The message leads with the code.** The device's name in it is only what your site says, so the code is what to compare. A device already on the list is never replaced by another key.
+- **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
+- **Words your device didn't sign are kept apart,** as what Cain's link says you typed, never as your words.
 - **Your words can be signed too.** When your site's page signs what you typed along with the message, Harness checks they are the very words. A page that doesn't yet is still read; the next update gives its changes a card.
 
 ## 0.29.8
