@@ -83,7 +83,6 @@ export class SiteCalendar {
   private gone = false;                            // its last answer was that it has no calendar route
   private stepped = false;                         // it said so and was believed; again only at the next try
   private busy = false;
-  private since = 0;                               // when the 404s that `gone` tells of began
   private last: Promise<void> = Promise.resolve();
   private said = new Set<string>();                // why nothing goes, each logged once until something does
   private late: number | null = null;              // since when a parcel is unsent
@@ -273,7 +272,6 @@ export class SiteCalendar {
       if (noted) try { this.d.store.saveCalendarFor(before!); } catch { /* more noted than need be */ }
       return NEVER;
     }
-    if (status === 404) this.since = this.gone ? Math.min(this.since, this.d.now()) : this.d.now();
     this.gone = status === 404;
     // An error after the whole of it went: the site may have kept it.
     if (status >= 500) mayBe();
@@ -293,14 +291,8 @@ export class SiteCalendar {
     }
     // Refused, so it isn't there: the note is as it was. With no route, nothing from before is there either, unless one
     // was noted as maybe there: a lost send may have landed, and a site put back to an older version holds it still.
-    // Telling him of a removal wins over taking it back: that note ends only after a day of this answer and no other
-    // (GONE_MS in the tests), and never at a site heard to take a calendar in this run.
-    const over = !!before?.maybe && !this.takes && this.d.now() - this.since >= 24 * 3_600_000;
-    const bare = status === 404 && !this.kept().n && (!before?.maybe || over);
-    if (bare && over) {
-      this.log("it has said for a day that it takes no calendar: none is there");
-      if (this.raised === null) { this.raised = ""; this.d.clearAlarm(); }   // one from before a restart
-    }
+    // Telling him of a removal wins over taking it back: no 404 ends that note, however many; the first parcel the site takes does.
+    const bare = status === 404 && !this.kept().n && !before?.maybe;
     if (before && (bare || (noted && status >= 300 && status < 500 && status !== 409)))
       try { this.d.store.saveCalendarFor(bare ? { for: [], n: 0, at: "" } : before); } catch { /* more noted than need be */ }
     if (status === 404) return NO_ROUTE;
