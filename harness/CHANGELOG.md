@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.10
+
+- **Nothing looks different yet.** This is groundwork for answering from your site: Harness now keeps its own list of the devices you added. Nothing uses it until the next updates.
+- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same characters your site shows under the message box as "This device's ID", in fours, so you can see they match.
+- **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
+- **The message leads with this device's ID.** The device's name in it is only what your site says, so the ID is what to compare. A device already on the list is never replaced by another key.
+- **A made-up device can't hold up one you approved.** Harness asks for a thumbs up at most once every 10 minutes for each device, and devices it has never listed share one turn. A device you gave a thumbs up before is asked again without waiting behind them.
+- **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
+
 ## 0.29.9
 
 - **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
