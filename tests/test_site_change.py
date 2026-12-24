@@ -233,7 +233,7 @@ def test_a_tap_that_ends_in_nothing_done_gives_the_card_back(s):
 # -- everything the write rests on is in what he sees and signs ----------------------------------------------------
 HOME = ZoneInfo(TZ)
 SERIES = {"op": "add_series", "title": "Swim", "calendar": "family", "dates": "", "start": at(17).isoformat(),
-          "end": at(18).isoformat(), "days": "MO,WE", "until": "2027-03-03", "every": "2", "kind": "",
+          "end": at(18).isoformat(), "days": "MO,WE", "until": "", "every": "2", "kind": "",
           "location": "Pool"}
 
 
@@ -246,7 +246,9 @@ def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
              "every": "3", "kind": "kids", "location": "Lake"}
     for base in (SERIES, {**SERIES, "op": "end_series", "dates": "2026-11-11", "kind": "me"}):
         said = site_change._one(base, HOME)
-        for key in sorted(reads):
+        with pytest.raises(site_change.Unshown):
+            site_change._one({**base, "until": other["until"]}, HOME)            # an end date: no offer on his site
+        for key in sorted(reads - {"until"}):
             now = site_change._one({**base, key: other[key]}, HOME)
             assert now != said, key                              # shown
             assert site_taps.digest([now]) != site_taps.digest([said]), key      # and signed
@@ -255,9 +257,9 @@ def test_every_field_the_writer_reads_is_in_what_he_sees_and_in_the_digest():
 def test_a_repeat_is_said_in_words_and_a_time_from_another_zone_says_so():
     assert site_change._one(SERIES, HOME) == (
         f'Exactly: add_series "Swim" on Family; starts {at(17):%Y-%m-%d} 17:00; ends {at(18):%Y-%m-%d} 18:00; '
-        "repeats every 2 weeks on Mon, Wed until Mar 3, 2027; at Pool")
+        "repeats every 2 weeks on Mon, Wed with no end date; at Pool")
     assert "repeats every week on Mon, Wed with no end date" in site_change._one(
-        {**SERIES, "every": "", "until": ""}, HOME)
+        {**SERIES, "every": ""}, HOME)
     away = at(17).astimezone(timezone(timedelta(hours=1)))       # the same moment, written in another zone
     said = site_change._one({**SERIES, "start": away.isoformat()}, HOME)
     assert f"starts {at(17):%Y-%m-%d} 17:00 your time (written as {away:%H:%M} UTC+0100)" in said
@@ -336,11 +338,20 @@ def test_a_series_every_two_weeks_with_a_start_in_another_zone_is_all_in_the_lin
     away = timezone(timedelta(hours=1))
     series = {**SERIES, "calendar": "gmail", "location": "", "start": at(17).astimezone(away).isoformat(),
               "end": at(18).astimezone(away).isoformat(), "days": ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[at(17).weekday()]}
-    out = s.types("swim every other week at 5 until march 3", series)
+    out = s.types("swim every other week at 5", series)
     assert out["status"] == "waiting for his tap", out
     exact = next(x for x in s.card()["site"]["strings"] if x.startswith("Exactly: "))
-    assert "repeats every 2 weeks on " in exact and "until Mar 3, 2027" in exact, exact
+    assert "repeats every 2 weeks on " in exact and "with no end date" in exact, exact
     assert f"17:00 your time (written as {at(17).astimezone(away):%H:%M} UTC+0100)" in exact, exact
+
+
+def test_a_repeat_with_an_end_date_is_answered_in_discord_only(s):
+    series = {**SERIES, "calendar": "gmail", "location": "", "until": "2027-03-03",
+              "days": ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[at(17).weekday()]}
+    assert s.types("swim every other week at 5 until march 3", series)["status"] == "waiting for his tap"
+    cards = s.m.link.cards
+    assert not any("site" in c for c in cards.values())
+    assert "it has a detail your site can't show yet" in str(cards[max(cards)]["text"]).replace("\\", "")
 
 
 def test_found_waits_while_the_taps_own_act_is_still_running(s):
