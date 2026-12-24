@@ -17,7 +17,8 @@
 // Known, and left so. Two events with the same alert minute and the same start are one pair, so one push. A site that
 // dies between writing a pair down and pushing it loses that one, since once is the promise. A push already handed to a
 // push service can still show after he turns reminders off. A site that holds the list goes on by it while the house
-// can't be reached, off included.
+// can't be reached, off included: so home never calls it off before the site has said so (switchSays). A store put back
+// from an older copy has its old id and state, and goes by them until the link's next list: whoever does that empties it.
 import { canonical, isPlainObject } from "./canonical";
 
 export const MOMENTS_V = 1;
@@ -32,10 +33,11 @@ export const START_MAX_MIN = 24 * 60;
 // the site's second new try, 6 minutes on.
 export const LATE_MIN = 20;
 export const START_LATE_MIN = 7;
-// The link says what is true this often, with nothing changed. A store that was emptied, or put back from an older copy,
-// has no other way to be told: while it holds lists, the link has no other reason to send.
+// The link says what is true this often, with nothing changed: a store that was emptied, or put back from an older copy,
+// is told no other way while no reminder is due.
 export const AGAIN_MIN = 60;
 export const SKEW_MIN = 2;
+export const UNHEARD_MIN = 2;
 const FIRED_MIN = 2 * 24 * 60; // how long a pair that fired is remembered: a device may say so a day after its start
 const TOP = Number.MAX_SAFE_INTEGER;
 
@@ -105,13 +107,14 @@ export const newStore = (id: string): Held => ({ store: id, n: 0, state: "off", 
 export interface Answer {
   store: string;
   n: number;
+  state: State; // the site's own, whatever the list said
   now: number; // the store's clock, in milliseconds
   holds: boolean; // whether it keeps lists. If not, it keeps nothing of one but what is due
   fired: Moment[]; // those not yet past LATE_MIN
   error?: string;
 }
 // Anything else (a gate in front of the site, an older site) is no answer.
-export const isAnswer = (d: unknown): d is Answer => isPlainObject(d) && typeof d.store === "string" && isCount(d.now) && (d.n === 0 || isCount(d.n)) && typeof d.holds === "boolean" && Array.isArray(d.fired);
+export const isAnswer = (d: unknown): d is Answer => isPlainObject(d) && typeof d.store === "string" && STATES.some((s) => s === d.state) && isCount(d.now) && (d.n === 0 || isCount(d.n)) && typeof d.holds === "boolean" && Array.isArray(d.fired);
 export interface Taken {
   status: 200 | 400 | 409;
   answer: Answer;
@@ -122,7 +125,7 @@ export interface Taken {
 // One question for every list whose signature is good. Off wins a tie, since a lost off is the worse fault; it is also
 // how off gets through at the highest number there is, where nothing else can.
 export function take(list: unknown, now: number, holds: boolean, held: Held): Taken {
-  const answer = (h: Held): Answer => ({ store: h.store, n: h.n, now, holds, fired: h.fired.filter((p) => p[0] >= minuteOf(now) - LATE_MIN) });
+  const answer = (h: Held): Answer => ({ store: h.store, n: h.n, state: h.state, now, holds, fired: h.fired.filter((p) => p[0] >= minuteOf(now) - LATE_MIN) });
   const no = (status: 400 | 409, error: string): Taken => ({ status, answer: { ...answer(held), error }, held, keep: null, due: [] });
   const wrong = momentsProblem(list);
   if (wrong) return no(400, wrong);
@@ -150,13 +153,13 @@ export const siteNow = (h: Heard, steady: number) => Math.floor(h.now + steady -
 // The one way the link makes a list, for every try. The switch, the reminders and the number are read in one step, and
 // one list is on its way at a time, so a newer number never says something older; and `n` goes into `heard` at once, so
 // no number is used twice. Before the site has answered in this run of the link, the list only asks: it names no store,
-// has no minute in it, and is always refused. So the link keeps nothing on disk.
+// has no minute in it, and is always refused.
 // A list that was refused or not answered is never sent again: another is made, of what is true by then. After a 409,
 // at once; but if the store's number is the highest there is, only off gets through, and it is a health item until the
 // site's store is emptied. After a 400, with the hourly one, and it is a health item too. With no answer, at once, then
 // within seconds to minutes until there is one, off above all; until then the link takes it that the site holds nothing.
-// A site that holds nothing gets one each minute while a pair is due and not among those the site says fired. A dry run
-// there is counted at home.
+// While a pair is due and not among those the site says fired, one goes each minute (waiting). A dry run at a site that
+// holds nothing is counted at home.
 export function makeList(state: State, due: readonly { at: number; start: number }[], heard: Heard | null, steady: number): Moments {
   if (!heard) return { v: MOMENTS_V, store: "", n: 1, state, moments: [] };
   const now = siteNow(heard, steady);
@@ -169,6 +172,18 @@ export function momentsOf(due: readonly { at: number; start: number }[], now: nu
   for (const p of due.map((d): Moment => [d.at, Math.min(d.start, d.at + START_MAX_MIN)]).sort(order)) if (!closed(p, m) && p[0] <= m + MOMENTS_AHEAD_MIN && !has(out.slice(-1), p)) out.push(p);
   return out.slice(0, MOMENTS_MAX);
 }
+// Whether a pair waits to be said fired. A site that holds the list has a minute first, for its own alarm.
+export const waiting = (due: readonly { at: number; start: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 60_000 : 0), heard.fired).length > 0;
+// What the site's own state is, as far as the house knows: what its last answer said (any answer), or "?" from the
+// moment a list with another state goes, since that one may be taken and its answer lost. The one thing the link keeps
+// on disk, since a change of the switch starts it anew. With none kept, no list ever went: off. One it can't read: "?".
+export type Told = State | "?";
+export const told = (before: Told, list: Moments): Told => (list.store && list.state !== before ? "?" : before);
+// The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started): a health
+// item, and for off he is told himself, until an answer says that state.
+export const unheard = (state: State, site: Told, since: number, steady: number) => state !== site && steady - since >= UNHEARD_MIN * 60_000;
+// What is said of the switch wherever he sees it.
+export const switchSays = (state: State, site: Told): string => (state === site ? { off: "Off", dry: "Dry run", on: "On" }[state] : `Not ${state === "off" ? "off" : "changed"} yet on your phone`);
 export const stuck = (heard: Answer) => heard.n >= TOP;
 export const skewed = (heard: Answer, house: number) => Math.abs(house - heard.now) > SKEW_MIN * 60_000;
 
