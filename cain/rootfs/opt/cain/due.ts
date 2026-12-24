@@ -27,23 +27,25 @@ export function fresh(name: string, ms: number, now = Date.now()): boolean {
 
 // A round of a job that keeps running, and why it failed (null: it worked; undefined: it failed and another alarm tells
 // it). A failing round is no late job: GitHub out of reach or an ended key isn't mended by a new start. After FAILS
-// minutes with a failed round, none good between, Cain hears once, and once when it works again.
+// minutes with a failed round, none good between, Cain hears, again each day while it lasts (he may have missed it), by
+// day only, and once when it works again. Kept: the count, and when he was last told.
 export const FAILS = 120;
-let fails = -1, counted = -Infinity;
-export function round(why?: string | null, up = performance.now()): void {
+let fails = -1, said = 0, counted = -Infinity;
+export function round(why?: string | null, up = performance.now(), now = Date.now()): void {
   ran();
   const job = process.env.CAIN_JOB, f = `${KEPT}/${job}.failing`;
-  const say = (t: string) => relay(process.env.RELAY_QUEUE ?? "/data/relay.queue", `The job ${job} in your App ${t} Not a message from Dane.`);
+  const say = (t: string) => { try { relay(process.env.RELAY_QUEUE ?? "/data/relay.queue", `The job ${job} in your App ${t} Not a message from Dane.`); } catch { /* the queue is full or gone */ } };
   if (!job || why === undefined) return;
-  if (fails < 0) try { fails = Number(readFileSync(f, "utf8")) || 0; } catch { fails = 0; }
-  if (why === null ? !fails : fails >= FAILS || up - counted < 55_000) return;
-  const was = fails;
-  fails = why === null ? 0 : fails + 1; counted = up;
-  try { if (fails) writeFileSync(f, `${fails}`, { mode: 0o600 }); else rmSync(f, { force: true }); } catch { /* counted here */ }
-  try {
-    if (why === null && was >= FAILS) say("works again, and what waited went in. Nothing to tell Dane, unless you told him.");
-    if (fails === FAILS) say(`runs, but has failed for 2 hours: ${kindOf(why!)}. It keeps trying by itself and what waits isn't lost; a restart won't help. If a key of Dane's ended, tell him in one line which to renew. Else nothing to tell him: log it as a Build item if it is still so tomorrow.`);
-  } catch { /* the queue is full or gone */ }
+  if (fails < 0) try { const [n, at] = readFileSync(f, "utf8").split(" ").map(Number); fails = n || 0; said = at || 0; } catch { fails = 0; }
+  if (why === null ? !fails : up - counted < 55_000) return;
+  const was = fails, told = said, hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: process.env.CHECKIN_TZ ?? "America/New_York", hour: "2-digit", hourCycle: "h23" }).format(now));
+  counted = up;
+  fails = why === null ? 0 : Math.min(fails + 1, FAILS);
+  const due = fails === FAILS && hour >= 7 && hour < 22 && Math.abs(now - said) >= 24 * 3_600_000;
+  if (due || !fails) said = due ? now : 0;
+  try { if (!fails) rmSync(f, { force: true }); else if (due || fails !== was) writeFileSync(f, `${fails} ${said}`, { mode: 0o600 }); } catch { /* counted here */ }
+  if (!fails && told) say("works again, and what waited went in. Nothing to tell Dane, unless you told him.");
+  if (due) say(`runs, but has failed for over 2 hours: ${kindOf(why!)}. It keeps trying by itself and what waits isn't lost; a restart won't help. If a key of Dane's ended, tell him in one line which to renew, once. Else nothing to tell him: log it as a Build item if it is still so tomorrow.`);
 }
 // The kind of an error only: its own words may hold an address or a name.
 export const kindOf = (why: string) => /authentication|username|access denied|write access|repository not found|error: 40[13]/i.test(why) ? "GitHub refuses its key"

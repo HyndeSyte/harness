@@ -1262,8 +1262,8 @@ back anything, it has no Supervisor access, and no switch.
   run script, which starts it again whatever ends it (after quick failures in a row with a longer pause, a minute
   at most) and keeps a mark: `/run/cain/due/<job>` says how long it may take, the time of `/data/due/<job>.ran`
   when it last finished. A part switched off (no key for it) has no mark. A round of the record or PC job keeper
-  that fails still counts as finished, as a new start mends no outage: after 2 hours of failed rounds Cain hears
-  once, with the kind of the last error only, and once when they work again. GitHub out of reach for the PC jobs
+  that fails still counts as finished, as a new start mends no outage: after 2 hours of failed rounds Cain hears,
+  with the kind of the last error only, again each day (never at night), and once when they work again. GitHub out of reach for the PC jobs
   has its own notice to you, so it isn't said twice.
 - **Late jobs of the App itself** (0.35.14). The probe looks at every such mark after each pass. A job past its time
   is started again, and once more by force 5 minutes later. Still late 5 minutes after that, Cain hears once; 2 hours
