@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.35.15
+## 0.35.16
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.15
+
+- A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM, and never more than one such line an hour. One that finishes in the meantime is never mentioned.
 
 ## 0.35.14
 

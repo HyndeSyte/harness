@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.15)
+## What Cain keeps, and for how long (since 0.35.16)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -1274,6 +1274,11 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
+- **Late builds and installs** (0.35.12). Cain keeps one file in `/data/jobs` for each cloud build or
+  install, until he has dealt with its end. A build's file still there after 4 hours, or an install's after
+  90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
+  one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set
+  aside as `late.json.bad`, a new one started, and Cain told. A job Cain never wrote a file for isn't seen.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
