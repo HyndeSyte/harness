@@ -35,6 +35,8 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
+from .cain_relay import LinkError
+from . import site_words
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -151,6 +153,9 @@ class Controller:
                  mail_dates=None, meaning=None, meaning_live=None, sync=None, mail_judge=None):
         self.sync = sync                   # the one sync (sync_engine.py), or None
         self.calendar_change = calendar_change   # changes he asks for (calendar_change.py), or None
+        if calendar_change is not None:
+            calendar_change.site_gate = self._site_stands      # asked right before a site change is written
+            calendar_change.site_told = self._site_told
         self.family_add = family_add       # the one calendar write (family_add.py), or None
         self.family_copy = family_copy     # Family kept true to Gmail (family_copy.py), or None
         self.family_gmail = family_gmail   # Gmail kept true to Family (family_gmail.py), or None
@@ -3330,9 +3335,16 @@ class Controller:
             h.finish("error", f"The specialist couldn't read the DM ({scrub.scrub(e.code)}). Nothing changed.")
             return
         mine = [m for m in msgs if str((m.get("author") or {}).get("id")) == str(owner)]
+        site = None
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
-            if m is None or m not in mine:
+            if m is not None and m not in mine and (params is not None or h.undo):
+                # The link's copy of something he typed on his site: taken only on his device's own signature,
+                # checked here (site_words.py). Anything else about a message that isn't his stays as it was.
+                site = self._site_signed(h, m, params)
+                if site is None:
+                    return
+            elif m is None or m not in mine:
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
                                     "nothing was done. Nothing changed.")
                 return
@@ -3342,7 +3354,7 @@ class Controller:
         else:
             m = mine[0]                                      # Discord lists newest first
         try:
-            age = (self.ledger.now() - datetime.fromisoformat(m["timestamp"])).total_seconds()
+            age = (self.ledger.now() - (site.at if site else datetime.fromisoformat(m["timestamp"]))).total_seconds()
         except (KeyError, ValueError, TypeError):
             age = NAMED_FRESH_S + 1
         h.age = max(0.0, age)
@@ -3356,9 +3368,9 @@ class Controller:
                 + ("" if h.message else " Name the message it rests on with --message <its id>."))
             return
         if h.undo:
-            self._undo_handover(h, str(m["id"]))
+            self._undo_handover(h, str(m["id"]), site=site)
             return
-        text, flags, reply_to = self._discord_words(m, msgs, owner)
+        text, flags, reply_to = (site.text, [], None) if site else self._discord_words(m, msgs, owner)
         if reply_to and self.mail_dates is not None:
             # 0.28.10: his words on a live Family card from his mail are decided there, from his whole reply: "it's for
             # me" is his Leave it, a plain yes his Apply (checked against his calendars), anything else changes
@@ -3373,6 +3385,8 @@ class Controller:
         if later:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
+        if site:
+            origin.update(sent_at=site.at.isoformat(), site=site.device, about=site.about)
         note = ""
         if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
@@ -3391,6 +3405,10 @@ class Controller:
         inc = Incoming(update_id=int(m["id"]), kind="message", user_id=owner,
                        chat_id=owner, chat_type="private", message_id=int(m["id"]),
                        text=text, reply_to_message_id=reply_to)
+        if site:
+            # Before the request exists, so no crash can leave one that reads as a Discord request (site_of).
+            self.ledger.set_meta(f"site_msg:{m['id']}", json.dumps(
+                {"device": site.device, "message": str(m["id"]), "label": site.label, "text": site.text}))
         jobs = self.ledger.ingest([Decision(inc, True, None, "message")])
         if jobs:
             job_id = jobs[0]
@@ -3431,6 +3449,81 @@ class Controller:
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
+    def _site_devices(self) -> "site_words.Devices":
+        return site_words.Devices(self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id)
+
+    def _site_signed(self, h, m: dict, params: dict | None):
+        """The signed message behind the copy `m` that a handover names, checked and found his (site_words.py), or
+        None once the handover is answered: no such copy (as before this), a signature, send time or one-time id
+        that doesn't hold, a device not on this App's own list or not added at the link now, or a change past
+        what his site may ask for."""
+        link = getattr(self.discord_chat, "link", None)
+        try:
+            proof = link.site_proof(str(m["id"])) if link is not None and hasattr(link, "site_proof") else None
+        except LinkError:
+            h.finish("error", "Cain's link couldn't hand over what his device signed, so nothing was done. "
+                              "Nothing changed.")
+            return None
+        if proof is None:
+            h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
+                                "nothing was done. Nothing changed.")
+            return None
+        try:
+            s = site_words.read(proof, self.ledger.now())
+        except site_words.NotHis as why:
+            h.finish("refused", f"Not taken as his message from his site: {why}. Nothing changed.")
+            return None
+        why = site_words.limits(params) if params is not None else ""
+        if why:
+            h.finish("refused", why)
+            return None
+        devices = self._site_devices()
+        if proof.get("added") is not True:
+            devices.drop(s.device)           # asked or listed: taken away at the link, it starts over here
+            h.finish("refused", "That device isn't added to his site now, so nothing was done. Nothing changed.")
+            return None
+        try:
+            cleared = devices.cleared(s)
+        except DiscordError as e:
+            h.finish("error", f"The specialist couldn't read Discord ({scrub.scrub(e.code)}). Nothing changed.")
+            return None
+        if not cleared:
+            h.finish("refused", site_words.WAITING)
+            return None
+        if not site_words.once(self.ledger, s, str(m["id"])):
+            h.finish("refused", "That signed message from his site was already used for another one, so nothing "
+                                "was done. Nothing changed.")
+            return None
+        return s
+
+    def _site_stands(self, device: str, message: str) -> str:
+        """Right before a change that rests on a site message is written: why it can't go now, or "". The device
+        must be on this App's list and added at the link this moment; a link that doesn't answer is a no."""
+        devices = self._site_devices()
+        link = getattr(self.discord_chat, "link", None)
+        try:
+            proof = link.site_proof(message) if link is not None and hasattr(link, "site_proof") else None
+        except LinkError:
+            return "I couldn't check that the device it came from is still added to your site"
+        signed = proof.get("message") if isinstance(proof, dict) else None
+        if not isinstance(signed, dict) or signed.get("device") != device:
+            return "I couldn't check that the device it came from is still added to your site"
+        if proof.get("added") is not True:
+            devices.drop(device)
+        try:
+            if proof.get("added") is not True or not devices.stands(device, proof.get("key")):
+                return "the device it came from is no longer added to your site"
+        except DiscordError:
+            return "I couldn't read your thumbs up for that device in Discord"
+        return ""
+
+    def _site_told(self, mark: dict, what: str) -> None:
+        """This App's own line in his DM for a change made from his site, with its own token (site_words.told_text)."""
+        try:
+            self.discord.api.send(self.discord.dm(), site_words.told_text(mark, what))
+        except DiscordError as e:
+            log.warning("couldn't post the line for a change made from his site: %s", scrub.scrub(e.code))
+
     def _change_again(self, job_id: str, params: dict) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
         after he was asked which event): it runs in place when the request is waiting on a question, was answered or
@@ -3447,7 +3540,7 @@ class Controller:
             self.ledger.event("job_change_again", {"job": job_id}, db=db)
         return True
 
-    def _undo_handover(self, h, asked_in: str) -> None:
+    def _undo_handover(self, h, asked_in: str, site=None) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
         the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
         did; Cain hears how it went once its receipt is out. Review fix: `asked_in` is his message asking for it
@@ -3479,7 +3572,14 @@ class Controller:
                 h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
                          + "). Nothing more was undone.")
             return
-        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
+        if site is not None:
+            why = self._site_stands(site.device, asked_in)
+            if why:
+                h.finish("refused", f"Not undone: {why}. Nothing changed.")
+                return
+        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id, site_only=site is not None)
+        if site is not None and pid is not None:
+            self._site_told({"device": site.device, "label": site.label, "text": site.text}, "Undoing: " + words)
         if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
