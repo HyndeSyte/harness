@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { clearAlert, look, setNotes, WANTED } from "../src/alerts";
+import { clearAlert, look, setNotes, turnOff, turnOn, WANTED } from "../src/alerts";
 import { AlertNotes, Alerts, AlertTaps, elsewhereLine, FULL, OVER, useSaw, WORDS } from "../src/components/Alerts";
 import type { BoardState } from "../src/data";
 import { makeFixture } from "../src/dev/fixture";
@@ -21,6 +21,7 @@ import Question from "../src/app/question";
 
 // A browser and the Worker, stood in for: what each allows, and every ask of the Worker.
 const URL_HERE = "https://web.push.apple.com/here";
+const PHONE_THERE = "https://web.push.apple.com/phone"; // another device of his
 const KEY = "BAEC";
 type Sub = { endpoint: string; options: { applicationServerKey: ArrayBuffer }; unsubscribe: () => Promise<boolean> };
 const subOf = (key = [4, 1, 2], endpoint = URL_HERE): Sub => ({ endpoint, options: { applicationServerKey: new Uint8Array(key).buffer }, unsubscribe: async () => ((sub = null), true) });
@@ -150,6 +151,52 @@ test("a browser that lost its address by itself: the Worker is told to drop that
   expect([(await look()).state, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual(["stopped", [`${URL_HERE}1`], `${URL_HERE}1`]);
   globalThis.fetch = real;
   expect([(await look()).state, [...devices]]).toEqual(["back", [`${URL_HERE}2`]]);
+});
+
+test("Turn on takes a new address when the Worker dropped the browser's: its push service may have ended that one", async () => {
+  sub = subOf(); // the browser still has it, the Worker doesn't
+  render(<Alerts />);
+  await settle();
+  expect(words()).toBe(WORDS.off);
+  fireEvent.click(button()!);
+  await settle();
+  expect([words(), sub?.endpoint, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual([WORDS.on, `${URL_HERE}1`, [`${URL_HERE}1`], `${URL_HERE}1`]);
+  // One the Worker holds, turned on again from an old view of this page, is kept.
+  const { ready } = await look();
+  expect([await turnOn(ready!), sub?.endpoint, [...devices]]).toEqual(["on", `${URL_HERE}1`, [`${URL_HERE}1`]]);
+});
+
+test("Turn off drops the address the browser lost too, and what the Worker didn't hear is told again at the next check", async () => {
+  const lost = `${URL_HERE}-lost`;
+  sub = subOf();
+  devices = new Set([URL_HERE, lost, PHONE_THERE]);
+  await AsyncStorage.setItem(WANTED, lost);
+  const { ready } = await look();
+  expect(await turnOff(ready!)).toBe("off");
+  expect([[...devices], await AsyncStorage.getItem(WANTED)]).toEqual([[PHONE_THERE], null]);
+  // Off with no signal: the browser ended both, and the Worker still counts them until the next check it hears.
+  sub = subOf();
+  devices = new Set([URL_HERE, lost, PHONE_THERE]);
+  await AsyncStorage.setItem(WANTED, lost);
+  site = "down";
+  expect([await turnOff(ready!), sub, devices.size]).toEqual(["off", null, 3]);
+  expect([(await look()).state, devices.size]).toEqual(["unknown", 3]);
+  site = "up";
+  stopped = { "Chrome on Windows": "2026-12-22T20:00:00.000Z" }; // a push failed there meanwhile: off, not stopped
+  expect([(await look()).state, [...devices], stopped]).toEqual(["off", [PHONE_THERE], {}]);
+  asked = [];
+  expect([(await look()).state, asked]).toEqual(["off", [["/alerts", undefined]]]); // told once
+});
+
+test("a Turn off that did nothing leaves the device on, at the next check too", async () => {
+  sub = { ...subOf(), unsubscribe: async () => false };
+  devices.add(URL_HERE);
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  const { ready } = await look();
+  site = "down";
+  expect(await turnOff(ready!)).toBe("failed");
+  site = "up";
+  expect([(await look()).state, [...devices]]).toEqual(["on", [URL_HERE]]);
 });
 
 // Holds up the answer to one ask of each kind named (or the read of what he was told), and notes every ask by its kind.

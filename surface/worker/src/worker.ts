@@ -479,7 +479,7 @@ export class SnapshotStore {
       const next = c.candidate;
       const note = async (before?: Stored) => {
         const { storage } = this.state;
-        await (this.env.PUSH_KEY ? noteQuestions(storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : forget(storage));
+        await (this.env.PUSH_KEY ? noteQuestions(storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : forget(storage)).catch(() => (this.deps.log ?? console.error)("alerts: what an upload brought could not be noted"));
       };
       return Response.json(await compareAndWrite(this.state, next, active, note));
     }

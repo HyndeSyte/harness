@@ -30,6 +30,7 @@ import {
   WHY_HELD,
   type WaitingInput,
 } from "./lib";
+import { questionsOf } from "../worker/src/alerts";
 import { main, reportText } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -76,6 +77,9 @@ describe("version 6: answering from the site", () => {
       },
       { text: "Tidy the shed this weekend?", link: `https://discord.com/channels/@me/${DM}/${MSG(2)}`, posted: "2026-12-03T09:00:00.000Z", item: null, offer: null },
     ]);
+    // The Worker names a question by its row's link, and an answer from the site by its offer's card (alerts.ts): the same id,
+    // or one he answered would still bring an alert.
+    expect([questionsOf(s), s.waiting[0].offer!.card]).toEqual([[MSG(1), MSG(2)], questionsOf(s)[0]]);
     expect(s.answers).toEqual([{ nonce: NONCE(1), state: "applied", why: null }, { nonce: NONCE(2), state: "refused", why: "Answered in Discord first" }]);
     expect(s.devices).toEqual([{ id: DEV(1), label: "Chrome on Windows" }]);
     expect(s.pending).toBeNull();

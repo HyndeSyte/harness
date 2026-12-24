@@ -70,6 +70,7 @@ let logged: string[];
 let store: SnapshotStore;
 let during: (() => Promise<unknown>) | null;
 let full: boolean; // the store refuses every write
+let noAlarm = false; // the store can't set an alarm
 let env: Env;
 beforeEach(() => {
   now = DAY;
@@ -79,7 +80,7 @@ beforeEach(() => {
   answers = {};
   logged = [];
   during = null;
-  full = false;
+  full = noAlarm = false;
   env = {
     SNAPSHOT_PUBLIC_KEYS: makeKeyPair().publicEntry, ACCESS_TEAM_DOMAIN: TEAM, APP_ACCESS_AUD: "aud-app", INGEST_ACCESS_AUD: "aud-ingest", OWNER_EMAIL: "owner@example.com",
     PUBLISHER_CLIENT_ID: "client.access", PUBLISHER_TOKEN: "publisher", APP_ORIGIN: APP, INGEST_HOSTNAME: "ingest.example.com", PUSH_KEY,
@@ -96,7 +97,10 @@ function restart() {
       mem.set(k, structuredClone(v));
     },
     delete: async (k: string) => mem.delete(k),
-    setAlarm: async (at: number) => void (alarm = at),
+    setAlarm: async (at: number) => {
+      if (noAlarm) throw new Error("no alarm");
+      alarm = at;
+    },
   };
   const fetch = async (url: string, init: RequestInit = {}) => {
     sent.push({ url, init });
@@ -462,6 +466,17 @@ test("a question that comes while one is being sent gets its own alert, and an u
   expect([await ring(), await last(), alarm]).toEqual([[PHONE], [q(2)], MORNING]);
   mem.set(STATE, "broken");
   expect(await upload([3])).toBe("stored");
+});
+
+test("an upload whose alarm can't be set marks nothing seen, and the log says so: the next one tries again", async () => {
+  await post(PHONE, true);
+  await upload([]);
+  noAlarm = true;
+  expect([await upload([1]), logged]).toEqual(["stored", ["alerts: what an upload brought could not be noted"]]);
+  expect(await ring()).toEqual([]);
+  noAlarm = false;
+  await upload([1]);
+  expect(await ring()).toEqual([PHONE]);
 });
 
 test("a run cut off after some pushes went out is run again for the devices still owed, and no other", async () => {

@@ -56,6 +56,18 @@ async function ask(body?: { url: string; on?: boolean; name?: string } | { opene
 
 const real = (a: Answer | string | null) => (typeof a === "string" ? null : a);
 
+// Addresses that ended here when he turned alerts off, but the Worker hasn't heard so: it is told at the next check, or
+// it would count a device that is off, and call it stopped once a push fails.
+const UNHEARD = "cain-alerts-unheard";
+const unheard = async () => ((await AsyncStorage.getItem(UNHEARD)) ?? "").split("\n").filter(Boolean);
+const keep = async (left: Set<string>, still = () => true) => void (still() && (await AsyncStorage.setItem(UNHEARD, [...left].join("\n"))));
+// Tells the Worker that these and the ones before are off. The ones it still hasn't heard of.
+async function letGo(urls: string[]): Promise<Set<string>> {
+  const left = new Set([...(await unheard()), ...urls]);
+  for (const url of left) if (real(await ask({ url, on: false, name: here() }))?.key) left.delete(url);
+  return left;
+}
+
 const within = <T>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 
 // The worker in place, if it is one that shows alerts (public/sw.js answers; the off switch doesn't).
@@ -81,6 +93,7 @@ export async function look(): Promise<Look> {
   const a = await ask();
   if (!a) return { state: "unknown" };
   if (typeof a === "string" || !a.key) return (await AsyncStorage.getItem(WANTED)) ? { state: "ended", elsewhere: {} } : { state: "notsetup" };
+  if ((await unheard()).length) await keep(await letGo([]), still);
   return { ...(await lookHere(a.key, still)), elsewhere: Object.fromEntries(Object.entries(a.stopped).filter(([n]) => n !== here())) };
 }
 
@@ -166,7 +179,8 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
   try {
     stop.at = "push";
     let sub = await reg.pushManager.getSubscription();
-    const old = sub && (anew || b64url(sub.options.applicationServerKey) !== key) ? sub : null;
+    // One the Worker no longer holds may be one its push service ended: turned on again, it would end the same way.
+    const old = sub && (anew || b64url(sub.options.applicationServerKey) !== key || !real(await ask({ url: sub.endpoint }))?.on) ? sub : null;
     if (old) sub = null;
     stop.at = "";
     const wanted = await AsyncStorage.getItem(WANTED);
@@ -192,15 +206,16 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
   }
 }
 
-// Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker forgets it at
-// the next alert).
+// Off when either side let go: the Worker forgets the address, or the browser ends it (and the Worker is told at the next
+// check). An address the browser lost before, which only WANTED still names, goes with it.
 export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(async () => (await backOn, putOff(ready)));
 async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
   try {
     const sub = await reg.pushManager.getSubscription();
-    const a = sub && real(await ask({ url: sub.endpoint, on: false, name: here() }));
+    const left = await letGo([sub?.endpoint, await AsyncStorage.getItem(WANTED)].filter((u) => !!u) as string[]);
     const ended = !sub || (await within(30_000, sub.unsubscribe().catch(() => false)));
-    if (!ended && !a) return "failed";
+    if (!ended && left.has(sub!.endpoint)) return "failed";
+    await keep(left);
     await AsyncStorage.removeItem(WANTED);
     return "off";
   } catch {

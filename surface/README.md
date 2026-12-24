@@ -1119,6 +1119,8 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   word: a check still running then changes nothing.
 - **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
   lose its address by itself while its push service goes on taking pushes for it, so nothing else would ever say it is dead.
+  Turning alerts off drops that one too, and one the Worker didn't hear of is told again at the next check. Turning them on
+  takes a new address when the Worker no longer holds the browser's: its push service may have ended that one.
 - **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
   it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
   are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
@@ -1127,6 +1129,7 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
   the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
   question send none, and nor does a question already waiting when the key was set. Several at once are one
   alert. The object's own alarm sends it, never the upload, so a slow push service can't slow one down. It
+  is set before the question is marked seen, so when that fails the next upload tries again, and the log says so. It
   looks again first: a question answered meanwhile, here or in Discord, sends none (one answered here counts at once,
   before Cain's next upload).
 - **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
@@ -1182,6 +1185,8 @@ Alerts that stopped on some devices only are named in the last line of a check t
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
 kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
+**Setting a new key turns alerts on again by itself** on every device that had them on, the next time the site is opened
+there: no tap, only a line that they are on again. One he turned off before, or has since blocked in its settings, stays off.
 The live check can't tell this from a lost key and fails for alerts: until a key is set again, run it with `SURFACE_ALERTS_STOPPED=1`, which passes this alone, says so, and fails if a key is there after all.
 
 **Going back** to a Worker from before alerts: fix it forward where that can be done. If not, delete the key first, see the live

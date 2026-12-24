@@ -129,9 +129,12 @@ export async function noteQuestions(storage: DOStorage, before: Snap | null, nex
   const oldest = Number(next.waiting_more) > 0 ? ids.reduce((a, b) => (above(a, b) ? b : a), ids[0] ?? "0") : "0";
   for (const at of [oldest, s.seen[SEEN_MAX] ?? "0"]) if (above(at, s.floor)) s.floor = at;
   s.seen = s.seen.slice(0, SEEN_MAX);
-  if (fresh.length) Object.assign(s, { due: [...s.due, ...fresh], left: null, tries: 0 });
+  if (fresh.length) {
+    Object.assign(s, { due: [...s.due, ...fresh], left: null, tries: 0 });
+    // Before they are marked seen: with no alarm they stay new, for the next upload to try again.
+    await storage.setAlarm?.(sendAt(now));
+  }
   await storage.put(STATE, s);
-  if (fresh.length) await storage.setAlarm?.(sendAt(now));
 }
 
 // This device on, off, or only asked about: whether it is on now, or "full".
