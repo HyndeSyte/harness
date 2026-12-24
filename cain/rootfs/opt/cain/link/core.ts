@@ -99,6 +99,7 @@ import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
+import { type Offer, offerOf } from "../surface/shared/talk";
 import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
   type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
 const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
@@ -455,7 +456,7 @@ export const PRE_EDIT_READ_MS = 1_500;   // the read of a message's flags before
 const shortPath = (path: string) => path.replace(/\/[^/]{40,}/g, "/…");
 
 export interface Card {
-  site?: { kind: string; id: string; strings: string[]; answers: string[] };   // for his site to show with answers to tap (siteOf)
+  site?: Offer;   // for his site to show with answers to tap (siteOf)
   text: string; rows: any[]; kind: string; created: number; shown: string | null; expires?: number | null;
   due?: number | null;               // when it goes out by itself if Cain hasn't shown it (cards with buttons, from 0.7.2)
   outcome?: "expired";               // its own expiry passed before it went out: it never goes out
@@ -635,15 +636,16 @@ export function excerpt(text: string, n = 150): string {
 // carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
 // empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
 // card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
-// What the calendar App sent with a card for his site to show (Harness site_change.py): its kind, its own id and the
-// strings his device signs with his answer. Kept as sent or not at all.
-function siteOf(v: any): Card["site"] {
-  const strs = (a: unknown, max: number, len: number) => Array.isArray(a) && a.length > 0 && a.length <= max && a.every((x) => typeof x === "string" && x.length > 0 && x.length <= len);
-  return v && typeof v === "object" && typeof v.kind === "string" && typeof v.id === "string" && strs(v.strings, 40, 600) && strs(v.answers, 4, 16)
-    ? { kind: v.kind, id: v.id, strings: [...v.strings], answers: [...v.answers] } : undefined;
-}
-// The button of a card that an answer word means: for a change, the App's own ids for its two buttons.
+// What the calendar App sent with a card for his site to show (Harness site_change.py): its kind, its own id, the
+// strings his device signs with his answer, and for each answer word the label of the card's own button for it (for a
+// change: the App's ids for its two buttons). Checked by the one rule his page reads it by (offerOf), or not kept at all.
 const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" } };
+function siteOf(v: any, comps: any[]): Offer | undefined {
+  if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
+  const buttons = comps.flatMap((r: any) => r?.components ?? []);
+  const label = (w: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[v.kind]?.[w]}:${v.id}`)?.label ?? "").trim();
+  return offerOf({ kind: v.kind, id: v.id, strings: v.strings, answers: Object.fromEntries(v.answers.map((w: unknown) => [String(w), label(String(w))])) }) ?? undefined;
+}
 
 function ordinaryOf(v: unknown, comps: any[]): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
@@ -1786,7 +1788,8 @@ export class Link {
     }
     const role = cardRole(c.role);
     const ordinary = ordinaryOf(c.ordinary, comps);
-    const forSite = siteOf(c.site);
+    const forSite = siteOf(c.site, comps);
+    if (c.site != null && !forSite) this.log("a card came with something for his site that isn't an offer; the card goes without it");
     s.cards[String(id)] = { ...(forSite ? { site: forSite } : {}), text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
@@ -1845,19 +1848,13 @@ export class Link {
       : `It had gone out by itself; this only filed it${under}. ${done}` };
   }
 
-  // The cards his site may show with answers to tap, by their message in his DM: each still up with its buttons, with the
-  // label of the button every answer word means. One with an answer that has no button is left out.
-  siteOffers(): { message: string; offer: { kind: string; id: string; strings: string[]; answers: Record<string, string> } }[] {
-    const s = this.d.load(), now = this.d.now(), out = [];
-    for (const c of Object.values(s.cards)) {
+  // The cards his site may show with answers to tap, by their message in his DM: each still up with its buttons.
+  siteOffers(): { message: string; offer: Offer }[] {
+    const s = this.d.load(), now = this.d.now();
+    return Object.values(s.cards).flatMap((c) => {
       const m = c.site && c.shown ? s.messages[c.shown] : null;
-      if (!c.site || !m || m.buttons !== true || m.outcome || m.gone || (m.expires != null && m.expires <= now)) continue;
-      const buttons = (c.rows ?? []).flatMap((r: any) => r?.components ?? []);
-      const label = (word: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[c.site!.kind]?.[word]}:${c.site!.id}`)?.label ?? "").trim();
-      const answers = Object.fromEntries(c.site.answers.map((w) => [w, label(w)]));
-      if (Object.values(answers).every(Boolean)) out.push({ message: c.shown!, offer: { kind: c.site.kind, id: c.site.id, strings: c.site.strings, answers } });
-    }
-    return out;
+      return c.site && m && m.buttons === true && !m.outcome && !m.gone && !(m.expires != null && m.expires <= now) ? [{ message: c.shown!, offer: c.site }] : [];
+    });
   }
 
   // The labels on a message's buttons while they're up, as far as the link knows ([] once off).

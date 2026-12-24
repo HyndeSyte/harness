@@ -376,7 +376,7 @@ function ThreadLine({ line, onAgain, canAgain, onTap }: { line: Line; onAgain: (
           {status}
         </T>
       ) : null}
-      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} disabled={!canAgain} onAnswer={onTap} testID={`${id}-offer`} /> : null}
+      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} out={!!line.tapped} disabled={!canAgain} onAnswer={onTap} testID={`${id}-offer`} /> : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>

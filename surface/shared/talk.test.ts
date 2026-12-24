@@ -8,6 +8,7 @@ import {
   entryBody,
   lateOf,
   makeBoxPair,
+  offerOf,
   offerProblem,
   messageBytes,
   messageProblem,
@@ -147,6 +148,8 @@ describe("the thread", () => {
     const open = async (over: Partial<Entry>) => openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry(over), box));
     expect((await open({ offer }))?.offer).toEqual(offer);
     expect(offerProblem(offer)).toBeNull();
+    // Read out part by part: what comes back is a copy with only the four parts, and nothing that isn't an offer.
+    expect([offerOf({ ...offer }), offerOf({ ...offer }) === offer, offerOf({ ...offer, answers: { do: 1 } }), offerOf("x"), offerOf(null)]).toEqual([offer, false, null, null, null]);
     // His own entry never carries one, and an entry without one seals exactly as before.
     expect((await open({ from: "you", nonce: NONCE, offer }))?.offer).toBeUndefined();
     expect(Object.keys(entryBody(entry()))).toEqual(["from", "about", "text", "nonce", "got"]);

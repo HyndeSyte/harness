@@ -40,7 +40,7 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
-import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerProblem, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
@@ -302,7 +302,12 @@ export class SiteAnswers {
   // After a save of the link's records: one write half a second later (several saves, one write).
   soon(): void {
     if (this.soonTimer) return;
-    this.soonTimer = setTimeout(() => { this.soonTimer = null; try { this.refresh(); } catch { /* the next save tries again */ } }, 500);
+    // A card he can answer there that came, or was answered or closed: his talk at once, not at the next poll.
+    this.soonTimer = setTimeout(() => {
+      this.soonTimer = null;
+      try { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.refresh(); }
+      catch { /* the next save tries again */ }
+    }, 500);
   }
   // A device unused for 120 days isn't listed (review round 3): his site then shows it set-up again, not buttons.
   private rows(): DeviceRow[] { return this.listedDevices().map((x) => ({ id: x.id, label: x.label })); }
@@ -1098,13 +1103,24 @@ export class SiteAnswers {
   // Each open card he may answer here is an entry of Cain's in his talk, with what to show and sign (its offer); once the
   // card is answered, closed or expired the entry stays as words and the offer goes.
   private offers(f: TalkFile): void {
-    const open = new Map((this.d.link.siteOffers?.() ?? []).map((o) => [o.message, o.offer]));
+    const open = this.openOffers();
+    this.offered = canonical([...open]);
     for (const e of f.entries) if (e.offer && !open.has(e.id)) delete e.offer;
     for (const [id, offer] of open) {
       const e = f.entries.find((x) => x.id === id);
       if (e?.from === "cain") e.offer = offer;
       else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
     }
+  }
+  // Checked again by the rule his page reads an offer by: one that fails would damage his whole talk, so it is left out.
+  private offered: string | undefined;
+  private openOffers(): Map<string, Offer> {
+    const open = new Map<string, Offer>();
+    for (const o of this.d.link.siteOffers?.() ?? []) {
+      const why = offerProblem(o.offer);
+      if (why === null) open.set(o.message, o.offer); else this.log(`a card's offer for his site isn't one (${why}); left out`);
+    }
+    return open;
   }
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 

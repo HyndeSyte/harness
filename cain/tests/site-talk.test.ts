@@ -1753,11 +1753,48 @@ describe("a card he can answer on his site with a signed tap", () => {
     expect((await t.opened(d)).map((e) => [e?.text, e?.offer])).toEqual([[SITE.strings[0], undefined]]);
   });
 
-  test("what isn't whole is no offer: a card with none, one malformed, or an answer with no button of its own", async () => {
+  test("what isn't whole is no offer, by the one rule the page reads it by: the card still goes, and his talk stays whole", async () => {
     const other = [{ type: 1, components: [btn("Do it", "k:a:someone-else"), btn("Not now", "k:d:n0nce-1")] }];
-    for (const [site, rows] of [[null, ROWS], ["yes", ROWS], [{ ...SITE, strings: [] }, ROWS], [{ ...SITE, strings: [7] }, ROWS], [{ ...SITE, answers: "do" }, ROWS], [{ ...SITE, id: 5 }, ROWS], [SITE, other]] as [unknown, typeof ROWS][]) {
-      const { t } = await offered(site, rows);
-      expect([JSON.stringify(site), t.r.link.siteOffers().length, t.thread().length]).toEqual([JSON.stringify(site), 0, 0]);
+    const rows = (id: string, label = "Do it") => [{ type: 1, components: [btn(label, `k:a:${id}`), btn("Not now", `k:d:${id}`)] }];
+    for (const [site, r] of [[null, ROWS], ["yes", ROWS], [{ ...SITE, strings: [] }, ROWS], [{ ...SITE, strings: [7] }, ROWS], [{ ...SITE, answers: "do" }, ROWS], [{ ...SITE, id: 5 }, ROWS], [SITE, other],
+      [{ ...SITE, id: "a.b" }, rows("a.b")], [{ ...SITE, id: "a:b" }, rows("a:b")], [{ ...SITE, kind: "Change" }, ROWS], [SITE, rows("n0nce-1", "D".repeat(41))],
+      [{ ...SITE, strings: ["x".repeat(601)] }, ROWS]] as [unknown, typeof ROWS][]) {
+      const { t, id } = await offered(site, r);
+      expect([JSON.stringify(site), t.r.link.siteOffers().length, t.thread().length, typeof id]).toEqual([JSON.stringify(site), 0, 0, "string"]);
+      expect(talkFileProblem(t.store.talk.read())).toBeNull();
     }
+    // Extra fields of the App's are not carried: only the four parts, as checked.
+    const { t } = await offered({ ...SITE, more: 1 });
+    expect(Object.keys(t.thread()[0].offer!)).toEqual(["kind", "id", "strings", "answers"]);
+  });
+
+  test("an offer the link's records hold that isn't one is left out of his talk and logged; the file never takes it", async () => {
+    const { t, id } = await offered();
+    const good = t.r.link.siteOffers()[0].offer;
+    for (const bad of [{ ...good, id: "a.b" }, { ...good, kind: "Change" }, { ...good, answers: { do: "D".repeat(41) } }, { ...good, strings: [] }]) {
+      (t.site as any).d.link.siteOffers = () => [{ message: id, offer: bad }];
+      await t.site.talkRefresh();
+      expect([t.thread().map((e) => e.offer), talkFileProblem(t.store.talk.read())]).toEqual([[undefined], null]);
+    }
+    expect(t.logs.filter((l) => l.includes("isn't one")).length).toBe(4);
+    (t.site as any).d.link.siteOffers = () => [{ message: id, offer: good }];
+    await t.site.talkRefresh();
+    expect(t.thread()[0].offer).toEqual(good);
+  });
+
+  test("a card that comes, and one answered in Discord, changes his talk by itself: no wait for the next poll", async () => {
+    const { t, d, id } = await offered();
+    const card = Number(Object.keys(t.r.state().cards)[0]);
+    await t.r.link.editButtons(card, []);
+    t.site.soon();                                   // what every save of the link's records does (main.ts)
+    await sleep(700);
+    expect(t.thread().map((e) => [e.id, e.offer])).toEqual([[id, undefined]]);
+    expect((await t.opened(d)).map((e) => e?.offer)).toEqual([undefined]);
+    const next = await t.r.link.addCard({ text: "**Change your calendar?** Add Swim", rows: [{ type: 1, components: [btn("Do it", "k:a:n0nce-2"), btn("Not now", "k:d:n0nce-2")] }],
+      kind: "card", ordinary: ["k:a:n0nce-2", "k:d:n0nce-2"], site: { ...SITE, id: "n0nce-2" } });
+    const shown = await t.r.link.show(next, { item: "none" });
+    t.site.soon();
+    await sleep(700);
+    expect(t.thread().map((e) => [e.id, e.offer?.id])).toEqual([[id, undefined], [shown, "n0nce-2"]]);
   });
 });

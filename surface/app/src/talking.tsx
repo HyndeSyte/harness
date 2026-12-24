@@ -10,7 +10,7 @@ import type { AnswerResult } from "../../shared/v6";
 import { ANSWERS_PATH, newNonce, postEnvelope, type Failure, type Posted } from "./answers";
 import type { Phase } from "./answering";
 import {
-  aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS,
+  aboutOf, againNonce, arrivedNonces, BOX_EVERY_MS, BOX_NOTE_KEY, hurryTalk, linesOf, TALK_READ_MS, tapOut,
   type Line, type Sent,
 } from "./conversation";
 import type { StoredDevice } from "./device";
@@ -144,6 +144,9 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
     setSends(next);
   }, []);
   const [opened, setOpened] = useState<Opening[]>([]);
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  const signing = useRef(new Set<string>());   // the offers a tap is being signed for, taken before the first await
   const [watching, setWatching] = useState(0);
   // The nonces whose post is in flight: a second tap waits for them.
   const flying = useRef(new Set<string>());
@@ -311,14 +314,17 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       const d = senderRef.current;
       const label = offer.answers[answer];
       if (modeRef.current !== "ready" || !d || !label) return { ok: false, why: "unavailable" };
-      if (flying.current.size) return { ok: false, why: "busy" };
-      let signed: SignedTap;
+      // One tap on a card at a time, whatever the buttons show: none while one is being signed, or is out (tapOut).
+      const lock = `${offer.kind}:${offer.id}`;
+      if (flying.current.size || signing.current.has(lock) || tapOut(offer, sendsRef.current, openedRef.current)) return { ok: false, why: "busy" };
+      signing.current.add(lock);
       try {
-        signed = await signTap(d.pair.privateKey, d.id, { kind: offer.kind, id: offer.id, answer }, offer.strings);
+        return send(null, label, await signTap(d.pair.privateKey, d.id, { kind: offer.kind, id: offer.id, answer }, offer.strings));
       } catch {
         return { ok: false, why: "unavailable" };
+      } finally {
+        signing.current.delete(lock);
       }
-      return send(null, label, signed);
     },
     [send],
   );

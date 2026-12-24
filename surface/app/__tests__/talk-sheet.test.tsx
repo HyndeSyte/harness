@@ -232,6 +232,39 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(disabled(`${id}-do`)).toBe(true);                              // no second tap while this one is out
   });
 
+  test("one tap on a card: a double click, or Do it and then Not now, sends one; a reload still knows; the buttons come back only when home has said what came of it", async () => {
+    const d = await storedDevice();
+    const offer = { kind: "change", id: "n0nce-1", strings: ["Change your calendar? Add Dentist", "Answers: Do it / Not now"], answers: { do: "Do it", not: "Not now" } };
+    const asks = { ...entry("cain", offer.strings[0]), offer };
+    const ls = memoryStorage();
+    const first = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
+    await flush();
+    await open();
+    const id = `talk-line-${asks.id}-offer`;
+    const hit = (word: string) => screen.getByTestId(`${id}-${word}`).click();   // the raw click: nothing renders between two
+    await act(async () => { hit("do"); hit("do"); hit("not"); });
+    await flush();
+    fireEvent.click(screen.getByTestId(`${id}-not`));
+    await flush();
+    const taps = bodies().filter((b) => b.kind === "message");
+    expect(taps.length).toBe(1);
+    expect((await openMessage(inbox.privateKey, taps[0].message))!.tap!.t.answer).toBe("do");
+    expect([disabled(`${id}-do`), disabled(`${id}-not`), text(`${id}-state`)]).toEqual([true, true, "Sent to your calendar."]);
+    // The page loaded again: the tap is kept with its message, so the buttons are still off.
+    first.unmount();
+    const again = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
+    await flush();
+    await open();
+    expect([disabled(`${id}-do`), disabled(`${id}-not`)]).toEqual([true, true]);
+    // Home has his tap but hasn't said what came of it: still off. Once it has (and the card is still open): on again.
+    const mine = entry("you", "Do it", taps[0].message.nonce);
+    await again.swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks, { ...mine, got: false }]) }));
+    expect(disabled(`${id}-do`)).toBe(true);
+    await again.swap(boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks, { ...mine, got: true }]) }));
+    expect([disabled(`${id}-do`), disabled(`${id}-not`), screen.queryByTestId(`${id}-state`)]).toEqual([false, false, null]);
+    expect(bodies().filter((b) => b.kind === "message").length).toBe(1);
+  });
+
   test("Send seals his words for home, signs them with this device's key, posts to /answers, and shows Sending; then that home has it, then that Cain does, as home says, on any device", async () => {
     const d = await storedDevice();
     const talk = await confirmedTalk(d);
