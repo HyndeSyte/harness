@@ -2,11 +2,11 @@
 
 ## 0.35.10
 
-- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
-- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
-- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
-- A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
-- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.9
 

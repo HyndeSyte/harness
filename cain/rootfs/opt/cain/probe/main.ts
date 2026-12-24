@@ -67,6 +67,9 @@ import {
 } from "./core";
 import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
 import type { SigninState } from "../c1/signin-facts";
+import { HEAL_PASS_S } from "./core";
+import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
+import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -244,6 +247,8 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
 // back, nothing of the file. A look that failed is "unread", which says nothing.
 export function signinLook(word: string): SigninState { return word === "ok" || word === "out" ? word : "unread"; }
 function signinNow(): SigninState { return signinLook(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim()); }
+// When it ends (signinEnd); 0 if not known.
+function signinEnds(): number { return Number(/^\d{1,12}$/.exec(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts end /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim())?.[0] ?? 0); }
 // ready, at work, a sign-in, an API error, or other.
 function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
 // The active session's transcript (Cain 0.21.0): the newest .jsonl directly in his project folder, its
@@ -304,6 +309,9 @@ export interface PassDeps {
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
   session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
   signin?: () => SigninState;                        // his sign-in file (signinNow)
+  signinEnds?: () => number;                         // signinEnd
+  usage?: () => WeekUsed | null;                     // readWeekUsed
+  quick?: boolean;                                   // a look between passes (restOf)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
@@ -388,12 +396,17 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api" || out !== undefined
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
+  const hj = h as Hourly & { judged?: number }, judged = hj.judged;   // the last pass that judged
+  if (!hold) hj.judged = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
   const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
-  const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
+  // His transcript's own time (its sig's end), not the pass that saw it change.
+  const wrote = Number(tx?.sig.split(" ")[2]) / 1000 || (h.grew ?? 0);
+  const alive = Math.max(h.answered ?? 0, Math.min(Math.ceil(wrote), now), h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
   const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
+    elsewhere: told || appStopped || +(text(p.alarmed) ?? "").split(" ")[0] >= st.at! ? 2 : +(out !== undefined || had !== ""), prev: judged,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();
@@ -484,6 +497,7 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     }
   }
   io.write(p.hourly, JSON.stringify(h));
+  if (d.quick) return result;
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
@@ -515,7 +529,26 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     if (rc <= 1) io.rm(p.signinTold);
     else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : rc === 5 || rc === 7 ? "his bot hasn't taken its end yet" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
   }
+  // Told ahead (ahead.ts), kept when changed.
+  const keep = <T>(name: string, judge: (k: T | null) => T | null) => {
+    const f = join(p.dir, name), k = json<T>(f), next = judge(k);
+    if (JSON.stringify(next) !== JSON.stringify(k)) io.write(f, JSON.stringify(next));
+  };
+  if (own && d.signinEnds) keep<SigninKept>("signin.json", (k) => signinAhead(k ?? {}, d.signinEnds!(), told || out === "proven" || (out === "open" ? false : undefined), now, d.tz, d.notice));
+  if (d.usage && !appStopped && readStuck(p).raised !== "usage-limit") keep<UsageKept>("usage.json", (k) => usageAhead(k, d.usage!(), now, d.tz, d.notice));
   return result;
+}
+
+// Between passes: a quick look every HEAL_PASS_S while a quiet fresh start is under way and no other alarm owns the outage.
+export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
+  for (let left = PASS_EVERY_S; left > 0;) {
+    let heal = false;
+    try { const st = readStuck(p); heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() === "own"; }
+    catch { /* an unreadable folder: the next pass tells it */ }
+    const step = heal ? HEAL_PASS_S : left;
+    await sleep(step * 1000);
+    if ((left -= step) > 0) await quick();
+  }
 }
 
 // -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------
@@ -1179,7 +1212,7 @@ if (import.meta.main) {
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
-    signin: signinNow, session: () => watchedTail(p.transcripts, p.sid),
+    signin: signinNow, signinEnds, usage: () => readWeekUsed(), session: () => watchedTail(p.transcripts, p.sid),
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";
@@ -1189,13 +1222,14 @@ if (import.meta.main) {
       log(`liveness every 5 minutes; its outside heartbeat ${b.kind === "ok" ? "on" : b.kind === "invalid" ? "set but not usable" : "off (probe_heartbeat_url is empty)"}`);
       await Bun.sleep(Number(env.PROBE_FIRST_S ?? 120) * 1000);
       let first = true;
+      const look = async (quick: boolean) => { try { await runPass({ ...deps(), quick }); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); } };
       for (;;) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
-        try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
+        await look(false);
         try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
-        await Bun.sleep(PASS_EVERY_S * 1000);
+        await restOf(p, () => look(true));
       }
     } else if (cmd === "pass") {
       const r = await runPass(deps());
