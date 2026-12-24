@@ -53,3 +53,5 @@ d2f0abe10986a02d14a1559d615c727ed022f463:keeper/tests/keeper.test.ts:generic-api
 7dd8483e8c75cc6c8a5f3f5f819523226a59fbed:tests/test_watch.py:generic-api-key:501
 # The stall check's made-up test-vector key, built from "0123456789abcdef", in an earlier commit on claude/bas-k-stall-key; built in code since.
 4b4e1a5c726eb064268e762e5cc9c80f15aba798:cain/tests/expect.test.ts:generic-api-key:195
+# The signed tap's shared examples: the public key of a made-up test device, written once in the fixture; no private half is in the repo.
+42c2308c51129e2f618527836c257386ef72085b:tests/fixtures/site-taps.json:generic-api-key:1
