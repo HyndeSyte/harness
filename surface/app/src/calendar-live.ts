@@ -42,20 +42,29 @@ export function useCalendar(): Calendar {
 }
 
 type Opened = Awaited<ReturnType<typeof openCalendar>>;
-type Got = { ok: true; parcel: Parcel } | { ok: false; reason: Reason };
-export async function fetchParcel(device: string, held: Parcel | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Parcel> {
+// What is kept, sealed: the newest parcel, or null when home hasn't sent one. stopped: the Worker said this isn't one
+// of the devices, so nothing it holds is shown, with or without a signal, until a parcel comes for it again.
+export interface Kept {
+  parcel: Parcel | null;
+  stopped: boolean;
+}
+export async function fetchParcel(device: string, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
+  const held = kept?.parcel ?? null;
+  type Got = { ok: true; kept: Kept } | { ok: false; reason: Reason };
   const got = await loadJson<Got>(
     CALENDAR_PATH,
-    (raw) => (parcelProblem(raw) ? { ok: false, reason: "unreadable" } : { ok: true, parcel: raw as Parcel }),
+    (raw) => (parcelProblem(raw) ? { ok: false, reason: "unreadable" } : { ok: true, kept: { parcel: raw as Parcel, stopped: false } }),
     fetchImpl,
     { [DEVICE_HEADER]: device },
-    { 404: "none", 410: "notdevice" },
+    { 404: { ok: true, kept: { parcel: held, stopped: !!kept?.stopped } }, 410: { ok: true, kept: { parcel: held, stopped: true } } },
   );
   if (!got.ok) throw new LoadError(got.reason);
+  const next = got.kept.parcel;
+  if (!next || next === held) return got.kept;
   // Never an older one over a newer (the same one again is the usual answer), nor one that doesn't open over a good one.
-  if (held && !replaces(got.parcel, held)) return held;
-  if (typeof (await opens(got.parcel)) === "string") throw new LoadError("unverified");
-  return got.parcel;
+  if (!replaces(next, held)) return kept!;
+  if (typeof (await opens(next)) === "string") throw new LoadError("unverified");
+  return got.kept;
 }
 
 export function useCalendarLive({ device, phase, removed, inbox }: { device: StoredDevice | null; phase: Phase; removed: boolean; inbox: string | undefined }): Calendar {
@@ -66,12 +75,14 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
   const ready = phase === "ready" && !!box && !!id && !!inbox;
   const q = useQuery({
     queryKey: CALENDAR_KEY,
-    queryFn: () => fetchParcel(id!, client.getQueryData<Parcel>(CALENDAR_KEY), (p) => openCalendar(box!, inbox!, id!, p)),
+    queryFn: () => fetchParcel(id!, client.getQueryData<Kept>(CALENDAR_KEY), (p) => openCalendar(box!, inbox!, id!, p)),
     enabled: ready,
-    // Just added, or home hasn't sent one yet: it asks again by itself, so there is nothing to tap.
-    refetchInterval: ({ state: { error: e } }) => (e instanceof LoadError && (e.reason === "notdevice" || e.reason === "none") ? SOON_MS : 5 * 60_000),
+    // On its way: it asks again by itself, so there is nothing to tap.
+    refetchInterval: ({ state: { data } }) => (data && (data.stopped || !data.parcel) ? SOON_MS : 5 * 60_000),
   });
-  const parcel = q.data;
+  const kept = q.data;
+  const stopped = !!kept?.stopped;
+  const parcel = stopped ? null : kept?.parcel;
   const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened } | null>(null);
   useEffect(() => {
     if (!ready || !parcel) return setOpened(null);
@@ -81,16 +92,15 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
       live = false;
     };
   }, [ready, parcel, box, id, inbox]);
-  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
-  // The Worker says this isn't one of the devices: removed, or its box key hasn't reached home yet. The signed list
-  // says which, so it is read again now.
+  // Stopped: removed, or its box key hasn't reached home yet. The signed device list says which, so it is read again now.
   useEffect(() => {
-    if (reason === "notdevice") void client.refetchQueries({ queryKey: BOARD_KEY });
-  }, [reason, client]);
-  // Not an added device, or not any more: the sealed copy goes too, here and in the app's cache.
+    if (stopped) void client.refetchQueries({ queryKey: BOARD_KEY });
+  }, [stopped, client]);
+  // Not on his list of devices: the sealed copy goes too, here and in the app's cache.
+  const unlisted = phase === "none" || phase === "waiting";
   useEffect(() => {
-    if (phase === "none" && parcel) client.removeQueries({ queryKey: CALENDAR_KEY });
-  }, [phase, parcel, client]);
+    if (unlisted && kept) client.removeQueries({ queryKey: CALENDAR_KEY });
+  }, [unlisted, kept, client]);
   const [busy, setBusy] = useState(false);
   const refetch = q.refetch;
   const refresh = useCallback(async () => {
@@ -102,7 +112,8 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
       setBusy(false);
     }
   }, [refetch, ready]);
-  const got = ready && opened?.box === box ? opened.got : null;
+  // The last one opened stays up while a newer one opens, and only for the keys it was opened with.
+  const got = ready && parcel && opened?.box === box ? opened.got : null;
   const days = got && typeof got === "object" ? got : null;
   const state: Calendar["state"] =
     phase === "off" ? "off"
@@ -110,8 +121,9 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
     : phase !== "ready" ? (removed ? "removed" : "add")
     : !box ? "nokey"
     : days ? "open"
-    : reason === "notdevice" || reason === "none" ? "waiting"
+    : kept && !parcel ? "waiting"
     : ready && !q.error && !got ? "opening"
     : "none";
+  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }

@@ -2,7 +2,7 @@
 // "Leave" is a word, never a colour alone; each line is one control, at least 44 points tall.
 import { useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import { cap, longDay, over, short, spoken, things, timeLabel, whole, type Day, type Entry } from "../calendar";
+import { PARTIAL, cap, longDay, over, short, spoken, things, timeLabel, weekday, whole, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Empty } from "./Parts";
@@ -42,13 +42,13 @@ function Family() {
   );
 }
 
-function Row({ e, at, next, onOpen }: { e: Entry; at: Date; next: boolean; onOpen: (e: Entry) => void }) {
+function Row({ e, day, next, onOpen }: { e: Entry; day: Day; next: boolean; onOpen: (e: Entry) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
   return (
-    <Press onPress={() => onOpen(e)} label={`${next ? "Next. " : ""}${spoken(e, at)}`} testID={`event-${e.k}`} style={next ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }]}>
+    <Press onPress={() => onOpen(e)} label={`${next ? "Next. " : ""}${spoken(e, day)}`} testID={`event-${e.k}`} style={next ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }]}>
       <T variant="subheadStrong" style={[styles.time, { width: 58 * scale }]}>
-        {timeLabel(e, at)}
+        {timeLabel(e, day)}
       </T>
       <View style={styles.what}>
         <View style={styles.title}>
@@ -79,7 +79,7 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date; next:
   const [open, setOpen] = useState(false);
   const done = day.list.filter((e) => over(e, now));
   const rest = day.list.filter((e) => !over(e, now));
-  const row = (e: Entry) => <Row key={e.k} e={e} at={day.at} next={e === next} onOpen={onOpen} />;
+  const row = (e: Entry) => <Row key={e.k} e={e} day={day} next={e === next} onOpen={onOpen} />;
   return (
     <View testID="day">
       {done.length ? (
@@ -92,59 +92,61 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date; next:
       ) : null}
       {open ? done.map(row) : null}
       {rest.map(row)}
+      {day.partial ? <Empty testID="partial">{PARTIAL}</Empty> : null}
       {day.work ? <Empty testID="work">{day.work}</Empty> : null}
     </View>
   );
 }
 
-const lineOf = (e: Entry, at: Date) => (whole(e, at) ? e.title : `${timeLabel(e, at)}  ${e.title}`);
+const lineOf = (e: Entry, d: Day) => (whole(e, d) ? e.title : `${timeLabel(e, d)}  ${e.title}`);
 
 // Each day is one control that opens the day. On a phone the days run down the page; on a desktop they stand side by
 // side. `from`: the day he came back from, which takes the focus again.
-export function Week({ week, columns, from, onDay }: { week: Day[]; columns: boolean; from: number | null; onDay: (at: Date) => void }) {
+export function Week({ week, today, empty, columns, from, onDay }: { week: Day[]; today: string; empty: string; columns: boolean; from: string | null; onDay: (day: string) => void }) {
   return (
     <View style={columns ? styles.columns : null} testID="week">
-      {week.map((d, i) => (
-        <WeekDay key={d.at.getTime()} day={d} today={i === 0} column={columns} focus={from === d.at.getTime()} onDay={onDay} />
+      {week.map((d) => (
+        <WeekDay key={d.day} day={d} today={d.day === today} empty={empty} column={columns} focus={from === d.day} onDay={onDay} />
       ))}
     </View>
   );
 }
 
-function WeekDay({ day, today, column, focus, onDay }: { day: Day; today: boolean; column: boolean; focus: boolean; onDay: (at: Date) => void }) {
+function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today: boolean; empty: string; column: boolean; focus: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const max = column ? 6 : 4;
   const shown = day.list.length > max ? day.list.slice(0, max - 1) : day.list;
   const more = day.list.length - shown.length;
-  const said = day.list.length ? `${cap(things(day.list.length))}. ${shown.map((e) => spoken(e, day.at)).join(". ")}${more ? `. ${more} more` : ""}` : "Nothing on it";
+  const said = day.list.length ? `${cap(things(day.list.length))}. ${shown.map((e) => spoken(e, day)).join(". ")}${more ? `. ${more} more` : ""}.` : day.partial ? "" : `${empty}.`;
   return (
     <Press
       pressRef={useFocus(focus)}
-      onPress={() => onDay(day.at)}
-      label={`${today ? "Today, " : ""}${longDay(day.at)}. ${said}${day.work ? `. ${day.work}` : ""}`}
-      testID={`day-${day.at.getDate()}`}
+      onPress={() => onDay(day.day)}
+      label={`${today ? "Today, " : ""}${longDay(day.day)}. ${said}${day.partial ? ` ${PARTIAL}` : ""}${day.work ? ` ${day.work}` : ""}`}
+      testID={`day-${Number(day.day.slice(8))}`}
       containerStyle={column ? styles.column : null}
       style={[column ? styles.columnIn : styles.weekRow, { borderColor: theme.line }]}
     >
       <View style={column ? styles.columnHead : styles.dayName}>
         <T variant="footnote" color={theme.muted} style={today ? { fontWeight: "700", color: theme.ink } : null}>
-          {today ? "Today" : day.at.toLocaleDateString("en-US", { weekday: "short" })}
+          {today ? "Today" : weekday(day.day, "short")}
         </T>
-        <T variant="title">{String(day.at.getDate())}</T>
+        <T variant="title">{String(Number(day.day.slice(8)))}</T>
       </View>
       <View style={styles.lines}>
         {shown.map((e) => (
           <View key={e.k} style={styles.title}>
             <T variant="subhead" numberOfLines={column ? 3 : 2} style={styles.line}>
-              {lineOf(e, day.at)}
+              {lineOf(e, day)}
             </T>
             {e.family ? <Family /> : null}
           </View>
         ))}
         {more ? <T variant="subheadStrong" color={theme.muted}>{`${more} more`}</T> : null}
-        {day.list.length ? null : (
+        {day.partial ? <T variant="subhead">{PARTIAL}</T> : null}
+        {day.list.length || day.partial ? null : (
           <T variant="subhead" color={theme.muted}>
-            Nothing on it
+            {empty}
           </T>
         )}
         {day.work ? (

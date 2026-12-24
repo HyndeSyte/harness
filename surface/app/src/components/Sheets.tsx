@@ -5,7 +5,7 @@ import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
 import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { TEXT_MAX } from "../../../shared/talk";
-import { directions, entries, isStreet, longDay, span, type Entry } from "../calendar";
+import { directions, entries, full, isStreet, longDay, span, type Entry } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
@@ -53,9 +53,9 @@ export function EventSheet({ event }: { event: Entry }) {
   const { days } = useCalendar();
   const live = days && entries(days).find((e) => e.k === event.k);
   const e = live || event;
-  const [a, z] = [new Date(e.from), new Date(e.allDay ? e.to - 1 : e.to)];
-  const oneDay = a.toDateString() === z.toDateString();
-  const when = e.allDay ? (oneDay ? `${longDay(a)}, all day` : `${longDay(a)} to ${longDay(z)}`) : oneDay ? `${longDay(a)}, ${span(e.from, e.to)}` : `${longDay(a)}, ${clock(a.toISOString())} to ${longDay(z)}, ${clock(z.toISOString())}`;
+  const at = (ms: number) => new Date(ms).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const [a, z] = e.allDay ? e.allDay.map(longDay) : [at(e.from), at(e.to)];
+  const when = e.allDay ? (a === z ? `${a}, all day` : `${a} to ${z}`) : a === z ? `${a}, ${span(e.from, e.to)}` : `${a}, ${full(e.from)} to ${z}, ${full(e.to)}`;
   const place = e.place;
   return (
     <View testID="event-sheet">
@@ -67,7 +67,7 @@ export function EventSheet({ event }: { event: Entry }) {
       </T>
       {days && !live ? <T variant="subhead">This isn't on your calendar any more.</T> : null}
       <View style={[styles.facts, elevate(theme, 2)]}>
-        {e.leave !== null ? <Fact label="Leave">{`${clock(new Date(e.leave).toISOString())}${e.back !== null ? `, back by ${clock(new Date(e.back).toISOString())}` : ""}`}</Fact> : null}
+        {e.leave !== null ? <Fact label="Leave">{`${full(e.leave)}${e.back !== null ? `, back by ${full(e.back)}` : ""}`}</Fact> : null}
         {place ? <Fact label="Where">{place}</Fact> : null}
         <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
           {e.family ? "Family" : "Yours"}

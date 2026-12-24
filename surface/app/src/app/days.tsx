@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
-import { calendarNotice, cap, dayHeading, dayOf, dayStart, entries, longDay, missing, nextOf, things, weekHeading, weekOf, weekSpan } from "../calendar";
+import { away, calendarNotice, cap, dayHeading, dayOf, entries, longDay, missing, nextOf, nothingOn, plusDays, stale, things, todayAt, weekHeading, weekOf, weekSpan } from "../calendar";
 import { useCalendar, type Calendar } from "../calendar-live";
 import { SetupCard } from "../components/Answer";
 import { AllWeek, DayList, Switch, Week, type View_ } from "../components/Days";
@@ -9,7 +9,7 @@ import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
 import { useSheet } from "../sheet";
 import { SPACE, WIDE_AT } from "../theme";
-import { asOf, longDate } from "../time";
+import { asOf } from "../time";
 
 // Why there is no calendar on this device, in one line each. Its own title says the rest.
 const WHY: Record<Calendar["state"], string | null> = {
@@ -29,8 +29,8 @@ export default function Days() {
   const calendar = useCalendar();
   const { openEvent } = useSheet();
   const [view, setView] = useState<View_>("today");
-  const [picked, setPicked] = useState<Date | null>(null); // a day opened from the week
-  const [from, setFrom] = useState<number | null>(null);
+  const [picked, setPicked] = useState<string | null>(null); // a day opened from the week
+  const [from, setFrom] = useState<string | null>(null);
   const twoUp = useWindowDimensions().width >= WIDE_AT;
   const { days, reason, offline, busy } = calendar;
   const { now } = board;
@@ -54,17 +54,20 @@ export default function Days() {
   }
 
   const all = entries(days);
-  const today = dayOf(days, all, dayStart(now));
-  const tomorrow = dayOf(days, all, dayStart(now, 1));
+  const day = todayAt(days, now);
+  const today = dayOf(days, all, day);
+  const tomorrow = dayOf(days, all, plusDays(day, 1));
+  const old = stale(days, now);
+  const empty = nothingOn(days);
   const week = weekOf(days, all, now);
   const age = asOf(days.made, now);
   const one = view === "week" && picked ? dayOf(days, all, picked) : null;
-  const next = today && nextOf(today, now);
+  const next = today && !old ? nextOf(today, now) : null;
   const head = one
-    ? [longDay(one.at), one.list.length ? cap(things(one.list.length)) : "Nothing on it"]
+    ? [longDay(one.day), one.list.length ? cap(things(one.list.length)) : empty]
     : view === "week" && week.length
-      ? [weekHeading(days, week), weekSpan(week)]
-      : [today ? dayHeading(days, today, now) : "Today isn't in this copy", longDate(now)];
+      ? [old ? "An old copy" : weekHeading(days, week), weekSpan(week)]
+      : [old ? "An old copy" : today ? dayHeading(days, today, now) : "Today isn't in this copy", longDay(day)];
   const go = (v: View_) => {
     setView(v);
     setPicked(null);
@@ -85,7 +88,7 @@ export default function Days() {
       {() => (
         <>
           <Switch view={view} onView={go} />
-          {missing(days).map((l) => (
+          {[...missing(days), ...(away(days, now) ? ["Times are on this device's clock, not home's."] : [])].map((l) => (
             <Empty key={l} testID="missing">
               {l}
             </Empty>
@@ -94,21 +97,21 @@ export default function Days() {
             <>
               <AllWeek
                 onPress={() => {
-                  setFrom(one.at.getTime());
+                  setFrom(one.day);
                   setPicked(null);
                 }}
               />
               <DayList day={one} now={now} next={null} onOpen={openEvent} />
             </>
           ) : view === "week" ? (
-            <Week week={week} columns={twoUp} from={from} onDay={setPicked} />
+            <Week week={week} today={day} empty={empty} columns={twoUp} from={from} onDay={setPicked} />
           ) : (
             <View style={twoUp ? styles.split : null}>
               <View style={twoUp ? styles.half : null}>{today ? <DayList day={today} now={now} next={next} onOpen={openEvent} /> : null}</View>
               {tomorrow && (twoUp || !next) ? (
                 <View style={twoUp ? styles.half : null}>
                   <Section title="Tomorrow" testID="sec-tomorrow" />
-                  {tomorrow.list.length ? null : <Empty>Nothing on it.</Empty>}
+                  {tomorrow.list.length || tomorrow.partial ? null : <Empty>{`${empty}.`}</Empty>}
                   <DayList day={tomorrow} now={now} next={null} onOpen={openEvent} />
                 </View>
               ) : null}

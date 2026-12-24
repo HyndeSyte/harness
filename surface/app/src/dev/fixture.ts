@@ -109,5 +109,5 @@ export function makeDays(now: Date): DaysAhead {
   add(5, 22, 26, "Night train to the coast", "me", { p: "Appleford Station" });
   add(6, 9, 10, "Bike tune-up", "me");
   const at = momentOf(now.getTime() - 4 * 60_000);
-  return { v: 1, made: at, tz: "America/New_York", from: name(on(0)), to: name(on(41)), read: { me: at, family: at, work: null }, events: events.sort((a, b) => (`${a.s}\n${a.k}` < `${b.s}\n${b.k}` ? -1 : 1)), work: [] };
+  return { v: 1, made: at, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, from: name(on(0)), to: name(on(41)), read: { me: at, family: at, work: null }, events: events.sort((a, b) => (`${a.s}\n${a.k}` < `${b.s}\n${b.k}` ? -1 : 1)), work: [] };
 }

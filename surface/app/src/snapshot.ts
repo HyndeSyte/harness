@@ -102,7 +102,7 @@ export interface Ask {
 // notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
 // (no network, DNS). slow: no whole answer in time (LOAD_LIMIT). unsupported: a version, app or purpose this app
 // doesn't know, refused before its signature is even read. unverified: the signature or the shape is wrong.
-export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow" | "none" | "notdevice";
+export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow";
 export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
 // The version, app and purpose this app knows.
@@ -314,8 +314,8 @@ export const LOAD_LIMIT = 20_000;
 type Failed = { ok: false; reason: Reason };
 export const loadSnapshot = (url: string, publicKeys: string, fetchImpl?: FetchLike): Promise<Loaded> =>
   loadJson<Loaded>(url, (raw) => check(raw, publicKeys), fetchImpl, { "x-surface-reads": "8" });
-// `said`: what an answer other than 200 means at this address, where it means more than unreadable.
-export async function loadJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike = (u, init) => fetch(u, init), headers?: Record<string, string>, said?: Record<number, Reason>): Promise<T | Failed> {
+// `other`: what an answer that isn't 200 means at this address, where it means more than unreadable.
+export async function loadJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike = (u, init) => fetch(u, init), headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Failed>((done) => {
@@ -325,13 +325,13 @@ export async function loadJson<T>(url: string, take: (raw: unknown) => T | Promi
     }, LOAD_LIMIT);
   });
   try {
-    return await Promise.race([readJson(url, take, fetchImpl, stop.signal, headers, said), late]);
+    return await Promise.race([readJson(url, take, fetchImpl, stop.signal, headers, other), late]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function readJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike, signal: AbortSignal, headers?: Record<string, string>, said?: Record<number, Reason>): Promise<T | Failed> {
+async function readJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike, signal: AbortSignal, headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers });
@@ -348,7 +348,8 @@ async function readJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, 
     const fromWorker = !!body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string";
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
-  if (!res.ok) return { ok: false, reason: said?.[res.status] ?? "unreadable" };
+  if (other?.[res.status]) return other[res.status];
+  if (!res.ok) return { ok: false, reason: "unreadable" };
   let raw: unknown;
   try {
     raw = await res.json();
