@@ -802,3 +802,25 @@ def test_pr227_r2_1_entries_from_before_the_run_id_are_kept_until_read_gone(w, c
     settle(w, 5)
     assert w.e.proof.owed() == {} and _made(w) == {}
     assert sync_proof.CLEANUP_HEALTH not in {x.key for x in store(w).open_health()}
+
+
+# -- a yearly event that names a day of the month and no month -------------------------------------
+
+def test_a_yearly_family_event_with_no_month_is_followed_on_its_one_day(w, monkeypatch):
+    title = "Car papers"
+    classify(w, monkeypatch, {title: "kids"})
+    activate(w)
+    path = FAMILY_PATH + "y1.ics"
+
+    def ics(start):
+        return fam_ics("y1", title, start, start + timedelta(hours=1)).replace(
+            "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={start.day}\r\nSUMMARY:")
+    w.ic.seed(path, ics(at(TOMORROW, 10)))
+    settle(w)
+    [block] = w.g.ours().values()                            # one day, not one in every month
+    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T10:00")
+    changed = ics(at(TOMORROW, 13))                          # a change to it is followed; his event is never written
+    w.ic.seed(path, changed)
+    settle(w, 40)
+    [block] = w.g.ours().values()
+    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T13:00") and w.ic.events[path][1] == changed

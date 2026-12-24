@@ -434,7 +434,7 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
     for rid in sorted(view):
         raw = view[rid]
         try:
-            w = ical.window(raw, start=start, end=end, tz=tz, fallback_name=caldav.CALENDAR_NAME)
+            w = ical.window(raw, start=start, end=end, tz=tz, fallback_name=caldav.CALENDAR_NAME, start_month=True)
             ours = _ours_family(raw)
         except (ical.Unreadable, ValueError, TypeError) as exc:
             unread.add(rid)

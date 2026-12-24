@@ -1929,7 +1929,8 @@ title. A dial-in number or a meeting id you wrote in a title or a place stays: t
 and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
 was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
 repeats, runs over several days, began before today, or has no day to be read makes its calendar count as not read
-whole. A yearly event that names no month is one of those for now. Work times aren't in it yet. Over 64 KB, the farthest
+whole. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
+starts; with a fixed number of repeats it stays unread. Work times aren't in it yet. Over 64 KB, the farthest
 days are dropped and it says where it ends; if today alone is over, its latest events are left out and one line on
 today says so.
 

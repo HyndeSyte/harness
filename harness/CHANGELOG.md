@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.7
+
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed.
+- **Nothing comes off because of it.** Google's own view may show such an event in other months too. When Harness has only the calendar's feed to go by, it counts that event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+
 ## 0.29.6
 
 - **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.

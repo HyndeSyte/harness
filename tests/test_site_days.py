@@ -286,18 +286,16 @@ def test_an_event_in_a_time_zone_that_isnt_one_has_no_day_so_family_isnt_read_wh
     assert w.sent[-1]["events"] == [] and good <= w.sent[-1]["read"]["family"] < w.sent[-1]["read"]["me"]
 
 
-def test_a_yearly_event_with_no_month_isnt_read_so_family_says_it_wasnt_read_whole(site):
-    """The App can't read one yet (its own change comes later): the page must not show Family as up to date."""
+def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
     w = site
-    settle(w, 20)
-    good = w.sent[-1]["read"]["family"]
     yearly = fam_ics("y1", "Car papers", at(TOMORROW, 10), at(TOMORROW, 11)).replace(
         "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={TOMORROW.day}\r\nSUMMARY:")
     w.ic.seed(FAMILY_PATH + "y1.ics", yearly)
+    settle(w, 20)
+    first = w.sent[-1]["read"]["family"]
     settle(w, 40)
-    last = w.sent[-1]
-    assert last["events"] == [] and good <= last["read"]["family"] < last["read"]["me"]
-    assert "Car papers" not in json.dumps(w.sent)
+    assert [(e["t"], e.get("r")) for e in w.sent[-1]["events"]] == [("Car papers", True)]
+    assert first < w.sent[-1]["read"]["family"]                        # never held at an old time
 
 
 @pytest.mark.parametrize("cal, raw, day", [

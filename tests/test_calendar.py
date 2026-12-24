@@ -143,6 +143,33 @@ def test_the_address_never_reaches_a_log_line():
 
 # -- the feeds over a day ---------------------------------------------------------------
 
+def yearly(*events):
+    body = "".join(f"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART;VALUE=DATE:20251021\r\n"
+                   f"RRULE:FREQ=YEARLY;BYMONTHDAY=21\r\nSUMMARY:{title}\r\nEND:VEVENT\r\n" for uid, title in events)
+    return f"BEGIN:VCALENDAR\r\nX-WR-CALNAME:someone@example.com\r\n{body}END:VCALENDAR\r\n".encode()
+
+
+@pytest.mark.parametrize("day, listed", [(date(2026, 10, 21), ["Car papers"]), (date(2026, 11, 21), [])])
+def test_a_yearly_event_with_no_month_is_read_in_the_month_it_starts(day, listed):
+    b = bounds(day)
+    t = FakeTransport([(200, yearly(("y1", "Car papers")))])
+    r = fetch_one(t, U1, **b, ahead_until=b["end"] + timedelta(days=9))
+    for w in (r.window, r.ahead):
+        assert [o.summary for o in w.occurrences] == listed and w.unreadable == 0
+
+
+def test_a_feed_standing_in_for_googles_own_read_is_not_the_whole_calendar(ledger):
+    body = yearly(("y1", "Car papers")).replace(b"someone@example.com", b"someone@gmail.com")
+    f = CalendarFeeds(ledger, FakeTransport([(200, body)]), None, lambda: U1, "America/New_York", ahead_days=9,
+                      ahead_from=lambda *_: None)
+    b = bounds(date(2026, 11, 21))
+    r = f._read(U1, b["start"], b["end"], b["end"] + timedelta(days=9))
+    # Google's own read would show it today, Nov 21 (a day of every month); the feed leaves it out. Today and ahead
+    # both say one event wasn't read, so nothing comes off for being absent. The feed's own copy stays as it was read.
+    assert (r.window.unreadable, r.ahead.unreadable, r.feed_ahead.unreadable) == (1, 1, 0)
+    assert r.window.occurrences == [] and r.ahead.occurrences == []
+
+
 class Feeds:
     def __init__(self, ledger, replies, urls=U1, executor=None):
         self.t = FakeTransport(replies)

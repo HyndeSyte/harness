@@ -20,7 +20,7 @@ import logging
 import re
 import secrets
 from concurrent.futures import Executor, Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -216,7 +216,8 @@ def fetch_one(transport: Transport, url: str, *, start: datetime, end: datetime,
     if "END:VCALENDAR" not in text[-2000:]:
         return FeedResult(fid, False, error="the calendar arrived cut off")
     try:
-        w = ical.window(text, start=start, end=end, tz=tz, fallback_name=f"Calendar {fid[:4]}")
+        w = ical.window(text, start=start, end=end, tz=tz, fallback_name=f"Calendar {fid[:4]}",
+                       start_month=True)
     except Exception as e:                       # a parser bug must not kill the loop
         log.info("calendar %s: couldn't read it (%s)", fid[:4], type(e).__name__)
         return FeedResult(fid, False, error="couldn't read the calendar")
@@ -226,7 +227,7 @@ def fetch_one(transport: Transport, url: str, *, start: datetime, end: datetime,
     if ahead_until is not None and ahead_until > end:
         try:
             ahead = ical.window(text, start=start, end=ahead_until, tz=tz,
-                                fallback_name=f"Calendar {fid[:4]}")
+                                fallback_name=f"Calendar {fid[:4]}", start_month=True)
         except Exception as e:
             ahead_error = type(e).__name__
     return FeedResult(fid, True, window=w,
@@ -330,6 +331,12 @@ class CalendarFeeds:
             log.info("gmail read through google: %d events, %d unreadable", len(fresh.occurrences),
                      fresh.unreadable)
         else:
+            # Google's own read may have shown a yearly event with no month in months the feed leaves out: standing in
+            # for it, the feed isn't the whole calendar, today or ahead, so nothing comes off for being absent from it.
+            if res.ahead.month_open:
+                res.ahead = replace(res.ahead, unreadable=res.ahead.unreadable + len(res.ahead.month_open))
+            if res.window.month_open:
+                res.window = replace(res.window, unreadable=res.window.unreadable + len(res.window.month_open))
             log.info("gmail read through google: none, the feed stands")
 
     def read_soon(self, after: timedelta = timedelta(0)) -> None:
