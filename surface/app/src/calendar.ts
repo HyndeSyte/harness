@@ -178,9 +178,11 @@ const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 
-// That a day has nothing (else), said only of the calendars that were read.
+// That a day has nothing (else), said only of the calendars that were read. Work alone says little of his day, so then it is
+// the other two that are named.
 export function nothing({ read }: Day, when: string, more = false): string {
   const on = [read.me && "your own calendar", read.family && "Family", read.work && "your work calendar"].filter(Boolean);
+  if (read.work && on.length === 1) return "Your own calendar and Family weren't fully read lately";
   return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
@@ -236,7 +238,7 @@ export const WHY: Record<Calendar["state"], string | null> = {
   noboard: "It shows here once the site has loaded.",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
-  stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
+  stopped: "This device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself.",
 };
 export const failed = ({ reason, offline }: Pick<Calendar, "reason" | "offline">) =>
   `${offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet."} ${AGAIN}`;

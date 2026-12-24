@@ -264,7 +264,7 @@ describe("Home's row", () => {
       ["none", "fault", "Your calendarSomething went wrong getting your calendar. It's tried again every few minutes."],
       ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
       ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
-      ["stopped", null, "Your calendarThe site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself."],
+      ["stopped", null, "Your calendarThis device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself."],
     ] as const) {
       cleanup();
       show(null, { state, reason }, now, <Home />);
@@ -431,6 +431,8 @@ describe("the page", () => {
     ["Family not read whole", [], { family: null }, "Nothing on your own calendar or your work calendar today", "Nothing on your own calendar or your work calendar tomorrow."],
     ["Family read long ago, work never", [], { family: old, work: null }, "Nothing on your own calendar today", "Nothing on your own calendar tomorrow."],
     ["his own not read, work never", [], { me: null, work: null }, "Nothing on Family today", "Nothing on Family tomorrow."],
+    ["only work read lately", [], { me: old, family: old }, "Your own calendar and Family weren't fully read lately", "Your own calendar and Family weren't fully read lately."],
+    ["all over, only work read", [gone], { me: null, family: old }, "Your own calendar and Family weren't fully read lately", null],
     ["none of them read", [], { me: old, family: null, work: null }, "Some of today may be missing", "Some of tomorrow may be missing."],
     ["all over, everything read", [gone], {}, "Nothing else on your calendar today", null],
     ["all over, work never read", [gone], { work: null }, "Nothing else on your own calendar or Family today", null],
@@ -576,7 +578,7 @@ describe("the page", () => {
     ["nokey", null, "Your calendar isn't on this device", "This device couldn't make the key that opens your calendar. It tries again each time the site opens.", null],
     ["nohome", null, "Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.", null],
     ["noboard", null, "Your calendar isn't here right now", "It shows here once the site has loaded.", null],
-    ["stopped", null, "Your calendar isn't here right now", "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.", null],
+    ["stopped", null, "Your calendar isn't here right now", "This device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself.", null],
     ["none", null, "Your calendar isn't here right now", "It shows here as soon as it comes.", `Your calendar hasn't come yet. ${again}`],
     ["none", "slow", "Your calendar isn't here right now", "It shows here as soon as it comes.", `The site is taking too long to answer. ${again}`],
     ["none", "unverified", "Your calendar isn't here right now", "It shows here as soon as it comes.", `A new update came but couldn't be opened. ${again}`],
