@@ -1,7 +1,8 @@
 // A message of his in Discord that gets no answer. Once a minute the link reads his DM from the oldest one still open:
 // Discord's own list is the record, so one sent while Cain's session was down is on it too. No words are kept or judged.
 //   Closed by: a bot message that is a Discord reply to it; the bot's own reaction on it; keeper.sh answered --message; or
-//   a later reply of Cain's that names nothing, but only when it came in to the session that runs now (since).
+//   the next message of Cain's after it, when that names nothing, is within 10 minutes and from the session that runs now
+//   (since). So one answer closes the several he wrote in a row just before it. An older one Cain has by id: he names it.
 //   Open 10 minutes: Cain gets one line, by id. No answer 15 minutes after that: one alarm (notice.sh, unanswered).
 // Messages from his site have their own watch (site.ts answerWatch).
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
@@ -12,8 +13,8 @@ export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20
 const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line to Cain is cut at 1000 characters (main.ts)
 // link: a card or notice the link posted; app: a line of the App's (alert.sh).
 export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean }
-export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean; told?: boolean }
-export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean; ending?: boolean }
+export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean; told?: boolean; held?: boolean; late?: boolean }
+export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean; ending?: string; blind?: number }
 // told: an alarm that he can't be reached stands: it waits for its end. The others end at the message's age here, and give
 // Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (some for a day,
 // while he answers); a turn is at work, until the long-turn alarm (probe/core.ts TURN_LONG_S).
@@ -29,16 +30,18 @@ const idAt = (ms: number) => String((BigInt(ms) - 1420070400000n) << 22n);
 // The list after one good look: new messages of his added, answered and deleted ones off.
 export function settle(f: OwedFile, seen: Seen[], o: { now: number; since: number; closed?: (id: string) => boolean }): OwedFile {
   const list = [...seen].sort((a, b) => (older(a.id, b.id) ? -1 : 1)), open: Record<string, Open> = {};
+  const cains = list.filter((x) => x.who === "cain" || x.who === "link");     // a line of the App's answers nothing and parts nothing
   let aged = f.aged;
   for (const m of list) {
     const r = f.open[m.id] ?? (m.who === "his" && older(f.from, m.id) ? { at: m.at, ...(m.drill ? { drill: true } : {}) } : undefined);
-    if (!r || m.mine || o.closed?.(m.id) || list.some((x) => x.who !== "his" && x.id !== m.id
-      && (x.ref === m.id || (x.who === "cain" && !x.ref && older(m.id, x.id) && m.at >= o.since)))) continue;
+    const x = cains.find((c) => older(m.id, c.id));
+    if (!r || m.mine || o.closed?.(m.id) || list.some((c) => c.who !== "his" && c.id !== m.id && c.ref === m.id)
+      || (x?.who === "cain" && !x.ref && x.at >= o.since && x.at - m.at < NUDGE_MS)) continue;
     if (r.nudged !== undefined && o.now - r.nudged >= DROP_MS) aged = true;
     else open[m.id] = r;
   }
   const newest = list.at(-1)?.id ?? f.from;
-  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: o.now, open, ...(aged ? { aged } : {}), ...(f.ending ? { ending: true } : {}) };
+  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: o.now, open, ...(aged ? { aged } : {}), ...(f.ending ? { ending: f.ending } : {}) };
 }
 // What is due now. Ages count to the last good look, so nothing is told on an old one.
 export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; up: Up }): { f: OwedFile; nudge: string[]; due: Open[]; raise?: "due" | "blind"; clear?: boolean } {
@@ -46,15 +49,15 @@ export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; 
   const out = { f: { ...f, open }, nudge: [] as string[], due: [] as Open[] };
   // Once that alarm is over the 15 minutes start anew, with one more handover: never a third, however often it comes back.
   if (o.hold === "told") {
-    for (const r of rows) if (r.nudged !== undefined) { if (r.again) r.nudged = o.now; else { delete r.nudged; r.again = true; } }
+    for (const r of rows) if (r.nudged !== undefined) { if (r.again) { r.nudged = o.now; r.held = true; } else { delete r.nudged; r.again = true; } }
     return out;
   }
   out.nudge = Object.keys(open).filter((id) => open[id].nudged === undefined && f.looked - open[id].at >= NUDGE_MS).slice(0, LINE_IDS);
-  if (o.hold) for (const r of rows) if (r.nudged !== undefined && o.now - r.at < HOLD_MS[o.hold]) r.nudged = o.now;
+  for (const r of rows) if (o.hold && r.nudged !== undefined && o.now - r.at < HOLD_MS[o.hold]) { r.nudged = o.now; r.held = true; } else delete r.held;
   out.due = rows.filter((r) => r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS);
   for (const id of out.nudge) open[id].nudged = o.now;
   if (out.due.length) return o.up === "due" ? out : { ...out, raise: "due" };
-  if (o.now - Math.max(f.looked, o.start) >= BLIND_MS) return o.up ? out : { ...out, raise: "blind" };
+  if (o.now - Math.max(f.looked, Math.min(o.start, f.blind ?? o.start)) >= BLIND_MS) return o.up ? out : { ...out, raise: "blind" };
   return o.up && !rows.some((r) => f.looked - r.at >= NUDGE_MS) ? { ...out, clear: true } : out;
 }
 
@@ -124,13 +127,20 @@ export class Owed {
         f = fresh; d.log("the list of his messages without an answer was damaged: it starts over from now");
       }
     }
-    this.f = f; this.anew(); this.keep();
+    this.f = f;
+    if (f.looked > this.start) this.anew();            // the clock went back
+    // After a start a wait goes on. One that ran out meanwhile gets Cain's 15 minutes anew, once: many starts never put it off for good.
+    else for (const r of Object.values(this.f.open)) if (r.nudged !== undefined && (r.held || (!r.late && this.start - r.nudged >= AFTER_NUDGE_MS))) {
+      if (!r.held) r.late = true;
+      r.nudged = this.start;
+    }
+    this.keep();
   }
   private mono() { return (this.d.mono ?? (() => performance.now()))(); }
-  // After a start or a clock that jumped (after a boot, say) no wait counts from before: Cain's 15 minutes and the 20 run anew.
+  // After a clock that jumped (after a boot, say) no wait counts from before: Cain's 15 minutes and the 20 run anew.
   private anew(): void {
     const now = this.start = this.d.now();
-    this.f = { ...this.f, looked: Math.min(this.f.looked, now), open: Object.fromEntries(Object.entries(this.f.open).map(([id, r]) => [id, r.nudged === undefined ? r : { ...r, nudged: now }])) };
+    this.f = { ...this.f, looked: Math.min(this.f.looked, now), ...(this.f.blind ? { blind: now } : {}), open: Object.fromEntries(Object.entries(this.f.open).map(([id, r]) => [id, r.nudged === undefined ? r : { ...r, nudged: now }])) };
   }
   private jumped(): boolean {
     const clock = this.d.now() - this.mono(), jump = Math.abs(clock - this.clock) > 60_000;
@@ -138,8 +148,8 @@ export class Owed {
     if (jump) { this.anew(); this.d.log("the clock jumped: the waits for an answer to his messages start anew"); }
     return jump;
   }
-  // Written when more than the time of the look changed.
-  private keep(): void { try { const k = JSON.stringify({ ...this.f, looked: 0 }); if (k !== this.kept) this.d.save(JSON.stringify(this.f)); this.kept = k; } catch (e) { this.d.log(`couldn't keep the list of his messages without an answer: ${String(e).slice(0, 80)}`); } }
+  // Written when more than the time of the look changed, or of a wait that is held.
+  private keep(): void { try { const k = JSON.stringify(this.f, function (this: any, key, v) { return key === "looked" || (key === "nudged" && this.held) ? 0 : v; }); if (k !== this.kept) this.d.save(JSON.stringify(this.f)); this.kept = k; } catch (e) { this.d.log(`couldn't keep the list of his messages without an answer: ${String(e).slice(0, 80)}`); } }
 
   async look(): Promise<void> {
     const { d } = this, ids = Object.keys(this.f.open).sort((a, b) => (older(a, b) ? -1 : 1));
@@ -147,7 +157,7 @@ export class Owed {
     try { ({ seen, cut } = await d.look(ids.length ? String(BigInt(ids[0]) - 1n) : this.f.from, d.reactions())); }
     catch (e) {
       if (!this.failing) d.log(`can't read his DM for messages without an answer: ${String(e).slice(0, 80)}; tried again each minute`);
-      this.failing = true; return;
+      this.failing = true; this.f.blind ??= d.now(); this.keep(); return;
     }
     if (this.failing) d.log("his DM reads again");
     this.failing = false;
@@ -186,21 +196,26 @@ export class Owed {
     // Over only on 0, or 1 with the alarm down (1 is also "not saved"). Else asked again next minute, in the same words, even if
     // its file says over by then: notice.sh keeps what it said, so it is never said twice.
     if (j.clear || (this.f.ending && !cause && !j.raise)) {
-      const rc = await d.notice("clear", this.f.aged ? "unansweredold" : "unanswered");
-      if (rc <= 1 && !standing(d.paths.notices, "unanswered")) { delete this.f.aged; delete this.f.ending; } else this.f.ending = true;
+      // Only an alarm about a message can end with one let go, not one about the chat.
+      const aged = this.f.aged, end = !cause ? this.f.ending! : aged && cause !== BLIND ? "unansweredold" : "unanswered";
+      const rc = await d.notice("clear", end);
+      if (rc <= 1 && !standing(d.paths.notices, "unanswered")) { if (aged) delete this.f.aged; delete this.f.ending; } else this.f.ending = end;
       this.keep();
     }
-    if (!j.raise) { this.tried = ""; return; }
+    // Which messages the alarm is about, once each, also one that joins while it stands: notice.sh's own line doesn't say.
+    const name = (what: string) => {
+      for (const [id, r] of Object.entries(this.f.open)) if (j.due.includes(j.f.open[id]) && !r.told) {
+        r.told = true;
+        d.log(`alarm ${what} at ${new Date(now).toISOString()}: no answer to ${r.drill ? "the alarm test's line" : "his message"} ${id} of ${new Date(r.at).toISOString()}`);
+      }
+      this.keep();
+    };
+    if (!j.raise) { this.tried = ""; name("still up"); return; }
     if (this.tried === j.raise && now < this.again) return;
     if (j.raise === "due") delete this.f.aged;
     const rc = await d.notice("tell", "unanswered", j.raise === "due" ? dueCause(j.due, now, d.tz) : BLIND);
     // 75, its lock busy: nothing went, again in a minute. Any other failure may have gone out.
     this.tried = j.raise; this.again = now + (rc === 75 ? 0 : RETRY_MS);
-    // Which messages the alarm is about, once each: notice.sh's own line doesn't say.
-    if (rc <= 1) for (const [id, r] of Object.entries(this.f.open)) if (j.due.includes(j.f.open[id]) && !r.told) {
-      r.told = true;
-      d.log(`alarm raised at ${new Date(now).toISOString()}: no answer to ${r.drill ? "the alarm test's line" : "his message"} ${id} of ${new Date(r.at).toISOString()}`);
-    }
-    this.keep();
+    if (rc <= 1) name("raised");
   }
 }

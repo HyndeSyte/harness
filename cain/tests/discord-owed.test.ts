@@ -47,9 +47,23 @@ describe("what closes a message of his, and nothing else does", () => {
     expect(run([his(0), his(1), his(2), cain(5)], 60)).toEqual([]);
     expect(run([his(0), his(1), his(2)], 60)).toEqual(["line1@10", "line1@11", "line1@12", "due@25"]);   // one alarm for all
   });
-  test("sent while his session was down: only an answer that names it counts", () => {
-    expect(run([his(0), cain(5)], 60, { since: 3 })).toEqual(LOUD);
-    expect(run([his(0), cain(5, { ref: id(0) })], 60, { since: 3 })).toEqual([]);
+  test("an answer that names nothing closes his newest messages in a row, never an older one", () => {
+    // Several short ones, then one answer: none is left, also with a line of the App's among them.
+    expect(run([his(0), his(1), his(1, { id: id(1, 1) }), his(4), cain(6)], 90)).toEqual([]);
+    expect(run([his(0), cain(1, { who: "app" }), his(2), cain(4)], 90)).toEqual([]);
+    // One from before stays open: Cain has it by id, or he said or showed something since.
+    expect(run([his(0), his(40), cain(41)], 90)).toEqual(LOUD);
+    expect(run([his(0), his(3), cain(4, { ref: id(3) }), cain(5)], 60)).toEqual(LOUD);
+    expect(run([his(0), cain(1, { who: "link" }), his(2), cain(4)], 60)).toEqual(LOUD);
+  });
+  test("a line of Cain's he didn't ask for closes nothing", () => {
+    expect(run([his(0), cain(12)], 60)).toEqual(LOUD);
+    expect(run([his(0), his(2), cain(3, { ref: id(2) }), cain(4), cain(8)], 60)).toEqual(LOUD);
+  });
+  test("an answer counts by its own time: from the session that runs now, also to a message sent while he was down", () => {
+    expect(run([his(0), cain(5)], 60, { since: 3 })).toEqual([]);
+    expect(run([his(0), cain(5)], 60, { since: 6 })).toEqual(LOUD);
+    expect(run([his(0), cain(5, { ref: id(0) })], 60, { since: 6 })).toEqual([]);
   });
   test("one he took back is off the list", () => {
     const f = settle({ v: 1, from: id(-1), looked: T0, open: {} }, [his(0), his(1)], { now: T0, since: 0 });
@@ -59,15 +73,15 @@ describe("what closes a message of his, and nothing else does", () => {
 
 describe("when it speaks", () => {
   test("an answer at 12 minutes: one line, no alarm; at 30: one alarm, then its end", () => {
-    expect(run([his(0), cain(12)], 90)).toEqual(["line1@10"]);
-    expect(run([his(0), cain(30)], 90)).toEqual([...LOUD, "clear@30"]);
+    expect(run([his(0), cain(12, { ref: id(0) })], 90)).toEqual(["line1@10"]);
+    expect(run([his(0), cain(30, { ref: id(0) })], 90)).toEqual([...LOUD, "clear@30"]);
   });
   test("a line to Cain names at most 12; the rest go the next minute", () => {
     expect(run(Array.from({ length: 14 }, (_, i) => his(0, { id: id(0, i) })), 20)).toEqual(["line12@10", "line2@11"]);
   });
   test("one alarm for the whole stretch, and the next stretch gets its own", () => {
-    expect(run([his(0), his(40), cain(60)], 200)).toEqual([...LOUD, "line1@50", "clear@60"]);
-    expect(run([his(0), cain(30), his(100)], 130)).toEqual([...LOUD, "clear@30", "line1@110", "due@125"]);
+    expect(run([his(0), his(40), cain(59, { ref: id(40) }), cain(60, { ref: id(0) })], 200)).toEqual([...LOUD, "line1@50", "clear@60"]);
+    expect(run([his(0), cain(30, { ref: id(0) }), his(100)], 130)).toEqual([...LOUD, "clear@30", "line1@110", "due@125"]);
   });
   test("a day after he was handed it the App stops waiting, and says that, never that he answered", () => {
     expect(run([his(0)], 1500)).toEqual([...LOUD, "old@1450"]);
@@ -90,7 +104,7 @@ describe("when it speaks", () => {
     expect(run([his(0)], 90, { hold: () => "healing" })).toEqual(["line1@10", "due@44"]);
   });
   test("a job of his longer than 25 minutes sets nothing off; one that never ends does, once the message is 2 hours old", () => {
-    expect(run([his(0), cain(61)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10"]);
+    expect(run([his(0), cain(61, { ref: id(0) })], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10"]);
     expect(run([his(0)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10", "due@74"]);
     expect(run([his(0)], 200, { hold: () => "working" })).toEqual(["line1@10", "due@134"]);
     // It stands already when a job starts: said once.
@@ -236,13 +250,18 @@ describe("the watch over his DM", () => {
     await w.pass(40);
     expect([w.kept().open, w.told]).toEqual([{}, []]);
   });
-  test("answered --message closes it, and the link keeps that id", async () => {
-    const w = watch(), m = w.r.his("the second one");
+  test("answered --message closes it only when it answered a question", async () => {
+    const w = watch(), early = w.r.his("before it");
+    await w.r.link.ask({ text: "Want me to draft it?", options: ["Draft it"], item: "P900", question: "Q1" });
+    const m = w.r.his("the second one");
     await w.pass(2);
-    await w.r.link.answered({ item: "P900", question: "Q1", message: m.id });
+    await expect(w.r.link.answered({ item: "P900", question: "Q1", message: early.id })).rejects.toThrow("came before");
+    expect((await w.r.link.answered({ item: "P901", question: "Q1", message: early.id })).status).toBe("none open");
+    expect([w.r.link.named(early.id), w.r.link.named(m.id)]).toEqual([false, false]);
+    expect((await w.r.link.answered({ item: "P900", question: "Q1", message: m.id })).status).toBe("closed");
     expect(w.r.link.named(m.id)).toBe(true);
     await w.pass(40);
-    expect([w.kept().open, w.told]).toEqual([{}, []]);
+    expect([Object.keys(w.kept().open), w.told.length]).toEqual([[early.id], 1]);
   });
   test("the bot's own reaction closes it, someone else's doesn't", async () => {
     const w = watch(), a: any = w.r.his("a"), b: any = w.r.his("b");
@@ -315,6 +334,18 @@ describe("the watch over his DM", () => {
     w.restart(); await w.pass(60);
     expect([lines(w).length, w.told.length]).toEqual([1, 1]);
   });
+  test("a link that restarts every few minutes still raises the alarm, about a message and about the chat", async () => {
+    for (const every of [4, 9, 14]) {
+      const w = watch(); w.r.his("hello");
+      const v = watch(); await v.pass(1); v.r.failing.add(`GET /channels/${DM}/messages`);
+      for (let m = 0; m < 60; m += every) { await w.pass(every); w.restart(); await v.pass(every); v.restart(); }
+      expect([every, lines(w).length, w.told.map((x) => x[0]), v.told.map((x) => x[0])]).toEqual([every, 1, ["tell"], ["tell"]]);
+    }
+    // Down each time the wait runs out: put off once, not for good.
+    const w = watch(); w.r.his("hello"); await w.pass(12);
+    for (let i = 0; i < 2; i++) { w.r.later(16 * MIN); w.restart(); await w.pass(2); }
+    expect(w.told.length).toBe(1);
+  });
   test("messages sent while the App was down are found once it is back", async () => {
     const w = watch(); await w.pass(1);
     w.r.later(5 * HOUR); w.r.his("while down"); w.r.later(HOUR);
@@ -364,6 +395,33 @@ describe("the watch over his DM", () => {
     expect(w.told.at(-1)).toEqual(["clear", "unanswered"]);
     expect(w.told.length).toBe(2);
   });
+  test("the end of an alarm about the chat never says a message was let go, and one let go meanwhile isn't lost", async () => {
+    const w = watch(); await w.pass(1);
+    w.r.failing.add(`GET /channels/${DM}/messages`); await w.pass(25);
+    (w.owed as any).f.aged = true;
+    w.r.failing.clear(); await w.pass(2);
+    expect(w.told.map((x) => x.slice(0, 2))).toEqual([["tell", "unanswered"], ["clear", "unanswered"]]);
+    // A look lets one go while notice.sh is still at work on the end.
+    let during = () => {};
+    const v = watch({ rc: () => { during(); return 0; } }), m = v.r.his("hello");
+    await v.pass(27); await v.r.link.reply({ text: "Hi.", replyTo: m.id });
+    during = () => { (v.owed as any).f = { ...(v.owed as any).f, aged: true }; };
+    await v.pass(1);
+    expect([v.told.at(-1), v.kept().aged]).toEqual([["clear", "unanswered"], true]);
+  });
+  test("while another alarm or a job holds the wait, the list isn't written each minute, and the wait still starts anew after it", async () => {
+    for (const hold of ["stop", "boots"]) {
+      const w = watch(); w.r.his("hello"); await w.pass(12);
+      writeFileSync(join(w.paths.notices, hold), "kind x\ncause a b\nclear 0\n");
+      await w.pass(13);                                                                  // the second handover after the first is over
+      if (hold === "stop") { unlinkSync(join(w.paths.notices, hold)); await w.pass(2); writeFileSync(join(w.paths.notices, hold), "kind x\ncause a b\nclear 0\n"); await w.pass(2); }
+      const was = readFileSync(w.paths.file, "utf8"); await w.pass(10);
+      expect([hold, readFileSync(w.paths.file, "utf8") === was]).toEqual([hold, true]);
+      w.restart(); await w.pass(5); unlinkSync(join(w.paths.notices, hold));
+      await w.pass(13); expect([hold, w.told]).toEqual([hold, []]);
+      await w.pass(3); expect([hold, w.told.length]).toEqual([hold, 1]);
+    }
+  });
   test("a message let go after a day is cleared with its own words", async () => {
     const w = watch(); w.r.his("hello");
     await w.pass(26 * 60);
@@ -404,6 +462,10 @@ describe("the watch over his DM", () => {
     rc = 0; w.restart(); await w.pass(90);
     expect(raised(w).length).toBe(2);                                                    // nor again after a restart
     expect(w.logs.join("\n")).not.toMatch(/zanzibar|marmalade|quince|saffron/);
+    // One that comes due while the alarm stands is named too, once.
+    const n = w.r.his("nutmeg"); await w.pass(60);
+    expect(w.logs.filter((l) => l.startsWith("alarm still up at ") && l.includes(`his message ${n.id} of `)).length).toBe(1);
+    expect(raised(w).length).toBe(2);
     // The chat unread raises the same alarm, about no message.
     const v = watch(); await v.pass(1); v.r.failing.add(`GET /channels/${DM}/messages`); await v.pass(30);
     expect([v.told.length, raised(v)]).toEqual([1, []]);

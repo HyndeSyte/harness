@@ -3309,7 +3309,6 @@ export class Link {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
-      s.closed = { ...Object.fromEntries(Object.entries(s.closed ?? {}).filter(([, at]) => at > now - REMEMBER_MS)), [msgId]: now };
       const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
       // His message must come after the ask it closes (an earlier one can't answer it).
       if (open.some(([id]) => BigInt(msgId) < BigInt(id)))
@@ -3321,8 +3320,11 @@ export class Link {
       }
       const before = (s.held ?? []).length;
       if (meta.item !== "none") s.held = (s.held ?? []).filter((h) => !sameAsk(h, meta));
+      const dropped = before - (s.held ?? []).length;
+      // Only a message that did answer a question counts as answered itself (owed.ts).
+      if (out.length || dropped) s.closed = { ...Object.fromEntries(Object.entries(s.closed ?? {}).filter(([, at]) => at > now - REMEMBER_MS)), [msgId]: now };
       this.d.save(s);
-      return { out, dropped: before - (s.held ?? []).length };
+      return { out, dropped };
     });
     await this.stripAll(ids.out);
     await this.releaseHeld();
