@@ -122,10 +122,15 @@ describe("the rules", () => {
   });
   test("the image's exporter copy and key list are the repository's, byte for byte", () => {
     const src = join(import.meta.dir, "..", "..", "surface");
-    const pairs = [["export/index.ts", "export/index.ts"], ["export/lib.ts", "export/lib.ts"], ["export/link-records.ts", "export/link-records.ts"], ["export/vocabulary.txt", "export/vocabulary.txt"],
-      ["export/name-words.txt", "export/name-words.txt"], ["export/common-words.txt", "export/common-words.txt"], ["shared/canonical.ts", "shared/canonical.ts"],
-      ["shared/snapshot.ts", "shared/snapshot.ts"], ["shared/v4.ts", "shared/v4.ts"], ["shared/v5.ts", "shared/v5.ts"], ["public-keys.txt", "public-keys.txt"]];
-    for (const [a, b] of pairs) expect(readFileSync(join(OPT, "surface", b), "utf8")).toBe(readFileSync(join(src, a), "utf8"));
+    const files = (d: string, at = ""): string[] => readdirSync(join(d, at), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(d, `${at}${e.name}/`) : [at + e.name]));
+    const copied = files(join(OPT, "surface")).sort();
+    // Every file the script copies is there, nothing else is, and each is the repository's.
+    const script = readFileSync(join(import.meta.dir, "..", "tools", "vendor-surface.sh"), "utf8");
+    const named = [...script.matchAll(/"\$src\/((?:shared\/)?[a-z0-9-]+\.(?:ts|txt))"/g)].map((m) => m[1]);
+    const listed = script.match(/for f in ([^;]+);/)![1].split(" ").map((f) => `export/${f}`);
+    const names = readdirSync(join(src, "export/names")).filter((f) => f.endsWith(".txt")).map((f) => `export/names/${f}`);
+    expect(copied).toEqual([...named, ...listed, ...names].sort());
+    for (const f of copied) expect([f, readFileSync(join(OPT, "surface", f), "utf8") === readFileSync(join(src, f), "utf8")]).toEqual([f, true]);
   });
   test("cain can't start the uploader: as-surface is root's alone", () => {
     const docker = readFileSync(join(import.meta.dir, "..", "Dockerfile"), "utf8");
