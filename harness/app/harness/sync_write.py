@@ -57,14 +57,26 @@ def _norm(v: datetime | date) -> str:
     return v.isoformat()
 
 
-def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: bool) -> str:
-    """What a block says, as written_hash keeps it: its title and times."""
+def place(text) -> str:
+    """A block's place as hashed, journaled and read back: its words, with any run of spacing one space."""
+    return " ".join(str(text or "").split())
+
+
+def hash_of(title: str, start: datetime | date, end: datetime | date, all_day: bool,
+            location: str = "", private: bool = True, free: bool | None = None) -> str:
+    """What a block says, as written_hash keeps it: its title and times, and its place, privacy and
+    shown-as when they aren't how every block looked before those were kept (no place, private, free only
+    by its title). So a hash written then still holds, and nothing is written again to add them."""
     text = f"{title}\n{_norm(start)}\n{_norm(end)}\n{int(bool(all_day))}"
+    plain = google_cal.shown_free(title)
+    look = (place(location), bool(private), plain if free is None else bool(free))
+    if look != ("", True, plain):
+        text += f"\n{look[0]}\n{int(look[1])}{int(look[2])}"
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
 def want_hash(w: Want) -> str:
-    return hash_of(w.title, w.start, w.end, w.all_day)
+    return hash_of(w.title, w.start, w.end, w.all_day, w.location, w.private, w.free)
 
 
 @dataclass(frozen=True)
@@ -76,9 +88,33 @@ class Block:
     all_day: bool
     etag: str = ""
     cancelled: bool = False
+    location: str = ""
+    private: bool = True
+    free: bool | None = None        # None: as its title says
+    wrote: str = ""                 # just written, not read since: the hash it was written with
 
     def content_hash(self) -> str:
+        return self.wrote or hash_of(self.title, self.start, self.end, self.all_day, self.location,
+                                     self.private, self.free)
+
+    def words_hash(self) -> str:
+        """Its title and times alone, as a hash was before the rest was kept."""
         return hash_of(self.title, self.start, self.end, self.all_day)
+
+    def look(self, free: bool | None = None) -> tuple[str, bool, bool]:
+        """(place, private, shown free), as _look reads a journal row's. One read back with no shown-as of its
+        own (a Family copy) takes `free`, the want's own, when given: its words never say busy or free."""
+        free = self.free if self.free is not None else free
+        return place(self.location), bool(self.private), \
+            google_cal.shown_free(self.title) if free is None else bool(free)
+
+    def says(self, written: str) -> bool:
+        """Still what was written. One written without a place, a privacy or a shown-as of its own is
+        judged by its title and times, as it always was: a place he put on it by hand is his. One read back
+        with no shown-as of its own says either one, so a want's explicit busy or free is never rewritten."""
+        frees = (False, True) if self.free is None else ()
+        return written in (self.content_hash(), self.words_hash(), *(
+            hash_of(self.title, self.start, self.end, self.all_day, self.location, self.private, f) for f in frees))
 
 
 @dataclass(frozen=True)
@@ -111,7 +147,7 @@ def _found(actual: dict[str, Block], row: OwnedRow) -> Block | None:
 def _differs(row: OwnedRow, want: Want, block: Block | None) -> bool:
     if row.written_hash != want_hash(want):
         return True                 # the want moved on
-    return block is not None and block.content_hash() != row.written_hash    # a hand edit
+    return block is not None and not block.says(row.written_hash)    # a hand edit
 
 
 def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actual: dict[str, Block],
@@ -159,16 +195,29 @@ def reconcile(cal: str, wants: dict[str, Want], owned: dict[str, OwnedRow], actu
 
 def _after(w: Want) -> dict:
     return {"title": w.title, "start": when_text(w.start), "end": when_text(w.end), "all_day": bool(w.all_day),
-            "role": w.role, "source": w.source, "day": w.day, "hash": want_hash(w)}
+            "role": w.role, "source": w.source, "day": w.day, "hash": want_hash(w),
+            "location": place(w.location), "private": w.private, "free": w.free}
 
 
-def _same(after: dict, title: str, start, end) -> bool:
+def look_of(w: Want) -> tuple[str, bool, bool]:
+    return _look(_after(w))
+
+
+def _look(after: dict) -> tuple[str, bool, bool]:
+    """(place, private, shown free) of a journal row's block; one from before they were kept, or with no shown-as
+    of its own (free None): as its title says."""
+    free = after.get("free")
+    free = google_cal.shown_free(after.get("title", "")) if free is None else bool(free)
+    return place(after.get("location")), bool(after.get("private", True)), free
+
+
+def _same(after: dict, block: Block) -> bool:
     try:
         s, e = when_of(after["start"]), when_of(after["end"])
     except (KeyError, ValueError):
         return False
-    return (title == after.get("title") and type(s) is type(start) and type(e) is type(end)
-            and s == start and e == end)
+    return (block.title == after.get("title") and type(s) is type(block.start) and type(e) is type(block.end)
+            and s == block.start and e == block.end and _look(after) == block.look(after.get("free")))
 
 
 class _Writer:
@@ -216,9 +265,15 @@ class _Writer:
         """Each planned, sent, unknown or confirmed row of this calendar settled by reading its exact id.
         A confirmed one landed (its 2xx came) and only its read back is owed: it is read, never sent again."""
         out = []
+        self.store.waits.prune(self.store.ledger.now())
         for j in self.store.unresolved(self.cal):
-            if key is None or j.key == key:
-                out.append(self._settle(j, landed=j.state == CONFIRMED))
+            if (key is None or j.key == key) and self.store.waits.due(j.id, self.store.ledger.now()):
+                got = self._settle(j, landed=j.state == CONFIRMED)
+                if got.state == UNKNOWN:
+                    self.store.waits.failed(j.id, self.store.ledger.now())
+                else:
+                    self.store.waits.over(j.id)
+                out.append(got)
         return out
 
     def _exception(self, op: Op) -> Result:
@@ -280,7 +335,7 @@ class _Writer:
 
 
 def _google_why(out: google_cal.Outcome) -> str:
-    return {"auth": "Google refused the key", "no_key": "no Google key is set",
+    return out.why or {"auth": "Google refused the key", "no_key": "no Google key is set",
             "denied": "Google says the calendar isn't shared with Harness",
             "unknown": "Google didn't answer", "gone": "it was already removed"}.get(
         out.kind, "Google refused the change")
@@ -298,7 +353,9 @@ def google_block(ev: dict) -> Block | None:
         return Block("", date.min, date.min, True, str(ev.get("etag") or ""), True) \
             if ev.get("status") == "cancelled" else None
     return Block(str(ev.get("summary") or ""), start, end, not isinstance(start, datetime),
-                 str(ev.get("etag") or ""), ev.get("status") == "cancelled")
+                 str(ev.get("etag") or ""), ev.get("status") == "cancelled",
+                 place(ev.get("location")),
+                 ev.get("visibility") in ("private", "confidential"), ev.get("transparency") == "transparent")
 
 
 class GoogleWriter(_Writer):
@@ -324,15 +381,25 @@ class GoogleWriter(_Writer):
             out["timeZone"] = zone.key
         return out
 
-    def _body(self, ext_id: str, key: str, after: dict) -> dict:
-        title = after["title"]
-        return {"id": ext_id, "summary": title, "status": "confirmed",
+    def _says(self, key: str, after: dict) -> dict:
+        """What the sync says of a block, and all an update sends: his note, colour or alert on it stays."""
+        location, private, free = _look(after)
+        return {"summary": after["title"], "location": location,
                 "start": self._span(when_of(after["start"])), "end": self._span(when_of(after["end"])),
-                "visibility": "private",
-                "transparency": "transparent" if google_cal.shown_free(title) else "opaque",
-                "reminders": {"useDefault": False},
-                "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False,
+                "visibility": "private" if private else "default",
+                "transparency": "transparent" if free else "opaque",
                 "extendedProperties": {"private": {"harness": MARK, "sync_key": key}}}
+
+    def _body(self, ext_id: str, key: str, after: dict) -> dict:
+        return {"id": ext_id, "status": "confirmed", **self._says(key, after),
+                "reminders": {"useDefault": False},
+                "guestsCanInviteOthers": False, "guestsCanSeeOtherGuests": False}
+
+    def _changes(self, key: str, after: dict) -> dict:
+        """_says as a PATCH: a time and a date can't both stand, so the other one is cleared."""
+        says = self._says(key, after)
+        unset = {"date": None, "dateTime": None, "timeZone": None}
+        return {**says, "start": {**unset, **says["start"]}, "end": {**unset, **says["end"]}}
 
     @staticmethod
     def _mine(ev: dict, key: str) -> bool:
@@ -351,7 +418,7 @@ class GoogleWriter(_Writer):
         if not self._mine(ev, j.key):
             return "foreign", etag
         block = google_block(ev)
-        if j.after and block is not None and _same(j.after, block.title, block.start, block.end):
+        if j.after and block is not None and _same(j.after, block):
             return "match", etag
         return "differs", etag
 
@@ -404,7 +471,7 @@ class GoogleWriter(_Writer):
         jid, stop = self._start(op.key, UPDATE, row.ext_id, row.gen, owned_dict(row), after, fence)
         if stop:
             return stop
-        out = self.client._ask(self.address, "PUT", row.ext_id, self._body(row.ext_id, op.key, after), op.etag)
+        out = self.client.change(self.address, row.ext_id, self._changes(op.key, after), op.etag)
         if out.kind == "ok":
             return self._settle(self.store.journal(jid), landed=True)
         if out.kind == "unknown":
@@ -497,7 +564,7 @@ class CalDavWriter(_Writer):
             return "differs", etag
         if block.cancelled:
             return "gone", etag
-        if j.after and _same(j.after, block.title, block.start, block.end):
+        if j.after and _same(j.after, block):
             return "match", etag
         return "differs", etag
 

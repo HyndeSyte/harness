@@ -16,16 +16,18 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
+from .sync_model import (CALENDARS, CLS_KIDS, CLS_SCHOOL, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK,
+                         Issue, Plan, Src, Want)
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, hash_of, reconcile)
+                         caldav_block, google_block, look_of, reconcile, want_hash)
 
 log = logging.getLogger("harness.sync")
 
@@ -90,6 +92,7 @@ class SyncEngine:
         self.notify = notify or (lambda text: None)
         self.build_fn = build_fn
         self.proof = None                   # sync_proof.Proof, set by the caller
+        self.held = lambda: False           # the input watch holds Family's refusal back now, set by the caller
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -249,8 +252,12 @@ class SyncEngine:
         key = f"read|{cal}"
         if not got.complete:
             name = "your Gmail calendar" if cal == PERSONAL else "the Family calendar"
-            self._raise_once(Issue(key, "read", f"Calendar sync couldn't read {name}: "
-                                                f"{got.why or 'no answer'}.", now + READ_DUE[cal]))
+            detail = f"Calendar sync couldn't read {name}: {got.why or 'no answer'}."
+            was = self.store.health(key)
+            if was is not None and not was.told_at and "iCloud refused" in was.detail \
+                    and "iCloud refused" not in detail:
+                self.store.clear_health(key)        # another problem now, and this one is told here
+            self._raise_once(Issue(key, "read", detail, now + READ_DUE[cal]))
             self._failed.add(cal)
             self._read_clean.discard(cal)
             return False
@@ -319,6 +326,15 @@ class SyncEngine:
         got = self.drives.between(HOME if origin == home else origin, HOME if dest == home else dest)
         return float(got) if isinstance(got, (int, float)) else None
 
+    def _at_school(self, src: Src, until: datetime) -> Src:
+        """A school event at only a town or a street: its runs go to the school, so the planner sees no place."""
+        only_area = getattr(self.drives, "only_area", None)
+        if only_area is None or self.places is None or src.all_day \
+                or sync_plan._utc(src.start, ZoneInfo(self.tz)) >= until:
+            return src
+        _, unknown = self.places.resolve(src.location)
+        return replace(src, location="") if unknown and only_area(src.location) else src
+
     def _place(self, location: str) -> str | None:
         if not location.strip():
             return None
@@ -360,7 +376,9 @@ class SyncEngine:
             planned = [self.proof.for_plan(s) for s in personal]
         if self.drives is not None:
             self.drives.begin()
-        world = sync_plan.World(personal=planned, family=family, classes=classes,
+        until = sync_plan.school_horizon(now, self.tz)
+        goes = [self._at_school(s, until) if classes.get(s.key) == CLS_SCHOOL else s for s in family]
+        world = sync_plan.World(personal=planned, family=goes, classes=classes,
                                 exceptions=self.store.exceptions(), cfg=self._cfg(), now=now, kept=self._kept(),
                                 held=held)
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
@@ -443,7 +461,7 @@ class SyncEngine:
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         report: dict = {"at": iso(now), "ops": {}, "wants": len(plan.wants)}
         writers = self._writers()
-        failures = 0
+        failures, why = 0, ""
         soon = [datetime.max.replace(tzinfo=ZoneInfo("UTC"))]     # when each block a write failed for begins
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
@@ -475,17 +493,18 @@ class SyncEngine:
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
                     soon += [self._moment(b.start) for b in (op.want, op.row) if b is not None]   # a move: either end
+                    why = (self.google.holding() or got.why) if cal == PERSONAL else why
                     log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
                 if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
                     self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
         if failures:
+            why = f": {why}" if why.startswith("Google") else ""
             self._when["write|any"] = min(soon)
             urgent = self._night(now) and not self._later("write", min(soon), now)
-            issue = Issue("write|any", "write", "Calendar sync couldn't make some changes; it keeps trying.",
-                          now if urgent else now + WRITE_DUE)
+            issue = Issue("write|any", "write", "Calendar sync couldn't make some changes"
+                          f"{why}; it keeps trying.", now if urgent else now + WRITE_DUE)
             self._raise_once(issue)
-            if urgent:
-                self.store.raise_health(issue)      # one already open comes due now too
+            self.store.raise_health(issue)      # one already open: its latest reason, and due now if urgent
             self._count_fails(now, failures)
         else:
             self.store.clear_health("write|any")
@@ -510,7 +529,7 @@ class SyncEngine:
             if read_at is not None and row.written_at and datetime.fromisoformat(row.written_at) >= read_at:
                 # Written since this calendar was last read: the view can't show it yet, so it is as
                 # written (else a cycle before the next read would make it again, or "put back" a move).
-                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag)
+                out[rid] = Block(row.title, row.start, row.end, row.all_day, row.etag, wrote=row.written_hash)
                 continue
             raw = view.get(rid)
             if raw is None:
@@ -625,7 +644,11 @@ class SyncEngine:
         issues (a place not known yet) aren't told here: Cain asks for places through the place book, and they clear
         on their own. The one planner issue he is told of is a school run left off (_run_off_lines)."""
         self._run_off_lines(now)
-        due = [h for h in self.store.due_untold(now) if h.kind != RUN_OFF and not self._can_wait(h, now)]
+
+        def waits(h) -> bool:       # a refused password is untold here while it's held, and clears unsaid
+            return self._can_wait(h, now) or (
+                h.kind == "read" and "iCloud refused" in h.detail and self.held())
+        due = [h for h in self.store.due_untold(now) if h.kind != RUN_OFF and not waits(h)]
         known = [h for h in self.store.open_health() + self.store.cleared_told() if h.kind in TOLD and h.told_at]
 
         def near(a, b) -> bool:     # only read problems are one outage
@@ -633,7 +656,7 @@ class SyncEngine:
                 datetime.fromisoformat(a.first_at) - datetime.fromisoformat(b.first_at)) <= GROUP
         fresh = [h for h in due if h.kind in TOLD and not any(near(h, k) for k in known)]
         fresh += [h for h in self.store.open_health() if h.kind in TOLD and h.told_at is None and h not in due
-                  and not self._can_wait(h, now) and any(near(h, f) for f in fresh)]
+                  and not waits(h) and any(near(h, f) for f in fresh)]
         silent = {h.key for h in due if h not in fresh}
         if silent:
             with self.ledger.tx() as db:
@@ -755,9 +778,9 @@ class SyncEngine:
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
         owned = {r.ext_id for c in CALENDARS for r in self.store.owned_in(c, live_only=True).values()}
         free = {k: w for k, w in plan.wants.items() if self.store.owned(k) is None or not self.store.owned(k).live}
-        by_shape: dict[tuple, str] = {}
+        by_shape: dict[tuple, str] = {}     # by its words and times alone, as each block is looked up; its look apart
         for k, w in free.items():
-            by_shape.setdefault((w.cal, hash_of(w.title, w.start, w.end, w.all_day)), k)
+            by_shape.setdefault((w.cal, Block(w.title, w.start, w.end, w.all_day).words_hash()), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
@@ -780,13 +803,15 @@ class SyncEngine:
                 block = None
             if block is None or block.cancelled:
                 continue
-            h = block.content_hash()
+            h = block.words_hash()
             key = by_shape.pop((cal, h), None)
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
+                # One that already looks as the want does is kept as it is; else its look is put right once.
+                said = want_hash(w) if look_of(w) == block.look(w.free) else h
                 adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, w.title,
-                                        w.start, w.end, w.all_day, w.source, w.day, LIVE, now, h))
+                                        w.start, w.end, w.all_day, w.source, w.day, LIVE, now, said))
             else:
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,
                                        "legacy", block.title, block.start, block.end, block.all_day, "", "",
@@ -850,7 +875,7 @@ class SyncEngine:
                 block = actual.get(rid)
                 if writer is None:
                     continue
-                if block is None or block.content_hash() != row.written_hash:
+                if block is None or not block.says(row.written_hash):
                     self.store.mark_gone(row.key)       # gone already, or his edit: his now, never touched again
                     continue
                 got = writer.apply(Op(DELETE, cal, row.key, None, row, block.etag or row.etag), fence)

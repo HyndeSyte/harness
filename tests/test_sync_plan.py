@@ -132,12 +132,13 @@ def test_trip_is_one_block_and_quiets_copies_school_runs_and_drives():
     assert not p.issues
 
 
-def test_a_day_away_gives_no_block_for_the_children_and_the_days_around_it_do():
-    out = [fam(f"k{d}", "Haircut", at(d, 13), at(d, 14)) for d in (11, 14, 16, 17)]     # the trip: the 14th to the 16th
+def test_a_day_away_gives_no_block_for_the_children_and_every_day_he_may_be_home_does():
+    """The trip: the 14th to the 16th, all day. Nothing says when he leaves or is back, so those two keep theirs."""
+    out = [fam(f"k{d}", "Haircut", at(d, 13), at(d, 14)) for d in (11, 14, 15, 16, 17)]
     for cls, role in (("kids", KIDS), ("", MAYBE)):
         p = run([STAY], out, {e.key: cls for e in out}, now=at(10, 9))
-        assert {w.day for w in p.wants.values() if w.role == role} == {"2026-12-11", "2026-12-17"}
-        assert len(p.issues) == (2 if role == MAYBE else 0)       # and none waits to be sorted for the days away
+        assert {w.day for w in p.wants.values() if w.role == role} == {f"2026-12-{d}" for d in (11, 14, 16, 17)}
+        assert len(p.issues) == (4 if role == MAYBE else 0)       # and none waits to be sorted for the day away
     show = fam("sh", "Recital", at(15, 13), at(15, 14))           # one he goes to: his answer stands
     assert k(ATTEND, show) in run([STAY], [show], {show.key: "attend"}).wants
 
@@ -162,6 +163,112 @@ def test_away_is_judged_by_the_stays_own_times_on_the_days_he_leaves_and_comes_b
     assert span(p, k(KIDS, over_in)) == (at(16, 12), at(16, 14))
     assert not [w for w in p.wants.values() if w.role == KIDS and w.start.tzinfo != UTC]
     assert p.trip_days == {date(2026, 12, d) for d in (14, 15, 16, 17, 18, 19)}      # what the self-test reads
+
+
+def flight(uid, start, end, city="Denver"):
+    return mine(uid, f"Flight to {city} (UA 123)", start, end)
+
+
+def left(p, day: int) -> list[tuple[datetime, datetime]]:
+    """The kids blocks of a day in December, in order."""
+    return sorted((w.start, w.end) for w in p.wants.values() if w.role == KIDS and w.day == f"2026-12-{day}")
+
+
+@pytest.mark.parametrize("more,first,last", [
+    ([], [(8, 17)], [(8, 17)]),
+    ([flight("o", at(14, 19), at(14, 22))], [(8, 17)], [(8, 17)]),                        # out at 7 PM: home all day
+    ([flight("o", at(14, 13), at(14, 16))], [(8, 13)], [(8, 17)]),
+    ([flight("o", at(14, 13), at(14, 14)), flight("o2", at(14, 15), at(14, 17))], [(8, 13)], [(8, 17)]),   # a connection
+    ([flight("i", at(14, 7), at(14, 9)), flight("o", at(14, 16), at(14, 19))], [(8, 16)], [(8, 17)]),    # home between
+    ([flight("i", at(14, 7), at(14, 9)), flight("o", at(14, 14), at(14, 15)), flight("o2", at(14, 16), at(14, 19))],
+     [(8, 14)], [(8, 17)]),                                                               # and out by a connection
+    ([flight("o", at(14, 8), at(14, 10)), flight("o2", at(14, 14), at(14, 17))], [], [(8, 17)]),          # four hours: one
+    ([flight("o", at(14, 9), at(14, 10)), flight("o2", at(14, 13), at(14, 14)), flight("o3", at(14, 17), at(14, 19))],
+     [(8, 9)], [(8, 17)]),                                                                # three legs, each soon after
+    ([flight("b", at(16, 9), at(16, 12))], [(8, 17)], [(12, 17)]),
+    ([flight("b", at(15, 23), at(16, 9))], [(8, 17)], [(9, 17)]),                         # overnight, landing at 9
+    ([flight("b", at(16, 19), at(16, 22))], [(8, 17)], []),                               # not back before 10 PM
+    ([flight("b", at(16, 8), at(16, 9)), flight("b2", at(16, 10), at(16, 11))], [(8, 17)], [(11, 17)]),
+    ([flight("i", at(13, 23), at(14, 9))], [(8, 17)], [(8, 17)]),                         # home from another trip
+    ([mine("d", "Drive to Denver", at(14, 12), at(14, 16))], [(8, 12)], [(8, 17)]),
+    ([mine("d", "Driving to the Hilton", at(14, 12), at(14, 16))], [(8, 12)], [(8, 17)]),
+    ([mine("d", "Drive home", at(16, 9), at(16, 13))], [(8, 17)], [(13, 17)]),
+    ([mine("d", "Drive back from Denver", at(16, 9), at(16, 13))], [(8, 17)], [(13, 17)]),
+    ([mine("d", "Drive to the", at(14, 9), at(14, 10))], [(8, 17)], [(8, 17)]),           # names no place
+    ([mine("d", "Drive home from the", at(16, 9), at(16, 10))], [(8, 17)], [(8, 17)]),
+    ([mine("d", "Drive to dentist", at(14, 9), at(14, 10))], [(8, 17)], [(8, 17)]),       # not of the trip
+    ([mine("d", "Drive home from dentist", at(16, 9), at(16, 10))], [(8, 17)], [(8, 17)]),
+    ([mine("d", "Drive home", at(14, 9), at(14, 10))], [(8, 17)], [(8, 17)]),
+    ([mine("m", "Lunch", at(14, 12), at(14, 13)), mine("m2", "Lunch", at(16, 12), at(16, 13))], [(8, 17)], [(8, 17)]),
+    ([mine("o", "Flight to Denver (UA 123)", at(14, 9), at(14, 12), transparent=True)], [(8, 17)], [(8, 17)]),
+    ([mine("o", "Flight to Denver (UA 123)", at(14, 9), at(14, 12), organizer="a@agency.example",
+           partstat="ACCEPTED")], [(8, 17)], [(8, 17)]),                                  # someone else's words
+])
+def test_on_the_day_he_leaves_and_the_day_he_is_back_only_a_flight_or_drive_takes_hours_off(more, first, last):
+    """The review's case: an all-day stay, a flight out at 7 PM, the children all day. He is home until he goes."""
+    stay = mine("s", "Stay at Hilton", date(2026, 12, 14), date(2026, 12, 17), "Hilton, 1 Main St, Denver, CO")
+    kids = [fam(f"k{d}", "No school", at(d, 8), at(d, 17)) for d in (14, 15, 16)]
+    p = run([stay, *more], kids, {e.key: "kids" for e in kids}, now=at(10, 9))
+    assert left(p, 14) == [(at(14, a), at(14, b)) for a, b in first]
+    assert left(p, 15) == []
+    assert left(p, 16) == [(at(16, a), at(16, b)) for a, b in last]
+    assert p.trip_days == {date(2026, 12, d) for d in (14, 15, 16)}
+
+
+@pytest.mark.parametrize("nights", [1, 2])
+def test_a_one_night_stay_with_no_times_takes_nothing_off(nights):
+    """On his calendar for the one day, or for the day he goes and the day he is back."""
+    stay = mine("s", "Stay at Hilton", date(2026, 12, 14), date(2026, 12, 14 + nights))
+    kids = [fam(f"k{d}", "No school", at(d, 8), at(d, 17)) for d in (14, 15)]
+    p = run([stay], kids, {e.key: "kids" for e in kids}, now=at(10, 9))
+    assert left(p, 14) == [(at(14, 8), at(14, 17))] and left(p, 15) == [(at(15, 8), at(15, 17))]
+    if nights == 1:         # there and back in a day: from the first flight to the last
+        p = run([stay, flight("o", at(14, 9), at(14, 10)), flight("b", at(14, 14), at(14, 15))], kids,
+                {e.key: "kids" for e in kids}, now=at(10, 9))
+        assert left(p, 14) == [(at(14, 8), at(14, 9)), (at(14, 15), at(14, 17))]
+
+
+@pytest.mark.parametrize("a,b,home", [
+    ((14, 16), (16, 18), (14, 18)),                 # out of one and into the next on the 16th
+    ((14, 15), (15, 16), (14, 16)),                 # one night each
+    ((14, 14), (14, 16), (14, 16)),                 # the first is only the day he leaves
+    ((14, 15), (16, 17), (14, 15, 16, 17)),         # the night of the 15th is nobody's: he may have been home
+])
+def test_two_stays_back_to_back_have_him_away_on_the_day_between(a, b, home):
+    stays = [mine(f"s{i}", f"Stay at Inn {i}", date(2026, 12, x), date(2026, 12, y + 1))
+             for i, (x, y) in enumerate((a, b))]
+    kids = [fam(f"k{d}", "No school", at(d, 8), at(d, 17)) for d in range(14, 19)]
+    for personal in (stays, stays[::-1]):
+        p = run(personal, kids, {e.key: "kids" for e in kids}, now=at(10, 9))
+        assert {d for d in range(14, b[1] + 1) if left(p, d)} == set(home)
+
+
+def test_a_stay_with_times_meeting_an_all_day_one_has_him_away_on_the_day_between():
+    first = mine("s1", "Stay at Inn", at(14, 12), at(16, 11))
+    then = mine("s2", "Stay at Hilton", date(2026, 12, 16), date(2026, 12, 19))
+    kids = [fam(f"k{d}", "No school", at(d, 8), at(d, 17)) for d in range(14, 19)]
+    p = run([first, then], kids, {e.key: "kids" for e in kids}, now=at(10, 9))
+    assert left(p, 14) == [(at(14, 8), at(14, 12))]                                       # its own times
+    assert [left(p, d) for d in (15, 16, 17)] == [[], [], []] and left(p, 18) == [(at(18, 8), at(18, 17))]
+
+
+def test_the_days_of_a_stay_are_his_own_days_when_the_clocks_change():
+    """The clocks go back in the night to Sunday, November 1, a day of 25 hours, and forward on March 14, 2027, one
+    of 23. Blocks just past midnight on each side stay, and the hour that comes twice is told apart."""
+    cfg = Cfg(**{**CFG.__dict__, "work_days": frozenset(range(7)), "work_start": time(0), "work_end": time(23, 59)})
+    for sun in (datetime(2026, 11, 1), datetime(2027, 3, 14)):
+        def t(days, hour, minute=0, fold=0, sun=sun):
+            return (sun + timedelta(days=days)).replace(hour=hour, minute=minute, tzinfo=Z, fold=fold)
+        kids = [fam("a", "Sitter", t(-1, 23), t(-1, 23, 50)), fam("b", "Sitter", t(0, 0, 5), t(0, 0, 50)),
+                fam("c", "Sitter", t(0, 23, 5), t(0, 23, 50)), fam("d", "Sitter", t(1, 0, 5), t(1, 0, 50))]
+        stay = mine("s", "Stay at Hilton", (sun - timedelta(days=1)).date(), (sun + timedelta(days=2)).date())
+        p = run([stay], kids, {e.key: "kids" for e in kids}, now=t(-5, 9), cfg=cfg)
+        assert {w.source for w in p.wants.values() if w.role == KIDS} == {kids[0].key, kids[3].key}
+    back = mine("s", "Stay at Hilton", date(2026, 10, 30), date(2026, 11, 2))
+    land = flight("b", at(1, 0, 30, 11), at(1, 1, 30, 11, fold=1))
+    kid = fam("k", "Sitter", at(1, 1, 45, 11), at(1, 3, 0, 11))                         # 1:45 the first time
+    p = run([back, land], [kid], {kid.key: "kids"}, now=at(28, 9, 0, 10), cfg=cfg)
+    assert span(p, k(KIDS, kid)) == (at(1, 1, 30, 11, fold=1).astimezone(UTC), at(1, 3, 0, 11).astimezone(UTC))
 
 
 def test_a_stay_inside_a_work_day_splits_the_block_around_it():

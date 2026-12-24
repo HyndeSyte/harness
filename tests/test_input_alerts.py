@@ -748,6 +748,7 @@ def test_the_built_app_watches_mail_once_its_password_is_in(tmp_path, monkeypatc
         assert inputs.MAIL in c.inputs.watched()               # whatever the feeds say today
         assert inputs.MEANING not in c.inputs.watched()        # sorting: only while it decides blocks
         assert c.family_gmail.google.mine == c.family_gmail._address
+        assert isinstance(c.inputs.trouble[inputs.FAMILY], inputs.AppleStatus)
     finally:
         c.executor.shutdown(wait=False)
 
@@ -994,7 +995,7 @@ def test_a_403_over_a_limit_is_busy_not_a_calendar_not_shared(clock):
     client = google_cal.GoogleCalendar(Limits(), lambda: KEY, clock, seen=seen)
     client.mine = lambda: GMAIL
     assert client.events_between(GMAIL, clock(), clock() + DAY) is None
-    assert seen.take() == {"google": ("unreachable", "Google isn't answering right now")}
+    assert seen.take() == {"google": ("unreachable", google_cal.LIMIT)}
 
 
 def test_the_clock_reason_has_its_own_words_and_steps(ledger, clock):

@@ -1,6 +1,8 @@
 """0.5.1: a stopped tap, /checkadds with a card open, pasted context, honest words about
 alerts, and standing rules that need his tap."""
 import json
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -252,10 +254,127 @@ def test_the_docs_do_not_imply_no_alerts():
     assert "alert family phones" in docs
 
 
+# The version tests hold no release number. The expected version is config.yaml's; what it is checked against is
+# the App's other files, the release the replay fixture was recorded from (one already out) and, where the checkout
+# has them, the repository's harness-* release tags. test_family_replay.py reads CHANGELOG versions and tags here too.
+
+CHANGELOG_HEADING = re.compile(r"^## (\d+\.\d+\.\d+)\b", re.M)
+
+
+def _number(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def changelog_versions(text):
+    """The CHANGELOG's version headings, newest first. Its first `## ` heading must be a bare version heading."""
+    first = re.search(r"^## .*$", text, re.M)
+    assert first, "the CHANGELOG has no `## ` heading"
+    heading = CHANGELOG_HEADING.match(first.group(0))
+    assert heading and heading.end() == len(first.group(0).rstrip()), f"first CHANGELOG heading {first.group(0)!r}"
+    return CHANGELOG_HEADING.findall(text)
+
+
+def harness_tags():
+    """The versions of the checkout's harness-X.Y.Z tags, each with its commit: empty in a shallow clone."""
+    root = ADDON.parent
+    names = subprocess.run(["git", "tag", "--list", "harness-*"], cwd=root, capture_output=True, text=True).stdout
+    tags = {}
+    for name in names.split():
+        if re.fullmatch(r"harness-\d+\.\d+\.\d+", name):
+            commit = subprocess.run(["git", "rev-parse", f"refs/tags/{name}^{{commit}}"], cwd=root,
+                                    capture_output=True, text=True, check=True).stdout.strip()
+            tags[name.removeprefix("harness-")] = commit
+    return tags
+
+
+def newest(versions):
+    return max(versions, key=_number)
+
+
+def version_files(addon=ADDON):
+    return {"config": (addon / "config.yaml").read_text(encoding="utf-8"),
+            "package": (addon / "app" / "harness" / "__init__.py").read_text(encoding="utf-8"),
+            "dockerfile": (addon / "Dockerfile").read_text(encoding="utf-8"),
+            "changelog": (addon / "CHANGELOG.md").read_text(encoding="utf-8")}
+
+
+def check_versions(files, released, tags):
+    """config.yaml's version is the one source: every other file says it, and it steps past every release out."""
+    config = re.findall(r"^version:.*$", files["config"], re.M)
+    assert len(config) == 1, f"config.yaml version lines: {config}"
+    expected = re.fullmatch(r'version: "(\d+\.\d+\.\d+)"', config[0].rstrip())
+    assert expected, f"config.yaml: {config[0]!r}"
+    expected = expected.group(1)
+    assert re.findall(r'^__version__ = "([^"]*)"$', files["package"], re.M) == [expected], "package version"
+    assert re.findall(r'io\.hass\.version="([^"]*)"', files["dockerfile"]) == [expected], "Dockerfile label"
+    versions = changelog_versions(files["changelog"])
+    assert versions[0] == expected, f"newest CHANGELOG heading {versions[0]} is not {expected}"
+    assert all(_number(a) > _number(b) for a, b in zip(versions, versions[1:])), "CHANGELOG headings not descending"
+    assert _number(expected) > _number(released), f"{expected} does not step past {released}, a release already out"
+    if tags:
+        assert _number(expected) > _number(newest(tags)), f"{expected} does not step past harness-{newest(tags)}"
+    return expected
+
+
+def _released():
+    """The release the replay fixture was recorded from: one already out, whatever the tags say."""
+    fixture = ADDON.parent / "tests" / "tools" / "family_replay_main.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))["recorded_from"]["release"].removeprefix("Harness ")
+
+
 def test_the_version_agrees_everywhere():
     from harness import __version__
-    assert f'version: "{__version__}"' in (ADDON / "config.yaml").read_text(encoding="utf-8")
-    assert __version__ == "0.29.1"
+    assert check_versions(version_files(), _released(), harness_tags()) == __version__
+
+
+def _with(files, **change):
+    return {**files, **change}
+
+
+def _set_all(files, old, new):
+    return {key: text.replace(f'"{old}"', f'"{new}"') for key, text in files.items()}
+
+
+def _mismatches():
+    files = version_files()
+    now = re.findall(r'^version: "([^"]*)"$', files["config"], re.M)[0]
+    released = _released()
+    major, minor, patch = _number(now)
+    other = f"{major}.{minor}.{patch + 1}"
+    # Every source back at the release already out: config, package and label set to it, its CHANGELOG section gone.
+    back = _set_all(files, now, released)
+    back["changelog"] = back["changelog"][back["changelog"].index(f"## {released}"):]
+    out = changelog_versions(files["changelog"])
+    older = out[out.index(released) + 1]     # the release before the fixture's, however many came after; for the tag cases
+    return {   # case: (files, the release out, tags, what the failure names)
+        "package differs from config":
+            (_with(files, package=files["package"].replace(f'"{now}"', f'"{other}"')), released, {}, "package"),
+        "Dockerfile label differs":
+            (_with(files, dockerfile=files["dockerfile"].replace(f'"{now}"', f'"{other}"')), released, {}, "Dockerfile"),
+        "newest heading differs":
+            (_with(files, changelog=files["changelog"].replace(f"## {now}", f"## {other}", 1)), released, {}, "newest"),
+        "suffixed newest heading":
+            (_with(files, changelog=files["changelog"].replace(f"## {now}", f"## {now}-rc1", 1)), released, {}, "first"),
+        "a heading above the newest version":
+            (_with(files, changelog="## Unreleased\n\n" + files["changelog"]), released, {}, "first"),
+        "all back at the release out, no tags": (back, released, {}, "a release already out"),
+        "all back at the newest tag": (back, older, {released: "0" * 40}, f"harness-{released}"),
+        "a repeated number past a tag": (files, older, {now: "0" * 40}, f"harness-{now}"),
+        "a backwards number past a tag": (files, older, {other: "0" * 40}, f"harness-{other}"),
+    }
+
+
+MISMATCHES = ["package differs from config", "Dockerfile label differs", "newest heading differs",
+              "suffixed newest heading", "a heading above the newest version", "all back at the release out, no tags",
+              "all back at the newest tag", "a repeated number past a tag", "a backwards number past a tag"]
+
+
+@pytest.mark.parametrize("case", MISMATCHES)
+def test_each_version_mismatch_fails(case):
+    assert sorted(_mismatches()) == sorted(MISMATCHES)
+    files, released, tags, named = _mismatches()[case]
+    with pytest.raises(AssertionError, match=re.escape(named)):
+        check_versions(files, released, tags)
 
 
 # -- 5. a new rule needs his tap ------------------------------------------------------------------

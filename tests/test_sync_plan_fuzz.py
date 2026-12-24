@@ -14,13 +14,14 @@ import random
 import subprocess
 import sys
 import types
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from harness import sync_plan as new
+from harness import google_cal, sync_plan as new
 from harness.sync_model import DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Src
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
@@ -59,6 +60,11 @@ def _main_planner():
     sys.modules[mod.__name__] = mod
     exec(compile(got.stdout, "sync_plan_main.py", "exec"), mod.__dict__)
     return mod
+
+
+def _as_main_wrote(wants):
+    """Main's planner leaves a want's shown-as unset, written as its title said; this one always sets it."""
+    return {k: replace(w, free=google_cal.shown_free(w.title)) if w.free is None else w for k, w in wants.items()}
 
 
 def _spans(p):
@@ -272,7 +278,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
         applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
-            if (p_new.wants, p_new.issues) != (p_old.wants, p_old.issues):
+            if (p_new.wants, p_new.issues) != (_as_main_wrote(p_old.wants), p_old.issues):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
             counted["same"] += 1
             continue

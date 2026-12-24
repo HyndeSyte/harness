@@ -9,6 +9,12 @@ name: tests
 # and once for the pull request, and ten builds pushed together queued for hours. The pull request run
 # reports on the head commit the link lands on main, the weekly run covers main, and a manual run
 # covers anything else. A branch with no pull request yet runs nothing until it has one.
+#
+# A newer push ends the older push's jobs (Dec 22): each job below with a `concurrency` group ends its own
+# earlier run for the same pull request. Never a whole run: the Windows job and secrets have no group and
+# always finish, since the link refuses a commit for good once a Windows run on it was cancelled, and a
+# commit a force push replaces is scanned only by its own run. A re-run (run_attempt above 1), the weekly
+# run and a manual run get a group of their own, so they end nothing. check_pr.py and its tests hold this.
 on:
   pull_request:
   schedule:
@@ -21,6 +27,9 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    concurrency:
+      group: tests-pytest-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -34,6 +43,9 @@ jobs:
   # Cain's tests. Same Bun as Cain's image (cain/Dockerfile BUN_VERSION).
   bun:
     runs-on: ubuntu-latest
+    concurrency:
+      group: tests-bun-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -109,6 +121,9 @@ jobs:
   # check on its head to pass.
   image-arm64:
     runs-on: ubuntu-24.04-arm
+    concurrency:
+      group: tests-image-arm64-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build Cain's image (aarch64)
@@ -122,6 +137,9 @@ jobs:
   # Not a required check by name, but a Ship card waits for every check on its head to pass.
   keeper-image:
     runs-on: ubuntu-latest
+    concurrency:
+      group: tests-keeper-image-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the keeper's image (amd64)
@@ -133,6 +151,9 @@ jobs:
 
   keeper-image-arm64:
     runs-on: ubuntu-24.04-arm
+    concurrency:
+      group: tests-keeper-image-arm64-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the keeper's image (aarch64)
@@ -198,6 +219,9 @@ jobs:
   # one if a package.json appears. Unrated findings are kept as the run's artifact and summary.
   audit:
     runs-on: ubuntu-latest
+    concurrency:
+      group: tests-audit-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     permissions:
       contents: read
     steps:
@@ -293,6 +317,9 @@ jobs:
   # checked before the compare, so the image compared can only be the one built here.
   image:
     runs-on: ubuntu-latest
+    concurrency:
+      group: tests-image-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the specialist's image

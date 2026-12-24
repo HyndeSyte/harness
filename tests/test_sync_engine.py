@@ -18,6 +18,7 @@ from harness.sync_proof import Proof
 from harness.sync_write import _after, caldav_uid, google_id
 from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_PATH, FAMILY_URL, FakeICloud, no_network, props  # noqa: F401
 from fake_google_sync import ADDRESS, KEY, TOKEN, FakeGoogleSync
+from test_sync_write import _merged
 
 TZ = "America/Chicago"
 CT = ZoneInfo(TZ)
@@ -78,7 +79,7 @@ class FakeGoogle(FakeGoogleSync):
                 return HttpResponse(410, {}, b"{}")
             self.cancel(eid)
             return HttpResponse(204, {}, b"")
-        new = {**e, **data} if method == "PATCH" else dict(data)
+        new = _merged(e, data) if method == "PATCH" else dict(data)     # as Google merges a PATCH
         new.pop("etag", None)
         return HttpResponse(200, {}, json.dumps(self.put(new)).encode())
 
@@ -632,7 +633,7 @@ def test_a_write_failure_at_night_is_said_at_once_only_for_something_before_seve
     w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, hour), at(sat, hour + 1)))
     while w.clock() < at(sat, 6, 50):
         tick(w, 120)
-    said = ["Calendar sync couldn't make some changes; it keeps trying."]
+    said = ["Calendar sync couldn't make some changes: Google refused the change; it keeps trying."]
     assert store(w).mode() == ss.ACTIVE and w.told == (said if at_once else [])
     tick(w, 120, 10)
     assert w.told == said
@@ -671,7 +672,7 @@ def test_a_restart_right_after_working_again_is_sent_may_say_it_again_but_never_
     assert w.told == [FAMILY_DOWN, OVER, OVER] and not store(w).cleared_told()
 
 
-WRITE_DOWN = "Calendar sync couldn't make some changes; it keeps trying."
+WRITE_DOWN = "Calendar sync couldn't make some changes: Google refused the change; it keeps trying."
 
 
 def flaky(w, part: str) -> None:
@@ -850,7 +851,7 @@ def test_failed_writes_in_the_first_day_roll_back_then_a_new_build_starts_over(w
     a_id = next(i for i, e in w.g.ours().items() if datetime.fromisoformat(e["start"]["dateTime"]) == at(TOMORROW, 9))
     b_id = next(i for i in w.g.ours() if i != a_id)
     w.g.edit(a_id, summary="Lunch")                     # his edit, not put back before the roll back
-    w.g.fail = {"POST": 400, "PUT": 400}
+    w.g.fail = {"POST": 400, "PATCH": 400}
     w.ic.seed(FAMILY_PATH + "c.ics", fam_ics("c", "Doctor C", at(TOMORROW, 13), at(TOMORROW, 14)))
     w.ic.seed(FAMILY_PATH + "d.ics", fam_ics("d", "Doctor D", at(TOMORROW, 14), at(TOMORROW, 15)))
     tick(w, 180)
@@ -1085,7 +1086,7 @@ def test_a_trip_added_later_takes_off_the_kids_block_already_there(w, monkeypatc
         return sorted(e["start"]["dateTime"][:10] for e in w.g.ours().values()
                       if e["extendedProperties"]["private"]["sync_key"].startswith("kids|"))
     assert kids() == ["2026-12-11", "2026-12-14"]
-    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW, TOMORROW + timedelta(days=2)))
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW - timedelta(days=1), TOMORROW + timedelta(days=2)))
     settle(w)
     assert kids() == ["2026-12-14"]
     w.g.cancel("stay1")                                 # the trip is off: he has them again

@@ -208,9 +208,16 @@ Rules:
      he can go straight on: then that is the block.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
 6. **Trips:** days inside a trip (from family_copy's stays, `Plan.trip_days`) get no school runs and no local
-   drives. A kids or "maybe busy" block gives way only to the stay's own times (`Plan.away`): on the day he
-   leaves the part before he goes stays, on the day he is back the part after, and one with a stay inside it
-   is two blocks (the second's leg `part2`). A block for a Family event he goes to stays.
+   drives. A kids or "maybe busy" block gives way only while he is away (`Plan.away`), and in doubt it stays:
+   - A stay with times: those times. One inside a block makes it two (the second's leg `part2`).
+   - An all-day stay: the whole of every day between its first and its last. On the first day only from the
+     start of a flight or drive of the trip, on the last only to the end of one; with none that day's blocks
+     stay, so a one-night stay alone takes nothing off. A flight is family_copy's; a drive names the stay's place
+     ("Drive to ..."), or is "Drive home" on the last day.
+     Flights over four hours apart on the first day aren't one way out: the later counts. Known limit: on the
+     last day the latest always counts, so one out again that evening clears the hours he is home between.
+   - Two stays that share a day: he is away on it. With no day shared he may have been home that night.
+   - A block for a Family event he goes to stays.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
    An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
@@ -336,8 +343,8 @@ Rules:
   again, once nothing is wrong. Between 10 PM and 7 AM only what can wait waits for the morning, and what is
   over by then is never said: a read or blind line, the working-again line, and a left-off run or a write
   failure whose event (a run: when he must be on the road) is after the first check past 7 AM. An earlier one
-  is said at once. Each line is recorded as said in the same transaction as what it settles, before it is
-  sent, so a restart can't send it twice.
+  is said at once. Each line is recorded as said only once it went out, in the same transaction as what it
+  settles: one that couldn't be sent goes again next cycle, and a restart in between may say it twice.
 - **Status:** `status_line()` for the Ingress page, and a `/health` field.
 
 ## Options (`config.yaml`)

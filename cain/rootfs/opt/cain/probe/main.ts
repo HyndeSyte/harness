@@ -56,7 +56,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { dlopen, FFIType } from "bun:ffi";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
 import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder";
 import {
@@ -65,6 +65,11 @@ import {
   parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
+import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
+import type { SigninState } from "../c1/signin-facts";
+import { HEAL_PASS_S } from "./core";
+import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
+import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -82,6 +87,9 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     // His session's own project folder of transcripts (session.sh runs him in /data/work): the newest
     // one is the active session's, read for the usage limit and its progress (transcriptTail).
     transcripts: e.CAIN_TRANSCRIPTS ?? "/data/cain/.claude/projects/-data-work",
+    // The session id session.sh gave his session (the new way), whose transcript alone tells of his sign-in
+    // (watchedTail), and the mark that the owner was told it is refused or gone (its own, apart from alarmed).
+    sid: e.CAIN_SID ?? "/run/cain/tmux/claude.sid", signinTold: join(D, "signin-told"),
     // The Supervisor asked the App to stop (stop-asked): the next container start isn't counted, when the
     // mark names the last start of the run script (start.json, its id and time).
     stopAsked: join(D, "stop-asked"), start: join(D, "start.json"),
@@ -112,6 +120,10 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     delivered: e.CHECKIN_DELIVERED ?? "/data/checkin.delivered",
     gateway: e.PROBE_GATEWAY ?? "/run/cain/link-gateway.state",
     mode: e.PROBE_MODE_FILE ?? "/run/cain/mode",
+    // (0.35.8) The check of his own user's marks (c1/check.sh): held (check-held) or stopped on a breach (check-failed),
+    // in /data/c1 or, when that couldn't be written, in /run/cain. While the mode file says own, either means the App
+    // has stopped his session itself (the run script's hold and breach_stop end it without rewriting the mode file).
+    c1Marks: [e.PROBE_C1 ?? "/data/c1", e.PROBE_C1_RUN ?? "/run/cain"],
     // His session's log (session.sh's stderr): its last line goes into an exit alarm, plain and short.
     sessionLog: e.PROBE_SESSION_LOG ?? "/data/session.log",
     proc: e.PROBE_PROC ?? "/proc",
@@ -231,22 +243,32 @@ function viewNow(p: Paths): { capture: string; prompt: string } | null {
   if (s.code !== 0) return null;
   return { capture: s.out, prompt: sh(`"${p.promptState}" 2>/dev/null`, s.out).out };
 }
+// His sign-in file (c1/signin-facts.ts signinState), looked at as his user in his session's config folder: one word comes
+// back, nothing of the file. A look that failed is "unread", which says nothing.
+export function signinLook(word: string): SigninState { return word === "ok" || word === "out" ? word : "unread"; }
+function signinNow(): SigninState { return signinLook(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts state /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim()); }
+// When it ends (signinEnd); 0 if not known.
+function signinEnds(): number { return Number(/^\d{1,12}$/.exec(sh("timeout -k 2 20 /opt/cain/as-cain bun /opt/cain/c1/signin-facts.ts end /data/cain/.claude 2>/dev/null", undefined, 25_000).out.trim())?.[0] ?? 0); }
 // ready, at work, a sign-in, an API error, or other.
 function screenFrom(v: { capture: string; prompt: string } | null): Screen { return v ? screenOf(v.capture, v.prompt) : "other"; }
 // The active session's transcript (Cain 0.21.0): the newest .jsonl directly in his project folder, its
 // size and time as a signature (a change is progress) and its last TAIL_BYTES. His user writes those
 // files, so the walk is bounded (TX_ENTRIES names, TX_MS) and follows no link, and only a plain file with
 // one name, root's or his, is read, opened without following a link and checked after the open.
+// Where those hold neither a reply of the model nor a sign-in refused (one large tool result can fill them), up to
+// TAIL_MAX are read, so the last one is seen.
 export const TAIL_BYTES = 64 * 1024;
+export const TAIL_MAX = 64 * TAIL_BYTES;
 export const TX_ENTRIES = 2000;
 export const TX_MS = 1000;
-export function transcriptTail(dir: string): { sig: string; tail: string } | null {
+// only: that file's name, in place of the newest.
+export function transcriptTail(dir: string, only?: string): { sig: string; tail: string } | null {
   const cain = Number(env.CAIN_UID ?? 1000), me = typeof process.getuid === "function" ? process.getuid() : 0;
   const until = Date.now() + TX_MS;
-  let best: { name: string; mtime: number } | null = null;
+  let best: { name: string; mtime: number } | null = only === undefined ? null : { name: only, mtime: 0 };
   let es: import("node:fs").Dirent[];
   try { es = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
-  for (const e of es.slice(0, TX_ENTRIES)) {
+  for (const e of es.slice(0, only === undefined ? TX_ENTRIES : 0)) {
     if (Date.now() > until) break;
     if (!e.isFile() || !e.name.endsWith(".jsonl")) continue;
     try { const st = lstatSync(join(dir, e.name)); if (st.isFile() && (!best || st.mtimeMs > best.mtime)) best = { name: e.name, mtime: st.mtimeMs }; } catch { /* gone */ }
@@ -258,12 +280,22 @@ export function transcriptTail(dir: string): { sig: string; tail: string } | nul
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1 || ![0, cain, me].includes(st.uid)) return null;
-    const n = Math.min(st.size, TAIL_BYTES);
-    const buf = Buffer.alloc(n);
-    readSync(fd, buf, 0, n, st.size - n);
-    const t = buf.toString("utf8");
-    return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail: n < st.size ? t.slice(t.indexOf("\n") + 1) : t };   // a cut first line left out
+    for (let max = TAIL_BYTES; ; max *= 4) {
+      const n = Math.min(st.size, max);
+      const buf = Buffer.alloc(n);
+      readSync(fd, buf, 0, n, st.size - n);
+      const t = buf.toString("utf8"), tail = n < st.size ? t.slice(t.indexOf("\n") + 1) : t;   // a cut first line left out
+      const says = transcriptSays(tail, Infinity);
+      if (says.refused || says.worked || n === st.size || max >= TAIL_MAX) return { sig: `${name} ${st.size} ${st.mtimeMs}`, tail };
+    }
   } catch { return null; } finally { closeSync(fd); }
+}
+// His watched session's transcript (core signedOut): the file named by the id session.sh gave it, never the newest
+// (another session's, a check's or a helper's, says nothing of his). No id, or none readable: nothing.
+export function watchedTail(dir: string, sidFile: string): { id: string; tail: string } | null {
+  const id = (transcriptTail(dirname(sidFile), basename(sidFile))?.tail ?? "").trim();
+  const t = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? transcriptTail(dir, `${id}.jsonl`) : null;
+  return t ? { id, tail: t.tail } : null;
 }
 export function gatewayState(p: Paths): Facts["gateway"] {
   const t = (text(p.gateway) ?? "").trim().split(/\s+/);
@@ -275,6 +307,11 @@ export interface PassDeps {
   plugin: () => boolean; tmux: () => boolean; screen: () => Screen;
   view?: () => { capture: string; prompt: string } | null;   // the capture the screen was read from (stop signal)
   transcript?: () => { sig: string; tail: string } | null;   // the active session's transcript (stop signal)
+  session?: () => { id: string; tail: string } | null;       // his watched session's transcript (watchedTail)
+  signin?: () => SigninState;                        // his sign-in file (signinNow)
+  signinEnds?: () => number;                         // signinEnd
+  usage?: () => WeekUsed | null;                     // readWeekUsed
+  quick?: boolean;                                   // a look between passes (restOf)
   ping: () => Promise<boolean>;                      // false: not sent (unset, or it failed)
   notice: (...args: string[]) => number;             // notice.sh's exit code
   between?: () => void;                              // tests: a step that lands between the stop's two reads
@@ -307,29 +344,69 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   // isn't asked there, and an ask from before doesn't count.
   if (own && askStale(h, readRun(p)?.at ?? null)) { log("the liveness check was open from before his session's current run: asked again"); delete h.asked; delete h.answered; delete h.timedOut; }
   const hh: Hourly = own ? h : {};
-  const result = pass(facts, hh, { screen, appStopped });
+  const tx = d.transcript?.() ?? null;
+  const run = readRun(p);
+  // (0.35.8) Stopped while the mode file still says own: held or stopped on a breach after the start. Only both count: a
+  // mark of the check of his own user (c1Marks) and his session down (no run on file, or the run on file ended, or the
+  // App asked that very run to end). A mark left behind once his session runs again silences nothing. Only his
+  // sign-in reads it: nothing can show it works meanwhile.
+  const c1Mark = own ? p.c1Marks.flatMap((dir) => ["check-held", "check-failed"].map((f) => join(dir, f))).find((f) => exists(f)) : undefined;
+  const down = !run || run.ended !== undefined || (text(p.asked) ?? "").trim() === run.id;
+  const ownStopped = c1Mark !== undefined && down;
+  // (Round 2, 6) Said once when the hold starts and once when it ends (heldAt, in the hourly state), not every pass.
+  if (ownStopped && h.heldAt === undefined) { h.heldAt = now; log(`his session is stopped by the App (${c1Mark}): his sign-in isn't judged, told or cleared while it is`); }
+  else if (!ownStopped && h.heldAt !== undefined) { delete h.heldAt; log("his session is no longer stopped by the App: his sign-in is judged again, its waits started anew"); }
+  let had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
+  // (Round 2, 2) A sign-in alarm told by 0.35.3 stands in alarmed and notice.sh's probe group, where the next probe or
+  // API alarm would replace it. Before any can, notice.sh moves its state whole to the login group (one rename), then its
+  // told mark is written, then alarmed goes: a step cut short is done again at the next pass, and until it is done no
+  // probe alarm is told or cleared.
+  if (had === "needs-signin") {
+    if (d.notice("login-move") === 0) { io.write(p.signinTold, `${now}\n`, 0o600); io.rm(p.alarmed); had = ""; }
+    else log("the sign-in alarm of an earlier version couldn't be moved to its own group yet: tried again at the next pass");
+  }
+  // His sign-in (core signedOut), the new way only: the old way has another one and no ask, and while the App itself
+  // stopped him nothing could show it works, nor while the App was stopped altogether (no pass for SIGNIN_GAP_S): after
+  // either the waits start anew and nothing is told or cleared meanwhile; a told mark stays. (0.35.8) The same while
+  // the App has his session stopped in the new way (ownStopped): his sign-in isn't judged, nor told or cleared, and
+  // the waits start anew each pass, so none runs out across the stop. Only his watched session's
+  // transcript counts, and in a session first seen only what came after its start.
+  const lastPass = num(p.alive);
+  const signinOn = own && !appStopped && !ownStopped;
+  if (!signinOn || (lastPass !== null && now - lastPass > SIGNIN_GAP_S)) { delete h.out; delete h.first; delete h.gone; }
+  const told = exists(p.signinTold) || had === "needs-signin";   // the second: told by 0.35.3, not moved yet
+  const ses = signinOn ? d.session?.() ?? null : null;
+  // (Round 2, 1) A session id newly seen: its baseline is its run's start when that is known and not ahead of the clock,
+  // else now, kept with the id, so a refusal written before the first pass that saw it still counts.
+  if (ses && ses.id !== h.sid) { h.base = run && Number.isSafeInteger(run.at) && run.at > 0 && run.at <= now ? run.at : now; h.sid = ses.id; }
+  const says = ses ? transcriptSays(ses.tail, now, h.base ?? now) : { refused: 0, worked: 0 };
+  const out = signinOn ? signedOut(h, now, says, d.signin?.() ?? "unread", told, run?.at ?? null) : undefined;
+  const result = pass(facts, hh, { screen, appStopped, out });
   // The session stop signal (core stopJudge), judged before this pass's ask, so an ask past its deadline
   // is judged before a new one replaces it: a limit raises at once, whatever the mode; frozen only where
   // asks run and can be answered. Not during a planned restart of his session (the run script's stop
   // request, or his run ended), a failed layer or a missing capture (the probe group tells those), a
-  // sign-in or API screen (the same), or the App's own stop: then the judgement starts afresh (since), and
+  // sign-in or API screen or signed out (the same), or the App's own stop: then the judgement starts afresh (since), and
   // an ask made before it no longer counts. Kept only once notice.sh took it (exit 0, its "done"), so one
   // it didn't is tried again next pass.
   const v = d.view?.() ?? null;
-  const run = readRun(p);
-  const tx = d.transcript?.() ?? null;
   if (tx && h.tx !== undefined && tx.sig !== h.tx) h.grew = now;
   if (tx) h.tx = tx.sig;
   const restarting = exists(p.asked) || run?.ended !== undefined;
-  const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api"
+  const hold = !own || appStopped || restarting || v === null || screen === "signin" || screen === "api" || out !== undefined
     || result.failed.some((l) => l === "plugin" || l === "tmux" || l === "gateway");
   if (hold || h.since === undefined) h.since = now;
+  const hj = h as Hourly & { judged?: number }, judged = hj.judged;   // the last pass that judged
+  if (!hold) hj.judged = now;
   const excused = stopExcused(screen, v?.prompt ?? "", tx !== null && (h.grew === now || toolLive(tx.tail, now)));
   const st: Stuck = readStuck(p);
   const limit = (v ? limitOnScreen(v.capture) : null) ?? limitInTranscript(tx?.tail ?? "");
-  const alive = Math.max(h.answered ?? 0, h.grew ?? 0, h.since, run?.at ?? 0);
+  // His transcript's own time (its sig's end), not the pass that saw it change.
+  const wrote = Number(tx?.sig.split(" ")[2]) / 1000 || (h.grew ?? 0);
+  const alive = Math.max(h.answered ?? 0, Math.min(Math.ceil(wrote), now), h.since, run?.at ?? 0);
   const passId = randomBytes(8).toString("hex");
   const judge = () => stopJudge(st, { now, h, limit, hint: v ? limitHint(v.capture) : false, excused, judge: !hold, alive, since: h.since,
+    elsewhere: told || appStopped || +(text(p.alarmed) ?? "").split(" ")[0] >= st.at! ? 2 : +(out !== undefined || had !== ""), prev: judged,
     run: run && run.ended === undefined ? run.id : undefined, pass: passId, ...freshSeen(p, st, readRun(p)) });
   type Judged = ReturnType<typeof stopJudge>;
   let j: Judged = judge();
@@ -394,9 +471,13 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
   sayHeals(d, io);
   if (own) {
     // Held back while he is excused or within 5 minutes of a message of the owner's, both inside the
-    // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery.
-    const raised = readStuck(p).raised !== undefined;
-    if (askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
+    // bound; while a stop is raised, asked every 15 minutes whatever holds, so the clear tracks recovery. Signed
+    // out the same, and until it is told anew at once when his last ask was answered before that, or was refused itself
+    // or made before his file was newly seen gone (round 2, 6).
+    const raised = readStuck(p).raised !== undefined || out !== undefined;
+    const lost = Math.max(h.refused ?? 0, (h.gone ?? 0) * 1000);
+    const again = out === "open" && (hourlyState(h, now) === "answered" || lost > (h.asked ?? 0) * 1000);
+    if (again || askDue(h, now, raised || !excused, raised ? null : num(p.heard))) {
       try {
         io.write(p.ask, `${now} ${PROBE_LINE.length}\n`);
         io.rm(p.answered);
@@ -416,23 +497,58 @@ async function passOnce(d: PassDeps, io: Io): Promise<Pass> {
     }
   }
   io.write(p.hourly, JSON.stringify(h));
+  if (d.quick) return result;
   const old = (text(p.passes) ?? "").split("\n").filter(Boolean).slice(-299);
   io.write(p.passes, [...old, JSON.stringify(result)].join("\n") + "\n");
   io.write(p.alive, `${now}\n`);
-  if (shouldPing(result)) { if (!(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)"); }
-  else log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : result.status === "signin" ? "his screen waits at a sign-in" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
+  const pings = shouldPing(result);
+  if (pings && !(await d.ping())) log("the probe passed, but its outside heartbeat wasn't pinged (unset, or no answer)");
+  if (!pings || out) log(`${result.status === "stopped" ? "the App stopped his session itself, no alarm" : out ? "his Claude sign-in is refused or gone" : result.status === "api" ? "his screen shows the model's API not answering" : "failed"}${result.failed.length ? `: ${failedWords(result)}` : ""}`);
   // The alarm, once a stretch per kind, and its clearing.
   const recent: Pass[] = [...old.slice(-5).map((l) => { try { return JSON.parse(l) as Pass; } catch { return null; } }).filter((x): x is Pass => !!x), result];
   const kind = alarmFor(recent);
-  const had = (text(p.alarmed) ?? "").trim().split(/\s+/)[1] ?? (exists(p.alarmed) ? "probe" : "");
-  // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why.
-  if (kind && kind !== had && !appStopped) {
-    const cause = kind === "needs-signin" || kind === "api-down" ? "" : failedWords(result);
+  // Stopped on purpose (the mode file says none), his stop's own alarm already tells Dane why. An earlier version's
+  // sign-in alarm not moved yet (above) holds this back.
+  const moving = had === "needs-signin";
+  if (kind && kind !== had && !appStopped && !moving) {
+    const cause = kind === "api-down" ? "" : failedWords(result);
     if (d.notice("tell", kind, cause) <= 1) io.write(p.alarmed, `${now} ${kind}\n`, 0o600);
-  } else if (result.status === "ok" && had) {
+  } else if (result.status === "ok" && had && !moving) {
+    // (0.35.8, round 2, 5) Only 0 or 1 is done: 5 (a 0.35.3 sign-in alarm's end his bot hasn't taken) keeps the mark,
+    // as 6 and 7 would.
     if (d.notice("clear", "probe") <= 1) io.rm(p.alarmed);
   }
+  // His sign-in, its own incident (notice.sh group login), told and cleared apart from the alarms above, so neither
+  // overwrites the other. Told only on exit 0: ended before the mark is written, it is told again with the same words,
+  // and notice.sh sends nothing twice. Over only in the new way, once it works again, and the mark goes only once
+  // notice.sh kept it over (round 2, 4): exit 6, its state couldn't be saved, keeps the mark, so it is cleared again.
+  // (0.35.8, round 1, 7) So do exit 5 and 7, its end owed to his bot (7: with Home Assistant's notification up).
+  if (out === "proven" && !told) { if (d.notice("tell", "needs-signin", "") === 0) io.write(p.signinTold, `${now}\n`, 0o600); }
+  else if (signinOn && out === undefined && exists(p.signinTold)) {
+    const rc = d.notice("clear", "login");
+    if (rc <= 1) io.rm(p.signinTold);
+    else log(`his sign-in works again, but its alarm isn't kept over yet (${rc === 6 ? "its state couldn't be saved" : rc === 5 || rc === 7 ? "his bot hasn't taken its end yet" : `notice.sh exit ${rc}`}): cleared again at the next pass`);
+  }
+  // Told ahead (ahead.ts), kept when changed.
+  const keep = <T>(name: string, judge: (k: T | null) => T | null) => {
+    const f = join(p.dir, name), k = json<T>(f), next = judge(k);
+    if (JSON.stringify(next) !== JSON.stringify(k)) io.write(f, JSON.stringify(next));
+  };
+  if (own && d.signinEnds) keep<SigninKept>("signin.json", (k) => signinAhead(k ?? {}, d.signinEnds!(), told || out === "proven" || (out === "open" ? false : undefined), now, d.tz, d.notice));
+  if (d.usage && !appStopped && readStuck(p).raised !== "usage-limit") keep<UsageKept>("usage.json", (k) => usageAhead(k, d.usage!(), now, d.tz, d.notice));
   return result;
+}
+
+// Between passes: a quick look every HEAL_PASS_S while a quiet fresh start is under way and no other alarm owns the outage.
+export async function restOf(p: Paths, quick: () => Promise<unknown>, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
+  for (let left = PASS_EVERY_S; left > 0;) {
+    let heal = false;
+    try { const st = readStuck(p); heal = st.raised === "frozen" && !stopTold(st) && !exists(p.alarmed) && !exists(p.signinTold) && (text(p.mode) ?? "").trim() === "own"; }
+    catch { /* an unreadable folder: the next pass tells it */ }
+    const step = heal ? HEAL_PASS_S : left;
+    await sleep(step * 1000);
+    if ((left -= step) > 0) await quick();
+  }
 }
 
 // -- the quiet heal's fresh mark (Cain 0.25.2) -------------------------------------------------------
@@ -1096,6 +1212,7 @@ if (import.meta.main) {
   // One capture a pass: the screen and the stop signal read the same one.
   let lastView: { capture: string; prompt: string } | null = null;
   const deps = (): PassDeps => { lastView = viewNow(p); return { p, now: now(), tz, mode: mode(), plugin: () => pluginUp(p.proc), tmux: tmuxUp, screen: () => screenFrom(lastView), view: () => lastView,
+    signin: signinNow, signinEnds, usage: () => readWeekUsed(), session: () => watchedTail(p.transcripts, p.sid),
     transcript: () => transcriptTail(p.transcripts), ping: () => pingOnce(url), notice: noticeCall(p) }; };
   const [cmd, arg] = process.argv.slice(2);
   const idArg = (a: string | undefined) => /^[0-9a-f]{16}$/.test(a ?? "") ? a! : "";
@@ -1105,13 +1222,14 @@ if (import.meta.main) {
       log(`liveness every 5 minutes; its outside heartbeat ${b.kind === "ok" ? "on" : b.kind === "invalid" ? "set but not usable" : "off (probe_heartbeat_url is empty)"}`);
       await Bun.sleep(Number(env.PROBE_FIRST_S ?? 120) * 1000);
       let first = true;
+      const look = async (quick: boolean) => { try { await runPass({ ...deps(), quick }); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); } };
       for (;;) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
-        try { await runPass(deps()); } catch (e) { if (!onTamper(e, noticeCall(p))) log(`a pass failed: ${(e as Error).name}`); }
+        await look(false);
         try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
         catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
-        await Bun.sleep(PASS_EVERY_S * 1000);
+        await restOf(p, () => look(true));
       }
     } else if (cmd === "pass") {
       const r = await runPass(deps());

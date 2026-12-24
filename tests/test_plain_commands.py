@@ -331,6 +331,15 @@ def test_i_cancelled_pt_today_works_with_the_worker_on_its_own_thread(m):
     assert not any("allowed shapes" in t or "once more" in t for t in m.seen() + [out.get("said", "")])
 
 
+def test_the_model_gets_his_calendar_as_soon_as_google_gives_it_again(m, monkeypatch):
+    """Google's last no is still held, for reads and for the sync's blocks: his words ask for the reads again."""
+    asked, between = [], m.gmail.events_between
+    monkeypatch.setattr(m.gmail, "ask_again", lambda blocks=True: asked.append(blocks))
+    monkeypatch.setattr(m.gmail, "events_between", lambda *a, **k: between(*a, **k) if asked else None)
+    m.tells("what's on today?", result(text="PT at noon."))
+    assert "PT - Example Clinic" in m.claude.calls[-1]["user"] and asked[0] is False
+
+
 def test_a_calendar_lookup_that_fails_never_stops_the_message(m):
     """Finding his calendar is a help: when it fails, the model runs without it."""
     def broken():

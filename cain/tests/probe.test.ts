@@ -16,7 +16,7 @@ import {
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
 
 const TZ = "America/New_York";
@@ -210,17 +210,17 @@ describe("the probe's alarms and its outside heartbeat", () => {
     await runPass({ ...d, now: T + 300 });
     expect(notices.map((n) => n[1])).toEqual(["probe"]);
   });
-  test("a sign-in screen alarms that he needs sign-in, an API error screen that the model's API isn't answering, never as failures", async () => {
+  // Signed out is never read from his screen: signin-alarm.test.ts.
+  test("an API error screen alarms that the model's API isn't answering, never as a failure; a sign-in screen raises nothing", async () => {
     const dir = tmp(); world(dir);
-    const { d, notices } = passDeps(dir, { screen: () => "signin", tmux: () => false });
-    expect((await runPass(d)).status).toBe("signin");
-    expect(notices).toEqual([["tell", "needs-signin", ""]]);
-    world(dir, T + 300);
-    await runPass({ ...d, now: T + 300 });
-    expect(notices.length).toBe(1);                                // once a stretch
-    world(dir, T + 600);
-    expect((await runPass({ ...d, screen: () => "api", now: T + 600 })).status).toBe("api");
-    expect(notices.at(-1)).toEqual(["tell", "api-down", ""]);
+    const { d, notices } = passDeps(dir, { screen: () => "signin" });
+    expect((await runPass(d)).status).toBe("ok");
+    expect(notices).toEqual([]);
+    for (const t of [T + 300, T + 600]) {
+      world(dir, t);
+      expect((await runPass({ ...d, screen: () => "api", tmux: () => false, now: t })).status).toBe("api");
+      expect(notices).toEqual([["tell", "api-down", ""]]);         // once a stretch
+    }
     world(dir, T + 900);
     await runPass({ ...d, screen: () => "other", tmux: () => true, now: T + 900 });
     expect(notices.at(-1)).toEqual(["clear", "probe"]);
@@ -229,8 +229,9 @@ describe("the probe's alarms and its outside heartbeat", () => {
     const box = "─".repeat(20);
     expect(screenOf(`hello\n${box}\n> \n${box}\n? for shortcuts\n`, "ready")).toBe("ready");
     expect(screenOf("Thinking…\n✻ Working (12s · esc to interrupt)\n", "other")).toBe("working");
-    expect(screenOf("Invalid API key · Please run /login\n", "other")).toBe("signin");
+    expect(screenOf("Please run /login · API Error: 401 authentication_error\n", "other")).toBe("other");   // nor the API not answering
     expect(screenOf("Paste code here if prompted >\n", "other")).toBe("signin");
+    expect(screenOf("Paste code here if prompted >\n", "ready")).toBe("ready");                              // his prompt is there: old output
     expect(screenOf("⎿ API Error: 529 overloaded_error\n", "ready")).toBe("api");
     expect(screenOf("Retrying in 8 seconds… (attempt 3/10)\n✻ Working (esc to interrupt)\n", "other")).toBe("api");
     expect(screenOf("", "other")).toBe("other");
@@ -742,12 +743,16 @@ describe("the broker's hourly liveness check", () => {
     });
     return { s, toClient, toServer, answered: () => answered };
   }
-  test("handed only after Claude Code's initialize, as a message of his channel", async () => {
+  test("handed only once his session listens on the channel, as a message of it", async () => {
     const t = session();
     expect(t.s.probe("0000123")).toBe(false);
     await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
     t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
-    expect(t.s.probe("0000123")).toBe(true);
+    expect(t.s.probe("0000123", Date.now() + 3_600_000)).toBe(false);   // Claude Code would drop it unseen
+    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }));
+    t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [] } }));
+    expect(t.s.probe("0000123")).toBe(false);
+    expect(t.s.probe("0000123", Date.now() + LISTEN_MS + 1_000)).toBe(true);
     expect(t.toClient.at(-1).params.content).toBe(PROBE_LINE);
     expect(t.toClient.at(-1).params.meta.chat_id).toBe(PROBE_CHAT);
   });
@@ -766,7 +771,7 @@ describe("notice.sh", () => {
   const NOTICE = join(ROOT, "rootfs/opt/cain/notice.sh");
   const t = (k: string, c = "") => Bun.spawnSync(["bash", NOTICE, "text", k, c]).stdout.toString();
   test("each 0.14.0 alarm has a title and a text with no em dash, named by what it measures", () => {
-    for (const k of ["probe", "needs-signin", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
+    for (const k of ["probe", "needs-signin", "signin-ends", "usage-most", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
       const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"]);
       expect(r.exitCode).toBe(0);
       const [title, msg] = r.stdout.toString().split("\n");

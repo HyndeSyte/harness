@@ -211,7 +211,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
     planned = family_copy.plan([s.occurrence() for s in sources], cfg.name or "x", cfg.tz)
     away: set[date] = set()
-    spans = []
+    stays = []
     for copy_key in sorted(planned):
         fw = planned[copy_key]
         src = by_copy[copy_key]
@@ -220,8 +220,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
             while day < fw.end:
                 away.add(day)
                 day += timedelta(days=1)
-            spans.append(tuple(_utc(t if isinstance(t, datetime) else datetime.combine(t, time(0), zone), zone)
-                               for t in (src.start, src.end)))     # the stay's own times: he leaves, he is back
+            stays.append((src, fw.start, fw.end - timedelta(days=1)))
         if not cfg.name:
             continue
         role = TRIP if fw.word == family_copy.TRIP else COPY
@@ -231,9 +230,64 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
         all_day = not isinstance(fw.start, datetime)
         start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
         out.wants[key] = Want(FAMILY, key, role, fw.title, start, end, all_day, src.key,
-                              _day(fw.start, zone))
-    out.away = tuple(sorted(spans))
+                              _day(fw.start, zone), free=False)
+    out.away = tuple(sorted(_away(stays, [s for s in sources if _timed(s)], zone)))
     return away
+
+
+CONNECTION = timedelta(hours=4)     # flights further apart than this aren't one way out
+_DRIVE_OUT = re.compile(r"\s*driv(?:e|ing) to (.+)", re.I)
+_DRIVE_HOME = re.compile(r"\s*driv(?:e|ing)(?= (?:back|home|from)\b)(?: back)?(?: home)?(?: from (.+))?\s*", re.I)
+
+
+def _away(stays: list[tuple[Src, date, date]], timed: list[Src], zone: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """When he is away (UTC, rule 6), from his stays, each with its first and last day. One with times: those. An
+    all-day one says nothing of when he leaves or is back: it's the whole of each day with a night away before it
+    and one after it (its own, or those of a stay that shares the day). On the day he leaves it's only from the start
+    of a flight or drive of the trip, on the day he is back only to the end of one, and with none not at all: a block
+    too many does less harm than one missing."""
+    out = []
+    for stay, first, last in stays:
+        if not stay.all_day:
+            out.append((_utc(stay.start, zone), _utc(stay.end, zone)))
+            continue
+        for n in range((last - first).days + 1):
+            day = first + timedelta(days=n)
+            lo, hi = (_utc(datetime.combine(d, time(0), zone), zone) for d in (day, day + timedelta(days=1)))
+            if not any(a < day <= b for _, a, b in stays):          # he leaves
+                gone = sorted((_utc(s.start, zone), _utc(s.end, zone)) for s in timed
+                              if _local(s.start, zone).date() == day and _of_trip(s, stay, _DRIVE_OUT))
+                if not gone:
+                    continue
+                lo, there = gone[0]
+                for start, end in gone[1:]:
+                    lo = start if start - there > CONNECTION else lo       # the one before was another trip's
+                    there = max(there, end)
+            if not any(a <= day < b for _, a, b in stays):          # he comes back
+                back = [_utc(s.end, zone) for s in timed
+                        if day in (_local(s.start, zone).date(), _local(s.end, zone).date())
+                        and _of_trip(s, stay, _DRIVE_HOME)]
+                if not back:
+                    continue
+                hi = max(back)
+            out.append((lo, hi))
+    return out
+
+
+def _of_trip(src: Src, stay: Src, drive: re.Pattern) -> bool:
+    """A flight (family_copy's), or a drive this way that names the stay's place, or home on the way back."""
+    occ = src.occurrence()
+    if not family_copy.is_gmail(occ) or not family_copy._his(occ):
+        return False
+    if family_copy._is_flight(occ):
+        return True
+    m = drive.fullmatch(src.title)
+    if not m:
+        return False
+    if m.group(1) is None:
+        return True                 # "Drive home"
+    said = set(re.findall(r"\w+", m.group(1).casefold())) - {"the"}
+    return bool(said) and said <= set(re.findall(r"\w+", f"{stay.title} {stay.location}".casefold()))
 
 
 # -- rules 2, 3 and 7: blocks for Family events --------------------------------------------------
@@ -248,7 +302,7 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
         if cls == CLS_ATTEND:
             key = want_key(ATTEND, src.key)
             out.wants[key] = Want(PERSONAL, key, ATTEND, ATTEND_TITLE, _utc(src.start, zone),
-                                  _utc(src.end, zone), False, src.key, day)
+                                  _utc(src.end, zone), False, src.key, day, free=False)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
             parts = _home_parts(span, out.away) if span is not None else []
@@ -257,7 +311,8 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
             role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
             for i, (lo, hi) in enumerate(parts):
                 key = want_key(role, src.key, f"part{i + 1}" if i else "")
-                out.wants[key] = Want(PERSONAL, key, role, title, lo, hi, False, src.key, day)
+                out.wants[key] = Want(PERSONAL, key, role, title, lo, hi, False, src.key, day,
+                                      free=role == MAYBE)
             if cls == CLS_UNKNOWN:
                 issues.add(UNCLASSIFIED, src, f"{_name(src)} on {_at(src.start, zone)} isn't sorted yet, "
                                               "so it shows as maybe busy.")
@@ -279,8 +334,7 @@ def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetim
 
 
 def _home_parts(span: tuple[datetime, datetime], away) -> list[tuple[datetime, datetime]]:
-    """The parts of a work overlap (UTC, within one local day) while he isn't away (rule 6): away is the stay's
-    own times, so on the day he leaves the part before he goes stays, and on the day he is back the part after."""
+    """The parts of a work overlap (UTC, within one local day) while he isn't away (_away)."""
     parts = [span]
     for gone, back in away:
         parts = [p for lo, hi in parts
@@ -580,7 +634,7 @@ def _legs(out: Plan, stop: _Stop, zone: ZoneInfo) -> None:
         if end > start:
             key = want_key(role, src.key, leg)
             out.wants[key] = Want(PERSONAL, key, role, title, start.astimezone(_UTC), end.astimezone(_UTC),
-                                  False, src.key, day)
+                                  False, src.key, day, free=False)
 
     def before(at: datetime, minutes: int) -> datetime:
         if stop.since is not None:
