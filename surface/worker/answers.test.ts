@@ -759,7 +759,7 @@ describe("snapshot version 7 in the store's order", () => {
     expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
     // An old tab that doesn't say what it reads can't read it, and changes nothing for the page beside it.
     for (const old of [undefined, "", "x", "0", "-7"]) expect([old, await read(old), await upload(), await read(old), await upload(), await read("8")]).toEqual([old, NOT, 8, NOT, 8, 200]);
-    for (const old of ["7", "6"]) {
+    for (const old of ["7", "7.9"]) {
       expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, NOT, 7, 200, 7]);   // one that says it reads less
       expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
     }
