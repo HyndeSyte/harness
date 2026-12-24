@@ -20,8 +20,9 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
 };
 
 // Shown above the rows while this device isn't set up to answer and some row could be answered here. The Talk
-// sheet shows it too (force, its own test id prefix and words), when he taps Send on a device not added yet.
-export function SetupCard({ rows, force = false, id = "answer", noneLine }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string }) {
+// sheet shows it too (force, its own test id prefix and words), when he taps Send on a device not added yet, and the
+// calendar's page (`to`: what adding is for there). The steps and the OK they wait for are the same everywhere.
+export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Answer from here", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "waiting" && a.enrollment) {
@@ -35,7 +36,7 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
               {a.code}
             </T>
             <T variant="subhead" color={theme.muted}>
-              Once you tap Add it, you can answer here.
+              {`Once you tap Add it, you can ${to ?? "answer here"}.`}
             </T>
           </>
         ) : (
@@ -54,13 +55,15 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
   }
   if (!(a.phase === "none" || a.phase === "busy") || !(force || offered(rows))) return null;
   const line =
-    a.note === "lost"
+    a.note && to
+      ? `Set this device up again to ${to}.`
+      : a.note === "lost"
       ? "This device's answer key is gone. Set it up again to answer here."
       : a.note === "removed"
         ? "This device can't answer here any more. Set it up again to answer here."
         : (noneLine ?? "Answer these here instead of in Discord. Set this device up once.");
   return (
-    <View role="group" aria-label="Answer from here" testID={`${id}-setup`} style={[styles.card, elevate(theme, 2), { borderColor: theme.accentLine }]}>
+    <View role="group" aria-label={go} testID={`${id}-setup`} style={[styles.card, elevate(theme, 2), { borderColor: theme.accentLine }]}>
       <T variant="callout" testID={`${id}-setup-line`}>
         {line}
       </T>
@@ -74,13 +77,13 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
         <Press
           onPress={a.setUp}
           disabled={a.phase === "busy"}
-          label="Answer from here"
+          label={go}
           hint="Sets this device up with Face ID or Windows Hello"
           testID={`${id}-setup-go`}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={theme.onAccent}>
-            {a.phase === "busy" ? "Setting up…" : "Answer from here"}
+            {a.phase === "busy" ? "Setting up…" : go}
           </T>
         </Press>
       </View>

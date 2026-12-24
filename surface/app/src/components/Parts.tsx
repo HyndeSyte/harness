@@ -153,12 +153,21 @@ export function IdeaRow({ row }: { row: LaterRow }) {
 }
 
 // A row that goes somewhere: a title, one line, and a chevron.
-export function LinkRow({ title, line, onPress, label, testID }: { title: string; line?: string; onPress: () => void; label: string; testID?: string }) {
+// `strong`: the one line with a deadline, a drive's.
+export function LinkRow({ title, strong, line, onPress, label, testID }: { title: string; strong?: string | null; line?: string; onPress: () => void; label: string; testID?: string }) {
   const theme = useTheme();
   return (
     <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, surface(theme, true)]}>
       <View style={styles.rowText}>
         <T variant="lede">{title}</T>
+        {strong ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon name="vehicles" size={18} color={theme.muted} />
+            <T variant="subheadStrong" style={{ flexShrink: 1 }}>
+              {strong}
+            </T>
+          </View>
+        ) : null}
         {line ? (
           <T variant="subhead" color={theme.muted}>
             {line}

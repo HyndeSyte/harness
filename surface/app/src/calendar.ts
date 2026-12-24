@@ -1,12 +1,13 @@
 // His calendar on the site, the parts that are plain functions: the days ahead (surface/shared/calendar.ts) as the
-// lines the page draws, what its titles say, and the calm line when something is missing. The keys,
+// lines the page draws, what its titles and Home's row say, and the calm line when something is missing. The keys,
 // the fetch and the sealed copy live in src/calendar-live.ts. A day is a day at home (the parcel's tz), wherever this
 // device is; a time shows on this device's clock, as every time on the site does, and the page says so when the two
 // differ. Nothing here ever says he is free: work times may not be in it.
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
+import type { Calendar } from "./calendar-live";
 import type { NoticeAction } from "./model";
 import type { Reason } from "./snapshot";
-import { clock, madeWhen, word } from "./time";
+import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;
 
@@ -156,6 +157,58 @@ export function dayHeading(days: DaysAhead, day: Day, tomorrow: Day | null, now:
 }
 
 export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+
+// --- Home's row -------------------------------------------------------------------------------------------
+
+// Why there is no calendar on this device, in one line each.
+export const WHY: Record<Calendar["state"], string | null> = {
+  off: "This browser can't open it. It shows on devices you've added.",
+  open: null,
+  add: null,
+  removed: "This device was removed, so your calendar was cleared from it.",
+  nokey: "This device couldn't finish setting up for your calendar. It tries again each time the site opens.",
+  opening: "Opening your calendar…",
+  none: "It shows here as soon as it comes.",
+  waiting: "This device is added. Your calendar shows here by itself, usually within 15 minutes.",
+  stopped: "This device can't get your calendar right now. Checking whether it's still one of your devices.",
+};
+export const failed = ({ reason, offline }: Pick<Calendar, "reason" | "offline">) => `${offline ? FAILED.offline : (reason && FAILED[reason]) || "Your calendar hasn't come yet."} ${AGAIN}`;
+
+// The next thing, when to leave (strong), what follows it and how old that is, by the page's own rules. Past an hour old
+// it names nothing. With no calendar here it says why; only where this browser can't have one is there no row.
+export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date): { title: string; strong: string | null; line: string } | null {
+  const row = (title: string, strong: string | null, ...line: (string | false | null | undefined)[]) => ({ title, strong, line: line.filter(Boolean).join(" ") });
+  const { state, days } = c;
+  if (state === "off" || state === "opening") return null;
+  if (!days) return row("Your calendar", null, state === "add" || state === "removed" ? "Add this device to see it here." : state === "none" ? failed(c) : WHY[state]);
+  const age = `${cap(asOf(days.made, now))}.`;
+  const all = entries(days);
+  const day = todayAt(days, now);
+  const [today, tomorrow] = [dayOf(days, all, day), dayOf(days, all, plusDays(day, 1))];
+  if (!today || late(days, now)) return row("Your calendar", null, age, stale(days, now) ? "It may be wrong about today." : "Changes since may be missing.");
+  const say = (e: Entry) => `${cut(e.title)} at ${full(e.from)}.`;
+  const next = nextOf(today, now);
+  if (!next) {
+    const [title, first] = [dayHeading(days, today, tomorrow, now), firstOf(tomorrow)];
+    const said = title.startsWith("Tomorrow");
+    return row(title, said && first ? leaveLine(first, null) : null, !said && first && `Tomorrow: ${say(first)}`, ...missing(days), age);
+  }
+  const t = now.getTime();
+  const left = today.list.filter((e) => e !== next && !whole(e, today) && !over(e, now));
+  const then = left.find((e) => e.his && e.from > t && e.from >= next.from);
+  const more = left.length - (then ? 1 : 0);
+  const stop = (l: string | null) => l && `${l}.`;
+  return row(
+    next.from > t ? `Next: ${cut(next.title)}, ${full(next.from)}` : `Now: ${cut(next.title)}, until ${full(next.to)}`,
+    leaveLine(next, now),
+    then && `${then.from === next.from ? "Also" : "Then"} ${say(then)}`,
+    then && stop(leaveLine(then, now)),
+    then && stop(clash(then, today)),
+    more > 0 && `${more} more today.`,
+    ...missing(days, false),
+    age,
+  );
+}
 
 // --- what is missing --------------------------------------------------------------------------------------
 
