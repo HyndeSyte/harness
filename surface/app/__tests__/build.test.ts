@@ -36,3 +36,22 @@ describe("what the web build ships", () => {
     expect(read("metro.config.js")).toContain('path.resolve(__dirname, "scripts/asset-path.js")');
   });
 });
+
+// On a slow line the app's code takes seconds to come: the page's own HTML says so until the app draws something, and
+// offers to open it again when that takes too long or the code never starts.
+test("the page says it is opening from its own HTML, with no script, until the app is there", () => {
+  const html = read("public/index.html");
+  const page = new DOMParser().parseFromString(html, "text/html");
+  const line = page.querySelector("#root + #opening");
+  const words = [...line!.children].map((n) => n.textContent);
+  expect([words, page.querySelector("#root")?.childNodes.length]).toEqual([["Opening…", "The page hasn't opened yet.Open again"], 0]);
+  // The link is this very address, so it opens the same page again; the second line waits, by the styles alone.
+  expect(line!.querySelector("a")!.getAttribute("href")).toBe("");
+  expect(html).toMatch(/#opening > \.late \{\s+visibility: hidden;/);
+  document.head.innerHTML = page.head.querySelector("style")!.outerHTML;
+  document.body.innerHTML = page.body.innerHTML;
+  const shown = () => getComputedStyle(document.getElementById("opening")!).display !== "none";
+  expect(shown()).toBe(true);
+  document.getElementById("root")!.append(document.createElement("div"));
+  expect(shown()).toBe(false);
+});
