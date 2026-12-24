@@ -184,6 +184,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     sync.site = site_days.SiteDays(sync, chat.link.calendar)
+    sync.site.me = lambda: {vault.get("family_apple_id")}
     controller = Controller(ledger=ledger, vault=vault, api=chat, engines=engines,
                             executor=executor, base_config=base, status_box=status,
                             requests=requests, calendar=calendar,

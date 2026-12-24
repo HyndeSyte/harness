@@ -5,9 +5,8 @@
 - **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.
 - **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
 - **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
-- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If not even its day is known, that calendar counts as not read whole.
-- **A yearly event that names no month is read now,** so changes to it are no longer missed. Harness takes it as once a year, in the month it starts, and your next daily summary names it once.
-- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly.
+- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If its day isn't known, or it repeats, runs over several days or began before today, that calendar counts as not read whole. A yearly event that names no month is one of those for now.
+- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly. After half an hour it shows in Harness's health.
 
 ## 0.29.5
 

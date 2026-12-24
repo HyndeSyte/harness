@@ -4030,8 +4030,7 @@ class Controller:
                                 self.family_copy.digest_line() if self.family_copy else "",
                                 self.family_gmail.digest_line() if self.family_gmail else "",
                                 self.calendar_change.digest_line() if self.calendar_change else "",
-                                self.mail_dates.digest_line() if self.mail_dates else "",
-                                self.sync.digest_line() if self.sync else "")
+                                self.mail_dates.digest_line() if self.mail_dates else "")
                                 if x), watch=self.inputs)
 
     # -- status ------------------------------------------------------------------------------
