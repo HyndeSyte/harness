@@ -141,6 +141,15 @@ describe("the service worker", () => {
     for (const p of ["/snapshot", "/answers", "/devices", "/outages", "/calendar", "/build-id.txt"]) expect([p, await words(await w.get(p, "cors"))]).toEqual([p, "not handled"]);
     expect(await words(await w.get("/answers", "cors", "POST"))).toBe("not handled");
     expect(await words(await w.get("/cdn-cgi/access/authorized"))).toBe("not handled");
+    // What a post asks first while the browser says there is no signal (src/answers.ts): only the site itself can answer
+    // it, never a kept copy, even with one there.
+    const ask = /const read = fetchImpl\("([^"]+)"/.exec(readFileSync(join(import.meta.dir, "..", "src", "answers.ts"), "utf8"))![1];
+    const shell = [...store.values()][0];
+    for (const p of [ask, "/manifest.webmanifest"]) shell.set(p, new Response("kept"));
+    site.up = false;
+    expect([ask, await words(await w.get(ask, "cors")), await words(await w.get(ask, "same-origin"))]).toEqual(["/snapshot/digest", "not handled", "not handled"]);
+    site.up = true;
+    for (const p of [ask, "/manifest.webmanifest"]) shell.delete(p);
     await w.get("/snapshot"); // typed as an address: the network's answer, kept nowhere
     await w.get(`/_expo/entry-${hash("e")}.js`, "cors");
     expect(await everything()).toBe(before);

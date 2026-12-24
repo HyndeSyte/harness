@@ -1,12 +1,14 @@
 // His calendar on the site, the parts that are plain functions: the days ahead (surface/shared/calendar.ts) as the
-// lines the page draws and what its titles say. The keys, the fetch and the sealed copy live in src/calendar-live.ts. A day is a day at home (the parcel's tz), wherever this
+// lines the page draws, and what its titles and Home's row say. The keys, the fetch and the sealed copy live in src/calendar-live.ts. A day is a day at home (the parcel's tz), wherever this
 // device is; a time shows on this device's clock, as every time on the site does, and the page says so when the two
 // differ. A line that says nothing, only or next speaks just for the calendars read whole and lately (Read), and nothing
 // here ever says he is free.
 import type { DayEvent, DaysAhead } from "../../shared/calendar";
+import type { Phase } from "./answering";
+import type { Calendar } from "./calendar-live";
 import type { NoticeAction } from "./model";
 import type { Reason } from "./snapshot";
-import { clock, madeWhen, word } from "./time";
+import { asOf, clock, madeWhen, word } from "./time";
 
 const HOUR = 3_600_000;
 // The sender's title for an event it couldn't show, sent as all day: its time isn't known.
@@ -112,20 +114,25 @@ export const whole = (e: Entry, d: Day) => e.allDay || (e.from <= d.from && e.to
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
 const full = (ms: number) => clock(new Date(ms).toISOString());
-// Its end: a date when that is a day away or more.
-const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : new Date(e.to - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
-const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${full(e.to)}` : full(e.from));
+const dated = (ms: number) => `${full(ms)}, ${new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+// A time under a day's name, with its own date when that is another one on this device's clock.
+function stamp(ms: number, d: Day): string {
+  const t = new Date(ms);
+  return Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) === utcOf(d.day) ? full(ms) : dated(ms);
+}
+// Its end, with a date when that is a day away or more.
+const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : dated(e.to));
+const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${stamp(e.to, d)}` : stamp(e.from, d));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
   const [a, b] = [full(e.from), till(e, d)];
-  if (e.from >= d.to) return [a, "the next day"];
   if (whole(e, d) || e.from < d.from || e.from === e.to) return [from(e, d), null];
-  return [a, `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
+  return [from(e, d), `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
 }
 // When to leave, still true once it has passed, gone once the event has begun. An old copy (no `now`) says what was planned.
 export function leaveLine(e: Entry, now: Date | null, d?: Day): string | null {
   if (e.leave === null || (now && e.from <= now.getTime())) return null;
-  return `${!now ? "Planned to leave by" : e.leave <= now.getTime() ? "Time to leave was" : "Leave by"} ${full(e.leave)}${d && e.leave < d.from ? " the day before" : ""}`;
+  return `${!now ? "Planned to leave by" : e.leave <= now.getTime() ? "Time to leave was" : "Leave by"} ${d ? stamp(e.leave, d) : full(e.leave)}`;
 }
 // Two things he can't both be at, said on the later one. Only among what is his to be at: the family's own often overlap.
 export function clash(e: Entry, d: Day): string | null {
@@ -135,9 +142,11 @@ export function clash(e: Entry, d: Day): string | null {
   const o = hit.find((x) => x.to > e.from) ?? hit.pop();
   return o ? `${o.to > e.from ? "Starts" : "Time to leave is"} before ${cut(o.title)} ends` : null;
 }
+// Whether "next" may be said plainly: every calendar was read and every event could be shown.
+const sure = (d: Day) => d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN);
 // The word a line carries: on now, on the day it is now; or next, only among what is here when something may be missing.
 export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) =>
-  now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN) ? "Next" : "Next here";
+  now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : sure(d) ? "Next" : "Next here";
 // A line as a screen reader says it, in one go.
 export function spoken(e: Entry, d: Day, next: Entry | null, now: Date | null): string {
   const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now, d), clash(e, d), e.place];
@@ -159,13 +168,13 @@ const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 // That a day has nothing (else), said only of the calendars that were read.
 export function nothing({ read }: Day, when: string, more = false): string {
   const on = [read.me && "your own calendar", read.family && "Family", read.work && "your work calendar"].filter(Boolean);
-  return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when} may be missing`;
+  return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
-  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${full(next.from)}` : `${cut(next.title)} until ${till(next, day)}`;
+  if (next) return next.from > now.getTime() ? `${sure(day) ? "" : "Next here: "}${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${till(next, day)}`;
   const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
   if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
@@ -174,6 +183,74 @@ export function dayHeading(day: Day, when: string, now: Date): string {
 }
 
 export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+// Away from home a date is home's, and says so.
+export const dayName = (day: string, away: boolean) => `${longDay(day)}${away ? ", home time" : ""}`;
+
+// --- Home's row -------------------------------------------------------------------------------------------
+
+// Why there is no calendar on this device, in one line each.
+export const WHY: Record<Calendar["state"], string | null> = {
+  off: "This browser can't open it. It shows on devices you've added.",
+  open: null,
+  add: null,
+  removed: "This device was removed, so your calendar isn't kept on it.",
+  nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
+  nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
+  opening: "Opening your calendar…",
+  none: "It shows here as soon as it comes.",
+  waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
+  clock: "This device's date or time is wrong, so your calendar can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself.",
+  old: "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.",
+  joining: "This device was just added. Your calendar comes in a minute or two.",
+  stopped: "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself.",
+};
+export const TOO_OLD = "Your calendar here is too old to show";
+export const CLOCK_WRONG = "This device's clock is wrong";
+export const ADDED = "This device is added.";
+// While the calendar's own state says add and there is no card to add it with: only what is known, and nothing that would
+// stay for good. Added only by home's signed list.
+export const noCard = (phase: Phase) => (phase === "ready" ? ADDED : phase === "off" ? WHY.off! : "Your calendar shows on devices you've added.");
+// Home says there is something to do only when the page has the card to do it with.
+const addLine = (state: "add" | "removed", phase: Phase, card: boolean) =>
+  state === "removed" ? `${WHY.removed}${card ? " Add it again to see it here." : ""}`
+  : !card ? noCard(phase)
+  : `${phase === "waiting" ? "Finish adding" : "Add"} this device to see it here.`;
+export const failed = ({ reason, offline }: Pick<Calendar, "reason" | "offline">) =>
+  `${offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet."} ${AGAIN}`;
+
+// The page's own title, when to leave (strong), what else is there and how old that is. Past an hour old it names nothing.
+// With no calendar here it says why; only where this browser can't have one is there no row.
+export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date, phase: Phase = "none", card = true): { title: string; strong: string | null; line: string } | null {
+  const row = (title: string, strong: string | null, ...line: (string | false | null | undefined)[]) => ({ title, strong, line: line.filter(Boolean).join(" ") });
+  const { state, days } = c;
+  if (state === "off" || state === "opening") return null;
+  if (!days) {
+    if (state === "clock") return row(CLOCK_WRONG, null, "Set its date and time to automatic in its settings, and your calendar shows here.");
+    if (state === "add" || state === "removed") return row("Your calendar", null, addLine(state, phase, card));
+    const old = state === "old";
+    return row(old ? TOO_OLD : "Your calendar", null, old && "It comes back with the next update.", c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : !old && WHY[state]);
+  }
+  const age = `${cap(asOf(days.made, now))}.`;
+  const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
+  const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];
+  if (!today || late(days, now)) return row("Your calendar", null, age, stale(days, now) ? "It may be wrong about today." : "Changes since may be missing.");
+  // Home shows this device's date, not home's, so every time is told against that one: a time on another date carries
+  // its own. At home "Tomorrow" names the date after it.
+  const here: Day = { ...today, day: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10) };
+  const say = (e: Entry, d: Day) => `${cut(e.title)} at ${stamp(e.from, d)}.${leaveLine(e, now) ? ` ${leaveLine(e, now, d)}.` : ""}`;
+  const title = dayHeading(here, away ? `on ${dayName(day, true)}` : "today", now);
+  const next = nextOf(today, now);
+  if (!next) {
+    const first = tomorrow?.list.find((e) => e.his && !whole(e, tomorrow) && e.from >= tomorrow.from);
+    const name = first && `${away ? dayName(tomorrow!.day, true) : "Tomorrow"}${sure(tomorrow!) ? "" : ", next here"}`;
+    return row(title, null, first && `${name}: ${say(first, away ? here : tomorrow!)}`, ...missing(days, now), age);
+  }
+  const left = today.list.filter((e) => e !== next && !whole(e, today) && !over(e, now));
+  const also = left.find((e) => e.his && e.from > now.getTime() && e.from >= next.from);
+  const more = left.length - (also ? 1 : 0);
+  const both = also && clash(also, today);
+  return row(title, leaveLine(next, now, here), also && `Also ${say(also, here)}`, both && `${both}.`, more > 0 && `${more} more listed.`, ...missing(days, now), age);
+}
 
 // --- what is missing --------------------------------------------------------------------------------------
 
