@@ -166,7 +166,7 @@ FEED_STALE_S=900   # feed/core.ts FEED_STALE_S: above its longest step (6 minute
 GROUPS_ALL="stop session switch screen deliver phone probe login restarts self boots asked all update unseen turn tamper watchdog selfrestart panel review decisions holds surfaceoff surfacedrop surfaceempty surfacerot surfacelock surfacestale surfacesetup surfaceready surfacedry surfacewd stuck heals freshlock"
 export TZ="${CHECKIN_TZ:-America/New_York}"
 GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
-GROUPS_ALL+=" sitecalendar"
+GROUPS_ALL+=" siteanswers sitecalendar"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM.
 waits() { local h="${NOTICE_HOUR:-$(date +%-H)}"; case "$1" in usage-most|signin-ends|surface-stopped) [ "$h" -lt 9 ] || [ "$h" -ge 21 ] ;; *) return 1 ;; esac; }
 
@@ -509,7 +509,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-calendar|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi

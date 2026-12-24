@@ -7,7 +7,8 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
-import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
+import { KEYS_MAX, makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
+import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { AHEAD_MS, bodyMax, CALENDAR_BODY, LATE, REMOVED, RETRY_MAX_MS, RETRY_MS, SiteCalendar, UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { boundedText, ROOT_ROUTES, CAIN_ROUTES, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
@@ -252,12 +253,14 @@ test("the clock set back, before or after a restart: a removal still goes up at 
 
 test("the site holds a later one than the link knows of: it says which, and the link steps past it at once", async () => {
   const s = await setup();
-  await s.add(A); await s.add(B);
+  const one = await s.add(A); await s.add(B);
   s.w.mute = true; s.take(days()); await idle(s.calendar);     // it landed, unanswered
   s.w.mute = false; s.w.clock = NOW; s.t.now = NOW - 60_000;
   const n = s.w.held!.n;
   s.site.remove(B); await idle(s.calendar);
-  expect([s.w.held!.n, Object.keys(s.w.held!.keys)]).toEqual([n + 1, [A]]);
+  // Only the number stepped: the days and their time are as the specialist made them.
+  expect([s.w.held!.n, s.w.held!.at, Object.keys(s.w.held!.keys)]).toEqual([n + 1, days().made, [A]]);
+  expect(await s.open(one)).toEqual(days());
   // The link's own note lost and no days held: a parcel for no device, past the site's own number and time.
   writeFileSync(s.store.calendarForPath, "{");
   const again = s.make(); s.answers(again).refresh(); await idle(again);
@@ -322,6 +325,32 @@ test("one that would shut out a device is told at once, though another alarm sta
   s.t.now += ALARM_AFTER_MS; s.site.refresh(); await idle(s.calendar);
   s.site.remove(A); await idle(s.calendar);
   expect(s.alarms.raised).toEqual([REMOVED, LATE, REMOVED]);
+});
+
+test("a parcel that can't be sealed is told like any other that stays unsent, at once when it would shut out a device", async () => {
+  const s = await setup();
+  const one = await s.add(A), box = await rawOf(one.box.publicKey);
+  s.take(days()); await idle(s.calendar);
+  const many = Object.fromEntries(Array.from({ length: KEYS_MAX + 1 }, (_, i) => [i.toString(16).padStart(16, "0"), box]));
+  s.calendar.devices({ ...many, [A]: box }); await idle(s.calendar);
+  expect(s.alarms.raised).toEqual([]);
+  s.t.now += ALARM_AFTER_MS; await s.fire(s.calendar);
+  expect(s.alarms.raised).toEqual([LATE]);
+  s.calendar.devices(many); await idle(s.calendar);            // A is removed, and the rest are still too many
+  expect([s.alarms.raised, s.w.puts.length]).toEqual([[LATE, REMOVED], 1]);
+  expect(s.logs.join("\n")).toContain("not sent (it couldn't be sealed or noted)");
+  s.calendar.devices({}); await idle(s.calendar);
+  expect([s.w.held!.keys, s.alarms.cleared]).toEqual([{}, 2]);
+});
+
+test("a device past what a parcel can hold is refused on its card, in plain words, and the calendar goes on", async () => {
+  expect(DEVICES_MAX).toBe(KEYS_MAX);
+  const s = await setup();
+  for (let i = 0; i < DEVICES_MAX; i++) await s.add(i.toString(16).padStart(16, "0"));
+  s.store.saveState({ ...s.store.state(), enroll: { id: A, label: "Safari a", device_key: "k", passkey: { id: "c", key: "k" }, nonce: "0".repeat(32), msg: "1", expires: s.t.now + 60_000, code: "123456" } });
+  expect(s.site.enrollAnswer(A, true)).toEqual({ ok: false, why: "10 devices are already added" });
+  s.take(days()); await idle(s.calendar);
+  expect([Object.keys(s.w.held!.keys).length, s.store.devices().some((x) => x.id === A), s.alarms.raised]).toEqual([DEVICES_MAX, false, []]);
 });
 
 test("a site that has no calendar route yet raises nothing; once it took one, the same answer does", async () => {

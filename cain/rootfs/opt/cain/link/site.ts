@@ -210,13 +210,14 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", full: `${DEVICES_MAX} devices are already added` } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
+  if (detail === SITE_WHYS.full) return SITE_WHYS.full;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -379,7 +380,7 @@ export class SiteAnswers {
     if (yes) {
       const now = this.d.now();
       const devices = this.d.store.devices().filter((x) => x.id !== id);
-      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: `${DEVICES_MAX} devices are already added` }); return { ok: false, why: `${DEVICES_MAX} devices are already added` }; }
+      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: SITE_WHYS.full }); return { ok: false, why: SITE_WHYS.full }; }
       devices.push({ id, label: p.label, device_key: p.device_key, passkey: p.passkey, count: 0, added: now, last_used: now });
       this.d.store.saveDevices(devices);
       this.d.store.saveState(st);
@@ -534,7 +535,7 @@ export class SiteAnswers {
       if (st.enroll.id === id) return "done";                  // the same device asking again: its card is up
       return refuse("refused", "another device is waiting to be added: answer that card in Discord first");
     }
-    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", `${DEVICES_MAX} devices are already added`);
+    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", SITE_WHYS.full);
     const label = deviceLabel(e.browser, e.system);
     const code = await enrollCode(e);
     const codes = Object.fromEntries(Object.entries(st.codes ?? {}).filter(([, c]) => now - c.at < CODE_KEEP_MS));

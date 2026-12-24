@@ -5,9 +5,9 @@ import { sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildSnapshot, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../export/lib";
-import { type DaysAhead, DEVICE_HEADER, NOT_A_DEVICE, openCalendar, type Parcel, PARCEL_BYTES_MAX, parcelBytes, sealCalendar } from "../shared/calendar";
+import { DAYS_BYTES_MAX, type DaysAhead, DEVICE_HEADER, NOT_A_DEVICE, openCalendar, type Parcel, PARCEL_BYTES_MAX, parcelBytes, parcelProblem, sealCalendar } from "../shared/calendar";
 import { canonical, signedBytes, toBase64 } from "../shared/canonical";
-import { makeBoxPair, rawOf } from "../shared/talk";
+import { KEYS_MAX, makeBoxPair, rawOf } from "../shared/talk";
 import { CACHE_CONTROL, createWorker, RESET_HEADER, type DOState, type Env, SnapshotStore } from "./src/worker";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
@@ -129,6 +129,20 @@ test("an older parcel, or one sent again, never takes a newer one's place; nor d
   const race = setUp();
   await Promise.all([race.up(second), race.up(first)]);
   expect((await race.read()).body.n).toBe(NOW + 1000);
+});
+
+test("the fullest days for the most devices, signed, are taken; one sealed for no device is too, and a device added before is told so", async () => {
+  const s = setUp(), full = days();
+  full.events = Array.from({ length: 300 }, (_, i) => ({ k: `k${String(i).padStart(4, "0")}`, t: "x".repeat(100), s: "2027-01-06", e: "2027-01-07", c: "me" as const }));
+  for (let room = DAYS_BYTES_MAX - canonical(full).length, i = 0; room > 0; i++) { const add = Math.min(room, 100); full.events[i].t += "x".repeat(add); room -= add; }
+  expect(canonical(full).length).toBe(DAYS_BYTES_MAX);
+  const most = { ...Object.fromEntries(Array.from({ length: KEYS_MAX - 1 }, (_, i) => [i.toString(16).padStart(16, "0"), boxes[DEV2]])), [DEV]: boxes[DEV] };
+  const body = signed(await seal(NOW, full, most));
+  expect([Object.keys(body.parcel.keys).length, JSON.stringify(body).length <= PARCEL_BYTES_MAX, await s.up(body)]).toEqual([KEYS_MAX, true, 200]);
+  expect(await openCalendar(one.privateKey, await rawOf(pi.publicKey), DEV, (await s.read()).body)).toEqual(full);
+  const none = await seal(NOW + 1, days(), {});
+  expect([none.keys, parcelProblem(none), await s.up(signed(none))]).toEqual([{}, null, 200]);
+  expect(await s.read()).toEqual({ status: 410, body: { error: NOT_A_DEVICE } });
 });
 
 test("a device he removed is told so at once, and so is one that was never added; the others go on", async () => {

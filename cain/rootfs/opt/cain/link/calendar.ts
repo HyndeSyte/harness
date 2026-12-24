@@ -206,7 +206,8 @@ export class SiteCalendar {
       try { this.d.store.saveCalendarFor({ for: ids, ...this.past }); } catch { /* more noted than need be, and 409 says the rest: no harm */ }
       return null;
     }
-    // It holds a later one: what it names is stepped past, once, and kept only when it takes the next.
+    // It holds a later one: what it names is stepped past, once, and kept only when it takes the next. Only the number
+    // steps: days go up with the time the specialist made them, never another (a parcel with no days has its own).
     if (status === 409 && !this.stepped && Number.isSafeInteger(said.n) && isMoment(said.at)) {
       const k = this.kept();
       this.stepped = true;

@@ -189,6 +189,22 @@ test("his site's calendar: said once with its cause and nothing asked of him, tr
   expect(w.lines("ha")).toEqual(["on site-calendar", "clear site-calendar"]);
 }, 30_000);
 
+// Cain 0.35.21: the tick retries what is in GROUPS_ALL only, and "siteanswers" had been left out.
+test("every group an alarm can be in is one the tick tries again, and an answers alarm his bot missed is", () => {
+  const sh = readFileSync(NOTICE, "utf8");
+  const all = [...sh.matchAll(/^GROUPS_ALL\+?="([^"]*)"/gm)].flatMap((m) => m[1].trim().split(/ +/));
+  const body = sh.slice(sh.indexOf("\ngroup_of() {"), sh.indexOf("\n}\n", sh.indexOf("\ngroup_of() {")));
+  const used = [...body.matchAll(/\) echo ([a-z]+) ;;/g)].map((m) => m[1]);
+  expect(used.length).toBe(body.split("\n").filter((l) => l.includes(";;")).length - 1);   // each line but "*) return 1"
+  expect(used.filter((g) => !all.includes(g))).toEqual([]);
+  expect(all.length).toBe(new Set(all).size);
+  const w = world({ bot: "none", ha: false });
+  expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  w.run("tick"); w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining("Answers from your site are waiting")]);
+}, 30_000);
+
 describe("round 1: one sign-in alarm, told once", () => {
   const RUN = readFileSync(join(import.meta.dir, "..", "rootfs", "etc", "services.d", "cain", "run"), "utf8");
   // The run script's own handling of the mark, as it stands, with /data moved to the test's folder.
