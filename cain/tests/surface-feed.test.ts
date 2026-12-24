@@ -3094,14 +3094,19 @@ describe("rows that can't be read", () => {
   test("a telling that keeps failing is tried further and further apart, up to an hour, and logged once; his goes on without Cain's", async () => {
     const r = await enabled();
     r.relay.refuse = 99;
-    const lines: string[] = [], was = console.log;
+    const lines: string[] = [], was = console.log, tries = () => r.relay.lines.filter((x) => x.startsWith("His site leaves out")).length;
     console.log = (...x: unknown[]) => void lines.push(x.join(" "));
     try {
       expect(await go(r, [0])).toBe("uploaded");
-      for (let min = 0; min < 180; min += 2) await r.tick();
+      for (const [i, wait] of [5, 10, 20, 40, 60, 60].entries()) {
+        // A tick 2 minutes before it is due tries nothing; the next one does.
+        r.advance((wait - 4) * C.MIN);
+        await r.tick();
+        expect([wait, tries()]).toEqual([wait, i + 1]);
+        await r.tick();
+        expect([wait, tries()]).toEqual([wait, i + 2]);
+      }
     } finally { console.log = was; }
-    // At 0, 5, 15, 35, 75 and 135 minutes, each at the next tick of 2 minutes.
-    expect(r.relay.lines.filter((x) => x.startsWith("His site leaves out"))).toHaveLength(6);
     expect(lines.filter((x) => x.includes("couldn't be told which rows can't be read"))).toHaveLength(1);
     expect(await go(r, [0, 1])).toBe("uploaded");
     expect(told(r)).toEqual(["P100", "P101"]);
