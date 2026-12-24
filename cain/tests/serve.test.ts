@@ -24,13 +24,14 @@ function rig(extra: Record<string, string> = {}) {
     writeFileSync(join(w, "bin/prlimit"), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
     path = `${join(w, "bin")};${path}`;
   }
-  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\necho "\${PART_KEY:-no key} \${HOME:-no home}" >> "${d}/seen"\nexit "$rc"\n`, { mode: 0o755 });
+  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\necho "\${PART_KEY:-no key} \${HOME:-no home}" >> "${d}/seen"\n[ ! -e "${d}/notice.hang" ] || { echo $$ >> "${d}/notice.pids"; exec sleep 30; }\nexit "$rc"\n`, { mode: 0o755 });
   // A part: notes any earlier copy alive at its start ("double"), its pid and its start, then does what $1 says.
   writeFileSync(join(w, "part"), `#!/bin/bash
 for p in $(cat "${d}/pids" 2>/dev/null); do ${UP("$p")} && echo "$p" >> "${d}/double"; done
 echo $$ >> "${d}/pids"; echo start >> "${d}/starts"
 case "$1" in
   die) exit 1 ;;
+  day) u="$(cut -d ' ' -f 1 "${d}/uptime")"; echo "$(( \${u%%.*} + 82800 )).00 0" > "${d}/uptime"; exit 1 ;;   # 23 hours, by the uptime it reads
   deaf) trap '' TERM ;;
   family) trap '' TERM; setsid bash -c 'echo $$ >> "${d}/pids"; while :; do sleep 0.2; done' & ;;
   *) trap 'echo term >> "${d}/terms"; exit 0' TERM ;;
@@ -54,7 +55,7 @@ const alive = async (r: Rig, pid: string) => (await r.sh(UP(pid))) === 0;
 const ended = (p: { exited: Promise<number> }) => Promise.race([p.exited, Bun.sleep(8_000).then(() => "late")]);
 const kill9 = (pid: string) => process.kill(Number(pid), "SIGKILL");
 async function cleanup(r: Rig, ...tags: string[]) {
-  for (const p of [...tags.filter((t) => existsSync(join(r.w, `${t}.pid`))).map((t) => last(r, `${t}.pid`)), ...r.lines("pids")]) await r.sh(`kill -KILL ${p} 2>/dev/null; true`);
+  for (const p of [...tags.filter((t) => existsSync(join(r.w, `${t}.pid`))).map((t) => last(r, `${t}.pid`)), ...r.lines("pids"), ...r.lines("notice.pids")]) await r.sh(`kill -KILL ${p} 2>/dev/null; true`);
   rmSync(r.w, { recursive: true, force: true });
 }
 
@@ -80,7 +81,7 @@ describe("serve.sh", () => {
   }, 60_000);
 
   test("long runs that keep ending are told by the window, at the fifth; the alarm taken down, the counts start over", async () => {
-    const r = rig({ SERVE_OK_S: "0" });
+    const r = rig({ SERVE_OK_S: "0", SERVE_DAY_S: "0" });
     const p = supervise(r, "a", "0", "die");
     try {
       expect(await until(() => r.lines("told").length >= 1)).toBe(true);
@@ -94,6 +95,48 @@ describe("serve.sh", () => {
       const reset = log().findIndex((l, i) => i > at && l.includes(", 1 in the last 4 hours"));
       expect(log().slice(reset, reset + 5).map((l) => /(\d+) in the last/.exec(l)![1])).toEqual(["1", "2", "3", "4", "5"]);
       expect(r.lines("told").length).toBe(before + 1);
+    } finally { p.kill(); await cleanup(r, "a"); }
+  }, 60_000);
+
+  test("a part that ends once a day after a long run: told once at the third, though never in a row nor in the window", async () => {
+    const r = rig();
+    writeFileSync(join(r.w, "uptime"), "1000.00 0\n");
+    const p = supervise(r, "a", "0", "day", { SERVE_UPTIME: `${r.d}/uptime` });
+    try {
+      expect(await until(() => r.lines("starts").length >= 6)).toBe(true);
+      const log = r.lines("a.log");
+      expect(log[0]).toMatch(/after 82800 seconds, 1 in a row, 1 in the last 4 hours, 1 with no run of a day between;/);
+      expect(log[2]).toMatch(/, 1 in a row, 1 in the last 4 hours, 3 with no run of a day between;/);
+      expect(await until(() => r.lines("told").length >= 1)).toBe(true);
+      await Bun.sleep(500);
+      expect(r.lines("told")).toEqual(["tell service the test part"]);
+      expect(existsSync(join(r.w, "locks/part.bad"))).toBe(true);
+    } finally { p.kill(); await cleanup(r, "a"); }
+  }, 60_000);
+
+  test("an alarm send that hangs doesn't hold the restarts, and isn't sent twice while in flight", async () => {
+    const r = rig({ SERVE_SLOW_S: "1" });
+    writeFileSync(join(r.w, "notice.hang"), "");
+    const p = supervise(r, "a", "1", "die");
+    try {
+      expect(await until(() => r.lines("notice.pids").length >= 1)).toBe(true);
+      expect(await until(() => r.lines("starts").length >= 6, 10_000)).toBe(true);
+      expect(r.lines("told").length).toBe(1);
+    } finally { p.kill(); await cleanup(r, "a"); }
+  }, 60_000);
+
+  test("a TERM while an alarm send hangs stops at once, and leaves the send (not the part's) to finish", async () => {
+    const r = rig({ SERVE_SLOW_S: "3" });
+    writeFileSync(join(r.w, "notice.hang"), "");
+    const p = supervise(r, "a", "3", "die");
+    try {
+      expect(await until(() => r.lines("notice.pids").length >= 1)).toBe(true);
+      const t0 = Date.now();
+      await r.sh(`kill -TERM ${last(r, "a.pid")}`);
+      expect(await ended(p)).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(2_500);
+      expect(await alive(r, last(r, "notice.pids"))).toBe(true);
+      expect(r.lines("starts").length).toBe(3);
     } finally { p.kill(); await cleanup(r, "a"); }
   }, 60_000);
 
@@ -125,6 +168,7 @@ describe("serve.sh", () => {
     try {
       expect(await until(() => r.lines("pids").length === 1)).toBe(true);
       expect(await ended(supervise(r, "b", "0", "run"))).toBe(0);
+      expect(readFileSync(join(r.w, "b.log"), "utf8")).toContain("another supervisor of it holds its lock: this one leaves");
       expect(r.lines("starts").length).toBe(1);
       kill9(last(r, "a.pid"));
       expect(await until(async () => !(await alive(r, last(r, "pids"))), 5_000)).toBe(true);
@@ -134,6 +178,49 @@ describe("serve.sh", () => {
       expect(r.lines("double")).toEqual([]);
     } finally { a.kill(); await cleanup(r, "a", "b", "c"); }
   }, 60_000);
+
+  test.skipIf(!LINUX)("Linux: a TERM to a second supervisor still waiting for the lock ends it at once, and the first one's part runs on", async () => {
+    const r = rig({ SERVE_SUP_S: "10" });
+    const a = supervise(r, "a", "0", "run");
+    try {
+      expect(await until(() => r.lines("pids").length === 1)).toBe(true);
+      const b = supervise(r, "b", "0", "run");
+      expect(await until(() => existsSync(join(r.w, "b.pid")))).toBe(true);
+      await Bun.sleep(700);
+      const t0 = Date.now();
+      await r.sh(`kill -TERM ${last(r, "b.pid")}`);
+      expect(await ended(b)).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(2_000);
+      await Bun.sleep(1_500);
+      expect([await alive(r, last(r, "pids")), r.lines("terms"), r.lines("starts").length]).toEqual([true, [], 1]);
+    } finally { a.kill(); await cleanup(r, "a", "b"); }
+  }, 60_000);
+
+  test.skipIf(!LINUX)("Linux: a lock that can't be taken (not another's) is said, exit 1, and nothing starts", async () => {
+    const r = rig();
+    mkdirSync(join(r.w, "bin"));
+    writeFileSync(join(r.w, "bin/flock"), "#!/bin/bash\nexit 66\n", { mode: 0o755 });
+    const p = supervise(r, "a", "0", "run", { PATH: `${r.d}/bin:${r.env.PATH}` });
+    try {
+      expect(await ended(p)).toBe(1);
+      expect(readFileSync(join(r.w, "a.log"), "utf8")).toContain("its lock in " + r.d + "/locks couldn't be taken (flock exit 66), so it isn't started");
+      expect(r.lines("starts")).toEqual([]);
+    } finally { p.kill(); await cleanup(r, "a"); }
+  }, 30_000);
+
+  test.skipIf(!LINUX)("Linux: a start cut off before the part has its mark and death signal never runs the part", async () => {
+    const r = rig();
+    mkdirSync(join(r.w, "bin"));
+    const real = Bun.which("prlimit")!;
+    writeFileSync(join(r.w, "bin/prlimit"), `#!/bin/bash\necho $$ > "${r.d}/launching"\nsleep 1\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    supervise(r, "a", "0", "run", { PATH: `${r.d}/bin:${r.env.PATH}` });
+    try {
+      expect(await until(() => existsSync(join(r.w, "launching")))).toBe(true);
+      kill9(last(r, "a.pid"));
+      await Bun.sleep(2_500);
+      expect(r.lines("starts")).toEqual([]);
+    } finally { await cleanup(r, "a"); }
+  }, 30_000);
 
   test.skipIf(!LINUX)("Linux: a part and its child in a session of its own, both deaf to TERM: ended before the next copy, after a crash and by the next supervisor", async () => {
     const r = rig({ SERVE_STOP_S: "3" });
