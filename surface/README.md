@@ -1063,6 +1063,27 @@ such section; when the list is missing or can't be read, every area says the ide
 or held back carry no area, so only the Roadmap counts them. There are no money figures: nothing in the snapshot
 carries any.
 
+### The calendar page
+
+`/days` shows the owner's calendar: today, then tomorrow. The page can't be at `/calendar`: on the app's hostname the Worker answers
+that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
+
+- The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
+- A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
+- 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
+  comes for this device again; the copy is wiped once the signed device list no longer has it.
+- The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
+- Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
+- "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
+  overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
+- A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
+  day goes by its date, never as today or tomorrow. What he leaves for on a day is on that day too.
+- Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
+- One rule for every line that says nothing, only or next (`Read`): it speaks only for the calendars read whole and lately
+  (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
+  never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
+- It offers no change to an event. "Family" is its only label: the data has no person's name.
+
 ### Opening with no signal
 
 With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
