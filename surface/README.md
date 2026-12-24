@@ -1420,19 +1420,19 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's five routes, exactly `<app hostname>/snapshot`, `<app
-  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices` and `<app
-  hostname>/outages`, so the app reads
+  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
+  hostname>/outages` and `<app hostname>/calendar`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, and GET `/outages`: Outages, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET `/calendar`: His calendar, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  and the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, and PUT `/calendar`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1443,15 +1443,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices` and GET `/outages`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers` and POST `/answers/ack`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages` and GET `/calendar`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack` and PUT `/calendar`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1474,6 +1474,33 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
   device waiting. `seq` grows and never repeats; a new queue (a new `STORE_NAME`) starts from the clock
   in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
   contiguous.
+
+**His calendar** (`shared/calendar.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
+own, never in the snapshot, so a paused feed never ages them. The Worker can't read it: the calendar is sealed for each
+added device. What whoever runs the host can see, and nothing else:
+
+- `n`, when the parcel was sealed, to the millisecond, and so when and how often uploads come;
+- `at`, when the calendar App put the days together, to the second;
+- the id of each device it is sealed for, so how many there are and when one is added or leaves;
+- its size in 8 KB steps, so roughly how full the days are, never the number of events;
+- when, and from which address, home uploads it and a device asks for it, as with the rest of the site.
+
+The routes:
+
+- **PUT `/calendar`**, on the ingest hostname: the exporter's service token and publisher header, and the body
+  `{parcel, key_id, sig}`, at most 96 KB, signed with the key that signs the snapshot (an active one of
+  `SNAPSHOT_PUBLIC_KEYS`), over bytes with a prefix of their own, so neither's signature passes for the other's. The
+  push token alone is not enough. 400 for a wrong shape, or a parcel not sealed within 5 minutes of the Worker's clock;
+  403 for any other signature; 409 unless its number is higher than the one held and its days are no older, so a parcel
+  sent again never takes a newer one's place. That refusal carries the held `n` and `at`, so the link can step past them. The same days sealed again are taken: a removed device drops
+  out with the next upload the Worker accepts, and until then it is still served the parcel it had.
+- **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
+  asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
+  key yet), and the page then wipes the copy it keeps; 400 without the header.
+- It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
+  reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
+  sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held
+  back on an old one can still show its true age.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1634,7 +1661,8 @@ It prints one plain line per check:
    file, the digest and the outage count, nowhere else); and the owner's GET `/snapshot/digest` there is the
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
-   GET `/outages` there is one of the Worker's three answers (the line prints which);
+   GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
+   GET `/calendar` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
