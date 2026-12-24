@@ -1,4 +1,4 @@
-"""When work is busy, for his site (work_busy.py, 0.29.7): moments only, a token of its own, and never a free day
+"""When work is busy, for his site (work_busy.py, 0.29.8): moments only, a token of its own, and never a free day
 that Google didn't say was free. Every address here is invented. No network: a fake of Google's two addresses."""
 import base64
 import json

@@ -5,7 +5,6 @@ import json
 import logging
 import queue
 from datetime import date, datetime, timedelta, timezone
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,7 +15,6 @@ from harness.config import Config
 from fakes import own, TestController as Controller
 from harness.ical import Occurrence
 from harness.net import REDACT, RedactingFilter, TransportError
-from harness.sync_engine import SyncEngine
 from harness.vault import Vault, VaultError
 from conftest import OWNER, Clock, msg
 from fakes import FakeBot, FakeEngine, FakeTransport, ManualExecutor, SyncExecutor, result
@@ -166,20 +164,10 @@ def test_a_feed_standing_in_for_googles_own_read_is_not_the_whole_calendar(ledge
                       ahead_from=lambda *_: None)
     b = bounds(date(2026, 11, 21))
     r = f._read(U1, b["start"], b["end"], b["end"] + timedelta(days=9))
-    assert (r.ahead.unreadable, r.feed_ahead.unreadable, r.window.unreadable) == (1, 0, 0)
-
-
-def test_it_is_named_once_in_the_daily_summary(ledger, clock):
-    x = Feeds(ledger, [(200, yearly(("y1", "Car papers"))), (200, yearly(("y1", "Car papers"), ("y2", "Boiler")))])
-
-    def line():
-        return SyncEngine.digest_line(SimpleNamespace(ledger=ledger))
-    x.f.maybe_start(); x.f.collect()
-    assert line() == ("\u201cCar papers\u201d on your Gmail calendar repeats every year on a day of the month, but "
-                      "doesn't say which month. I read it as once a year, in October, and follow no other month. I "
-                      "didn't change the event.")
-    clock.advance(minutes=31); x.f.maybe_start(); x.f.collect()
-    assert line().count("Car papers") == line().count("Boiler") == 1
+    # Google's own read would show it today, Nov 21 (a day of every month); the feed leaves it out. Today and ahead
+    # both say one event wasn't read, so nothing comes off for being absent. The feed's own copy stays as it was read.
+    assert (r.window.unreadable, r.ahead.unreadable, r.feed_ahead.unreadable) == (1, 1, 0)
+    assert r.window.occurrences == [] and r.ahead.occurrences == []
 
 
 class Feeds:

@@ -1,4 +1,4 @@
-"""When work is busy, for the calendar on his site (0.29.7): moments only, asked of Google by the App itself.
+"""When work is busy, for the calendar on his site (0.29.8): moments only, asked of Google by the App itself.
 
 One question to Google's free/busy service for the work calendar's address, over the days site_days.py sends. The answer
 holds a start and an end for each busy stretch and nothing else: no title, place, person or id exists in it to read.

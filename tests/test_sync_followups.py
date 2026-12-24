@@ -806,55 +806,21 @@ def test_pr227_r2_1_entries_from_before_the_run_id_are_kept_until_read_gone(w, c
 
 # -- a yearly event that names a day of the month and no month -------------------------------------
 
-def _yearly_ics(start, title="Car <papers> example.com", rule="FREQ=YEARLY;BYMONTHDAY="):
-    return fam_ics("y1", title, start, start + timedelta(hours=1)).replace(
-        "SUMMARY:", f"RRULE:{rule}{start.day}\r\nSUMMARY:")
-
-
-def test_a_yearly_family_event_with_no_month_is_followed_and_named_once(w, monkeypatch):
-    title = "Car <papers> example.com"
+def test_a_yearly_family_event_with_no_month_is_followed_on_its_one_day(w, monkeypatch):
+    title = "Car papers"
     classify(w, monkeypatch, {title: "kids"})
     activate(w)
     path = FAMILY_PATH + "y1.ics"
-    w.ic.seed(path, _yearly_ics(at(TOMORROW, 10)))
+
+    def ics(start):
+        return fam_ics("y1", title, start, start + timedelta(hours=1)).replace(
+            "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={start.day}\r\nSUMMARY:")
+    w.ic.seed(path, ics(at(TOMORROW, 10)))
     settle(w)
     [block] = w.g.ours().values()                            # one day, not one in every month
     assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T10:00")
-    line = w.e.digest_line()
-    assert line == ("“Car <papers> example[.]com” on Family repeats every year on a day of the month, but doesn't say "
-                    "which month. I read it as once a year, in December, and follow no other month. I didn't change "
-                    "the event.")
-    # A change to it is followed, his event is never written, and it isn't named again after that summary.
-    w.clock.advance(seconds=60)
-    with w.ledger.tx() as db:
-        w.ledger.set_meta("last_digest_at", w.clock().isoformat(), db)
-    changed = _yearly_ics(at(TOMORROW, 13))
+    changed = ics(at(TOMORROW, 13))                          # a change to it is followed; his event is never written
     w.ic.seed(path, changed)
     settle(w, 40)
     [block] = w.g.ours().values()
-    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T13:00")
-    assert w.e.digest_line() == "" and w.ic.events[path][1] == changed
-
-
-def test_each_such_event_in_one_file_is_named(w):
-    path, day = FAMILY_PATH + "y1.ics", at(TOMORROW, 10)
-    first, second = _yearly_ics(day, "Car papers"), _yearly_ics(day, "Boiler check").replace("UID:y1", "UID:y2")
-    event = second[second.index("BEGIN:VEVENT"):second.index("END:VCALENDAR")]
-    w.ic.seed(path, first)
-    settle(w)
-    assert "Car papers" in w.e.digest_line() and "Boiler check" not in w.e.digest_line()
-    w.ic.seed(path, first.replace("END:VCALENDAR", event + "END:VCALENDAR"))
-    settle(w)
-    assert [w.e.digest_line().count(x) for x in ("Car papers", "Boiler check")] == [1, 1]
-
-
-def test_the_daily_summary_carries_the_syncs_line(ledger, tmp_path, clock, monkeypatch):
-    from types import SimpleNamespace
-    from harness import daily
-    from test_plain_commands import Morning
-    m = Morning(ledger, tmp_path, clock)
-    m.c.sync = SimpleNamespace(digest_line=lambda: "Its line.")
-    seen = {}
-    monkeypatch.setattr(daily, "gather", lambda *a, **kw: seen.update(kw))
-    m.c._compose_digest(paused=False)
-    assert "Its line." in seen["family_add_line"]
+    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T13:00") and w.ic.events[path][1] == changed

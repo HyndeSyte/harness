@@ -184,6 +184,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
     sync.site = site_days.SiteDays(sync, chat.link.calendar)
+    sync.site.me = lambda: {vault.get("family_apple_id")}
     # A transport of its own, with no outward record: asking Google when work is busy writes nothing anywhere.
     sync.site.work = work_busy.WorkBusy(GoogleTransport(google_cal.HOSTS), lambda: vault.get("google_service_key"),
                                         lambda: vault.get("work_mirror"))

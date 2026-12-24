@@ -19,7 +19,7 @@ import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import caldav, calendar_feed, family_copy, render, sync_classes, sync_plan, sync_read
+from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
 from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
@@ -337,11 +337,9 @@ class SyncEngine:
         why: dict[str, dict[str, str]] = {cal: {} for cal in CALENDARS}
         personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz,
                                              unreadable=unread[PERSONAL], reasons=why[PERSONAL])
-        month_open: dict[str, tuple] = {}
-        family = sync_read.expand_family(views[FAMILY], start, end, self.tz, unreadable=unread[FAMILY],
-                                         reasons=why[FAMILY], month_open=month_open)
+        family = sync_read.expand_family(views[FAMILY], start, end, self.tz,
+                                         unreadable=unread[FAMILY], reasons=why[FAMILY])
         self._say_unreadable(unread, why)
-        calendar_feed.note_month_open(self.ledger, month_open, "Family")
         # An event a read couldn't place is absent from the expansion: without this its blocks would look
         # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
         resolved = {cal: sync_read.resolve_uids(cal, views[cal], unread[cal]) for cal in CALENDARS}
@@ -381,17 +379,6 @@ class SyncEngine:
             if not any(c == cal and r == rid for c, r, _ in now):
                 log.info("sync: %s reads again", rid)
         self._unread_said = now
-
-    def digest_line(self) -> str:
-        """The yearly events with no month noted since the last summary (calendar_feed.note_month_open)."""
-        since = self.ledger.meta_time("last_digest_at")
-        return " ".join(
-            f"\u201c{render.defang(render.no_dashes(d['title']))}\u201d on {render.defang(render.no_dashes(d['on']))} "
-            "repeats every year on a day of the month, but doesn't say which month. I read it as once a year, in "
-            f"{d['month']}, and follow no other month. I didn't change the event."
-            for d in (json.loads(r["detail"]) for r in self.ledger.db.execute(
-                "SELECT detail FROM events WHERE kind='sync_month_unnamed' AND at>=? ORDER BY rowid",
-                (iso(since) if since else "",))))
 
     def _say_blind(self, unmapped: dict[str, set[str]]) -> None:
         """Unreadable resources that map to no event, logged once when the set of them changes."""

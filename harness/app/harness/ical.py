@@ -80,8 +80,7 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
-    # The UID, title and first day (by its own clock, as its rule is read) of each series read in its start's month
-    # only (month_unnamed).
+    # The UID of each series read in its start's month only (month_unnamed).
     month_open: list = field(default_factory=list)
 
 
@@ -623,9 +622,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
             if rule.get("UNTIL") or rule.get("COUNT"):
                 out.bounded.add(uid)
             if month_unnamed(rule) and _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
-                title = unescape(ev.first("SUMMARY").value) if ev.first("SUMMARY") else ""
-                out.month_open.append((uid, " ".join(title.split())[:MAX_SUMMARY] or "(no title)",
-                                       s0.date() if isinstance(s0, datetime) else s0))
+                out.month_open.append(uid)
         except Unreadable as exc:
             if _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 out.unreadable += 1

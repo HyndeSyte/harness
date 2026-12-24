@@ -1,20 +1,24 @@
 # Changelog
 
-## 0.29.7
+## 0.29.8
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
 - **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out. A work meeting that happens to have exactly the same hours as an event of yours isn't shown either; your own event is there at that time, so the time never looks free. Anything else stays.
 - **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
 - **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day.
 
+## 0.29.7
+
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed.
+- **Nothing comes off because of it.** Google's own view may show such an event in other months too. When Harness has only the calendar's feed to go by, it counts that event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+
 ## 0.29.6
 
 - **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.
 - **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
 - **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
-- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If not even its day is known, that calendar counts as not read whole.
-- **A yearly event that names no month is read now,** so changes to it are no longer missed. Harness takes it as once a year, in the month it starts, and your next daily summary names it once.
-- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly.
+- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If its day isn't known, or it repeats, runs over several days or began before today, that calendar counts as not read whole. A yearly event that names no month is one of those for now.
+- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly. After half an hour it shows in Harness's health.
 
 ## 0.29.5
 

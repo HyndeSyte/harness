@@ -43,10 +43,10 @@ def want(role, s, start, end):
     return key, Want(PERSONAL, key, role, "Busy", start, end, False, s.key)
 
 
-def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False, lost=(), work=(None, [])):
+def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False, lost=(), **more):
     times = {c: (read or {}).get(c) for c in (PERSONAL, FAMILY)}
     return site_days.build({s.key: s for s in srcs}, dict(wants), lambda nowhere: {c: None if c in nowhere else t for c, t in times.items()},
-                           tz=TZ, now=now, mine=mine, test=test, lost=lost, work=work)
+                           tz=TZ, now=now, mine=mine, test=test, lost=lost, **more)
 
 
 def example():
@@ -95,6 +95,7 @@ def test_titles_are_kept_real_and_only_links_and_addresses_come_out():
     for said, shown in (("Dinner@6.30", "Dinner@6.30"), ("Dr.Lee/Dr.Roe", "Dr.Lee/Dr.Roe"), ("Hotel: Marlow", "Hotel: Marlow"),
                         ("Therapy (private)", "Therapy (private)"), ("Lunch with sam@example.com", "Lunch with"),
                         ("Talk (zoom.example.us/j/9?p=x)", "Talk"), ("www.example.com", "(no title)"),
+                        ("Talk Zoom.Example.US/j/9", "Talk"), ("Talk EXAMPLE.COM/x", "Talk"), ("Talk Example.com/x", "Talk"),
                         ("\ufeff", "(no title)"), ("x\ud83d\u2028y", "x y"), ("é" * 300, "é" * 200)):
         assert [e["t"] for e in build([src("a", said, u(6, 15), u(6, 16))])[0]["events"]] == [shown]
 
@@ -117,7 +118,10 @@ def test_an_event_with_no_day_makes_its_calendar_not_read_whole():
     read = {PERSONAL: NOW, FAMILY: NOW}
     body, bad = build([src("ok", "Fine", u(6, 15), u(6, 16)), src("x", "No start", None, None)], read=read,
                       lost=[(FAMILY, "past.ics", date(2026, 12, 1)), (FAMILY, "f.ics", date(2027, 1, 8))])
-    assert body["read"]["me"] is None and body["read"]["family"] and bad == 2
+    # One that began before today may still be going on: its calendar isn't read whole either.
+    assert body["read"] == {"me": None, "family": None, "work": None} and bad == 3
+    body, bad = build([src("ok", "Fine", u(6, 15), u(6, 16))], read=read, lost=[(FAMILY, "f.ics", date(2027, 1, 8))])
+    assert body["read"]["me"] and body["read"]["family"] and bad == 1
     assert [(e["t"], e["s"], e["c"]) for e in body["events"]] == [("Fine", "2027-01-06T15:00:00Z", "me"), (UNSHOWN, "2027-01-08", "family")]
 
 
@@ -251,7 +255,7 @@ def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
     w = site
     tick(w)
     bad = fam_ics("odd1", "Secret", at(TOMORROW, 11), at(TOMORROW, 12))
-    odd = re.sub(r"(DTSTART|DTEND):(\d+T\d+)Z", r"\1;TZID=Nowhere/Made-up:\2", bad)
+    odd = re.sub(r"DTEND:(\d+)T\d+Z", r"DTEND;VALUE=DATE:\1", bad)   # a start and an end of different kinds
     w.ic.seed(FAMILY_PATH + "odd1.ics", odd)
     settle(w)
     one = w.sent[-1]["events"]
@@ -273,6 +277,16 @@ def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
     assert not any("Secret" in json.dumps(b) for b in w.sent)
 
 
+def test_an_event_in_a_time_zone_that_isnt_one_has_no_day_so_family_isnt_read_whole(site):
+    w = site
+    settle(w, 20)
+    good = w.sent[-1]["read"]["family"]
+    bad = fam_ics("odd1", "Secret", at(TOMORROW, 11), at(TOMORROW, 12))
+    w.ic.seed(FAMILY_PATH + "odd1.ics", re.sub(r"(DTSTART|DTEND):(\d+T\d+)Z", r"\1;TZID=Nowhere/Made-up:\2", bad))
+    settle(w, 30)
+    assert w.sent[-1]["events"] == [] and good <= w.sent[-1]["read"]["family"] < w.sent[-1]["read"]["me"]
+
+
 def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
     w = site
     yearly = fam_ics("y1", "Car papers", at(TOMORROW, 10), at(TOMORROW, 11)).replace(
@@ -283,6 +297,77 @@ def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site
     settle(w, 40)
     assert [(e["t"], e.get("r")) for e in w.sent[-1]["events"]] == [("Car papers", True)]
     assert first < w.sent[-1]["read"]["family"]                        # never held at an old time
+
+
+@pytest.mark.parametrize("cal, raw, day", [
+    (PERSONAL, {"start": {"dateTime": "2027-01-06T23:30:00-05:00"}, "end": {"dateTime": "2027-01-07T00:00:00-05:00"}}, date(2027, 1, 6)),
+    (PERSONAL, {"start": {"dateTime": "2027-01-06T23:30:00-05:00"}, "end": {"dateTime": "2027-01-07T00:30:00-05:00"}}, None),
+    (PERSONAL, {"start": {"date": "2027-01-06"}, "end": {"date": "2027-01-07"}}, date(2027, 1, 6)),
+    (PERSONAL, {"start": {"date": "2027-01-06"}, "end": {"date": "2027-01-09"}}, None),          # several days
+    (PERSONAL, {"start": {"date": "2027-01-06"}, "end": {"date": "2027-01-07"}, "recurrence": ["RRULE:FREQ=DAILY"]}, None),
+    (FAMILY, "DTSTART;TZID=Asia/Tokyo:20270107T090000\r\nDTEND;TZID=Asia/Tokyo:20270107T100000", date(2027, 1, 6)),   # 7 PM at home
+    (FAMILY, "DTSTART;TZID=Nowhere/Made-up:20270107T090000\r\nDTEND;TZID=Nowhere/Made-up:20270107T100000", None),
+    (FAMILY, "DTSTART:20270107T150000Z\r\nDTEND:20270109T150000Z", None),
+    (FAMILY, "DTSTART;VALUE=DATE:20270107\r\nDTEND;VALUE=DATE:20270108", date(2027, 1, 7)),
+    (FAMILY, "DTSTART;VALUE=DATE:20270107\r\nDTEND;VALUE=DATE:20270110", None),
+    (FAMILY, "DTSTART:20270107T150000Z\r\nDURATION:P3D", None),
+    (FAMILY, "DTSTART:20270107T150000Z", date(2027, 1, 7)),
+    (FAMILY, "SUMMARY:no start", None),
+])
+def test_a_lost_event_has_a_day_only_when_it_is_one_day_at_home(cal, raw, day):
+    text = json.dumps(raw) if cal == PERSONAL else f"BEGIN:VEVENT\r\n{raw}\r\nEND:VEVENT\r\n"
+    assert site_days._day_of(cal, text, site_days.ZoneInfo(TZ)) == day
+
+
+def test_one_day_with_more_than_fits_is_cut_and_says_so_instead_of_never_going():
+    crowd = [src(f"c{i:04}", "Standup", u(5, 15) + timedelta(seconds=i), u(5, 16)) for i in range(900)]
+    body, bad = build(crowd)
+    assert body["from"] == body["to"] == "2027-01-05" and 400 < len(body["events"]) <= 800
+    assert bad == 900 - (len(body["events"]) - 1) and len(json.dumps(body)) <= site_days.BYTES_MAX
+    one_more = dict(body, events=body["events"] + [dict(body["events"][-1], k="f" * 24)])
+    assert len(json.dumps(one_more)) > site_days.BYTES_MAX              # as many as fit, no fewer
+    assert [e["t"] for e in body["events"]].count(UNSHOWN) == 1 and body["events"][0]["t"] == UNSHOWN
+    assert [e["s"] + "\n" + e["k"] for e in body["events"]] == sorted(e["s"] + "\n" + e["k"] for e in body["events"])
+    wordy = [src(f"w{i:03}", "é" * 200, u(5, 15) + timedelta(seconds=i), u(5, 16), location="é" * 300) for i in range(300)]
+    body, bad = build(wordy)
+    assert len(json.dumps(body)) <= site_days.BYTES_MAX and 1 < len(body["events"]) < 300
+    assert bad == 300 - (len(body["events"]) - 1) and body["events"][0]["t"] == UNSHOWN
+
+
+def test_others_on_it_never_means_him_under_another_of_his_addresses():
+    mine = {"pat@icloud.example"}
+    own = src("f1", "Dinner", u(6, 23), u(7, 0), cal=FAMILY, organizer="pat@icloud.example",
+              attendees=("pat@icloud.example", ADDRESS.lower()))
+    with_her = src("f2", "Recital", u(7, 23), u(8, 0), cal=FAMILY, organizer="pat@icloud.example",
+                   attendees=("pat@icloud.example", "sam@icloud.example"))
+    got = events(build([own, with_her], me=mine | {ADDRESS.lower()})[0])
+    assert "g" not in got["Dinner"] and got["Recital"]["g"] is True
+    assert events(build([own])[0])["Dinner"]["g"] is True              # what it said before his addresses were known
+
+
+def test_a_block_only_planned_is_not_listed_and_one_on_the_calendar_is():
+    visit = src("v", "Dentist", u(6, 15), u(6, 16))
+    key, block = want(DRIVE_THERE, visit, u(6, 14, 30), u(6, 15))
+    assert [e["t"] for e in build([visit], [(key, block)], on=lambda k: False)[0]["events"]] == ["Dentist"]
+    assert [e["t"] for e in build([visit], [(key, block)], on={key}.__contains__)[0]["events"]] == ["Drive there", "Dentist"]
+
+
+def test_the_days_sent_are_inside_what_the_sync_reads():
+    assert sync_engine.AHEAD >= timedelta(days=site_days.DAYS + 1)
+
+
+def test_a_refusal_that_lasts_reaches_the_health_line_and_clears_when_it_goes(site):
+    w = site
+    w.answer = LinkError(503, "busy")
+    settle(w, 20)
+    assert store(w).health(site_days.HEALTH) is None                   # twenty minutes: not yet
+    settle(w, 15)
+    item = store(w).health(site_days.HEALTH)
+    assert item is not None and not item.cleared_at and item.kind == "site" and "site" in item.detail
+    w.answer = None
+    settle(w, 3)
+    after = store(w).health(site_days.HEALTH)
+    assert w.sent and (after is None or after.cleared_at)
 
 
 def test_a_clock_set_back_never_holds_a_send(site):

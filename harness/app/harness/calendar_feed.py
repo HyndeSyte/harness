@@ -237,26 +237,6 @@ def fetch_one(transport: Transport, url: str, *, start: datetime, end: datetime,
                       body_hash=hashlib.sha256(resp.body).hexdigest()[:32], norm_hash=normalised(text), raw=text)
 
 
-MONTH_SAID = "sync_month_said"        # ["address|UID"]: the yearly events with no month he was told about
-
-
-def note_month_open(ledger: Ledger, found: dict[str, tuple], where: str) -> None:
-    """Each yearly event on that calendar that names no month (ical.month_unnamed), "address|UID" to its title and first
-    day, noted once ever for the next daily summary (SyncEngine.digest_line)."""
-    try:
-        said = list(json.loads(ledger.get_meta(MONTH_SAID) or "[]"))
-    except (ValueError, TypeError):
-        said = []
-    new = sorted(set(found) - set(said))
-    if not new:
-        return
-    with ledger.tx() as db:
-        ledger.set_meta(MONTH_SAID, json.dumps(said + new), db)
-        for rid in new:
-            title, first = found[rid]
-            ledger.event("sync_month_unnamed", {"title": title, "month": f"{first:%B}", "on": where}, db=db)
-
-
 def today_bounds(now: datetime, tz: str) -> tuple[datetime, datetime, str]:
     local = ZoneInfo(tz)
     d = now.astimezone(local).date()
@@ -352,9 +332,11 @@ class CalendarFeeds:
                      fresh.unreadable)
         else:
             # Google's own read may have shown a yearly event with no month in months the feed leaves out: standing in
-            # for it, the feed isn't the whole calendar, so nothing comes off for being absent from it.
+            # for it, the feed isn't the whole calendar, today or ahead, so nothing comes off for being absent from it.
             if res.ahead.month_open:
                 res.ahead = replace(res.ahead, unreadable=res.ahead.unreadable + len(res.ahead.month_open))
+            if res.window.month_open:
+                res.window = replace(res.window, unreadable=res.window.unreadable + len(res.window.month_open))
             log.info("gmail read through google: none, the feed stands")
 
     def read_soon(self, after: timedelta = timedelta(0)) -> None:
@@ -430,10 +412,6 @@ class CalendarFeeds:
                     with self.ledger.tx() as db:
                         self.ledger.event("calendar_ahead_failed",
                                           {"feed": fid, "error": res.ahead_error}, db=db)
-                if res.window is not None:
-                    name = res.window.calendar
-                    note_month_open(self.ledger, {f"{fid}|{u}": (t, d) for u, t, d in res.window.month_open},
-                                    "your Gmail calendar" if "@" in name else name)
                 if res.window is not None and res.day == day:
                     # A read that started yesterday describes yesterday.
                     self.snapshot.feeds[fid] = res
