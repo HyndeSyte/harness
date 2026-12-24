@@ -11,15 +11,17 @@ import { BOARD_KEY, LoadError } from "./data";
 import type { StoredDevice } from "./device";
 import { loadJson, type Reason } from "./snapshot";
 
+// Kept under this and the device's id, so one device's copy is never held against another's.
 export const CALENDAR_KEY = ["calendar"] as const;
 export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
 
 // off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
-// device yet. none: it couldn't be fetched. open: days.
+// device yet. stopped: it had one, and the Worker now says it isn't one of the devices. none: it couldn't be fetched
+// or opened. open: days.
 export interface Calendar {
-  state: "off" | "add" | "removed" | "nokey" | "opening" | "none" | "waiting" | "open";
+  state: "off" | "add" | "removed" | "nokey" | "opening" | "none" | "waiting" | "stopped" | "open";
   days: DaysAhead | null;
   reason: Reason | null;
   offline: boolean;
@@ -38,7 +40,13 @@ export interface Kept {
   parcel: Parcel | null;
   stopped: boolean;
 }
-export async function fetchParcel(device: string, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
+// The lowest number a parcel may have, kept apart from the copy so a wipe leaves it: once a parcel opened here, no older
+// one is taken again, not even by an empty device; once this device was told it isn't one, not that same one either.
+export interface Floor {
+  get: () => number;
+  raise: (n: number) => void;
+}
+export async function fetchParcel(device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => Promise<Opened>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> {
   const held = kept?.parcel ?? null;
   type Got = { ok: true; kept: Kept } | { ok: false; reason: Reason };
   const got = await loadJson<Got>(
@@ -49,23 +57,26 @@ export async function fetchParcel(device: string, kept: Kept | undefined, opens:
     { 404: { ok: true, kept: { parcel: held, stopped: !!kept?.stopped } }, 410: { ok: true, kept: { parcel: held, stopped: true } } },
   );
   if (!got.ok) throw new LoadError(got.reason);
+  if (got.kept.stopped && held) floor.raise(held.n + 1);
   const next = got.kept.parcel;
   if (!next || next === held) return got.kept;
   // Never an older one over a newer (the same one again is the usual answer), nor one that doesn't open over a good one.
-  if (!replaces(next, held)) return kept!;
+  if (next.n < floor.get() || !replaces(next, held)) return { parcel: held, stopped: !!kept?.stopped };
   if (typeof (await opens(next)) === "string") throw new LoadError("unverified");
+  floor.raise(next.n);
   return got.kept;
 }
 
-export function useCalendarLive({ device, phase, removed, inbox }: { device: StoredDevice | null; phase: Phase; removed: boolean; inbox: string | undefined }): Calendar {
+export function useCalendarLive({ device, phase, removed, floor, inbox }: { device: StoredDevice | null; phase: Phase; removed: boolean; floor: Floor; inbox: string | undefined }): Calendar {
   const client = useQueryClient();
   const offline = useNetInfo().isConnected === false;
   const box = device?.box?.privateKey;
   const id = device?.id;
+  const key = [...CALENDAR_KEY, id ?? ""];
   const ready = phase === "ready" && !!box && !!id && !!inbox;
   const q = useQuery({
-    queryKey: CALENDAR_KEY,
-    queryFn: () => fetchParcel(id!, client.getQueryData<Kept>(CALENDAR_KEY), (p) => openCalendar(box!, inbox!, id!, p)),
+    queryKey: key,
+    queryFn: () => fetchParcel(id!, floor, client.getQueryData<Kept>(key), (p) => openCalendar(box!, inbox!, id!, p)),
     enabled: ready,
     // On its way: it asks again by itself, so there is nothing to tap.
     refetchInterval: ({ state: { data } }) => (data && (data.stopped || !data.parcel) ? SOON_MS : 5 * 60_000),
@@ -77,7 +88,9 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
   useEffect(() => {
     if (!ready || !parcel) return setOpened(null);
     let live = true;
-    void openCalendar(box, inbox, id, parcel).then((got) => live && setOpened({ box, got }));
+    void openCalendar(box, inbox, id, parcel)
+      .catch(() => "unreadable" as const)
+      .then((got) => live && setOpened({ box, got }));
     return () => {
       live = false;
     };
@@ -86,11 +99,11 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
   useEffect(() => {
     if (stopped) void client.refetchQueries({ queryKey: BOARD_KEY });
   }, [stopped, client]);
-  // Not on his list of devices: the sealed copy goes too, here and in the app's cache.
+  // Not on his list of devices: the sealed copy goes too, here and in the app's cache. So does one an earlier set-up left.
   const unlisted = phase === "none" || phase === "waiting";
   useEffect(() => {
-    if (unlisted && kept) client.removeQueries({ queryKey: CALENDAR_KEY });
-  }, [unlisted, kept, client]);
+    if ((unlisted && kept) || phase === "ready") client.removeQueries({ queryKey: CALENDAR_KEY, predicate: (x) => unlisted || x.queryKey[1] !== id });
+  }, [unlisted, kept, phase, id, client]);
   const [busy, setBusy] = useState(false);
   const refetch = q.refetch;
   const refresh = useCallback(async () => {
@@ -111,9 +124,10 @@ export function useCalendarLive({ device, phase, removed, inbox }: { device: Sto
     : phase !== "ready" ? (removed ? "removed" : "add")
     : !box ? "nokey"
     : days ? "open"
+    : stopped && kept?.parcel ? "stopped"
     : kept && !parcel ? "waiting"
     : ready && !q.error && !got ? "opening"
     : "none";
-  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
+  const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : typeof got === "string" ? "unverified" : null;
   return useMemo(() => ({ state, days, reason, offline, busy, refresh }), [state, days, reason, offline, busy, refresh]);
 }

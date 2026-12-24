@@ -1065,18 +1065,21 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow. Home has one row for it, under Needs you: the next thing, when
-to leave, what follows and how old that is. The page can't be at `/calendar`: on the app's hostname the Worker answers
+`/days` shows the owner's calendar: today, then tomorrow. The page can't be at `/calendar`: on the app's hostname the Worker answers
 that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
-- A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
-- A day is a day at home (the parcel's `tz`). Times are on the device's clock, and the page says when that isn't home's.
-- Past an hour old, Home's row names no event. Past a day old, the page calls it an old copy.
-- It never says he is free, and offers no change to an event. "Family" is its only label: the data has no person's name.
+- The highest parcel number a device opened is remembered apart from the copy, so a wipe never lets an older one back in.
+- Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
+- "Next" is what is his to be at: his own, work, or a Family event with a drive of his. Two such things that overlap say
+  so on the later one. Other Family events are listed, never raised.
+- A day is a day at home (the parcel's `tz`). Times are on the device's clock, and the page says how far home's is from it.
+- Past an hour old, the title is the copy's age and nothing in it is called next, on now or over.
+- It never says he is free: an empty day has "nothing at a set time", and the page says when work isn't in it. It offers no
+  change to an event. "Family" is its only label: the data has no person's name.
 
 ### Opening with no signal
 

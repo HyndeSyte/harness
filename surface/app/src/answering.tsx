@@ -81,6 +81,7 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
+const CALENDAR_FLOOR = "cain-calendar-floor";
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -313,7 +314,11 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const code = device && enrollment === "yours" ? device.code : null;
   const value: Answering = { phase, note, enrollment, code, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
-  const calendar = useCalendarLive({ device, phase, removed, inbox: board?.talk?.inbox });
+  const floor = useMemo(() => {
+    const read = () => Number(get(env.ls, CALENDAR_FLOOR)) || 0;
+    return { get: read, raise: (n: number) => (n > read() ? put(env.ls, CALENDAR_FLOOR, String(n)) : undefined) };
+  }, [env]);
+  const calendar = useCalendarLive({ device, phase, removed, floor, inbox: board?.talk?.inbox });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>

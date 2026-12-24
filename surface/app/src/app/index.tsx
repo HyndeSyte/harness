@@ -1,8 +1,6 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
-import { ADD_ROW, homeLine } from "../calendar";
-import { useCalendar } from "../calendar-live";
 import { AnswerBlock } from "../components/Answer";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
@@ -21,7 +19,6 @@ export default function Home() {
   const state = useBoard();
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
-  const { days, state: has } = useCalendar();
   const { width } = useWindowDimensions();
   // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
   // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
@@ -42,7 +39,6 @@ export default function Home() {
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
         const plan = roadmapLine(board, state.now);
-        const day = days ? homeLine(days, state.now) : has === "add" || has === "removed" ? ADD_ROW : null;
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
@@ -69,11 +65,6 @@ export default function Home() {
             ) : (
               <Empty testID="empty-needs">Nothing needs you right now.</Empty>
             )}
-            {day ? (
-              <View style={styles.calendar}>
-                <LinkRow title={day.title} line={day.line} label={`Calendar. ${day.title}. ${day.line}`} onPress={() => router.push("/days")} testID="calendar-row" />
-              </View>
-            ) : null}
           </>
         );
         const cain = (
@@ -144,6 +135,5 @@ const CARDS_ON_DESKTOP = 8;
 const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
   cards: { gap: 12 },
-  calendar: { marginTop: 12 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });

@@ -199,7 +199,7 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: "retry"
   const theme = useTheme();
   return (
     <View style={[styles.notice, { backgroundColor: theme.soft }]} testID="notice">
-      <T variant="subhead" color={theme.ink} style={{ flex: 1 }} testID="notice-text">
+      <T variant="subhead" color={theme.ink} role="status" aria-live="polite" accessibilityLiveRegion="polite" style={{ flex: 1 }} testID="notice-text">
         {text}
       </T>
       {action ? (

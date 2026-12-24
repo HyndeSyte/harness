@@ -1,27 +1,26 @@
-import { StyleSheet, View } from "react-native";
-import { away, calendarNotice, dayHeading, dayOf, entries, longDay, missing, nextOf, nothingOn, plusDays, stale, todayAt } from "../calendar";
+import { AGAIN, FAILED, awayLine, calendarNotice, dayHeading, dayOf, entries, late, longDay, missing, nextOf, nothing, plusDays, todayAt } from "../calendar";
 import { useCalendar, type Calendar } from "../calendar-live";
-import { SetupCard } from "../components/Answer";
 import { DayList } from "../components/Days";
 import { Empty, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { SPACE } from "../theme";
 import { asOf } from "../time";
 
 // Why there is no calendar on this device, in one line each. Its own title says the rest.
 const WHY: Record<Calendar["state"], string | null> = {
-  off: "This browser can't keep the key that opens it.",
+  off: "This browser can't open it. It shows on devices you've added.",
   open: null,
-  add: null,
-  removed: "This device was removed, so its copy of your calendar is gone.",
-  nokey: "This device couldn't make or keep the key that opens it.",
+  add: "It shows on devices you've added.",
+  removed: "This device was removed, so your calendar was cleared from it.",
+  nokey: "This device couldn't finish setting up for your calendar. It tries again each time the site opens.",
   opening: "Opening your calendar…",
-  none: "It shows here once it can be fetched.",
-  waiting: "This device is added. Your calendar shows here by itself with the next update from home.",
+  none: "It shows here as soon as it comes.",
+  waiting: "This device is added. Your calendar shows here by itself, usually within 15 minutes.",
+  stopped: "This device can't get your calendar right now. Checking whether it's still one of your devices.",
 };
 
-// His calendar: today and tomorrow. It only shows: nothing here changes an event.
+// His calendar: today and tomorrow. It only shows: nothing here changes an event. It needs the board, whose signed list
+// says this is one of his devices: with none, the screen says what is wrong with the board.
 export default function Days() {
   const board = useBoard();
   const calendar = useCalendar();
@@ -33,15 +32,10 @@ export default function Days() {
   if (!days) {
     const { state: why } = calendar;
     const off = offline || reason === "offline";
-    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: off ? "No signal." : "Your calendar hasn't come yet.", action: "retry" as const } : null;
+    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: `${off ? FAILED.offline : (reason && FAILED[reason]) || "Your calendar hasn't come yet."} ${AGAIN}`, action: "retry" as const } : null;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar is on its way" : "Your calendar isn't on this device")} testID="days">
-        {() => (
-          <View style={styles.why}>
-            {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}
-            {why === "add" || why === "removed" ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" /> : null}
-          </View>
-        )}
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar is on its way" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+        {() => (WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null)}
       </Screen>
     );
   }
@@ -50,32 +44,37 @@ export default function Days() {
   const day = todayAt(days, now);
   const today = dayOf(days, all, day);
   const tomorrow = dayOf(days, all, plusDays(day, 1));
-  const old = stale(days, now);
-  const empty = nothingOn(days);
+  // Past an hour old nothing in it is said as true now: the title is its age, and nothing is next or over.
+  const live = late(days, now) ? null : now;
   const age = asOf(days.made, now);
-  const next = today && !old ? nextOf(today, now) : null;
+  const next = today && live ? nextOf(today, live) : null;
+  const lines = [...missing(days), awayLine(days, now)].filter((l): l is string => !!l);
   return (
     <Screen
       state={state}
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
-      heading={() => (old ? "An old copy" : today ? dayHeading(days, today, now) : "Today isn't in this copy")}
-      sub={() => `${longDay(day)} · ${age}`}
+      heading={() => (today && live ? dayHeading(days, today, tomorrow, live) : `Your calendar, ${age}`)}
+      sub={() => (live ? `${longDay(day)} · ${age}` : longDay(day))}
       testID="days"
     >
       {() => (
         <>
-          {[...missing(days), ...(away(days, now) ? ["Times are on this device's clock, not home's."] : [])].map((l) => (
+          {lines.map((l) => (
             <Empty key={l} testID="missing">
               {l}
             </Empty>
           ))}
-          {today ? <DayList day={today} now={now} next={next} /> : null}
+          {today?.list.length ? (
+            <>
+              <Section title="Today" testID="sec-today" />
+              <DayList day={today} now={live} next={next} />
+            </>
+          ) : null}
           {tomorrow ? (
             <>
               <Section title="Tomorrow" testID="sec-tomorrow" />
-              {tomorrow.list.length || tomorrow.partial ? null : <Empty>{`${empty}.`}</Empty>}
-              <DayList day={tomorrow} now={now} next={null} />
+              {tomorrow.list.length ? <DayList day={tomorrow} now={live} next={null} /> : <Empty>{live ? `${nothing(days, "tomorrow")}.` : "Nothing on it when this came."}</Empty>}
             </>
           ) : null}
         </>
@@ -83,7 +82,3 @@ export default function Days() {
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  why: { marginTop: SPACE.lg, gap: SPACE.lg },
-});
