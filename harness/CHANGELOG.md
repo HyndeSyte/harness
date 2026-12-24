@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.29.11
+
+- **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.
+- **What you sent after it is read too.** If you wrote more before Cain handed the change over, that read also gets those messages (yours only, at most 10) and is asked whether any of them takes the request back or changes it. "what's for dinner" changes nothing; "actually never mind" makes it a card. If one of them can't be read as plain words (a picture, a forward, more than 10), it's a card.
+- **If the event changed while this was happening,** nothing is written and the change comes on a fresh card for your tap, with the event as it is now.
+- **Anything else comes to you as a card.** If that read says no, quotes something you didn't write, or doesn't answer within 8 seconds, the change waits for your tap, and the card says which it was. It can only add a card, never take one away.
+- **What leaves your Pi for this:** your words for that one request, your own messages after it up to the handover, the change, and the event it moves or removes. It goes to Anthropic only. Nothing of Cain's, no mail and no other event.
+- **Its cost has its own ceiling** of 5 dollars a month, and the settings page shows this month's count: asked, agreed, sent to a card, no answer.
+- Cards you tap, "undo that", dates from your mail and Family adds are not touched.
+
 ## 0.29.10
 
 - **Nothing looks different yet.** This is groundwork for answering from your site: Harness now keeps its own list of the devices you added. Nothing uses it until the next updates.
