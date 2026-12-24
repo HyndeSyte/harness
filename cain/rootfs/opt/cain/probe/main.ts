@@ -55,6 +55,7 @@
 // (probe/folder.ts): root's, 0700, not a symlink, or the probe refuses and alarms once.
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
+import { uptime } from "node:os";
 import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
 import { heartbeatUrl } from "../security/core";
@@ -72,7 +73,8 @@ import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
 import { relay } from "../data-upkeep";
 import { lateJobs } from "./late";
-import { ran } from "../due";
+import { KEPT, type Mark, MARKS, ran } from "../due";
+import { dueJobs } from "./due";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -128,7 +130,7 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     // has stopped his session itself (the run script's hold and breach_stop end it without rewriting the mode file).
     c1Marks: [e.PROBE_C1 ?? "/data/c1", e.PROBE_C1_RUN ?? "/run/cain"],
     // Late cloud jobs (late.ts): Cain's file of each run, who was told of it, and the lines typed to him.
-    jobs: e.JOBS_DIR ?? "/data/jobs", late: join(D, "late.json"), relay: e.RELAY_QUEUE ?? "/data/relay.queue",
+    jobs: e.JOBS_DIR ?? "/data/jobs", late: join(D, "late.json"), due: join(D, "due.json"), relay: e.RELAY_QUEUE ?? "/data/relay.queue",
     // His session's log (session.sh's stderr): its last line goes into an exit alarm, plain and short.
     sessionLog: e.PROBE_SESSION_LOG ?? "/data/session.log",
     proc: e.PROBE_PROC ?? "/proc",
@@ -1207,12 +1209,36 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
   } catch { return false; }
 }
 
+// Whether Cain can answer now, as the pass just before kept it: "stopped" by the App (heldAt, or its own stopped mode), or
+// "away": at a usage limit, frozen or signed out, which Dane has an alarm of already.
+export function cainOut(p: Paths, mode: string): "" | "stopped" | "away" {
+  if (mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined) return "stopped";
+  return exists(p.signinTold) || readStuck(p).raised !== undefined ? "away" : "";
+}
 const LATE_MENDED: { at?: number } = {};
-// stopped: as the pass just before found it (heldAt), or the App's own stopped mode.
 export function checkLate(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"]): void {
   checkFolder(p.dir);
-  lateJobs({ now, tz, dir: p.jobs, stopped: mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined,
+  const out = cainOut(p, mode);
+  lateJobs({ now, tz, dir: p.jobs, stopped: out === "stopped", away: out === "away",
     file: p.late, write: writeWhole, mended: LATE_MENDED,
+    relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
+}
+// A late job's loop starts its command again once that ends: what the loop runs now is stopped. Only a loop of the run
+// script's own (its parent, as the mark says), never another process that got its number.
+export function restartJob(m: Pick<Mark, "pid" | "parent">, hard: boolean, proc = "/proc", kill: (pid: number, sig: NodeJS.Signals) => unknown = process.kill): boolean {
+  try {
+    const parent = (pid: string | number) => { try { return Number(readFileSync(`${proc}/${pid}/stat`, "utf8").replace(/^.*\) \S /s, "").split(" ")[0]); } catch { return 0; } };
+    if (m.pid < 2 || parent(m.pid) !== m.parent) return false;
+    const kids = readdirSync(proc).filter((n) => /^\d+$/.test(n) && parent(n) === m.pid).map(Number);
+    for (const k of kids) try { kill(k, hard ? "SIGKILL" : "SIGTERM"); } catch { /* it ended meanwhile */ }
+    return kids.length > 0;
+  } catch { return false; }
+}
+const DUE_CLOCK = {};
+export function checkDue(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"], marks = MARKS): void {
+  checkFolder(p.dir);
+  dueJobs({ now, upMs: uptime() * 1000, tz, marks, kept: KEPT, file: p.due, write: writeWhole, clock: DUE_CLOCK,
+    out: cainOut(p, mode) !== "", restart: restartJob,
     relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
 }
 // The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.
@@ -1252,6 +1278,7 @@ if (import.meta.main) {
         eachCheck(noticeCall(p), [
           ["the start count", () => { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }],
           ["the late jobs check", () => checkLate(p, Date.now(), tz, mode(), noticeCall(p))],
+          ["the late App jobs check", () => checkDue(p, Date.now(), tz, mode(), noticeCall(p))],
         ]);
         ran();
         await restOf(p, () => look(true));

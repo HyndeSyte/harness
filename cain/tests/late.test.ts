@@ -15,7 +15,7 @@ setDefaultTimeout(30_000);   // hundreds of passes over real files, on a busy ma
 function rig() {
   const root = mkdtempSync(join(tmpdir(), "late-")), dir = join(root, "jobs"), kept = join(root, "late.json");
   mkdirSync(dir);
-  const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; vanish?: string } = {};
+  const cain: string[] = [], owner: string[] = [], how: { rc?: number; relay?: boolean; keep?: boolean; stopped?: boolean; away?: boolean; vanish?: string } = {};
   let mended: { at?: number } = {};
   const stamp = (name: string, t: number) => utimesSync(join(dir, name), t / 1000, t / 1000);
   return { dir, kept, cain, owner, how, stamp, restart: () => { mended = {}; },
@@ -24,7 +24,7 @@ function rig() {
     // Passes every 5 minutes from one moment to another, both included; how many lines each heard in them.
     run: (from: number, to = from) => {
       const was = [cain.length, owner.length];
-      for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped,
+      for (let now = from; now <= to; now += 5 * MIN) lateJobs({ now, tz: TZ, dir, log: () => {}, stopped: !!how.stopped, away: !!how.away,
         get file() { if (how.vanish) rmSync(join(dir, how.vanish), { force: true }); return kept; }, mended,
         write: (f, j) => { if (how.keep === false) throw new Error("full"); writeFileSync(f, j); },
         relay: (t) => { cain.push(t); if (how.relay === false) throw new Error("full"); },
@@ -255,6 +255,33 @@ test("the loop runs both checks after each pass, in one round", () => {
   const src = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/probe/main.ts"), "utf8"), loop = src.slice(src.indexOf("for (;;) {", src.indexOf('cmd === "loop"')));
   const at = ["await look(false);", "eachCheck(noticeCall(p), [", '["the start count", ', '["the late jobs check", () => checkLate(p, Date.now(), tz, mode(), noticeCall(p))]', "await restOf(p, "].map((x) => loop.indexOf(x));
   expect(at.every((x, i) => x > (at[i - 1] ?? 0))).toBe(true);
+});
+
+test("while he is at a limit, frozen or signed out nothing is said to either; once back Cain hears first, and has his 2 hours", () => {
+  const r = rig();
+  r.job("cse_a", T); r.how.away = true;
+  expect(r.run(T, T + 9 * H)).toEqual([0, 0]);
+  r.how.away = false;
+  expect(r.run(T + 9 * H + 5 * MIN, T + 11 * H)).toEqual([1, 0]);
+  // Told, and then away: his 2 hours start when he is back.
+  r.how.away = true;
+  expect(r.run(T + 11 * H + 5 * MIN, T + 23 * H)).toEqual([0, 0]);
+  r.how.away = false;
+  expect(r.run(T + 23 * H + 5 * MIN, T + 24 * H + 55 * MIN)).toEqual([0, 0]);
+  expect(r.run(T + 25 * H)[1]).toBe(1);
+});
+
+test.skipIf(process.platform === "win32")("a limit, a freeze and a sign-out, as the probe keeps each, hold both lines back", () => {
+  const root = mkdtempSync(join(tmpdir(), "late-away-")), p = paths({ PROBE_DIR: join(root, "probe"), PROBE_RUN: join(root, "run"), JOBS_DIR: join(root, "jobs"), RELAY_QUEUE: join(root, "queue") });
+  mkdirSync(p.jobs); mkdirSync(p.dir, { mode: 0o700 }); mkdirSync(p.run, { mode: 0o700 }); writeFileSync(join(p.jobs, "cse_x"), "build | x");
+  for (const [file, text] of [[p.stuck, '{"raised":"usage-limit","at":5,"told":true}'], [p.stuck, '{"raised":"frozen","at":5}'], [p.signinTold, "5\n"]]) {
+    const said: string[] = [], look = () => { writeFileSync(p.late, JSON.stringify({ jobs: { cse_x: { start: T, cain: T } } })); checkLate(p, T + 6 * H, TZ, "own", (...a) => { said.push(a.join(" ")); return 0; }); };
+    writeFileSync(file, text); look();
+    expect([said.length, existsSync(p.relay)]).toEqual([0, false]);
+    rmSync(file); look();
+    expect(said.length).toBe(1);
+    rmSync(p.relay, { force: true });
+  }
 });
 
 test.skipIf(process.platform === "win32")("the probe's own check: when Cain counts as stopped, and one bad file set aside a day", () => {

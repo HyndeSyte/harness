@@ -1,7 +1,7 @@
 // The marks of the App's own repeating jobs (Cain 0.35.13). The run script's job() starts each one and writes
 // /run/cain/due/<job>: how long it may go without finishing well, when it is first late, its loop's pid and the run
 // script's, and what stops for Dane without it. Each time it finishes well /data/due/<job>.ran gets a new time. The
-// probe is to read both. A mark that can't be written never stops the job.
+// probe reads both (probe/due.ts). A mark that can't be written never stops the job.
 import { closeSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { relay } from "./data-upkeep";
 
@@ -18,6 +18,11 @@ export function ran(name = process.env.CAIN_JOB, now = Date.now()): void {
 // Switched off on purpose (a key it needs isn't set): no mark, so never late. The next start marks it again.
 export function off(...inside: string[]): void {
   for (const n of [process.env.CAIN_JOB, ...inside]) if (n) try { rmSync(`${MARKS}/${n}`, { force: true }); } catch { /* as above */ }
+}
+
+// This job finished well within `ms`. The outside heartbeat goes only while the probe does (security/main.ts).
+export function fresh(name: string, ms: number, now = Date.now()): boolean {
+  try { return now - statSync(`${KEPT}/${name}.ran`).mtimeMs < ms; } catch { return false; }
 }
 
 // A round of a job that keeps running, and why it failed (null: it worked; undefined: it failed and another alarm tells

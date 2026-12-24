@@ -11,8 +11,8 @@ const MIN = 60_000;
 export const BUILD_MS = 240 * MIN;    // the longest real one took 229 minutes, his part included
 export const INSTALL_MS = 90 * MIN;   // the longest real one took 54
 export const OWNER_MS = 120 * MIN;    // Cain's time to deal with it before the owner hears
-const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
-const DAY = [7, 22];                  // the owner's hours
+export const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
+export const DAY = [7, 22];                  // the owner's hours
 
 // cain: when he was told. owner: how many sends to the owner may have gone; at 2 it is over. said: the last send.
 // guess: the start is only when it was first seen, as the file's own time was ahead of the clock then.
@@ -34,12 +34,13 @@ export interface LateDeps {
   file: string; write: (path: string, text: string) => void;   // what was told, written whole
   mended: { at?: number };                     // when this process last set a bad file aside
   stopped: boolean;                            // the App has his session stopped: nothing he could do now
+  away: boolean;                               // a limit, a freeze or a sign-out, each with its own alarm: wait
   relay: (text: string) => void;               // a line into Cain's session
   say: (line: string) => number;               // notice.sh say: 0 it went, NOT_SENT it didn't, else it may have
   log: (m: string) => void;
 }
 
-const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
+export const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
 
 // An install's file starts with "ship". One that can't be read counts as a Build: told later, never not at all.
 function isInstall(path: string): boolean {
@@ -92,8 +93,10 @@ export function lateJobs(d: LateDeps): void {
 
   const all = Object.keys(jobs).sort((a, b) => jobs[a].start - jobs[b].start);   // the oldest first, then by name
   const k: Kept = { ...was, jobs }, open = hour >= DAY[0] && hour < DAY[1] && (!k.said || Math.abs(now - k.said) >= GAP_MS);
+  // He can't look now, and Dane heard why: nothing is said, and he gets his 2 hours once he is back.
+  if (d.away) for (const n of all) if (jobs[n].cain && (jobs[n].owner ?? 0) < 2) jobs[n].cain = now;
   const due = open ? all.filter((n) => jobs[n].cain && now - jobs[n].cain! >= OWNER_MS && (jobs[n].owner ?? 0) < 2) : [];
-  const late = all.filter((n) => !jobs[n].cain && now - jobs[n].start >= (install.has(n) ? INSTALL_MS : BUILD_MS));
+  const late = all.filter((n) => !d.away && !jobs[n].cain && now - jobs[n].start >= (install.has(n) ? INSTALL_MS : BUILD_MS));
   // Kept before anything is sent: when that fails nothing goes out, rather than the same line every pass.
   for (const n of late) jobs[n].cain = now;
   for (const n of due) { jobs[n].owner = (jobs[n].owner ?? 0) + 1; k.said = now; }
