@@ -4,7 +4,7 @@
 
 - **Nothing looks different yet.** This is the calendar's half of changing your calendar from your site. It does nothing until Cain's update after it is installed.
 - **A change typed on your site counts only when a device you added signed it.** Harness checks that itself and never takes Cain's word for it.
-- **With no card only when the device signed your very words.** Your site's page signs what you typed along with the message, and Harness checks it. If the words were changed on the way, nothing happens. From a page that doesn't sign them yet, every change waits on a card for your tap.
+- **With no card only when the device signed your very words.** Your site's page has the device sign what you typed, and Harness checks it (96 bits). Until your site has that page, a change typed there still comes as a card in Discord, as today. Once a device's page has signed your words, a message from it without them changes nothing: Cain tells you to reload your site and send it again.
 - **Kept tight.** One event on your own calendar a message, within 5 minutes of your typing it, and the same message never counts twice. Family, a whole repeating series and events with guests stay in Discord. One day of a repeating event can be changed.
 - **Checked again right before the change.** The device must still be added, and your thumbs up must still be on its message in Discord. Take the thumbs up off and that device can change nothing.
 - **A device you removed stays removed.** If a device is taken off your site and later shows up as added again, it can change nothing until you give a thumbs up to a new message. Harness asks at most once a day for one device.

@@ -1607,6 +1607,7 @@ class CalendarChange:
         # A change that rests on a message from his site (site_words.py): its events are found on his own calendar
         # only (_pool), and right before its write `site_gate(device, message)` says why it can't go now, or "".
         self._own_only = False
+        self.site_tells = True          # a site_tell row may be kept (controller._site_tell reads only then)
         self.site_gate: Callable[[str, str], str] | None = None
         self.write_timeout_s = WRITE_TIMEOUT_S
         self.write_deadline_s = WRITE_DEADLINE_S
@@ -6162,6 +6163,7 @@ class CalendarChange:
                 if failed:
                     what = ("Only part of a change went through" + (f": {what}" if what else "")
                             + (f" (it went through on {' and '.join(dict.fromkeys(partly))})" if partly else ""))
+                self.site_tells = True
                 self.ledger.set_meta(f"site_tell:{p['id']}", json.dumps(
                     {"text": site_words.told_text(site, render.plain(what) + "."), "at": now}), db)
         log.info("calendar change job %s: %s, %d of %d part(s) done, %d write(s)",
@@ -9596,6 +9598,7 @@ class CalendarChange:
         which device and what it was sent). controller._site_tell says it once the undo has settled. `held`: kept
         while paused, to be said as such."""
         if site is not None:
+            self.site_tells = True
             self.ledger.set_meta(f"site_tell:undo:{pid}", json.dumps(
                 {"mark": site, "words": what, "at": iso(self.ledger.now()), **({"held": True} if held else {})}), db)
 

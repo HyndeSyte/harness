@@ -3480,7 +3480,7 @@ class Controller:
         try:
             s = site_words.read(proof, self.ledger.now())
         except site_words.NotHis as why:
-            h.finish("refused", f"Not taken as his message from his site: {why}. Nothing changed.")
+            h.finish("refused", f"Not taken as his message from his site: {scrub.scrub(str(why))}. Nothing changed.")
             return None
         why = site_words.limits(params) if params is not None else ""
         if why:
@@ -3501,6 +3501,14 @@ class Controller:
             return None
         if not cleared:
             h.finish("refused", site_words.REMOVED if devices.is_removed(s.device) else site_words.WAITING)
+            return None
+        if s.bound:
+            devices.signs(s.device, seen=True)
+        elif params is None or devices.signs(s.device):
+            # Words his device didn't sign. Nothing is written on them with no card: an undo never, and a change
+            # never once this device's page has signed its words (so this is a page still open from before, or
+            # words changed on the way). A device that never has gets what it got before: his card in Discord.
+            h.finish("refused", site_words.RELOAD if devices.signs(s.device) else site_words.NO_UNDO)
             return None
         if not site_words.once(self.ledger, s, str(m["id"])):
             h.finish("refused", "That signed message from his site was already used for another one, so nothing "
@@ -3536,9 +3544,13 @@ class Controller:
         _finish) or with the undo (site_tell:undo:<proposal>, said once the undo has settled, as it went), and
         stays until Discord took it: tried again every SITE_TELL_AGAIN, with one health item while any has waited
         SITE_TELL_LATE."""
+        cc = self.calendar_change
+        if not cc.site_tells:
+            return                           # no line is kept: nothing is read (calendar_change sets it when one is)
         rows = self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'site_tell:%' ORDER BY key").fetchall()
         now = self.ledger.now()
         late = False
+        left = 0
         for row in rows:
             try:
                 kept = json.loads(row["value"])
@@ -3582,8 +3594,10 @@ class Controller:
             if not text and not waits:
                 with self.ledger.tx() as db:
                     db.execute("DELETE FROM meta WHERE key=?", (row["key"],))
-            elif now - at >= SITE_TELL_LATE:
-                late = True                      # a line not out, or an undo still not settled
+            else:
+                left += 1
+                late = late or now - at >= SITE_TELL_LATE    # a line not out, or an undo still not settled
+        cc.site_tells = left > 0
         sync = self.sync
         if sync is not None and late != self._site_tell_ill:
             try:

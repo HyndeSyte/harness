@@ -178,6 +178,10 @@ def told_text(mark: dict, what: str) -> str:
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
 
 
+RELOAD = ("Not done: his site's page didn't sign his words, and that device's page has signed them before. Tell "
+          "him to reload his site and send it again. Nothing changed.")
+NO_UNDO = ("Not undone: his site's page doesn't sign his words yet, so his site can't undo. He can say undo in "
+           "Discord. Nothing changed.")
 REMOVED = ("Not done: that device was removed from his site, so it needs his thumbs up again on a new message in "
            "his Discord DM. That message comes at most once a day for one device. Nothing changed.")
 WAITING = ("Not done: that device isn't cleared to change his calendar from his site. A message in his Discord DM "

@@ -58,7 +58,8 @@ class Device:
         said = {"about": about, "text": text}
         if not old_page:
             said["salt"] = hashlib.sha256(msg["nonce"].encode()).hexdigest()
-            msg = {**msg, "said": site_words.said_digest(said["salt"], about, text)}
+            msg = {**msg, "iv": base64.b64encode(bytes.fromhex(site_words.said_digest(
+                said["salt"], site_words.said_head(msg), about, text))[:12]).decode()}
         signed = json.dumps(msg, sort_keys=True, separators=(",", ":")).encode()
         return {"message": msg, "sig": self.sign(signed), "key": self.key, "label": self.label,
                 "said": said, "added": added}
@@ -445,23 +446,39 @@ def test_a_new_event_cain_titled_with_words_he_didnt_type_waits_for_his_tap(m, s
 
 def test_words_the_link_changed_after_the_device_signed_them_change_nothing(m, site):
     site.cleared()
-    copy = site.types("when is the dentist?")
-    site.proofs[copy]["said"]["text"] = "add the dentist 3 to 4 today"   # the link puts in words of its own
-    out = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
-    assert out["status"] == "refused" and "aren't the ones his device signed" in out["said"], out
-    copy = site.types("add the dentist 3 to 4 today", about="Dentist")
-    site.proofs[copy]["said"]["about"] = None                             # or changes what he had open
-    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "refused"
-    copy = site.types("add the dentist 3 to 4 today")
-    del site.proofs[copy]["said"]["salt"]                                 # or drops the salt of a signed digest
-    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "refused"
-    assert titled(m, "Dentist") == [] and site.told() == []
+    assert site.asks("add the dentist 3 to 4 today", DENTIST)["status"] == "executed"   # this device's page signs
+    for change in ("text", "about", "salt", "no salt"):
+        copy = site.types("move PT to 11:30 today", about="PT")
+        said = site.proofs[copy]["said"]
+        if change == "text":
+            said["text"] = "move PT to 11:30 today please"             # the link puts in words of its own
+        elif change == "about":
+            said["about"] = None                                          # or changes what he had open
+        elif change == "salt":
+            said["salt"] = "00" * 32                                      # or hands over another salt
+        else:
+            del said["salt"]                                              # or says the page didn't sign at all
+        out = m.handover(paired=OWNER, message=copy, change=built(MOVE_PT))
+        assert out["status"] == "refused" and "reload his site and send it again" in out["said"], (change, out)
+        assert not out.get("buttons") and m.gmail_times("pt20261111") != ("11:30", "12:30")
+    # An undo never rests on unsigned words either.
+    copy = site.types("undo that")
+    del site.proofs[copy]["said"]["salt"]
+    assert m.send(Handover(paired=OWNER, undo="last", message=copy))["status"] == "refused"
+    assert len(titled(m, "Dentist")) == 1 and len(site.told()) == 1
+
+
+def test_the_same_words_sent_again_at_another_time_are_signed_anew(m, site):
+    dev = site.pc
+    one = dev.proof(dev.message(m.clock(), "ab" * 16), "add the dentist")
+    two = dev.proof(dev.message(m.clock() - timedelta(seconds=30), "ab" * 16), "add the dentist")
+    assert one["said"]["salt"] == two["said"]["salt"] and one["message"]["iv"] != two["message"]["iv"]
 
 
 def test_a_message_from_a_page_that_doesnt_sign_its_words_gets_a_card_never_an_error(m, site):
     site.cleared()
     copy = site.types("add the dentist 3 to 4 today", old_page=True)
-    assert "said" not in site.proofs[copy]["message"]
+    assert "salt" not in site.proofs[copy]["said"]
     out = m.handover(paired=OWNER, message=copy, change=built(DENTIST))
     assert out["status"] == "waiting for his tap" and titled(m, "Dentist") == [], out
     m.c.outbox.flush()
@@ -562,9 +579,13 @@ def test_the_undo_line_says_how_the_undo_went(m, site):
 
 
 def test_a_page_that_doesnt_sign_its_words_is_told_as_such(m, site):
+    # Before his site's update: the road he has today. Cain proposes, he taps in Discord, and an undo typed on
+    # the site goes nowhere (say it in Discord).
     site.cleared()
+    undo = m.send(Handover(paired=OWNER, undo="last", message=site.types("undo that", old_page=True)))
+    assert undo["status"] == "refused" and "He can say undo in Discord" in undo["said"], undo
     copy = site.types("add the dentist 3 to 4 today", old_page=True)
-    m.handover(paired=OWNER, message=copy, change=built(DENTIST))
+    assert m.handover(paired=OWNER, message=copy, change=built(DENTIST))["status"] == "waiting for his tap"
     m.c.outbox.flush()
     m.tap("Apply")
     for _ in range(3):
@@ -598,7 +619,20 @@ def test_an_undo_asked_while_paused_is_said_as_kept_and_then_as_it_ended(m, site
 def test_a_kept_line_that_doesnt_read_still_tells_him_of_a_change(m, site):
     site.cleared()
     m.ledger.set_meta("site_tell:broken", "{not json")
+    m.cc.site_tells = True                                               # as after a start
     m.c.tick()
     assert [x["content"] for x in site.sent if x["content"].startswith("From your site: a calendar change was made")]
     assert m.ledger.get_meta("site_tell:broken") is None
     assert m.c._site_tell_ill is not None or m.c.sync is None             # known after the first pass
+
+
+def test_no_kept_line_means_no_read_for_one(m, site):
+    site.cleared().asks("add the dentist 3 to 4 today", DENTIST)
+    for _ in range(3):
+        m.c.tick()
+    assert len(site.told()) == 1 and m.cc.site_tells is False
+    seen = []
+    m.ledger.db.set_trace_callback(seen.append)
+    m.c._site_tell()
+    m.ledger.db.set_trace_callback(None)
+    assert seen == []
