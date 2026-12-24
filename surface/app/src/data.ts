@@ -5,9 +5,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
-import { focusManager, onlineManager, QueryClient, useQuery, type Query } from "@tanstack/react-query";
+import type { Persister } from "@tanstack/react-query-persist-client";
+import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
+import { cacheWithoutSpent } from "./calendar-keep";
 import { config } from "./config";
 import { loadSnapshot, toBoard, type Board, type Reason } from "./snapshot";
 import { isStale } from "./time";
@@ -40,6 +42,9 @@ export async function fetchBoard(): Promise<Board> {
 // whole wait already (snapshot.ts, LOAD_LIMIT): it says so with Retry, and the next refresh tries again.
 const retryable = (e: unknown) => e instanceof LoadError && (e.reason === "offline" || e.reason === "unreadable");
 
+// A read stamped ahead of this clock was made while the clock was wrong, so it is no fresh one: asked again at once.
+const again = (q: Query) => (q.state.dataUpdatedAt > Date.now() ? "always" : true);
+
 export function makeQueryClient() {
   return new QueryClient({
     defaultOptions: {
@@ -47,7 +52,8 @@ export function makeQueryClient() {
         gcTime: 7 * DAY,
         staleTime: 60_000,
         refetchInterval: 5 * 60_000,
-        refetchOnWindowFocus: true,
+        refetchOnMount: again,
+        refetchOnWindowFocus: again,
         refetchOnReconnect: true,
         // Always run the fetch, so an offline device gets the offline line rather than a paused query.
         networkMode: "always",
@@ -57,7 +63,32 @@ export function makeQueryClient() {
   });
 }
 
-export const persister = createAsyncStoragePersister({ storage: AsyncStorage, key: "cain-app-cache" });
+// The app's cache in the device's storage. A copy of his calendar past its time never comes back out of it, and is gone
+// from it at once, not at the next save. The library spaces its saves by the device's clock, so once that is set back it
+// would hold every save until the old time comes round: a new saver takes over then, and the one before saves nothing more.
+export function makePersister(): Persister {
+  let turn = 0;
+  let last = 0;
+  const saver = () => {
+    const mine = ++turn;
+    return createAsyncStoragePersister({ storage: { ...AsyncStorage, setItem: async (k: string, v: string) => (mine === turn ? AsyncStorage.setItem(k, v) : undefined) }, key: "cain-app-cache" });
+  };
+  let cache = saver();
+  const persistClient: Persister["persistClient"] = (c) => {
+    const now = Date.now();
+    if (now < last) cache = saver();
+    last = now;
+    return cache.persistClient(c);
+  };
+  const restoreClient = async () => {
+    const had = await cache.restoreClient();
+    const left = had && cacheWithoutSpent(had);
+    if (left && left !== had) void persistClient(left);
+    return left;
+  };
+  return { persistClient, restoreClient, removeClient: () => cache.removeClient() };
+}
+export const persister = makePersister();
 // Only a query holding a board is saved: a refresh that fails leaves its error on the query, and saving
 // that would overwrite the last good snapshot with nothing.
 export const persistOptions = {
@@ -69,16 +100,35 @@ export const persistOptions = {
 
 // Online and focus come from the device: NetInfo (navigator.onLine on web) and the app's state on native.
 let wired = false;
+let lostAt: number | null = null; // when the device last said it lost its signal
 export function wireDevice() {
   if (wired) return;
   wired = true;
-  onlineManager.setEventListener((setOnline) => NetInfo.addEventListener((s) => setOnline(s.isConnected !== false)));
+  onlineManager.setEventListener((setOnline) =>
+    NetInfo.addEventListener((s) => {
+      const lost = s.isConnected === false;
+      lostAt = lost ? (lostAt ?? Date.now()) : null;
+      setOnline(!lost);
+    }),
+  );
   if (Platform.OS !== "web") {
     focusManager.setEventListener((handleFocus) => {
       const sub = AppState.addEventListener("change", (s) => handleFocus(s === "active"));
       return () => sub.remove();
     });
   }
+}
+
+// Whether to say there is no signal. The device's word is only a hint (an iPhone's Home Screen app can go on saying so
+// once it is back), so everything on screen is read again when it comes, and a read that got through since (`readAt`)
+// wins over it.
+export function useNoSignal(readAt: number): boolean {
+  const client = useQueryClient();
+  const lost = useNetInfo().isConnected === false;
+  useEffect(() => {
+    if (lost) void client.refetchQueries({ type: "active" }, { cancelRefetch: false });
+  }, [lost, client]);
+  return lost && !(lostAt !== null && readAt > lostAt);
 }
 
 // The minute clock, for "Updated", the date and every "N days ago". It also ticks the moment the app
@@ -140,7 +190,7 @@ export interface BoardState {
 
 export function useBoard(): BoardState {
   const q = useQuery({ queryKey: BOARD_KEY, queryFn: fetchBoard });
-  const net = useNetInfo();
+  const lost = useNoSignal(q.dataUpdatedAt);
   const now = useNow();
   const [pulling, setPulling] = useState(false);
   const refetch = q.refetch;
@@ -154,7 +204,7 @@ export function useBoard(): BoardState {
   }, [refetch]);
   const board = q.data ?? null;
   const reason = q.error instanceof LoadError ? q.error.reason : q.error ? "unreadable" : null;
-  return { board, condition: conditionOf(board, reason, q.isPending && !q.error, net.isConnected === false, now), reason, refreshing: pulling, now, refresh };
+  return { board, condition: conditionOf(board, reason, q.isPending && !q.error, lost, now), reason, refreshing: pulling, now, refresh };
 }
 
 export function conditionOf(board: Board | null, reason: Reason | null, pending: boolean, deviceOffline: boolean, now: Date): Condition {

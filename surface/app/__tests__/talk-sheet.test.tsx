@@ -439,12 +439,37 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postTimed(async () => ({ ok: false, failure: "busy" }), e, 1000)).toEqual({ ok: false, failure: "busy" });
     expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
-    // With no connection at the tap it is a plain failure, and nothing is posted.
-    const post = jest.fn();
+    // The phone's word that it has no connection only names a failure: it is tried all the same.
     const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-    expect(await postTimed(post, e, 1000)).toEqual({ ok: false, failure: "offline" });
-    line.mockRestore();
-    expect(post).not.toHaveBeenCalled();
+    try {
+      expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
+      expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "offline" });
+      expect(await postTimed(async () => ({ ok: false, failure: "signin" }), e, 1000)).toEqual({ ok: false, failure: "signin" });
+      expect(await postTimed(() => new Promise(() => {}), e, 5)).toEqual({ ok: false, failure: "unconfirmed" });
+    } finally {
+      line.mockRestore();
+    }
+  });
+
+  test("with no signal it says it didn't send; Send again goes though the phone still says there is none", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    try {
+      const d = await storedDevice();
+      live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
+      await flush();
+      await open();
+      fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+      type("Hello");
+      fireEvent.click(screen.getByTestId("talk-send"));
+      await flush();
+      const nonce = bodies()[0].message.nonce;
+      expect(text(`talk-sent-${nonce}-status`)).toBe("You're offline, so it didn't send.");
+      fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
+      await flush();
+      expect([bodies()[1].message.nonce, text(`talk-sent-${nonce}-status`)]).toEqual([nonce, "Sent. On its way to Cain."]);
+    } finally {
+      line.mockRestore();
+    }
   });
 
   test("a second tap while a send is in flight sends nothing more; Send and Send again wait until it settles", async () => {

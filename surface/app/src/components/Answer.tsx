@@ -22,9 +22,6 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
 // Shown above the rows while this device isn't set up to answer and some row could be answered here. The Talk
 // sheet shows it too (force, its own test id prefix and words), when he taps Send on a device not added yet, and the
 // calendar's page (`to`: what adding is for there). The steps and the OK they wait for are the same everywhere.
-// Whether the card has anything to show: it has nothing on a device that is added, or while that is still being read.
-export const settable = (a: Pick<Answering, "phase" | "enrollment">) => a.phase === "none" || a.phase === "busy" || (a.phase === "waiting" && !!a.enrollment);
-
 export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Answer from here", to }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string; to?: string }) {
   const theme = useTheme();
   const a = useAnswering();

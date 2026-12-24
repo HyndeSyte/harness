@@ -8,8 +8,9 @@ import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
 import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, plusDays, times, todayAt } from "../src/calendar";
-import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
-import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
+import { CALENDAR_KEY } from "../src/calendar-keep";
+import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
+import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
@@ -232,16 +233,20 @@ describe("Home's row", () => {
     // At home "Tomorrow" is the date, so its time needs none.
     expect(row(new Date(2027, 0, 5, 9, 0), "UTC", new Date(2027, 0, 6, 19, 0))).toBe("Tomorrow: Dinner at 7:00 PM. As of 8:59 AM.");
   });
-  test("a device that is added, or half way there, is never told to add itself", () => {
-    const line = (phase: Answering["phase"]) => {
+  test("Home says a device is added only when home's list has it, and to add it only when the page has the card for that", () => {
+    const line = (state: Calendar["state"], over: Partial<Answering>) => {
       cleanup();
       setBoard(now);
-      render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, phase }}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "add" }}>{page(<Home />)}</CalendarContext.Provider></AnsweringContext.Provider>);
-      return text("calendar-row");
+      render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, ...over }}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state }}>{page(<Home />)}</CalendarContext.Provider></AnsweringContext.Provider>);
+      return text("calendar-row").replace("Your calendar", "");
     };
-    expect(line("none")).toBe("Your calendarAdd this device to see it here.");
-    expect(line("ready")).toBe("Your calendarThis device is added. Your calendar shows here once it comes.");
-    expect(line("waiting")).toBe("Your calendarFinish adding this device to see it here.");
+    expect([line("add", { phase: "none" }), line("add", { phase: "busy" })]).toEqual(Array(2).fill("Add this device to see it here."));
+    expect(line("add", { phase: "ready" })).toBe("This device is added. Your calendar shows here once it comes.");
+    expect(line("add", { phase: "waiting", enrollment: "home" })).toBe("Finish adding this device to see it here.");
+    expect([line("add", { phase: "waiting" }), line("add", { phase: "loading" })]).toEqual(Array(2).fill("It shows here as soon as it comes."));
+    expect(line("add", { phase: "off" })).toBe("This browser can't open it. It shows on devices you've added.");
+    const off = "This device was removed, so your calendar isn't kept on it.";
+    expect([line("removed", { phase: "none", note: "removed" }), line("removed", { phase: "ready" }), line("removed", { phase: "loading" })]).toEqual([`${off} Add it again to see it here.`, off, off]);
   });
   test("away from home it says no today or tomorrow", () => {
     const t = new Date("2027-01-06T03:00:00Z");
@@ -267,9 +272,8 @@ describe("Home's row", () => {
     expect(label("calendar-row")).toBe("Calendar. Next here: Dentist at 10:30 AM. Leave by 10:05 AM. Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. Work times aren't here yet. As of 8:59 AM.");
     tap("calendar-row");
     expect(mockPush).toHaveBeenCalledWith("/days");
-    const add = "Your calendarAdd this device to see it here.";
     for (const [state, reason, says] of [
-      ["off", null, null], ["opening", null, null], ["add", null, add], ["removed", null, add],
+      ["off", null, null], ["opening", null, null],
       ["none", "signin", "Your calendarYour sign-in ran out."],
       ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
       ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
@@ -310,7 +314,8 @@ describe("the page", () => {
     expect(at("add", { phase: "busy" })).toEqual([true, null]);
     expect(at("add", { phase: "waiting", enrollment: "home" })).toEqual([true, null]);
     expect(at("add", { phase: "ready" })).toEqual([false, "This device is added. Your calendar shows here once it comes."]);
-    for (const over of [{ phase: "waiting" }, { phase: "loading" }, { phase: "off" }] as const) expect(at("add", over)).toEqual([false, "Checking whether this device is added…"]);
+    for (const over of [{ phase: "waiting" }, { phase: "loading" }] as const) expect(at("add", over)).toEqual([false, "It shows here as soon as it comes."]);
+    expect(at("add", { phase: "off" })).toEqual([false, "This browser can't open it. It shows on devices you've added."]);
     expect(at("removed", { phase: "none", note: "removed" })).toEqual([true, "This device was removed, so your calendar isn't kept on it."]);
   });
 
@@ -525,6 +530,14 @@ describe("this device's copy", () => {
   const ID = "0123456789abcdef";
   const today = new Date();
   const real = globalThis.fetch;
+  // How far this device's clock is from the one the test runs on.
+  const clock = Date.now;
+  let ahead = 0;
+  beforeEach(() => {
+    ahead = 0;
+    Date.now = () => clock() + ahead;
+  });
+  afterEach(() => void (Date.now = clock));
   let over = () => {};
   const Grab = () => ((over = useAnswering().startOver), null);
   afterEach(() => void (globalThis.fetch = real));
@@ -534,7 +547,7 @@ describe("this device's copy", () => {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } });
     client.setQueryData(BOARD_KEY, board(listed));
     const answer = { now: await first(s) };
     if (held) client.setQueryData([...CALENDAR_KEY, ID], held());
@@ -631,6 +644,26 @@ describe("this device's copy", () => {
     }
     await x.again(await x.s.seal("Zebra trot", 7, 0));
     await waitFor(() => expect(shows("Zebra trot")).toBe(true), { timeout: 10_000 });
+  });
+
+  test("the phone's word that there is no signal gives way to a read of the calendar that gets through", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const { addEventListener, useNetInfo } = jest.requireMock("@react-native-community/netinfo") as Record<string, jest.Mock>;
+    const before = useNetInfo.getMockImplementation();
+    wireDevice();
+    const tell = addEventListener.mock.calls[0][0] as (s: { isConnected: boolean }) => void;
+    try {
+      tell({ isConnected: false });
+      useNetInfo.mockReturnValue({ isConnected: false });
+      await x.again({ status: 500 });
+      expect(text("notice-text")).toMatch(/^No signal\./);
+      await x.again(await x.s.seal("Zebra run", 6));
+      await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+      expect(screen.queryByTestId("notice-text")).toBeNull();
+    } finally {
+      tell({ isConnected: true });
+      useNetInfo.mockImplementation(before);
+    }
   });
 
   test("a device whose copy was lost, not wiped, takes the same one again", async () => {
@@ -736,18 +769,21 @@ describe("this device's copy", () => {
       const none = async () => null;
       const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
       const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
-      const open = async (hours: number, answer: unknown, el = <Days />) => {
+      // `site`: the hour by the site's clock, when this device's is wrong. `on`: null, where this browser can't hold the keys.
+      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null } = {}) => {
         cleanup();
+        ahead = hours * HOUR;
         const at = new Date(today.getTime() + hours * HOUR);
         setBoard(at, board);
-        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+        const client = makeQueryClient();
+        client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retry: false } });
         client.setQueryData(BOARD_KEY, board);
         globalThis.fetch = jest.fn(async (url: string) => {
           const a = answer as { status?: number } | null;
           if (url !== "/calendar" || !a) throw new TypeError("Failed to fetch");
-          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a };
+          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a, headers: new Headers({ date: new Date(clock() + site * HOUR).toUTCString() }) };
         }) as never;
-        render(<PersistQueryClientProvider client={client} persistOptions={persistOptions}><AnsweringProvider env={env}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
+        render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister: makePersister() }}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
         await flush();
         await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
         // Past the second the app waits between saves.
@@ -784,11 +820,73 @@ describe("this device's copy", () => {
       const w = await world();
       expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
       expect(await w.open(-30, OFFLINE)).toEqual({ shown: false, kept: false });
+      expect(text("heading")).toBe(WRONG);
+    }, 60_000);
+
+    const WRONG = "This device's clock is wrong";
+    test.each([["2 hours slow", -2], ["4 days fast", 96]])("a clock %s: it says the clock is wrong and what to do, never that a new copy is too old, and shows it once the clock is right", async (_, off) => {
+      const w = await world();
+      const wrong = () => {
+        expect([text("heading"), text("why")]).toEqual([WRONG, "This device's date or time is wrong, so your calendar can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself."]);
+        expect(screen.queryByTestId("notice")).toBeNull();
+      };
+      // From nothing, then with a copy held from when the clock was right.
+      for (let i = 0; i < 2; i++) {
+        expect(await w.open(off, w.parcel, <Days />, { site: 0 })).toEqual({ shown: false, kept: false });
+        wrong();
+        expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      }
+      await w.open(off, w.parcel, <Home />, { site: 0 });
+      expect(text("calendar-row")).toBe(`${WRONG}Set its date and time to automatic in its settings, and your calendar shows here.`);
+    }, 90_000);
+
+    test("the browser says there is no signal while the site answers: new days take the place of the too-old line at once, with no word of a signal", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      const { addEventListener, useNetInfo } = jest.requireMock("@react-native-community/netinfo") as Record<string, jest.Mock>;
+      const before = useNetInfo.getMockImplementation();
+      wireDevice();
+      const tell = addEventListener.mock.calls[0][0] as (s: { isConnected: boolean }) => void;
+      try {
+        tell({ isConnected: false });
+        useNetInfo.mockReturnValue({ isConnected: false });
+        expect(await w.open(73, OFFLINE)).toEqual({ shown: false, kept: false });
+        expect(text("heading")).toBe(GONE);
+        expect(await w.open(73.01, await w.from(73))).toEqual({ shown: true, kept: true });
+        expect(screen.queryByTestId("notice")).toBeNull();
+      } finally {
+        tell({ isConnected: true });
+        useNetInfo.mockImplementation(before);
+      }
+    }, 60_000);
+
+    test("a clock a few minutes out is not called wrong when home has been silent for three days", async () => {
+      const w = await world();
+      await w.open(73, w.parcel, <Days />, { site: 72.9 });
+      expect([text("heading"), text("why")]).toEqual([GONE, WHY_OLD]);
+    }, 60_000);
+
+    test("one past its time is neither opened nor kept as it comes in", async () => {
+      const w = await world();
+      ahead = 73 * HOUR;
+      const [opens, raise] = [jest.fn(), jest.fn()];
+      const got = await fetchParcel(ID, { get: () => 0, raise }, undefined, opens, async () => ({ ok: true, status: 200, json: async () => w.parcel }));
+      expect([got, opens.mock.calls.length, raise.mock.calls.length]).toEqual([{ parcel: null, stopped: false, gone: { at: w.parcel.at, clock: false } }, 0, 0]);
+    }, 60_000);
+
+    test("it goes from the app's cache as that is read back, where nothing of the calendar runs", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect((await w.open(71, OFFLINE, <Home />, { on: null })).kept).toBe(true);
+      expect((await w.open(73, OFFLINE, <Home />, { on: null })).kept).toBe(false);
+      // What else was saved stays.
+      expect(await AsyncStorage.getItem("cain-app-cache")).toContain('"queryKey":["board"]');
     }, 60_000);
 
     test("one left on the screen goes when its time comes", async () => {
       const x = await start((s) => s.seal("Zebra walk", 5));
-      setBoard(new Date(today.getTime() + 73 * HOUR));
+      ahead = 73 * HOUR;
+      setBoard(new Date(today.getTime() + ahead));
       await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: "feedfeedfeedfeed", label: "Tablet" }] }));
       await flush();
       expect([shows("Zebra walk"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);

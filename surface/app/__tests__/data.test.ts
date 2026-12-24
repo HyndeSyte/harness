@@ -1,6 +1,9 @@
-import { dehydrate, QueryClient } from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
+import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { BOARD_KEY, LoadError, makeQueryClient, persistOptions, useNow } from "../src/data";
+import { createElement, type ReactNode } from "react";
+import { BOARD_KEY, LoadError, makePersister, makeQueryClient, persistOptions, useBoard, useNow, wireDevice } from "../src/data";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard } from "../src/snapshot";
 
@@ -33,6 +36,76 @@ describe("the saved cache keeps the last good board", () => {
 test("a read that took too long is not tried again on its own, so its wait is never tripled; a lost network is", () => {
   const retry = makeQueryClient().getDefaultOptions().queries!.retry as (n: number, e: unknown) => boolean;
   expect([retry(0, new LoadError("slow")), retry(0, new LoadError("offline"))]).toEqual([false, true]);
+});
+
+test("once this device's clock is set back, a read made ahead of it is asked again, and the cache is saved again at once", async () => {
+  const real = Date.now;
+  const from = real();
+  const at = (days: number) => void (Date.now = () => real() + days * 86_400_000);
+  const saved = async () => JSON.parse((await AsyncStorage.getItem("cain-app-cache"))!).buster;
+  const save = (p: ReturnType<typeof makePersister>, buster: string) => void p.persistClient({ timestamp: from, buster, clientState: { mutations: [], queries: [] } });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const { refetchOnMount, refetchOnWindowFocus } = makeQueryClient().getDefaultOptions().queries! as Record<string, (q: unknown) => unknown>;
+    const read = { state: { dataUpdatedAt: from + 4 * 86_400_000 } };
+    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual(["always", "always"]);
+    at(5);
+    expect([refetchOnMount(read), refetchOnWindowFocus(read)]).toEqual([true, true]);
+    const p = makePersister();
+    save(p, "first");
+    await wait(50);
+    save(p, "held"); // waits its second out, by the fast clock
+    at(0);
+    save(p, "last");
+    await wait(1_200);
+    expect(await saved()).toBe("last");
+  } finally {
+    Date.now = real;
+    await AsyncStorage.clear();
+  }
+});
+
+// An iPhone's Home Screen app can go on saying there is no signal after it is back.
+test("no signal by the phone's word alone gives way to a read that gets through, and is asked about at once", async () => {
+  wireDevice();
+  const tell = (NetInfo.addEventListener as jest.Mock).mock.calls[0][0] as (s: { isConnected: boolean }) => void;
+  const before = (useNetInfo as jest.Mock).getMockImplementation();
+  const phone = (isConnected: boolean) => {
+    tell({ isConnected });
+    (useNetInfo as jest.Mock).mockReturnValue({ isConnected });
+  };
+  const read = (globalThis.fetch = jest.fn(() => new Promise<Response>(() => {})));
+  jest.useFakeTimers({ now: new Date("2026-12-03T14:00:00Z") });
+  const board = toBoard(makeFixture(new Date()));
+  const c = makeQueryClient();
+  c.setQueryData(BOARD_KEY, board);
+  try {
+    const { result, rerender, unmount } = renderHook(() => useBoard(), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: c }, children) });
+    expect([result.current.condition, read.mock.calls.length]).toEqual(["ready", 0]);
+    jest.advanceTimersByTime(1000);
+    phone(false);
+    rerender();
+    expect([result.current.condition, read.mock.calls.length]).toEqual(["offline", 1]);
+    jest.advanceTimersByTime(1000);
+    act(() => {
+      c.setQueryData(BOARD_KEY, { ...board });
+      jest.advanceTimersByTime(1);
+    });
+    expect(result.current.condition).toBe("ready");
+    // Back, then lost again: that read says nothing about now.
+    phone(true);
+    rerender();
+    jest.advanceTimersByTime(1000);
+    phone(false);
+    rerender();
+    expect(result.current.condition).toBe("offline");
+    unmount();
+  } finally {
+    c.clear();
+    tell({ isConnected: true });
+    (useNetInfo as jest.Mock).mockImplementation(before);
+    jest.useRealTimers();
+  }
 });
 
 describe("the clock catches up when the app comes back", () => {

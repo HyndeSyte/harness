@@ -68,18 +68,19 @@ export const TALK_TIMING = { postMs: TALK_POST_MS, retryMs: boxRetryMs };
 // (the network failed after the request may have gone, or none within TALK_POST_MS): unconfirmed.
 type Outcome = Posted | { ok: false; failure: "unconfirmed" };
 export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEnvelope>[1], ms = TALK_TIMING.postMs): Promise<Outcome> {
-  // With no connection when he taps, it surely didn't go: say so, never "not confirmed yet".
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return Promise.resolve({ ok: false, failure: "offline" });
+  // With no connection when he taps, a post that fails surely didn't go: say so, never "not confirmed yet". It is tried
+  // all the same, since a phone can go on saying so once its signal is back.
+  const lost: Outcome = { ok: false, failure: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "unconfirmed" };
   return new Promise((resolve) => {
     const t = setTimeout(() => resolve({ ok: false, failure: "unconfirmed" }), ms);
     post(ANSWERS_PATH, e).then(
       (p) => {
         clearTimeout(t);
-        resolve(!p.ok && p.failure === "offline" ? { ok: false, failure: "unconfirmed" } : p);
+        resolve(!p.ok && p.failure === "offline" ? lost : p);
       },
       () => {
         clearTimeout(t);
-        resolve({ ok: false, failure: "unconfirmed" });
+        resolve(lost);
       },
     );
   });

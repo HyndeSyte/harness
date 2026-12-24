@@ -44,7 +44,7 @@ export default function Home() {
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
         const plan = roadmapLine(board, state.now);
-        const day = homeRow(calendar, state.now, answering.phase);
+        const day = homeRow(calendar, state.now, answering);
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
