@@ -38,7 +38,7 @@ def test_a_handover_naming_a_site_message_does_nothing(m):
 
 
 def test_a_change_handed_over_for_a_site_message_does_nothing_without_what_his_device_signed(m):
-    # Cain's rules now hand a site calendar change over with the copy's id. A calendar App from before 0.29.9
+    # Cain's rules now hand a site calendar change over with the copy's id. A calendar App from before 0.29.10
     # (no check of the device's signature), or a link that hands over nothing signed, changes nothing.
     copy = site_copy(m, "Take the Wednesday drop-off off my calendar")
     out = m.handover(paired=OWNER, message=copy, change={"changes": [NO_DROP]})
