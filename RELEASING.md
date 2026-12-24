@@ -459,7 +459,7 @@ runs in one whole answer (a check that failed or hasn't run yet refuses the card
 request already merged at that head, once main is seen to have it, says "Already in main,
 so Ship only installs it."); and its last line is the review service's own Reviewed line for the review Cain
 names, which must be a review of that very pull request and head, followed by "The
-reviewers read Cain's summary of the change, not the code." ("No outside review
+reviewers read only the brief Cain sent them, not the whole code." ("No outside review
 attached." when he names none). Cain's own line says only what Dane will notice, on one
 line, with no check, test, build or CI words, no GitHub, job, status or result words, and
 no review, verdict or AI names. No card shows a record code like

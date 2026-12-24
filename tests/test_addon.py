@@ -3700,11 +3700,13 @@ def test_open_cloud_jobs_get_a_nudge_every_15_minutes(tmp_path):
         del os.environ["JOBS_DIR"], os.environ["JOBS_NUDGED"]
 
 
-def test_build_work_runs_as_cloud_jobs_with_his_go():
+def test_build_work_runs_as_cloud_jobs_and_only_ship_asks_him():
     rules = (CAIN / "rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "## Cloud jobs" in rules and "trig_015FTxexzFDZyjYjzw39bPv8" in rules
     assert "trig_015NTtUUC5DN82zDJBwmcq1r" in rules and "SHIP_ROUTINE" not in rules
-    assert '"Start" "Not now"' in rules and '"Ship" "Not now"' in rules
+    # He taps Ship only: a ready Build is started, never asked about.
+    assert '"Ship" "Not now"' in rules and "the only\n   build tap he makes is Ship" in rules
+    assert '"Start"' not in rules and "Start ask" not in rules and "Start tap" not in rules
     assert "Never\ncreate, update or run any other routine" in rules
     assert "laptop build session" not in rules
     releasing = (ROOT / "RELEASING.md").read_text(encoding="utf-8")

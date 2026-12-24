@@ -29,7 +29,7 @@ describe("RELEASING.md", () => {
       "read the way the landing reads them", "a check that failed or hasn't run yet refuses the card", "\"Already in main, so Ship only installs it.\"", "each required check's latest runs in one whole answer",
       "the review service's own Reviewed line for the review Cain names", "must be a review of that very pull request and head",
       "\"No outside review attached.\"", "Cain's own line says only what Dane will notice", "No card shows a record code",
-      "\"The reviewers read Cain's summary of the change, not the code.\"", "the pull request's title isn't shown"])
+      "\"The reviewers read only the brief Cain sent them, not the whole code.\"", "the pull request's title isn't shown"])
       expect(flat).toContain(must);
     expect(flat).not.toContain("finished before the head commit");
     const build = section(releasing, "## Build (a branch and a pull request)").replace(/\s+/g, " ");
@@ -105,7 +105,7 @@ describe("Cain's rules", () => {
   });
 
   test("after a restart, before he has written, his DM's chat id is read from the published cards", () => {
-    expect(rules.replace(/\s+/g, " ")).toContain("After a restart, before he has written, his DM's chat id is `dm` in /data/trust/cards.json: use it to tell him what he should hear (the install line after a Ship) instead of waiting for his next message.");
+    expect(rules.replace(/\s+/g, " ")).toContain("After a restart, before he has written, his DM's chat id is `dm` in /data/trust/cards.json: use it to tell him what he should hear (a Ship that didn't install, an answer you owe him) instead of waiting for his next message.");
   });
 
   test("Ship cards built from code (0.11.0): the card names its review, his line says only what he'll notice, the link builds the rest", () => {
