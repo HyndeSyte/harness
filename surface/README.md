@@ -101,7 +101,7 @@ term, <w> word, <o> other, <u> up, <v> by the vocabulary.` (in = the rest summed
 because of `vocabulary.txt`); since Cain 0.24.0 the report ends with one line of 16-digit digests of the rows up only
 through `vocabulary.txt` or the allow list (`rowPrint`, of each row's table line; never its text), so the feed can
 tell rows it has seen from new ones; and the check fails unless the bytes can be uploaded, with exit 5 (`EXIT_DRY_REFUSED`,
-Cain 0.27.1) only when the bytes themselves are refused (no key, report or record revision is exit 1): the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
+Cain 0.27.1) only when the bytes themselves are refused (never for a row left out alone, which is warned of and counted in `<o>`, and the feed reads those warnings from the report, tells of each once and holds many of them; no key, report or record revision is exit 1): the feed waits for the record's next change on that code alone and retries any other. `--added-terms <file>` takes
 the terms Cain's App adds for its assistant in a file of their own, parsed only as plain private terms (letters,
 spaces, ' and -, one a line; any other line or a file over 64 KB refuses), committed and in the policy digest
 like the terms file, so they can only add to the owner's filter, never change how his file is read. The put then takes the check's `--approved` and `--approve`, as
@@ -286,7 +286,7 @@ revision, above: it is one of the files read from the commit's tree).
   `themes` lists every theme in order with its `count` and `paused` (a parked row), zeros included.
 - The counts: `excluded_rows` (a gate left the row out), `skipped_rows` (the row or its line can't be
   read, or there are two lines for it: a warning names the file and row, never the text, and fails
-  `--strict` and `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
+  `--strict` and an attended `--put`), and `unwritten_rows` (an open row with no line yet: counted, never shown).
   A line whose Id is not an open row is ignored. Without `state/surface.md` every open row is unwritten;
   a file with no such table refuses the run.
 
@@ -555,18 +555,27 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 
 - **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
   snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
-  (`feed/core.ts`, `lateOf`) and hands it to the exporter in the waiting file's `overdue`: item and days only, null
-  when no promise was ever recorded, when an item is not
-  a code, when the keeper marked it stale or when it is over an hour old.
+  (`feed/core.ts`, `lateOf`): item and days only, null when no promise was ever recorded, when an item is not
+  a code, when the keeper marked it stale, when it is over an hour old or when it is dated more than five minutes
+  ahead. "Ever recorded" is the keeper's lifetime marker (`commitments.next` past 1), so clearing every promise still
+  counts zero late.
+- **How `overdue` reaches the exporter**: as `{count, list}` (`shared/v8.ts` `Overdue`), or null, in a file of its own
+  named on the command line (`--overdue`), which root writes beside the waiting file for the same run and removes with
+  it. Version 8 is made only with that option; an `overdue` in the waiting file is not read.
+  - `count` equals `list.length`, and a list that doesn't add up, one of more than 500, or an unreadable file, signs
+    `overdue: null`, never an empty list, and never stops the upload.
+  - Each entry's `item` is mapped before signing: kept only when that code is an item in the snapshot being signed,
+    otherwise `null`. `days` goes as given. No other field of an entry is read or signed.
 - **`later`**: what is put off, titles only, read from the record's `state/later.md` (`export/lib.ts`, `laterOf`):
   one table, `Id | Area | Title | Asked | Written`. A title passes the same privacy gates as an open item's, at the
   read and again before signing; rows with no title yet, and rows held back, are only counted, and the dry run names
-  the held ones by line. At most 300 are listed and the rest counted as held back; over 500 overdue promises are null.
+  the held ones by line. At most 300 are listed and the rest counted as held back.
   An Asked or Written day still to come is null, as one that can't be read is, so no age is made up for it.
   No file, or not exactly one such table, is null, and never stops the rest of the upload.
 - **One bad row never stops an upload.** The checks before signing refuse the whole snapshot, so each
   open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
-  is tried alone as the list is built, and one that fails is left out or held, and counted.
+  is tried alone as the list is built, and one whose text can't be sent is left out or held, and counted. Any other
+  fault still fails the export.
 - **Deploying.** In any order. The feed hands `overdue` on, and so the exporter makes version 8, only while the Worker's
   `x-surface-reads` names 8 at the link's last poll (`overdue-live`), and **this Worker never does**, since no app reads
   version 8 yet. At one record revision versions 7 and 8 stand side by side in the Worker's order, so either can be put
@@ -601,8 +610,8 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   exits 2 naming the line number only, never the term, with no stack trace.
 - **Long cells fail closed.** Every term and pattern runs over a whole cell, never in chunks: a row
   with any cell (or the row's whole line) longer than 4,000 characters, in its normal form or folded,
-  is left out whole and counted, with a warning naming its path and row (so `--strict`, and `--put`,
-  fail on it). The chunked matcher is gone (seventh round): with every cell capped there is nothing to
+  is left out whole and counted, with a warning naming its path and row (so `--strict`, and an
+  attended `--put`, fail on it). The chunked matcher is gone (seventh round): with every cell capped there is nothing to
   chunk.
 - **One normal form.** Before any check, text is put in NFKC form with invisible formatting
   characters taken out (zero-width spaces and joiners, bidi controls, soft hyphens), and matched
@@ -764,7 +773,7 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
 - **Counts.** `excluded_rows` (left out on purpose) and `skipped_rows` (no valid id or Since
   time) are signed with the snapshot; the app shows one line "N items not shown". Each skipped
   or oversized row is a warning on stderr with its path and row number (never its text);
-  `--strict` makes any of them an error, and nothing is written.
+  `--strict` makes any of them an error, and nothing is written; an unattended run leaves the row out and sends the rest.
 
 ### Config
 

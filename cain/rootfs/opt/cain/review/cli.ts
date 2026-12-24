@@ -158,6 +158,7 @@ switch (cmd) {
       const who = s.stands_in_for ? `claude for ${s.stands_in_for} (substituted)` : s.seat;
       const what = s.state === "done" ? `${s.verdict}, ${s.findings?.length ?? 0} finding(s), ${s.model}` : s.error ? `${s.error.kind}: ${s.error.detail}. Fix: ${s.error.fix}` : "";
       out(`  ${who}: ${s.state}${what ? `, ${what}` : ""}${s.next_at ? `, next try ${s.next_at}` : ""}`);
+      (s.tries ?? []).forEach((t, i) => out(`    call ${i + 1}, ${t.at}${t.s === undefined ? "" : `, ${t.s} s`}: ${t.why}`));
     }
     // Cain 0.18.0: which round of the change's cap it is, with the grants that raised the cap now.
     if (r!.change && r!.round) {

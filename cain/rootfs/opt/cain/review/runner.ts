@@ -3,6 +3,7 @@
 // retried with backoff, then stood in for by Claude (marked substituted, never
 // counted as independent); a consequential review waits for two non-Claude
 // families, retrying hourly for up to a day. Every step re-runs the privacy gate.
+// A seat's calls that may cost are bounded (core.ts PAID_TRIES); Cain is told once of a long wait (WAIT_TELL_MS).
 // Each finished review's Reviewed line is published to /data/trust/reviewed.json
 // (../reviewed.ts) before Cain hears it's done, and the file is rebuilt from the queue
 // at start, so it survives a restart.
@@ -25,7 +26,7 @@ import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
-import { readClass, splitNext, type Next } from "./core.ts";
+import { judgeOut, mayCost, outOfTries, readClass, splitNext, waitLine, type Next } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -71,6 +72,18 @@ export const GEMINI_OUT = 32_768;
 export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): number {
   return seat === "gemini" ? GEMINI_OUT : cfg.maxOut[seat];
 }
+
+// Cain 0.35.9: how long a call may take. The big Gemini model wrote 23,067 tokens in under 239 s, so its whole budget
+// (GEMINI_OUT) can take about 340 s: it gets 360 s and a second per 200 characters sent, never over 600 s, the most
+// Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS, as set.
+export const BIG_BASE_S = 360, SEAT_MAX_S = 600;
+export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName, b: Outbound): number {
+  if (seat !== "gemini" || !b.consequential) return cfg.timeoutS[seat];        // their own limits (round 1 of its review)
+  const chars = [b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length;
+  return Math.min(SEAT_MAX_S, BIG_BASE_S + Math.ceil(chars / 200));
+}
+// Cain 0.35.9: a review with no full answer this long after it was sent is told to Cain, once.
+export const WAIT_TELL_MS = 90 * 60_000;
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
   caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
@@ -643,7 +656,7 @@ export class Runner {
     if (rec) {
       rec.done = true;
       if (r.status === "blocked: privacy") rec.blocked = true;
-      else rec.state = r.seats.some((s) => s.state === "done") ? "answered" : "lost";
+      else rec.state = r.status === "done" ? "answered" : "lost";
       if (r.round_kind === "fixes" && rec.state === "answered") rec.serious = serious.length;
     }
     if (rec && !rec.blocked) {
@@ -739,11 +752,23 @@ export class Runner {
           s.state = "queued";
           s.error = { kind: "transient", detail: "interrupted by a restart", fix: fixFor(s.seat, "transient") };
           s.next_at = new Date(this.now().getTime() + backoffMs(Math.max(1, s.attempts), this.rand)).toISOString();
+          (s.tries ??= []).push({ at: s.started_at ?? r.updated_at, why: s.error.detail });
+          s.paid_tries = (s.paid_tries ?? 0) + 1;           // it may have been answered and billed
           if (s.attempts > retryLimit("transient")) { s.state = "failed"; delete s.next_at; s.finished_at = this.now().toISOString(); }
         }
         if (r.seats.some((s) => s.state === "failed" && s.error?.detail === "interrupted by a restart")) this.substitute(r);
         await this.advance(r);
       } catch (e) { this.log(`review ${shownId(r)}: ${(e as Error).message}`); }
+      // Outside the try: a review that fails at every tick is told too. In its own try (round 1 of its review), so the
+      // notice never stops the tick. Round 2: sent first, and marked told only once relay() returned, so a write that
+      // fails is tried again next tick (a crash between the send and the save may repeat it once).
+      // Not while everything is stopped: that wait is his, on purpose.
+      if (!FINAL.includes(r.status) && !r.wait_told && !this.isStopped() && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
+        try {
+          this.relay(waitLine(r, this.cfg.tz, this.heldByCap(r)));
+          r.wait_told = this.now().toISOString();
+        } catch (e) { this.log(`review ${shownId(r)}: its waiting notice wasn't sent: ${(e as Error).message}`); }
+      }
       r.updated_at = this.now().toISOString();
       saveReview(this.cfg.queueDir, r);
     }
@@ -778,6 +803,27 @@ export class Runner {
       && r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for;
   }
 
+  private outFor(r: Review): Outbound {
+    const out = outbound(r.brief!, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
+      r.cut ? { earlier: r.earlier ?? [] } : undefined);
+    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    return out;
+  }
+  // Round 2 of its review: the seats a cost limit holds now, each with its fix, by the very check runSeat makes before a
+  // send (a seat that is down isn't held by a limit). Read for the waiting notice only. When the check can't run (a brief
+  // or a time zone it can't read), undefined: the notice goes by each seat's last error instead of not going.
+  private heldByCap(r: Review): Map<string, string> | undefined {
+    try {
+      const held = new Map<string, string>(), out = this.outFor(r);
+      for (const s of r.seats) {
+        if (s.state === "done" || this.unavailable(s.seat)) continue;
+        const c = this.capCheck(s.seat, out, r.cost_usd, false, maxOutFor(this.cfg, s.seat));
+        if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
+      }
+      return held;
+    } catch { return undefined; }
+  }
+
   async runSeat(r: Review, s: SeatRun): Promise<void> {
     if (r.status === BLOCKED) return;
     // Cain 0.30.6, round 2: every send is gated here, at the one point all of them pass, with one read of the list.
@@ -785,10 +831,7 @@ export class Runner {
     if (why) return this.block(r, why);
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
-    const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
-      r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
     const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
@@ -797,7 +840,12 @@ export class Runner {
     const prev = s.state;
     s.state = "running";
     saveReview(this.cfg.queueDir, r);
-    const ms = this.cfg.timeoutS[s.seat] * 1000;
+    const ms = seatTimeoutS(this.cfg, s.seat, out) * 1000;
+    const tried = (why: string) => {
+      const at = s.started_at!, took = Math.round((this.now().getTime() - Date.parse(at)) / 1000);
+      (s.tries ??= []).push({ at, s: took, why: why.slice(0, 160) });
+      return took;
+    };
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
@@ -814,7 +862,10 @@ export class Runner {
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
+      tried("answered");
       r.cost_usd += cost;
+      // Kept now: a restart while the other seat runs would pay for it again.
+      try { saveReview(this.cfg.queueDir, r); } catch { /* saved again after the pass */ }
       this.markHealth(s.seat, null, true, a.auth_version);
     } catch (e) {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
@@ -822,6 +873,9 @@ export class Runner {
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
       s.state = prev;
+      const took = tried(`${err.kind}: ${err.message}`);
+      if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;
+      this.log(`review ${shownId(r)}: ${LABEL[s.seat]} try ${s.attempts} failed after ${took} s (${err.kind})`);
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
     } finally { clearTimeout(timer); }
   }
@@ -837,7 +891,7 @@ export class Runner {
     if (!hourly) s.state = kind === "cap" ? "blocked" : "failed";
     s.finished_at = now.toISOString();
     delete s.next_at;
-    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && r.wait_until && now.toISOString() < r.wait_until)
+    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && !outOfTries(s) && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
     if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
@@ -872,7 +926,8 @@ export class Runner {
     }
     if (r.consequential) {
       if (independent(r).length >= 2) return this.finish(r, "done");
-      if (r.wait_until && now < r.wait_until) {
+      // A judge with no try left can't answer any more, so two never will: it ends now, with the answers it has.
+      if (!judgeOut(r) && r.wait_until && now < r.wait_until) {
         r.status = "waiting for seats";
         for (const s of r.seats) if (JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && !s.next_at)
           s.next_at = new Date(this.now().getTime() + this.cfg.hourlyS * 1000).toISOString();
