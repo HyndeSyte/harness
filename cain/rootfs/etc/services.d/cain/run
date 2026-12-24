@@ -319,6 +319,8 @@ export TMUX_CMD
 DUE=/run/cain/due DUE_KEPT=/data/due
 rm -rf "$DUE" 2>/dev/null || true
 mkdir -p -m 700 "$DUE" "$DUE_KEPT" 2>/dev/null || true
+# When the machine started, by the clock these marks are written with: set later (after a power cut), it makes none late.
+{ read -r up _ < /proc/uptime && echo $(($(date +%s) - ${up%.*})) > "$DUE/.clock"; } 2>/dev/null || true
 mark() {   # mark <name> <seconds> <its loop's pid, or 0> <words>
   local now last first
   now=$(date +%s); first=$((now + $2))
@@ -344,8 +346,9 @@ job() {
     sleep "$wait" || true
   done
 }
-turn() { local rc=0; "$@" || rc=$?; [ "$rc" -lt 126 ]; }   # a script's turn is done whatever it answers, unless it couldn't run or was stopped
-data_upkeep() { ( timeout -k 10 3600 nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true ) & }
+# A script's turn is done whatever it answers, unless it couldn't run, was stopped, or got no lock (75).
+turn() { local rc=0; "$@" || rc=$?; [ "$rc" -lt 126 ] && [ "$rc" -ne 75 ]; }
+data_upkeep() { ( ( timeout -k 10 3600 nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true ) & ); }   # no child of the loop: stopping a late tick leaves it be
 tick() { local rc=0; turn "$OPT/notice.sh" tick || rc=1; data_upkeep; return "$rc"; }
 ( sleep 60; job alarms 3600 600 "repeating the alarms you haven't seen" tick ) &
 # The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
