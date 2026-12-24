@@ -10,8 +10,11 @@ import { T } from "./Text";
 
 export type OfferState = "sending" | "failed" | null;
 
-export function TapOffer({ offer, disabled, onAnswer, state, testID }: {
+export function TapOffer({ offer, shown, disabled, onAnswer, state, testID }: {
   offer: Offer;
+  // The lines to draw, when they are not all of what is signed (offer.strings may end in marks that are never shown).
+  // Left out: every string is drawn.
+  shown?: string[];
   disabled?: boolean;
   // Signs and sends his answer; ok false: it didn't go.
   onAnswer: (offer: Offer, answer: string) => Promise<{ ok: boolean }>;
@@ -37,7 +40,7 @@ export function TapOffer({ offer, disabled, onAnswer, state, testID }: {
   };
   return (
     <View testID={testID} style={[styles.box, { borderColor: theme.lineRaised }]}>
-      {offer.strings.map((s, i) => (
+      {(shown ?? offer.strings).map((s, i) => (
         <T key={i} variant="footnote" selectable testID={`${testID}-line-${i}`}>
           {s}
         </T>
