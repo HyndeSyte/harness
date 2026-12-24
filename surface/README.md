@@ -1075,10 +1075,13 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
-- 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
-  comes for this device again; the copy is wiped once the signed device list no longer has it.
+- 404 (none yet) keeps what is held. 410 (not a device) takes the days off the screen and the copy out of storage at once, and
+  nothing shows until a newer parcel comes for this device. The signed device list without it does the same. It hears either
+  from the next answer: the page asks every 5 minutes while it is open and each time he comes back to it. With no signal it
+  hears nothing, and the 3 days below are the limit.
 - A device just added, while the parcel up there is sealed only for the others, says it was just added and the calendar is coming,
-  asks every 5 seconds for two minutes, then every 30. Only a parcel sealed for it that won't open is said to be one.
+  and asks every 5 seconds. That is for three minutes by the page's own time, and only when this page saw home's list take the device; any other
+  "not one of the devices" is said as that and asked about every 30 seconds. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
   It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
@@ -1102,9 +1105,9 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
   back defeats the limit.
 - When that is only the device's clock, the page and Home say its clock is wrong and to set it to automatic, never that his calendar
-  is too old. It is known from a copy made in this clock's future, or from the site's own time on the answer (its `Date`) being over
+  is too old. It is known from a copy made in this clock's future, or from the site's own time on the answer (its `Date`, counted only when that answer is `no-store`, so never a kept one's) being over
   an hour away. With no answer, a clock days ahead can't be told from an old copy, so it says too old.
-- `/calendar` is sent `no-store` like every answer of the Worker's, and the service worker lets it past.
+- The Worker sends `/calendar` `no-store`, as it does every answer; the page asks for it the same way, and the service worker never handles that request.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
@@ -1143,10 +1146,14 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   version when he comes back to it after 5 minutes away, unless there are typed words on it
   (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
 - **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
-  send", and only his tap sends it again.
+  send", and only his tap sends it again. It says that only when nothing was handed over (`postEnvelope`,
+  `app/src/answers.ts`). Once a post went out, only the Worker's own refusal (its `{"error"}`, on a 4xx or a full
+  queue's 507) or a sign-in that ran out says it wasn't taken. No answer, a gateway's, or a 5xx means it may have reached home, whatever the browser says of
+  a signal: a message is "Not confirmed yet" with Send again under the same id (home takes an id once), an answer to a card is "Not confirmed yet" with its
+  buttons back after 3 minutes (home takes the first answer to a card and refuses the next), and a device being added is kept.
 - **The phone's word that it has no signal is a hint.** A Home Screen app can go on saying so once it is back. So a
-  message is tried all the same, and "You're offline." or "No signal." shows only until a read gets through
-  (`useNoSignal`, `app/src/data.ts`), which is asked for as soon as the phone says it.
+  tap then asks the site with a small read first (5 seconds at most) and sends when that gets through, and "You're offline." or
+  "No signal." shows only until a read gets through (`useNoSignal`, `app/src/data.ts`), which is asked for as soon as the phone says it.
 - **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
   opens offline until he signs in again. Signing out anywhere else, or on another device, doesn't, and nor does an
   expired sign-in: offline, the phone can't know, and the last view still opens. The saved view itself stays in the
@@ -1560,8 +1567,7 @@ The routes:
   out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
-  key yet), and the page then hides its copy at once, and wipes it when the signed device list no longer has the
-  device; 400 without the header.
+  key yet), and the page then wipes its copy at once; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held

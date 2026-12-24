@@ -310,9 +310,9 @@ describe("Home's row", () => {
       return text("calendar-row").replace("Your calendar", "");
     };
     expect([line("add", { phase: "none" }), line("add", { phase: "busy" })]).toEqual(Array(2).fill("Add this device to see it here."));
-    expect(line("add", { phase: "ready" })).toBe("This device is added. Your calendar shows here once it comes.");
+    expect(line("add", { phase: "ready" })).toBe("This device is added.");
     expect(line("add", { phase: "waiting", enrollment: "home" })).toBe("Finish adding this device to see it here.");
-    expect([line("add", { phase: "waiting" }), line("add", { phase: "loading" })]).toEqual(Array(2).fill("It shows here as soon as it comes."));
+    expect([line("add", { phase: "waiting" }), line("add", { phase: "loading" })]).toEqual(Array(2).fill("Your calendar shows on devices you've added."));
     expect(line("add", { phase: "off" })).toBe("This browser can't open it. It shows on devices you've added.");
     const off = "This device was removed, so your calendar isn't kept on it.";
     expect([line("removed", { phase: "none", note: "removed" }), line("removed", { phase: "ready" }), line("removed", { phase: "loading" })]).toEqual([`${off} Add it again to see it here.`, off, off]);
@@ -383,8 +383,8 @@ describe("the page", () => {
     expect(at("add", { phase: "none" })).toEqual([true, null]);
     expect(at("add", { phase: "busy" })).toEqual([true, null]);
     expect(at("add", { phase: "waiting", enrollment: "home" })).toEqual([true, null]);
-    expect(at("add", { phase: "ready" })).toEqual([false, "This device is added. Your calendar shows here once it comes."]);
-    for (const over of [{ phase: "waiting" }, { phase: "loading" }] as const) expect(at("add", over)).toEqual([false, "It shows here as soon as it comes."]);
+    expect(at("add", { phase: "ready" })).toEqual([false, "This device is added."]);
+    for (const over of [{ phase: "waiting" }, { phase: "loading" }] as const) expect(at("add", over)).toEqual([false, "Your calendar shows on devices you've added."]);
     expect(at("add", { phase: "off" })).toEqual([false, "This browser can't open it. It shows on devices you've added."]);
     expect(at("removed", { phase: "none", note: "removed" })).toEqual([true, "This device was removed, so your calendar isn't kept on it."]);
   });
@@ -774,7 +774,7 @@ describe("this device's copy", () => {
   afterEach(() => void (globalThis.fetch = real));
   const create = jest.fn(async () => null);
   beforeEach(() => void create.mockClear());
-  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown, made = today) {
+  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
@@ -798,7 +798,7 @@ describe("this device's copy", () => {
       removeItem: (k) => void m.delete(k),
       clear: () => m.clear(),
     };
-    const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: made.toISOString() };
+    const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
     const none = async () => null;
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
@@ -853,7 +853,7 @@ describe("this device's copy", () => {
     await waitFor(() => expect([shows("Zebra walk"), shows("Fresh thing")]).toEqual([false, true]), { timeout: 10_000 });
   });
 
-  test("not a device: nothing is shown from then on, signal or not, until one comes for it; off his list wipes it", async () => {
+  test("not a device: nothing is shown from then on, signal or not, until one comes for it; the copy is wiped, and off his list it says it was removed", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
     for (const a of [{ status: 410 }, { status: 500 }, { status: 404 }, await x.s.seal("Old thing", 4, 30)]) {
       await x.again(a);
@@ -863,8 +863,9 @@ describe("this device's copy", () => {
     }
     await x.again(await x.s.seal("Zebra run", 6));
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+    // The copy goes with that answer, before the list says so too.
     await x.again({ status: 410 });
-    expect(x.kept()).toContain("heycain-calendar");
+    expect([shows("Zebra run"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
     await x.setListed(false);
     expect(text("why")).toBe("This device was removed, so your calendar isn't kept on it.");
     expect(x.kept()).not.toContain("heycain-calendar");
@@ -1030,7 +1031,7 @@ describe("this device's copy", () => {
       const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
       const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
       // `site`: the hour by the site's clock, when this device's is wrong. `on`: null, where this browser can't hold the keys.
-      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null } = {}) => {
+      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null, cache = "private, no-store" } = {}) => {
         cleanup();
         ahead = hours * HOUR;
         const at = new Date(today.getTime() + hours * HOUR);
@@ -1041,13 +1042,15 @@ describe("this device's copy", () => {
         globalThis.fetch = jest.fn(async (url: string) => {
           const a = answer as { status?: number } | null;
           if (url !== "/calendar" || !a) throw new TypeError("Failed to fetch");
-          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a, headers: new Headers({ date: new Date(clock() + site * HOUR).toUTCString() }) };
+          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a, headers: new Headers({ "cache-control": cache, date: new Date(clock() + site * HOUR).toUTCString() }) };
         }) as never;
         render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister: makePersister() }}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
         await flush();
         await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
         await flush();
-        // Past the moment the app waits before it saves.
+        // The board's own read, which every opening makes and this test's board doesn't, then past the moment the app waits
+        // before it saves.
+        act(() => void client.setQueryData(BOARD_KEY, { ...board }));
         await act(async () => void (await new Promise((r) => setTimeout(r, 500))));
         client.unmount();
         return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
@@ -1150,6 +1153,14 @@ describe("this device's copy", () => {
       expect([text("heading"), text("why")]).toEqual([GONE, WHY_OLD]);
     }, 60_000);
 
+    test("the site's time counts only from an answer nothing on the way may keep", async () => {
+      const w = await world();
+      await w.open(73, w.parcel, <Days />, { site: 0, cache: "max-age=60" });
+      expect(text("heading")).toBe(GONE);
+      await w.open(73, w.parcel, <Days />, { site: 0 });
+      expect(text("heading")).toBe(WRONG);
+    }, 60_000);
+
     test("one past its time is neither opened nor kept as it comes in", async () => {
       const w = await world();
       ahead = 73 * HOUR;
@@ -1178,7 +1189,7 @@ describe("this device's copy", () => {
   });
 
   test("told it isn't a device with nothing held, it is never told it is added", async () => {
-    const x = await start(async () => ({ status: 410 }), true, true, true, {}, undefined, new Date(today.getTime() - 2 * 3_600_000));
+    const x = await start(async () => ({ status: 410 }));
     for (const a of [{ status: 410 }, { status: 404 }]) {
       await x.again(a);
       expect([text("heading"), /is added|on its way/.test(document.body.textContent!)]).toEqual(["Your calendar isn't here right now", false]);
@@ -1187,8 +1198,55 @@ describe("this device's copy", () => {
     await waitFor(() => expect(shows("Zebra walk")).toBe(true), { timeout: 10_000 });
   });
 
+  // This device was not on home's list as the page opened, and is now.
+  const justAdded = async (first: Parameters<typeof start>[0]) => {
+    const x = await start(first, false, true, true, { "cain-answers-enrolled": "" });
+    await x.setListed(true);
+    return x;
+  };
+  test("just added is timed by the page, never by this device's clock, and only then is it asked every few seconds", async () => {
+    const real = performance.now.bind(performance);
+    let later = 0;
+    const page = jest.spyOn(performance, "now").mockImplementation(() => real() + later);
+    try {
+      const x = await justAdded(async () => ({ status: 410 }));
+      const every = () => {
+        const q = x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!;
+        return (q.observers[0].options.refetchInterval as (q: unknown) => number)(q);
+      };
+      ahead = 40 * 86_400_000;
+      await x.again({ status: 410 });
+      expect([text("heading"), every()]).toEqual(["Your calendar isn't here yet", 5_000]);
+      later = 4 * 60_000;
+      await x.again({ status: 410 });
+      expect([text("heading"), every()]).toEqual(["Your calendar isn't here right now", 30_000]);
+    } finally {
+      page.mockRestore();
+    }
+    // A plain no to a device that was on the list already is no just added.
+    cleanup();
+    ahead = 0;
+    const y = await start(async () => ({ status: 410 }));
+    expect([text("heading"), y.asked.length]).toEqual(["Your calendar isn't here right now", 1]);
+  });
+
+  test("a newer one another tab took counts from the next draw: the one here is hidden and the site is asked, each time", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const mine = `cain-calendar-floor:${ID}`;
+    for (const n of [6, 7]) {
+      const asked = x.asked.length;
+      x.answer.now = await x.s.seal("Zebra run", n);
+      await act(async () => {
+        x.ls.setItem(mine, String(today.getTime() + n));
+        x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: `${n}`.repeat(16), label: "Tablet" }] });
+      });
+      await flush();
+      await waitFor(() => expect([shows("Zebra run"), x.asked.length]).toEqual([true, asked + 1]), { timeout: 4_000 });
+    }
+  });
+
   test.each([["the site says so", { status: 410 }], ["it comes sealed for another device", null]])("just added while another device has days (%s): it says the calendar is coming, never that it couldn't be opened, asks again soon, and shows it", async (_, says) => {
-    const x = await start(async (s) => says ?? (await s.seal("Zebra walk", 5, 1, "feedfeedfeedfeed")));
+    const x = await justAdded(async (s) => says ?? (await s.seal("Zebra walk", 5, 1, "feedfeedfeedfeed")));
     expect([text("heading"), text("why"), screen.queryByTestId("notice")]).toEqual(["Your calendar isn't here yet", "This device was just added. Your calendar comes in a minute or two.", null]);
     x.answer.now = await x.s.seal("Zebra run", 6);
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 8_000 });

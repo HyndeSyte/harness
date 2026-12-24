@@ -66,17 +66,15 @@ export const TALK_TIMING = { postMs: TALK_POST_MS, retryMs: boxRetryMs };
 
 // A post's outcome: home's queue took it, it was refused (a definite answer that it didn't go), or no answer came
 // (the network failed after the request may have gone, or none within TALK_POST_MS): unconfirmed.
-type Outcome = Posted | { ok: false; failure: "unconfirmed" };
+type Outcome = Posted;
 export function postTimed(post: typeof postEnvelope, e: Parameters<typeof postEnvelope>[1], ms = TALK_TIMING.postMs): Promise<Outcome> {
-  // With no connection when he taps, a post that fails surely didn't go: say so, never "not confirmed yet". It is tried
-  // all the same, since a phone can go on saying so once its signal is back.
-  const lost: Outcome = { ok: false, failure: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "unconfirmed" };
+  const lost: Outcome = { ok: false, failure: "unconfirmed" };
   return new Promise((resolve) => {
     const t = setTimeout(() => resolve({ ok: false, failure: "unconfirmed" }), ms);
     post(ANSWERS_PATH, e).then(
       (p) => {
         clearTimeout(t);
-        resolve(!p.ok && p.failure === "offline" ? lost : p);
+        resolve(p);
       },
       () => {
         clearTimeout(t);
@@ -385,7 +383,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
         }
         const wait = TALK_TIMING.retryMs(boxTries.current++);
         retryAt.current = Date.now() + wait;
-        setBoxState({ kind: "failed", failure: p.failure === "unconfirmed" ? "offline" : p.failure, retryMs: wait });
+        setBoxState({ kind: "failed", failure: p.failure === "unconfirmed" ? "other" : p.failure, retryMs: wait });
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => setRetryTick((n) => n + 1), wait);
       });
