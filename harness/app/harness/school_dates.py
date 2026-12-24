@@ -350,11 +350,6 @@ def _day(d: str) -> str:
     return f"{date.fromisoformat(d):%a %b} {int(d[8:])}"
 
 
-def _too(rows: list[dict]) -> tuple:
-    """The answers when another day of the same thing is on Family already."""
-    return (("Add these days too" if len(rows) > 1 else "Add this day too", _ASK[0][1]), _ASK[1])
-
-
 def _title(row: dict) -> str:
     return f"{mail_dates.PREFIX[row['kind']]}: {row['what']}"
 
@@ -452,11 +447,12 @@ class SchoolDates:
         go = on and trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
         if go:
             again = [r for r in close if r["earlier"]]
+            both = "Add these days too" if len(again) > 1 else "Add this day too"
             asks = [(mail + "n", [r for r in close if not r["earlier"]], _ASK,
                      "One by that name is there at another time. Apply puts this on Family too. Leave it puts it on no "
                      "calendar."),
-                    (mail + "o", again, _too(again),
-                     f"The earlier day stays on Family whatever you tap. {_too(again)[0][0]} keeps both, and Leave it adds "
+                    (mail + "o", again, ((both, "mail_dates_family"), ("Leave it", "mail_dates_skip")),
+                     f"The earlier day stays on Family whatever you tap. {both} keeps both, and Leave it adds "
                      "nothing. If the day changed, tap Leave it and tell Cain to move the earlier one to the new day, or to "
                      "take it off.")]
         else:
