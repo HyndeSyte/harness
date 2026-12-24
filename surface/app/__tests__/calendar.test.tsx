@@ -71,7 +71,7 @@ describe("a parcel as days", () => {
     ]);
     const all = entries(d);
     expect(all.map((e) => e.k)).toEqual(["dentist", "lost"]);
-    expect([all[0].leave, all[0].back]).toEqual([Date.parse(at(5, 10, 5)), Date.parse(at(5, 11, 25))]);
+    expect(all[0].leave).toBe(Date.parse(at(5, 10, 5)));
   });
 
   test("an all-day event is on each day it names and no other; one past midnight is on both; one ending at midnight on one", () => {
@@ -313,7 +313,6 @@ describe("the page", () => {
     act(() => void fireEvent.click(row(/Dentist/)));
     expect(text("event-when")).toBe("Tuesday, January 5, 10:30 AM to 11:15 AM");
     expect(text("event-sheet")).toContain("Leave by 10:05 AM");
-    expect(text("event-sheet")).toContain("Other people are on it.");
     expect(label("directions")).toBe("Directions to Mill House Dental, 12 Mill Lane, Appleford");
     tap("directions");
     expect(open).toHaveBeenCalledWith(directions("Mill House Dental, 12 Mill Lane, Appleford"));
@@ -337,10 +336,10 @@ describe("the page", () => {
     // An old copy says how old it is and what was planned, never what to do now.
     const d = daysOf([{ ...at10, p: "12 Mill Lane, Appleford" }, ev("go", at(5, 9, 35), at(5, 10), { c: "drive", o: "a" }), ev("home", at(5, 11), at(5, 11, 25), { c: "drive", o: "a" })]);
     x.rerender(el(d));
-    expect(text("event-sheet")).toContain("Leave by 9:35 AM. Back by 11:25 AM");
+    expect(text("event-sheet")).toContain("Leave by 9:35 AM");
     setBoard(new Date(now.getTime() + 60 * 60_000));
     x.rerender(el(d));
-    expect(text("event-sheet")).toContain("As of 8:59 AM. Changes since may be missing.The drivePlanned to leave by 9:35 AM. Planned to be back by 11:25 AM");
+    expect(text("event-sheet")).toContain("As of 8:59 AM. Changes since may be missing.The drivePlanned to leave by 9:35 AM");
     // The Worker says this isn't one of his devices: the sheet goes with the days.
     x.rerender(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "stopped" }}>{page(<Days />)}</CalendarContext.Provider>);
     expect(text("event-sheet")).toBe("Your calendar isn't here right now");
@@ -376,8 +375,8 @@ describe("the page", () => {
   });
 
   test("a drive on another date than its event carries that date on the sheet", () => {
-    const d = daysOf([ev("fly", at(6, 0, 30), at(6, 23)), ev("go", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "fly" }), ev("home", at(6, 23), at(7, 0, 40), { c: "drive", o: "fly" })]);
-    expect(eventDrive(entries(d)[0], now)).toBe("Leave by 11:15 PM, Jan 5. Back by 12:40 AM, Jan 7");
+    const d = daysOf([ev("fly", at(6, 0, 30), at(6, 23)), ev("go", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "fly" })]);
+    expect(eventDrive(entries(d)[0], now)).toBe("Leave by 11:15 PM, Jan 5");
   });
 
   test("when, in full: across midnight, a moment, a day, several days; and which places are a street", () => {

@@ -23,10 +23,7 @@ export interface Entry {
   work: boolean;
   his: boolean; // his to be at: his own, a school run, work, or a Family event with a drive of his
   leave: number | null;
-  back: number | null; // when the drive home ends
   place: string | null;
-  series: boolean;
-  guests: boolean;
   trip: boolean; // a drive or a school run with a line of its own
 }
 
@@ -57,7 +54,7 @@ export function awayLine(days: DaysAhead, now: Date): string | null {
   return h ? `Days are home's, times this device's. Home is ${Math.abs(h) === 1 ? "an hour" : `${Math.abs(h)} hours`} ${h > 0 ? "ahead" : "behind"}.` : null;
 }
 
-// A drive names the event it is for (o): one before it says when to leave, one after it when he is back. One whose event
+// A drive names the event it is for (o): one before it says when to leave, one after it adds nothing. One whose event
 // isn't here keeps a line of its own, and so does each school run: he is at the run, not at school. Work comes only as busy times: a line for each
 // stretch, those that touch joined.
 export function entries(days: DaysAhead): Entry[] {
@@ -68,7 +65,7 @@ export function entries(days: DaysAhead): Entry[] {
   const line = (e: DayEvent) =>
     out.set(e.k, {
       k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, plusDays(e.e, -1)] : null, family: e.c === "family", work: false, his: e.c !== "family",
-      leave: null, back: null, place: e.p ?? null, series: !!e.r, guests: !!e.g, trip: e.c === "drive" || e.c === "school",
+      leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
   for (const t of trips) {
@@ -77,9 +74,7 @@ export function entries(days: DaysAhead): Entry[] {
     if (!e || e.allDay) line(t);
     else {
       e.his = true;
-      const end = Date.parse(t.e);
       if (s < e.from) e.leave = Math.min(e.leave ?? s, s);
-      else e.back = Math.max(e.back ?? end, end);
     }
   }
   // A school run holds the drive there, the bell and the drive home. The bell is the start or the end of the school day it
@@ -94,7 +89,7 @@ export function entries(days: DaysAhead): Entry[] {
   for (const [s, e] of days.work) {
     const [from, to] = [Date.parse(s), Date.parse(e)];
     if (last && from <= last.to) last.to = Math.max(last.to, to);
-    else out.set(`work:${s}`, (last = { k: `work:${s}`, title: "Work", from, to, allDay: null, family: false, work: true, his: true, leave: null, back: null, place: null, series: false, guests: false, trip: false }));
+    else out.set(`work:${s}`, (last = { k: `work:${s}`, title: "Work", from, to, allDay: null, family: false, work: true, his: true, leave: null, place: null, trip: false }));
   }
   return [...out.values()].sort((a, b) => a.from - b.from || a.to - b.to);
 }
@@ -214,12 +209,8 @@ export const eventPath = (k: string) => `/days#event=${k}`;
 export const eventAt = (hash: unknown) => (typeof hash === "string" && /^#?event=([\w-]{1,64})$/.exec(hash)?.[1]) || null;
 // Work is only a time, and what couldn't be shown is only that: neither opens.
 export const opens = (e: Entry) => !e.work && e.title !== UNSHOWN;
-// Its drive, for its sheet. An old copy (no `now`) says what was planned.
-export function eventDrive(e: Entry, now: Date | null): string {
-  const own = { day: dayHere(e.from) };
-  const back = e.back !== null && (!now || e.back > now.getTime()) && `${now ? "Back" : "Planned to be back"} by ${stamp(e.back, own)}`;
-  return [leaveLine(e, now, own), back].filter(Boolean).join(". ");
-}
+// When to leave for it, on its own sheet: dated when that isn't the day it starts.
+export const eventDrive = (e: Entry, now: Date | null) => leaveLine(e, now, { day: dayHere(e.from) });
 // A place a map can find: a house number and a street. A room, a link or a town alone gets no button.
 export const isStreet = (p: string | null): p is string => !!p && !p.includes("://") && /(^|,\s*|\s-\s)\d+[A-Za-z]?\s+[A-Za-z0-9.' ]*[A-Za-z]{2}/.test(p);
 export const directions = (place: string) => `https://maps.apple.com/?daddr=${encodeURIComponent(place)}`;

@@ -77,11 +77,7 @@ export function EventSheet({ event }: { event: { k: string; title?: string } }) 
         <View style={[styles.facts, elevate(theme, 2)]}>
           {drive ? <Fact label="The drive">{drive}</Fact> : null}
           {e.place ? <Fact label="Where">{e.place}</Fact> : null}
-          {e.trip || !opens(e) ? null : (
-            <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
-              {e.family ? "Family" : "Yours"}
-            </Fact>
-          )}
+          {e.trip || !opens(e) ? null : <Fact label="Calendar">{e.family ? "Family" : "Yours"}</Fact>}
         </View>
       ) : null}
       {e && isStreet(e.place) ? (
