@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.26
+
+- More groundwork for your site: the code that seals your calendar can now seal a second page the same way. Your calendar is sealed exactly as before, so you won't notice a change.
+
 ## 0.35.23
 
 - Until your site has answered as one that takes a calendar, nothing about your calendar there is told: not an outage of the site or the network, however long, and not a removed device. Before, a first calendar sent into an outage could bring a message at night.
