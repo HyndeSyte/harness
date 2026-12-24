@@ -6,18 +6,19 @@ import { momentOf } from "../../shared/calendar";
 import { mailProblem, sealMail, type MailOwed, type Matter } from "../../shared/mail";
 import { DEVICE_HEADER } from "../../shared/sealed";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { AnsweringProvider, type WebEnv } from "../src/answering";
+import { AnsweringProvider, useAnswering, type WebEnv } from "../src/answering";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
-import { OPEN_MAIL, SHOWN, byLine, dayWord, findLine, heading, homeRow, keepMark, mark, readLines, seenMark, sorted, spoken, whoLine } from "../src/owed";
+import { OPEN_MAIL, SHOWN, byLine, dayWord, findLine, heading, homeRow, mark, readLines, sorted, sub, spoken, whoLine } from "../src/owed";
 import { OWED_OFF, OwedContext, type Owed } from "../src/owed-live";
 import { toBoard, type Board } from "../src/snapshot";
 
 // The mail he owes on the site: what a list becomes on the page and on Home, that nothing is called "nothing waiting"
 // unless the mail was read lately, and that this device takes it from /mail as it takes his calendar. Made-up people.
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => "/owed", Redirect: () => null }));
+let mockPath = "/owed";
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => mockPath, Redirect: () => null }));
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
@@ -51,7 +52,7 @@ const show = (list: MailOwed | null, over: Partial<Owed> = {}, el = <OwedMail />
 };
 beforeEach(() => {
   mockPush.mockClear();
-  localStorage.clear();
+  mockPath = "/owed";
 });
 afterEach(cleanup);
 
@@ -84,7 +85,7 @@ describe("a list as lines", () => {
     expect(whoLine(m("x", { since: TODAY, n: "costs" }), TODAY)).toBe("Sender x · new today · costs more if left");
     expect(whoLine(m("x", { n: "unknown" }), TODAY)).toBe("Sender x · since Tuesday");
     expect(whoLine(m("x", { u: true }), TODAY)).toBe("Sender x · since Tuesday · not clear if anyone is waiting");
-    expect(whoLine(m("x", { st: "replied", on: "2027-01-06" }), TODAY)).toBe("Sender x · since Tuesday · you replied yesterday");
+    expect(whoLine(m("x", { st: "replied", on: "2027-01-06" }), TODAY)).toBe("Sender x · since Tuesday · you replied yesterday, still open");
     expect(whoLine(m("x", { st: "archived", on: TODAY }), TODAY)).toBe("Sender x · since Tuesday · archived, not answered");
     expect(spoken(school, TODAY, true)).toBe("First. Send the signed trip form back. Last day tomorrow, then it lapses. Maple School office · since Monday");
     expect([findLine(school), findLine(dana)]).toEqual(["Find it in your mail: “Trip form for Thursday”, from Maple School office.", "Find it in your mail under Dana Ortiz."]);
@@ -104,6 +105,24 @@ describe("a list as lines", () => {
     for (const l of [listOf([], { read: early }), listOf([], { stop: "limit" }), listOf([school], { made: early, read: early })]) expect(heading(l, now)).toMatch(/^Mail you owe, as of /);
     expect(heading(listOf([], { read: null }), now)).toBe("Mail you owe");
   });
+  test("the reading's age is by the clock now: past two hours nothing is called nothing waiting, however fresh the list", () => {
+    const ago = (min: number) => momentOf(now.getTime() - min * 60_000);
+    // Read two hours before the list was made, and the list 59 minutes old: 2 hours 59 in all.
+    const old = listOf([], { made: ago(59), read: ago(179) });
+    expect([heading(old, now), homeRow(old, now, null).title, sub(old, now)]).toEqual(["Mail you owe, as of 6:01 AM", "Mail not read since 6:01 AM", "Thursday, January 7"]);
+    expect(heading(listOf([], { read: ago(121) }), now)).toBe("Mail you owe, as of 6:59 AM");
+    expect(heading(listOf([], { read: ago(120) }), now)).toBe("Nothing in your Gmail is waiting on you");
+    // Unreadable, or later than the list: the shape refuses both, and the page would still never say it.
+    for (const read of ["zebra", momentOf(now.getTime() - 1000)]) {
+      const l = { ...listOf([]), read };
+      expect([heading(l, now), homeRow(l, now, null).title, readLines(l, now)]).toEqual(["Mail you owe", "It isn't known when your mail was last read", ["It isn't known when your mail was last read."]]);
+    }
+  });
+  test("just after midnight, how far the mail was read says it was yesterday", () => {
+    const night = new Date(2027, 0, 8, 0, 30), at = (min: number) => momentOf(night.getTime() - min * 60_000);
+    const l = listOf([dana], { made: at(1), read: at(60) });
+    expect([sub(l, night), homeRow(l, night, null).line]).toEqual(["Friday, January 8 · mail read to yesterday at 11:30 PM", "Read to yesterday at 11:30 PM."]);
+  });
   test("a reading that stopped or fell behind is said in full, and why", () => {
     expect(readLines(listOf([school]), now)).toEqual([]);
     const early = momentOf(now.getTime() - 3 * 3_600_000);
@@ -112,9 +131,9 @@ describe("a list as lines", () => {
     // Home stopped counting at its cap: the page says so, and never a smaller number as if it were the whole.
     expect(readLines(listOf([school], { more: 9999 }), now)).toEqual(["9999 or more are kept at home and not shown here."]);
     expect([heading(listOf([school], { more: 9999 }), now), heading(listOf([school], { more: 2 }), now), heading(listOf([], { more: 1 }), now)]).toEqual(["At least 10000 things wait on you", "Three things wait on you", "One thing waits on you"]);
-    expect(homeRow(listOf([school], { more: 9999 }), now, null).line).toBe("Last day tomorrow, then it lapses. At least 9999 more can wait. Read to 8:52 AM.");
+    expect(homeRow(listOf([school], { more: 9999 }), now, null).line).toBe("Last day tomorrow, then it lapses. At least 9999 more waiting. Read to 8:52 AM.");
     expect(homeRow(listOf([], { more: 3 }), now, null)).toEqual({ card: true, link: true, title: "Mail is waiting on you", line: "3 kept at home and not shown here. Read to 8:52 AM." });
-    expect(homeRow(listOf([school], { more: 1 }), now, null).line).toBe("Last day tomorrow, then it lapses. One more can wait. Read to 8:52 AM.");
+    expect(homeRow(listOf([school], { more: 1 }), now, null).line).toBe("Last day tomorrow, then it lapses. One more waiting. Read to 8:52 AM.");
     expect(readLines(listOf([], { read: null, stop: "mailbox" }), now)).toEqual(["Your mail hasn't been read yet.", "Home can't reach your mailbox right now."]);
   });
 });
@@ -122,7 +141,7 @@ describe("a list as lines", () => {
 describe("Home's one row", () => {
   test("it names one sender and why now; once he has seen the list it steps back to one quiet line", () => {
     const l = listOf([school, dana]);
-    expect(homeRow(l, now, null)).toEqual({ card: true, link: true, title: "Mail: Maple School office is waiting", line: "Last day tomorrow, then it lapses. One more can wait. Read to 8:52 AM." });
+    expect(homeRow(l, now, null)).toEqual({ card: true, link: true, title: "Mail: Maple School office is waiting", line: "Last day tomorrow, then it lapses. One more waiting. Read to 8:52 AM." });
     expect(homeRow(l, now, mark(l, now))).toEqual({ card: false, link: true, title: "Gmail: two still waiting, nothing new." });
     expect(homeRow(listOf([dana]), now, null).line).toBe("Read to 8:52 AM.");
     expect(homeRow(listOf([m("n", { since: TODAY })]), now, null).line).toBe("New today. Read to 8:52 AM.");
@@ -135,6 +154,9 @@ describe("Home's one row", () => {
     expect(mark(listOf([school]), now)).not.toBe(seen);
     expect(mark(listOf([school, { ...dana, st: "archived", on: TODAY }]), now)).not.toBe(seen);
     expect(mark(l, new Date(now.getTime() + 3_600_000))).toBe(seen);
+    // One more kept at home, which he can't see here, is something new too.
+    expect(mark(listOf([school, dana], { more: 1 }), now)).not.toBe(seen);
+    expect(homeRow(listOf([school, dana], { more: 1 }), now, seen).card).toBe(true);
     // The same list a day on, the form's last day now today.
     const next = new Date(2027, 0, 8, 9, 0), at = momentOf(next.getTime() - 60_000);
     expect(mark({ ...l, made: at, read: at }, next)).not.toBe(seen);
@@ -152,20 +174,26 @@ describe("Home's one row", () => {
       expect(homeRow(l, now, null)).toEqual({ card: true, link: true, title: expect.stringMatching(/^Mail not read since (6:00|8:52) AM$/), line: "Newer mail may be missing from the list." });
     expect(homeRow(listOf([], { read: null }), now, null).title).toBe("Your mail hasn't been read yet");
   });
-  test("on Home: the row leads to the page; with no list on this device Home says nothing of mail", () => {
+  test("on Home: the row leads to the page; with none sent yet Home says nothing, and one that can't be shown is said quietly", () => {
     setBoard(now);
-    const home = (body: MailOwed | null) => render(<OwedContext.Provider value={{ ...OWED_OFF, state: body ? "open" : "waiting", body }}>{page(<Home />)}</OwedContext.Provider>);
-    home(null);
-    expect(screen.queryByTestId("mail-row")).toBeNull();
-    cleanup();
+    const home = (body: MailOwed | null, seen: string | null = null, state: Owed["state"] = "waiting") => render(<OwedContext.Provider value={{ ...OWED_OFF, state: body ? "open" : state, body, seen }}>{page(<Home />)}</OwedContext.Provider>);
+    for (const state of ["waiting", "off", "add", "removed", "nokey", "opening"] as const) {
+      home(null, null, state);
+      expect([state, screen.queryByTestId("mail-row")]).toEqual([state, null]);
+      cleanup();
+    }
+    for (const state of ["none", "stopped"] as const) {
+      home(null, null, state);
+      expect([label("mail-row"), screen.getByTestId("mail-row").getAttribute("role")]).toEqual(["The list of your mail isn't here right now.", "link"]);
+      cleanup();
+    }
     const l = listOf([school, dana]);
     home(l);
-    expect(label("mail-row")).toBe("Mail: Maple School office is waiting. Last day tomorrow, then it lapses. One more can wait. Read to 8:52 AM.");
+    expect(label("mail-row")).toBe("Mail: Maple School office is waiting. Last day tomorrow, then it lapses. One more waiting. Read to 8:52 AM.");
     tap("mail-row");
     expect(mockPush).toHaveBeenCalledWith("/owed");
     cleanup();
-    keepMark(mark(l, now));
-    home(l);
+    home(l, mark(l, now));
     expect(label("mail-row")).toBe("Gmail: two still waiting, nothing new.");
     cleanup();
     home(listOf([]));
@@ -207,11 +235,22 @@ describe("the page", () => {
     expect(text("find-o")).toBe("Find it in your mail: “<img src=x onerror=alert(1)>”, from <i>Sender</i>.");
     expect(container.querySelectorAll("b, i, img, a[href], script").length).toBe(0);
   });
-  test("seeing the list is what quiets Home's row, on this device only", () => {
+  test("only seeing the list quiets Home's row: not a page behind another, a hidden tab, or a list in doubt", () => {
     const l = listOf([school, dana]);
-    expect(seenMark()).toBeNull();
-    show(l);
-    expect(seenMark()).toBe(mark(l, now));
+    const see = jest.fn();
+    mockPath = "/";
+    show(l, { see });
+    cleanup();
+    mockPath = "/owed";
+    const hidden = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    show(l, { see });
+    cleanup();
+    hidden.mockRestore();
+    show({ ...l, read: momentOf(now.getTime() - 179 * 60_000) }, { see });
+    cleanup();
+    expect(see).not.toHaveBeenCalled();
+    show(l, { see });
+    expect(see.mock.calls).toEqual([[mark(l, now)]]);
   });
   test("none, and unsure: lower, in doubt's own words, with nothing named First", () => {
     show(listOf([m("g", { what: "Rebook the tuning", st: "left", on: TODAY, why: "reply" })]));
@@ -220,7 +259,7 @@ describe("the page", () => {
     cleanup();
     show(listOf([m("u", { u: true }), m("r", { u: true, st: "replied", on: "2027-01-05" })]));
     expect([text("heading"), text("sec-unsure")]).toEqual(["Nothing clear in your Gmail is waiting on you", "Might need you"]);
-    expect([label("matter-u"), label("matter-r")]).toEqual(["Do thing u. Sender u · since Tuesday · not clear if anyone is waiting", "Do thing r. Sender r · since Tuesday · you replied Tuesday"]);
+    expect([label("matter-u"), label("matter-r")]).toEqual(["Do thing u. Sender u · since Tuesday · not clear if anyone is waiting", "Do thing r. Sender r · since Tuesday · you replied Tuesday, still open"]);
   });
   test("old data: the title is its age, the reason is said, nothing is First, and it never reads as nothing waiting", () => {
     const early = momentOf(now.getTime() - 3 * 3_600_000);
@@ -274,7 +313,10 @@ describe("this device's copy", () => {
     const device: StoredDevice = { id: ID, pair: box, box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
     const none = async () => null;
     const env: WebEnv = { credentials: { create: none, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
-    render(<QueryClientProvider client={client}><AnsweringProvider env={env}>{page(<OwedMail />)}</AnsweringProvider></QueryClientProvider>);
+    let over = () => {};
+    const Grab = () => ((over = useAnswering().startOver), null);
+    const mine = `cain-owed-seen:${ID}`;
+    render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<OwedMail />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
     await waitFor(() => expect(text("heading")).toBe("One thing waits on you"), { timeout: 10_000 });
     expect(asked[0]).toEqual({ [DEVICE_HEADER]: ID });
@@ -282,10 +324,25 @@ describe("this device's copy", () => {
     const kept = () => JSON.stringify(dehydrate(client, persistOptions.dehydrateOptions));
     expect(kept()).toContain('"purpose":"heycain-mail"');
     expect(kept()).not.toContain("zebra");
+    // What it showed is kept under this device's own id.
+    expect([kv.get(mine), [...kv.keys()].filter((k) => k.includes("owed-seen"))]).toEqual([mark(list, today), [mine]]);
     answer.now = { status: 410, error: "not a device" };
     await act(async () => void (await client.refetchQueries({ queryKey: ["owed"] })));
     await flush();
     expect(screen.queryByTestId(T("matter-z"))).toBeNull();
     expect(text("heading")).toBe("The list of your mail isn't here right now");
+    // Off his list of devices, it goes; and again when the device starts over.
+    const listed = async (on: boolean) => {
+      await act(async () => void client.setQueryData(BOARD_KEY, { ...board, devices: on ? board.devices : [] }));
+      await flush();
+    };
+    expect(kv.has(mine)).toBe(true);
+    await listed(false);
+    expect(kv.has(mine)).toBe(false);
+    await listed(true);
+    kv.set(mine, "seen");
+    act(() => over());
+    await flush();
+    expect(kv.has(mine)).toBe(false);
   }, 30_000);
 });

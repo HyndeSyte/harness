@@ -1565,9 +1565,12 @@ follows in fixed words, and who waits since when, read as one stop by a screen r
 unsure sit lower and never reach Home. Opening one says how to find the mail by its subject and sender; a button that
 opens the mail waits behind one constant (`OPEN_MAIL` in `src/owed.ts`) until a link is proven to land in his mail app.
 It never says nothing is waiting unless the mail was read in the last two hours and this device's copy is under an
-hour old: otherwise the title is the list's age and the reason is said. Home has one row, naming one sender; once this
-device has shown him the list, the row is one quiet line until a matter comes, goes or changes, or a last day is within
-three days. The device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the
+hour old, both by the clock now: otherwise the title is the list's age and the reason is said. A matter he replied to or
+archived still counts as waiting, and its line says so; one that is settled has left. Home has one row, naming one
+sender; once this device has shown him the list, on the page itself and not in doubt, the row is one quiet line until a
+matter comes, goes or changes state, the number kept at home changes, or a last day is within three days. What it showed
+is kept under the device's id and goes when the device starts over or is removed. When the list can't be fetched or
+opened, Home says quietly that it isn't here. The device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the
 calendar's (`src/sealed-live.ts`).
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many

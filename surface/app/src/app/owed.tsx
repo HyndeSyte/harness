@@ -1,10 +1,11 @@
+import { usePathname } from "expo-router";
 import { useEffect } from "react";
 import { AGAIN, FAILED, calendarNotice, todayAt } from "../calendar";
 import { Fold, Left, Matters } from "../components/Owed";
 import { Empty, Section } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { useBoard } from "../data";
-import { FOOT, doubtful, heading, keepMark, mark, readLines, sorted, sub } from "../owed";
+import { FOOT, doubtful, heading, mark, readLines, sorted, sub } from "../owed";
 import { useOwed, type Owed } from "../owed-live";
 
 // Why there is no list on this device, in one line each. Its own title says the rest.
@@ -29,11 +30,13 @@ export default function OwedMail() {
   const { now } = board;
   const refresh = async () => void (await Promise.all([board.refresh(), owed.refresh()]));
   const state = { ...board, refresh, refreshing: board.refreshing || busy };
-  // Home's row steps back once he has seen this list.
-  const seen = list ? mark(list, now) : null;
+  // Home's row steps back once he has seen this list: this page is the one in front, and the list is not in doubt.
+  const front = usePathname() === "/owed" && (typeof document === "undefined" || document.visibilityState !== "hidden");
+  const shown = list && front && !doubtful(list, now) ? mark(list, now) : null;
+  const { see } = owed;
   useEffect(() => {
-    if (seen !== null) keepMark(seen);
-  }, [seen]);
+    if (shown !== null) see(shown);
+  }, [shown, see]);
 
   if (!list) {
     const { state: why } = owed;

@@ -7,7 +7,7 @@ import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
-import { homeRow, seenMark } from "../owed";
+import { AWAY, homeRow } from "../owed";
 import { useOwed } from "../owed-live";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
@@ -22,7 +22,7 @@ export default function Home() {
   const state = useBoard();
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
-  const mail = useOwed().body;
+  const mail = useOwed();
   const { width } = useWindowDimensions();
   // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
   // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
@@ -43,8 +43,8 @@ export default function Home() {
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
         const plan = roadmapLine(board, state.now);
-        // The mail he owes: one row under what needs him, only on a device that holds the list.
-        const owes = mail ? homeRow(mail, state.now, seenMark()) : null;
+        // The mail he owes: one row under what needs him, only on a device that holds the list or lost sight of it.
+        const owes = mail.body ? homeRow(mail.body, state.now, mail.seen) : mail.state === "none" || mail.state === "stopped" ? AWAY : null;
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>

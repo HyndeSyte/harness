@@ -28,6 +28,8 @@ export const STATES = ["replied", "archived", "left"] as const; // what the mail
 export const WHYS = ["reply", "mail", "day"] as const; // why it left by itself: his reply, a later email, its last day passed
 export const STOPS = ["limit", "mailbox", "off"] as const; // why the reading stopped
 
+// A matter at "replied" or "archived" is still owed and still counts as waiting: he answered but it isn't settled, or he
+// put it away unanswered. One his reply settled is "left", which counts nowhere.
 // Every day is "2027-01-05", at home (`tz`); every moment UTC to the second.
 export interface Matter {
   k: string; // names this matter in this list and the next ones. An opaque key minted at home and never the mailbox's own: 16 random
