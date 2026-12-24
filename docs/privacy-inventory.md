@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.24 and Harness 0.29.11 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.25 and Harness 0.29.14 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -35,17 +35,20 @@ Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the l
 names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
-title can reach them wasn't proved: `__main__.py:260`, `__main__.py:314`, `__main__.py:414`,
-`controller.py:321`, `controller.py:714`, `controller.py:3160`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1135`.
+title can reach them wasn't proved: `__main__.py:263`, `__main__.py:317`, `__main__.py:417`,
+`controller.py:330`, `controller.py:728`, `controller.py:3174`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1145`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
+
+Kept with no expiry found: the card text for a change he typed on his site (ledger meta `site_change:<card id>`,
+`site_change.py:147`, since Harness 0.29.12) holds the card's lines, which can name an event, its place and times.
 
 ## Cain (`cain/`)
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.24 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.25 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -58,13 +61,13 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.24) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.24) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.25) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.25) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | The record keeper's state: holds, and the overdue count with the oldest overdue promises' words and, since Cain 0.35.4, who each waits on and when they replied | `/data/record-holds.json` | Rewritten each round with the current count and list; the words are the record's own | `record.sh overdue` and the check-in |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.24) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.25) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
@@ -122,6 +125,10 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`)
 | The mail trial (since Harness 0.28.7, off until the `mail_judge` option is on): for each new inbox email, the sender (up to 200 characters), the day and the first 600 characters of its text go to Claude (the subject doesn't) | Kept: `mail_calls` (a hash of the Message-ID, the call and its score) and `mail_pending` (where the email is in the mailbox, when judged, its kind, whether answered or starred) (`ledger.py:222-234`) | `mail_pending` rows deleted when the call is scored, about three days on; `mail_calls`: no expiry found. The sender, subject and text are not kept or logged | Judging what mail needs him |
 | The words check (since Harness 0.29.11): before a change from his words runs with no card, his words for that request, his own messages sent after them (at most a few, none with a file, a forward or what looks like a secret) and the change's lines (calendar, title, day and times, and the event found) go to Anthropic | Kept: counts of each outcome by month (meta `words_match:<month>`), no text (`words_match.py`) | No expiry found for the counts; the text is not kept or logged | A no-card change runs only if it is what he asked for |
 | The devices that may change his calendar from his site (since Harness 0.29.10): each device's key, its state, the message asking him about it, that message's words and when it was asked | Ledger meta `site_device:<id>` (`site_words.py`) | No expiry found: a removed device's row stays so its key can't be taken | Only his own devices' words count |
+| A tap on his site (since Harness 0.29.11): the device, its label, the kind of thing, its id, his answer, a hash of what was shown, and what came of it | Ledger meta `site_tap:<device>:<id>`, with `site_tap_copy:<hash>` (`site_taps.py`) | Deleted 2 days after it is settled (`KEEP`); one still being taken stays until it is settled | So a tap is never done twice, and one already taken is never told it wasn't |
+| Harness's own line about a tap, for his DM | Ledger meta `site_tap_line:<device>:<id>` (`site_taps.py`) | Deleted once Discord takes it, or when the tap is settled with nothing done | So the line goes out once |
+| A card for a change he typed on his site (since Harness 0.29.12): the card's lines as sent, which can hold an event's title, place and times | Ledger meta `site_change:<card id>` (`site_change.py`) | No expiry found | So his tap is checked against exactly what his page showed |
+| His Yes, Maybe or No to an invitation, tapped on his site (since Harness 0.29.12): the answer, when, how it went, and hashes for the event and its organizer | Ledger meta `invite:<event>` (`invites.py`), and an `invite` ledger event with its state | The meta row is deleted 1 day after the answer settles (`KEEP`); the ledger event is kept as the ledger's other events are | So his page shows how the answer went, and an older tap can't undo a newer one |
 | Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:69-94`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
 | The outward record (since Harness 0.29.0): for each message to him and each calendar write or delete, a random id, a time and an outcome, never text or an address | `/data/outward.jsonl` (`outward.py`) | A line with an outcome: 400 days, dropped at a start; a line with no outcome yet: never dropped | Never sending a message twice after the store is set back |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |

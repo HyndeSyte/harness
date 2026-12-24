@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.35.24
+## 0.35.25
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
+- **A tap must come from the device that signed it.** One that names another device is refused before anything is posted.
+- **A tap waiting on Harness is never dropped or called undelivered,** also when Harness can't be reached at all. It is asked about again until Harness answers, or for a day, after which you hear that it isn't known.
 
 ## 0.35.23
 

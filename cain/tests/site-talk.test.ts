@@ -17,7 +17,8 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_BACKOFF_MAX_MS, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { shownOf, signTap, TAP_WORDS } from "../rootfs/opt/cain/surface/shared/tap";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
 
@@ -1543,5 +1544,206 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect(talkFileProblem(f({ ...base, lateAlarm: 1 }))).not.toBeNull();
     expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, late: true }))).not.toBeNull();
     expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, reminded: 1 }))).not.toBeNull();
+  });
+});
+
+// His tap on a thing his site shows: a message with his device's own signed tap sealed beside the words. The link hands it to
+// the calendar App itself, never to Cain's session, and a tap that isn't taken comes back into his talk with why.
+describe("his tap on his site", () => {
+  const TEXT = "Yes to Team dinner, Thu Jan 14";
+  const tapped = async (answers: ({ status: string; him: string } | null)[]) => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const asked: string[][] = [], proofs: any[] = [];
+    const deps = (t.site as any).d;
+    deps.handTap = async (id: string, user: string) => { asked.push([id, user]); proofs.push(t.site.proof(id)); return answers.length > 1 ? answers.shift()! : answers[0]; };
+    deps.link.siteReply = (text: string, to: string, n: string) => t.r.link.siteReply(text, to, n);
+    const say = async (said: any, n = nonce()) => {
+      const m = await sealMessage(d.box, d.id, t.inbox, said, new Date(t.r.t.now).toISOString(), n);
+      t.q.push({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
+      await t.site.tick();
+      return m;
+    };
+    const sign = () => signTap(d.key, d.id, { kind: "invitation", id: "abc", answer: "yes" }, ["Team dinner", "one"], new Date(t.r.t.now));
+    const send = async () => { const tap = await sign(); return { tap, m: await say({ about: null, text: TEXT, tap }) }; };
+    const replies = () => t.r.calls.filter((c) => c.method === "POST" && c.body?.message_reference && c.path === `/channels/${DM}/messages`).map((c) => c.body);
+    return { ...t, d, asked, proofs, say, sign, send, replies };
+  };
+
+  test("taken: handed to the calendar App once with what his device signed, never to Cain's session; nothing of it shows outside the seal", async () => {
+    const t = await tapped([{ status: "sending", him: "Your answer is on its way." }]);
+    const { tap, m } = await t.send();
+    expect(Object.keys(m).sort()).toEqual(["at", "box", "ct", "device", "iv", "nonce", "purpose", "v"]);
+    const e = t.thread();
+    expect(t.asked).toEqual([[e[0].id, OWNER]]);
+    expect(t.proofs).toEqual([{ tap: tap.t, sig: tap.sig, key: t.store.devices()[0].device_key, label: t.store.devices()[0].label, added: true }]);
+    expect(tap.t.shown).toBe(await shownOf(["Team dinner", "one"]));
+    expect([t.drops(), t.replies()]).toEqual([[], []]);
+    expect(e).toMatchObject([{ from: "you", text: TEXT, got: true }]);
+    expect(e[0].drop).toBeUndefined();
+    expect(t.r.calls.some((c) => c.method === "POST" && c.body?.content === `Tapped on your site: ${TEXT}`)).toBe(true);
+    t.r.later(3 * ANSWER_WAIT_MS);
+    await t.site.tick();
+    expect(t.asked.length).toBe(1);
+    expect([t.relays, t.alarms.raised]).toEqual([[], []]);               // Cain is never asked to answer it
+    expect(t.site.proof(e[0].id)).toBeNull();                            // settled: what he signed is kept no longer
+  });
+
+  test("what he signed says whether the device is added this moment, only to the calendar App and only for a tap", async () => {
+    const t = await tapped([null]);
+    await t.say({ about: null, text: "Hello" });
+    expect(t.site.proof(t.thread()[0].id)).toBeNull();
+    await t.send();
+    const id = t.thread()[1].id;
+    expect(t.site.proof(id)?.added).toBe(true);
+    const { linkRoutes } = await import("../rootfs/opt/cain/link/http");
+    const route = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => [], find: () => ({ status: "", said: "" }), proof: (m) => t.site.proof(m) } });
+    const ask = async (caller: any, m: string) => { const url = new URL(`http://link/site-proof?m=${m}`); const r = await route(new Request(url), url, caller, ""); return { status: r.status, body: await r.json() }; };
+    expect(await ask("specialist", id)).toEqual({ status: 200, body: t.site.proof(id) as any });
+    expect((await ask("specialist", "1")).status).toBe(404);
+    expect((await ask("cain", id)).status).toBe(403);
+    t.site.remove(t.d.id);
+    expect(t.site.proof(id)?.added).toBe(false);
+  });
+
+  test("not taken: the App's words come into his talk as the answer", async () => {
+    const why = "That tap wasn't taken: this device isn't added to your site now.";
+    const t = await tapped([{ status: "refused", him: why }]);
+    await t.send();
+    await t.site.bringOwed();
+    expect(t.replies().map((b) => b.content)).toEqual([why]);
+    const [his, answer] = t.thread();
+    expect(answer).toMatchObject({ from: "cain", text: why, answers: his.id });
+    expect((await t.opened(t.d)).map((x) => x?.text)).toEqual([TEXT, why]);
+    expect(t.drops()).toEqual([]);
+  });
+
+  test("the App doesn't say yet: asked again about the same copy, never posted twice, and the rest of his messages go on", async () => {
+    const t = await tapped([null, { status: "unread", him: "" }, { status: "refused", him: "That tap wasn't taken." }]);
+    await t.send();
+    expect(t.replies()).toEqual([]);
+    await t.say({ about: null, text: "Still on?" });
+    expect(t.drops().length).toBe(1);
+    for (let i = 0; i < 4 && !t.replies().length; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
+    expect(t.asked.length).toBe(3);
+    expect(new Set(t.asked.map((a) => a[0])).size).toBe(1);
+    expect(t.proofs[2]).toEqual(t.proofs[0]);
+    expect(t.replies().map((b) => b.content)).toEqual(["That tap wasn't taken."]);
+    expect(t.r.calls.filter((c) => String(c.body?.content).startsWith("Tapped on your site")).length).toBe(1);
+  });
+
+  test("an App that says nothing for long: never told as not delivered, only as not confirmed; after a day he is told it isn't known", async () => {
+    const t = await tapped([null]);
+    await t.send();
+    for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+    expect(t.asked.length).toBeGreaterThan(TALK_TRIES_MAX);
+    expect([t.replies(), t.store.site().answers, t.relays]).toEqual([[], [], []]);
+    expect(t.alarms.raised).toEqual(["a tap on your site isn't confirmed yet; your calendar shows it once it's done"]);
+    t.r.later(TAP_KEEP_MS);
+    await t.site.tick();
+    expect(t.replies().map((b) => b.content)).toEqual([TAP_UNKNOWN]);
+    expect(t.thread()[0].got).toBe(true);
+    expect(t.alarms.cleared).toBeGreaterThan(0);
+    const n = t.asked.length;
+    t.r.later(TAP_KEEP_MS);
+    await t.site.tick();
+    expect(t.asked.length).toBe(n);
+  });
+
+  test("a word that settles a tap ends it; any other, or a refusal with no words for him, is asked again", async () => {
+    for (const [status, him, settled] of [...TAP_WORDS.took.map((w) => [w, "", true]), ...TAP_WORDS.not.flatMap((w) => [[w, "Why.", true], [w, "", false]]), ["unread", "Why.", false], ["stale", "Why.", false]] as [string, string, boolean][]) {
+      const t = await tapped([{ status, him }]);
+      await t.send();
+      expect([status, him, t.thread()[0].got === true, t.replies().length]).toEqual([status, him, settled, settled && him ? 1 : 0]);
+    }
+  });
+
+  test("the reason is posted once, also when the link couldn't note that the tap is done", async () => {
+    const t = await tapped([{ status: "refused", him: "That tap wasn't taken." }]);
+    const save = t.store.talk.save.bind(t.store.talk);
+    let fails = 0;
+    t.store.talk.save = (f: any) => { if (f.entries.some((e: any) => e.got) && fails++ < 2) throw new Error("ENOSPC"); return save(f); };
+    await t.send();
+    for (let i = 0; i < 4; i++) { t.r.later(TALK_RETRY_MS * 2 ** i + 1000); await t.site.tick(); }
+    expect(fails).toBeGreaterThan(1);
+    expect([t.asked.length, t.replies().length, t.thread()[0].got]).toEqual([1, 1, true]);
+  });
+
+  test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
+    const t = await tapped([null]);
+    let broken = true;
+    const ask = (t.site as any).d.handTap;
+    (t.site as any).d.handTap = async (id: string, user: string) => { if (broken) { t.asked.push([id, user]); throw new Error("ECONNREFUSED"); } return ask(id, user); };
+    const { m } = await t.send();
+    const key = talkKey(t.d.id, "message", m.nonce);
+    for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+    const st = t.store.state();
+    expect(st.stuck![key].tries).toBeGreaterThan(TALK_TRIES_MAX);          // past the last try of a message, and still waiting
+    expect([!!st.posting![key].tap, st.posting![key].kept, st.nonces[key]]).toEqual([true, true, undefined]);
+    expect([t.store.site().answers, t.replies(), t.thread()[0].got]).toEqual([[], [], undefined]);
+    broken = false;
+    (t.site as any).d.handTap = async () => ({ status: "sending", him: "" });
+    t.r.later(2 * ANSWER_WAIT_MS + 1000);
+    await t.site.tick();
+    expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
+  });
+
+  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, a message is given up on after its last try and a tap never is", async () => {
+    for (const isTap of [false, true]) {
+      const t = await tapped([{ status: "sending", him: "" }]);
+      const save = t.store.talk.save.bind(t.store.talk);
+      let broken = true;
+      t.store.talk.save = (f: any) => { if (broken && f.entries.length) throw new Error("ENOSPC"); return save(f); };
+      const m = isTap ? (await t.send()).m : await t.say({ about: null, text: TEXT });
+      const key = talkKey(t.d.id, "message", m.nonce);
+      for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+      const st = t.store.state();
+      expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.kept, t.store.site().answers.map((a: any) => a.why), t.asked.length])
+        .toEqual([isTap, isTap, false, isTap ? [] : ["Couldn't be delivered"], 0]);
+      if (!isTap) continue;
+      broken = false;
+      t.r.later(2 * ANSWER_WAIT_MS + 1000);
+      await t.site.tick();
+      expect([t.store.state().stuck?.[key], t.asked.length, t.thread()[0].got, t.store.site().answers]).toEqual([undefined, 1, true, []]);
+      expect(t.r.calls.filter((c) => String(c.body?.content).startsWith("Tapped on your site")).length).toBe(1);
+    }
+  });
+
+  test("past the day, a reply that can't be posted keeps the tap waiting and tried again; it ends in exactly one reply", async () => {
+    for (const [answer, words] of [[null, TAP_UNKNOWN], [{ status: "refused", him: "That tap wasn't taken." }, "That tap wasn't taken."]] as [any, string][]) {
+      const t = await tapped([null]);
+      const { m } = await t.send();
+      const key = talkKey(t.d.id, "message", m.nonce);
+      const deps = (t.site as any).d, reply = deps.link.siteReply;
+      let fails = 0;
+      deps.link.siteReply = async (...a: [string, string, string]) => { if (fails < 3) { fails++; throw new Error("Discord 503"); } return reply(...a); };
+      t.r.later(TAP_KEEP_MS + 1000);
+      if (answer) deps.handTap = async () => answer;
+      for (let i = 0; i < 3; i++) { await t.site.tick(); expect([!!t.store.state().stuck?.[key], t.replies(), t.thread()[0].got]).toEqual([true, [], undefined]); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      for (let i = 0; i < 3; i++) { await t.site.tick(); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      expect([fails, t.replies().map((b) => b.content), t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers]).toEqual([3, [words], undefined, true, []]);
+    }
+  });
+
+  test("a tap signed for another device than the one that sent it is refused: no copy in his DM, nothing asked of the App", async () => {
+    const t = await tapped([{ status: "sending", him: "" }]);
+    const other = await device();
+    t.pin(other);
+    const tap = await signTap(t.d.key, other.id, { kind: "invitation", id: "abc", answer: "yes" }, ["Team dinner", "one"], new Date(t.r.t.now));
+    const m = await t.say({ about: null, text: TEXT, tap });
+    expect([t.asked.length, t.thread().length, t.drops().length]).toEqual([0, 0, 0]);
+    expect(t.r.calls.some((c) => String(c.body?.content).startsWith("Tapped on your site"))).toBe(false);
+    expect(t.store.site().answers.map((a: any) => [a.nonce, a.state, a.why])).toEqual([[m.nonce, "refused", "Not applied"]]);
+    expect(t.logs.some((l) => l.includes(TAP_NOT_SENDER))).toBe(true);
+  });
+
+  test("words never make a tap, and a broken one doesn't open", async () => {
+    const t = await tapped([{ status: "sending", him: "" }]);
+    await t.say({ about: null, text: TEXT });
+    expect([t.asked.length, t.drops().length]).toEqual([0, 1]);
+    const tap = await t.sign();
+    for (const bad of [null, "invitation", { ...tap, sig: "" }, { ...tap, t: { ...tap.t, purpose: "heycain-message" } }]) await t.say({ about: null, text: "x", tap: bad });
+    expect([t.asked.length, t.drops().length, t.thread().length]).toEqual([0, 1, 1]);
   });
 });
