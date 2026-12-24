@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.16
+
+- An old page of your site left open somewhere no longer takes the overdue promises and your saved ideas off the site for the page you are using.
+- The line at the top of your site always says how many promises are overdue, also when something stands still or can't be checked. Before, only the row below said it then.
+- An area's page says nothing about saved ideas until Cain sends them. A page too old for the newest update now says to reload it instead of saying your sign-in ran out.
+- If Cain's check of your list reports a problem in a form the App doesn't know, nothing goes up and you are told that updates stopped. Before, such a problem could pass without a word.
+
 ## 0.35.15
 
 - Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.

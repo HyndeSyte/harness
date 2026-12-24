@@ -60,6 +60,9 @@ describe("the rules", () => {
     expect(got.map((x) => x.name)).toEqual(["P8", "line 4", "P9"]);
     expect(JSON.stringify(got)).not.toMatch(/Juniper|Fence/);
     expect([C.unreadOf(`a\n${C.ROW_WARNINGS}\n\nmore:\n${row(5)}`, list), C.unreadOf(row(3), list)]).toEqual([[], null]);
+    // A line of any other shape counts nothing at all, wherever it stands: never passed over.
+    for (const odd of ["/r/state/surface.md:4: row skipped, two lines for one item", "/r/state/PENDING.md:3: row dropped, new words", "  - and 3 more"])
+      for (const part of [`${row(3)}${odd}\n`, `${odd}\n${row(3)}`]) expect([odd, C.unreadOf(`a\n${C.ROW_WARNINGS}\n${part}\nmore:\n`, list)]).toEqual([odd, null]);
     expect(X.reportText({ areas: {}, warnings: [], leftovers: [], unknowns: [], nameLike: [] })).toContain(`\n${C.ROW_WARNINGS}\n\n`);
     expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
     expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary, 0 by the allow list.")).toBeNull();

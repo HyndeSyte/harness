@@ -263,14 +263,16 @@ export function stateLine(b: Board, now?: Date): string {
   // Never "in hand" or "all clear" above an overdue promise, nor when the count couldn't be made.
   const broken = late ? `${cap(countWord(late))} ${late === 1 ? "promise is" : "promises are"} overdue.` : null;
   const cant = overdueKnown(b) && !overdueOf(b);
-  const rest = (whole: string) => idle ?? unsure ?? known(broken ?? (cant ? null : whole)) ?? broken;
+  // The overdue promises are said on every branch, after what stands still, can't be checked or moves.
+  const withLate = (line: string | null) => (line && broken && line !== broken ? `${line} ${broken}` : line ?? broken);
+  const rest = (whole: string) => withLate(idle ?? unsure ?? known(broken ?? (cant ? null : whole)));
   if (you === 0) {
     const tail = rest("Cain has it in hand.") ?? (fixes ? OWN_FIXES : null);
     return dated(tail ? `Nothing needs you. ${tail}` : cant ? "Nothing is open." : "All clear. Nothing is open.");
   }
   // Many asks: the stalled count with the unknown one beside it, or the unknown one alone (Dec 20, second
   // review: it was dropped when nothing was known to stand still).
-  const counts = idle ?? unsure;
+  const counts = withLate(idle ?? unsure);
   if (you > 5) return dated(`Several things need you. The first is up top.${counts ? ` ${counts}` : ""}`);
   const lead = you === 1 ? "One thing needs you." : "A few things need you.";
   const tail = rest("Cain has the rest.") ?? (fixes ? OWN_FIXES : null);
@@ -446,7 +448,7 @@ export function talkText(title: string | null, message: string): string {
 
 // The one calm line under a screen's title when something is off, and its one action. Never red or
 // amber, never an apology: what happened and what he can do.
-export type NoticeAction = "retry" | "signin" | null;
+export type NoticeAction = "retry" | "signin" | "reload" | null;
 export function notice(
   condition: "loading" | "ready" | "stale" | "offline" | "problem" | "failed",
   reason: Reason | null,
@@ -467,6 +469,7 @@ export function notice(
     case "problem":
     case "failed":
       if (reason === "signin") return { text: `Your sign-in ran out.${shown}`, action: "signin" };
+      if (reason === "oldpage") return { text: `This page was opened before the site was updated. Reload it to go on.${shown}`, action: "reload" };
       if (reason === "notallowed") return { text: `This account can't read Cain's updates.${shown}`, action: null };
       if (reason === "unsupported") return { text: `The newest update is in a format this app doesn't know yet.${shown}`, action: "retry" };
       if (reason === "unverified") return { text: `The newest update couldn't be checked, so it isn't shown.${shown}`, action: "retry" };

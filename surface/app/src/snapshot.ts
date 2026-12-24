@@ -99,10 +99,11 @@ export interface Ask {
 }
 
 // signin: the read was redirected or refused as unauthenticated (an expired Access session).
+// oldpage: the Worker's own 401, with its JSON message: this page can't read the snapshot it holds, a reload can.
 // notallowed: the Worker itself refused it (a 403 with its JSON message). offline: no HTTP answer at all
 // (no network, DNS). slow: no whole answer in time (LOAD_LIMIT). unsupported: a version, app or purpose this app
 // doesn't know, refused before its signature is even read. unverified: the signature or the shape is wrong.
-export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "notallowed" | "offline" | "slow";
+export type Reason = "unreadable" | "unverified" | "unsupported" | "signin" | "oldpage" | "notallowed" | "offline" | "slow";
 export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 
 // The version, app and purpose this app knows.
@@ -334,14 +335,14 @@ async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLik
   } catch {
     return { ok: false, reason: "offline" };
   }
-  if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || (res.status >= 300 && res.status < 400))
-    return { ok: false, reason: "signin" };
-  if (res.status === 403) {
+  if (res.type === "opaqueredirect" || res.redirected || (res.status >= 300 && res.status < 400)) return { ok: false, reason: "signin" };
+  if (res.status === 401 || res.status === 403) {
     let body: unknown = null;
     try {
       body = await res.json();
     } catch {}
     const fromWorker = !!body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string";
+    if (res.status === 401) return { ok: false, reason: fromWorker ? "oldpage" : "signin" };
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
   if (!res.ok) return { ok: false, reason: "unreadable" };

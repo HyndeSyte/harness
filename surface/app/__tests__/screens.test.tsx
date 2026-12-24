@@ -302,6 +302,11 @@ describe("loading, stale, offline and failing, calmly", () => {
     show(<Home />);
     expect(text("sign-in")).toBe("Sign in again");
   });
+  test("a page too old for the stored update offers Reload, not a sign-in", () => {
+    set(null, "failed", "oldpage");
+    show(<Home />);
+    expect([text("reload"), screen.queryByTestId("sign-in"), screen.queryByTestId("retry")]).toEqual(["Reload", null, null]);
+  });
 
   test("no red or amber anywhere in either theme", () => {
     const { light, dark } = require("../src/theme");
@@ -730,7 +735,7 @@ describe("the other screens", () => {
     };
     const cant = (when: string) => [true, `Ideas saved for later that aren't on the open list can't be shown ${when}.`];
     for (const id of ["money", "dock"]) {
-      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([cant("yet"), cant("right now"), cant("right now")]);
+      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([[false, null], cant("right now"), cant("right now")]);
       expect([said(id, ideas([])), said(id, ideas([idea("Fix the gate", "farm")], { excluded: 2 }))]).toEqual([[false, null], [false, null]]);
       expect(said(id, ideas([idea("Something", id)]))).toEqual([true, null]);
     }

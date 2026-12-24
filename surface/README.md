@@ -578,19 +578,20 @@ Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when i
   open item, put-off title, row that waits on his tap, answer's button, reason an answer didn't go and device's name
   is tried alone as the list is built, and one whose text can't be sent is left out or held, and counted. Any other
   fault still fails the export.
-- **Deploying.** In any order, and either can be put back. Each page says on every read, in `x-surface-reads`, the newest
+- **Deploying.** In any order, and either can be put back (an app from before version 8: as in the last point here). Each page says on every read, in `x-surface-reads`, the newest
   version it reads. The Worker keeps what the last one said (`page:reads`) and names 8 to the link only after a page that
   reads 8; the feed hands `overdue` on, and so the exporter makes version 8, only while the link's last poll saw 8 named
   (`overdue-live`). At one record revision versions 7 and 8 stand side by side in the Worker's order.
 - **A page that can't read version 8** (one left open on an older build, or an older app put back) gets a 401 for a
-  stored one. Every build answers that with "Sign in again", which reloads the page onto today's build. The refusal also
-  stops the Worker naming 8, so Cain's next upload, a minute or so later, is a version 7 that page reads. The next page
-  that reads 8 turns it on again. So with an old page left open and visible beside a new one the two take turns, and the
-  overdue row and the saved ideas come and go on the new one **until the old page is reloaded**. Reload every open page
-  after the upload (Deploy by hand, step 6).
-- **Going back to a Worker from before version 8**: put the older app back first, open it
-  once, and wait until it shows a view newer than that. Only then the Worker. One that old refuses a version 7 over the
-  version 8 it finds stored, so nothing Cain sends would go up.
+  stored one. A build from before Cain 0.35.16 answers that with "Sign in again", a later one with "Reload"; both load
+  today's build. A page that says a lower version in `x-surface-reads` also stops the Worker naming 8, so Cain's next
+  upload, a minute or so later, is a version 7 it reads, until the next page that reads 8. A page that says nothing (every
+  build from before the header) changes nothing: it can't take the overdue row and the saved ideas off a new page beside
+  it, and shows nothing newer until it is reloaded. Reload every open page after the upload (Deploy by hand, step 6).
+- **Going back to before version 8**: put the older app back first and close every other page. That app doesn't say what
+  it reads, so open it and run `fetch("/snapshot", { headers: { "x-surface-reads": "7" } })` once in the browser's
+  console; without it, it can't show anything newer. Wait until it shows a view newer than that. Only then the Worker, if
+  that goes back too: one that old refuses a version 7 over the version 8 it finds stored, so nothing Cain sends would go up.
 
 ### Privacy: it fails closed
 
@@ -993,7 +994,8 @@ Its settings, all from `EXPO_PUBLIC_` variables (see `app/src/config.ts`):
 
 What it shows when the read fails, each as one line: an opaque redirect, a 3xx, a 401 or a
 redirect flag (an expired Access session) is "Sign in again", whose control reloads the whole page
-so Access can sign the owner in; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
+so Access can sign the owner in; a 401 from the Worker itself (its JSON message: this page is too old for the stored
+snapshot) is "Reload"; a fetch that throws with no HTTP answer (offline, DNS, a timeout)
 is "Offline." with a Retry control that fetches again; a 403 from the Worker itself (its JSON
 message) is "This account is not allowed to read the snapshot.", with no reload; any other failure
 is "No snapshot could be read". A snapshot dated ahead of the device's
@@ -1600,7 +1602,7 @@ revision).
    ```
 
 6. **Reload every page of the site left open** in any browser the operator can reach. A page still on the build before
-   reads an older snapshot version, and until it is reloaded it can take turns with the new one (version 8, above).
+   reads an older snapshot version, and shows nothing newer until it is reloaded (version 8, above).
 
 The Worker's secrets are set by the operator with `"$W" secret put <NAME> --config
 surface/worker/wrangler.deploy.toml` (each value typed or piped in, never written to a file in the repository),

@@ -114,11 +114,13 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
 // Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
 // warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
-// a key to know it by; never its text. Null when the report has no such part.
+// a key to know it by; never its text. Null when the report has no such part, or one with a line of any other shape: what
+// isn't understood is never passed over, so the check then counts nothing and nothing is uploaded.
 export const ROW_WARNINGS = "row warnings (fix the row in the record):";
 export interface Unread { key: string; name: string }
 export function unreadOf(report: string, pending: string): Unread[] | null {
   const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
+  if (part?.split("\n").some((l) => l.trim() && !/^.*PENDING\.md:\d+: row (?:skipped|left out), /.test(l))) return null;
   return part === undefined ? null : [...part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)].map(([, n]) => {
     const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();
     return { key: id ?? createHash("sha256").update(raw).digest("hex").slice(0, 16), name: id ?? `line ${n}` };

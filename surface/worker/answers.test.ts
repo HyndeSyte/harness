@@ -754,11 +754,13 @@ describe("snapshot version 7 in the store's order", () => {
     };
     expect([await upload(), await read(), await read("7"), await upload()]).toEqual([7, 200, 200, 7]);   // an older app, or none yet
     expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
-    for (const old of [undefined, "7", "x", "0"]) {
-      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // an old tab, or an older app put back
+    // An old tab that doesn't say what it reads is refused and changes nothing for the page beside it.
+    for (const old of [undefined, "", "x", "0", "-7"]) expect([old, await read(old), await upload(), await read(old), await upload(), await read("8")]).toEqual([old, 401, 8, 401, 8, 200]);
+    for (const old of ["7", "6"]) {
+      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // one that says it reads less
       expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
     }
-    // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
+    // One that says 7 left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
     for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, 401, 7]);
     expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
     // The exporter's own reads say nothing about a page.

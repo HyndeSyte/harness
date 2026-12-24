@@ -202,6 +202,10 @@ describe("the loader", () => {
     expect(await loadSnapshot("/s", pub, fetchOf(raw, true, { redirected: true }))).toEqual(signin);
     expect(await loadSnapshot("/s", pub, fetchOf(raw, false, { status: 302 }))).toEqual(signin);
     expect(await loadSnapshot("/s", pub, fetchOf(raw, false, { status: 401 }))).toEqual(signin);
+    // The Worker's own 401 is no sign-in: this page is older than the update it holds. Access's has no such message.
+    const said = (json: () => Promise<unknown>) => loadSnapshot("/s", pub, fetchOf(null, false, { status: 401, json }));
+    expect(await said(async () => ({ error: "this page can't read the stored snapshot: reload it" }))).toEqual({ ok: false, reason: "oldpage" });
+    for (const json of [async () => { throw new Error("html"); }, async () => null, async () => ({ error: 1 })]) expect(await said(json)).toEqual(signin);
   });
 
   test("a fetch that throws without an HTTP answer is offline", async () => {

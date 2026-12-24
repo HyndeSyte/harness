@@ -337,10 +337,11 @@ describe("the calm notice", () => {
   test("a sign-in that ran out reloads; a refusal offers nothing to press", () => {
     expect(notice("failed", "signin", null, now)).toEqual({ text: "Your sign-in ran out.", action: "signin" });
     expect(notice("problem", "notallowed", at, now)?.action).toBeNull();
+    expect(notice("failed", "oldpage", null, now)).toEqual({ text: "This page was opened before the site was updated. Reload it to go on.", action: "reload" });
   });
   test("no word of the notices is an apology or an alarm", () => {
     const all = (["stale", "offline", "problem", "failed"] as const).flatMap((c) =>
-      (["unreadable", "unverified", "unsupported", "signin", "notallowed", "offline"] as const).map((r) => notice(c, r, at, now)?.text ?? ""),
+      (["unreadable", "unverified", "unsupported", "signin", "oldpage", "notallowed", "offline"] as const).map((r) => notice(c, r, at, now)?.text ?? ""),
     );
     for (const t of all) expect(t).not.toMatch(/sorry|error|fail|warning|urgent|!/i);
   });
@@ -365,6 +366,24 @@ describe("the follow-ups", () => {
     expect(motionSummary(b).line).toBe("Each moved in the last three days. One more hasn't moved in three days. Three more can't be checked.");
     expect(motionEmpty({ ...fx, items: [row("U1", "garbage")] })).toBe("Nothing is known to have moved in the three days before this update.");
     expect(stateLine({ ...fx, items: [row("K1", iso(H)), row("U1", "")] })).toBe("Nothing needs you. One can't be checked.");
+  });
+
+  test("overdue promises are said on every branch, once, after what stands still, can't be checked or moves", () => {
+    const late = { overdue: { count: 2, list: [{ item: null, days: 9 }, { item: null, days: 1 }] } }, two = "Two promises are overdue.";
+    const [ask, moving, idle, unsure] = [fx.items[0], fx.items[1], row("K1", iso(4 * DAY)), row("U1", "")], parked: Item = { ...row("L1", iso(4 * DAY)), move: "parked" };
+    const six = Array.from({ length: 6 }, (_, i) => ({ ...ask, id: `Q${i}` }));
+    const say = (items: Item[], o = {}) => stateLine({ ...fx, themes: [], items, ...late, ...o });
+    expect(say([idle])).toBe(`Nothing needs you. One hasn't moved in three days. ${two}`);
+    expect(say([unsure])).toBe(`Nothing needs you. One can't be checked. ${two}`);
+    expect(say([idle, unsure])).toBe(`Nothing needs you. One hasn't moved in three days. One can't be checked. ${two}`);
+    expect(say([moving])).toBe(`Nothing needs you. ${two}`);
+    expect(say([moving, parked])).toBe(`Nothing needs you. One is moving. ${two}`);
+    expect(say([parked])).toBe(`Nothing needs you. One is parked. ${two}`);
+    expect(say([], { unwritten: 2 })).toBe(`Nothing needs you. Two are being written up. ${two}`);
+    expect(say([ask, idle])).toBe(`One thing needs you. One hasn't moved in three days. ${two}`);
+    expect(say([ask])).toBe(`One thing needs you. ${two}`);
+    expect(say(six)).toBe(`Several things need you. The first is up top. ${two}`);
+    expect(say([...six, idle])).toBe(`Several things need you. The first is up top. One hasn't moved in three days. ${two}`);
   });
 
   test("a parked item never counts as moving", () => {
