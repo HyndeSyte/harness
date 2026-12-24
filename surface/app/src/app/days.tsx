@@ -85,10 +85,11 @@ export default function Days() {
   const name = (d: string) => dayName(d, !!away);
   const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
-    d && (d.list.length || !live || d !== today) ? (
+    d && (d.list[0] || d.blocked || !live || d !== today) ? (
       <View>
         <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
         {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
+        {d.blocked && <Empty>{d.blocked}</Empty>}
       </View>
     ) : null;
   const week = weekOf(days, all, day, live);
@@ -101,7 +102,7 @@ export default function Days() {
     : view === "week" && week.length ? [live ? weekHeading(week, !!away) : old, `${daySpan(week[0].day, week[week.length - 1].day)}${away ? ", home time" : ""}`]
     : view === "five" && held.length ? [live ? fiveHeading(held) : old, `${daySpan(held[0].day, held[held.length - 1].day)}${away ? ", home time" : ""}`]
     : [today && live ? dayHeading(today, on(today, "Today"), live) : old, name(day)];
-  const none = (list: Day[]) => (list.length && !list.some((d) => d.list.length) ? <Empty testID={`${view}-empty`}>{`${emptyDay(list[0], live)} on any of these days.`}</Empty> : null);
+  const none = (list: Day[]) => (list.length && !list.some((d) => d.list[0] || d.blocked) ? <Empty testID={`${view}-empty`}>{`${emptyDay(list[0], live)} on any of these days.`}</Empty> : null);
   const grid = () => none(held) ?? <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} work={held.some((d) => d.read.work)} onDay={setPicked} />;
   const go = (v: View_) => {
     setView(v);
@@ -140,6 +141,7 @@ export default function Days() {
                 }}
               />
               {one.list.length ? <DayList day={one} now={live} next={one.day === day ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(one, `on ${name(one.day)}`)}.` : "This copy has nothing on this day."}</Empty>}
+              {one.blocked && <Empty>{one.blocked}</Empty>}
             </>
           ) : view === "week" ? (
             none(week) ?? <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />

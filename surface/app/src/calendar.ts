@@ -108,6 +108,7 @@ export interface Day {
   to: number;
   list: Entry[];
   read: Read;
+  blocked?: string; // day off?
 }
 // Null for a day the parcel doesn't hold: such a day is never drawn, so it never looks empty.
 export function dayOf(days: DaysAhead, all: Entry[], day: string, now: Date | null = null): Day | null {
@@ -115,7 +116,10 @@ export function dayOf(days: DaysAhead, all: Entry[], day: string, now: Date | nu
   const d: Day = { day, from: midnight(day, days.tz), to: midnight(plusDays(day, 1), days.tz), list: [], read: readOf(days, now) };
   // All day first, then by time. One that began on an earlier day still counts, and one he leaves for on this day; one that
   // ends at midnight doesn't.
+  const [a, z] = [-1, 2].map((n) => midnight(plusDays(day, n), days.tz));
   d.list = all.filter((e) => (e.leave ?? e.from) < d.to && (e.to > d.from || e.from >= d.from)).sort((x, y) => Number(whole(y, d)) - Number(whole(x, d)));
+  d.list = d.list.map((e) => (e.work && (e.from <= a || e.to >= z) ? { ...e, from: Math.max(e.from, d.from), to: Math.min(e.to, d.to) } : e));
+  if (d.list.some((e) => e.work && whole(e, d))) [d.blocked, d.list] = ["Work calendar blocked", eventsOf(d)];
   return d;
 }
 // Today and the six days after it, those the copy holds.
@@ -223,9 +227,9 @@ export const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things
 // That a day has nothing (else), said only of the calendars that were read. Work alone says little of his day, so then it is
 // the other two that are named.
 // `at`: something marked free is listed, so it says only that he has to be at nothing.
-export function nothing({ read }: Day, when: string, more = false, at = false): string {
-  const on = [read.me && "your own calendar", read.family && "Family", read.work && "your work calendar"].filter(Boolean);
-  if (read.work && on.length === 1) return "Your own calendar and Family weren't fully read lately";
+export function nothing({ read, blocked }: Day, when: string, more = false, at = false): string {
+  const on = [read.me && "your own calendar", read.family && "Family", read.work && !blocked && "your work calendar"].filter(Boolean);
+  if (on[0] === "your work calendar") return "Your own calendar and Family weren't fully read lately";
   return on.length ? `Nothing${more ? " else" : ""}${at ? " to be at" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
@@ -358,10 +362,11 @@ export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline
     const old = state === "old";
     return row(old ? TOO_OLD : "Your calendar", null, old && "It comes back with the next update.", c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : !old && WHY[state]);
   }
-  const age = `${cap(asOf(days.made, now))}.`;
+  let age = `${cap(asOf(days.made, now))}.`;
   const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
   const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];
   if (!today || late(days, now)) return row("Your calendar", null, aged(days, now));
+  if (today.blocked) age = `${today.blocked}${away ? "" : " today"}. ${age}`;
   // Home shows this device's date, not home's, so every time is told against that one: a time on another date carries
   // its own. At home "Tomorrow" names the date after it.
   const here: Day = { ...today, day: dayHere(now.getTime()) };

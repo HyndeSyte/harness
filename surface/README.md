@@ -1119,6 +1119,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   an hour away. With no answer, a clock days ahead can't be told from an old copy, so it says too old.
 - The Worker sends `/calendar` `no-store`, as it does every answer; the page asks for it the same way, and the service worker never handles that request.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
+  A whole day at home that it covers says "Work calendar blocked" and no more, since a holiday reads the same: it isn't in the
+  day's list or any count, and a day with nothing else says so over that line. The hours either side of such days stay work.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
   One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.

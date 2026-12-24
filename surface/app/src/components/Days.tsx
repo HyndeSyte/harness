@@ -162,7 +162,7 @@ function WeekDay({ day, today, name, empty, column, focus, onDay }: { day: Day; 
   const theme = useTheme();
   const scale = useContext(FontScale);
   const max = column ? 6 : 4;
-  const [list, work, both] = [eventsOf(day), workLine(day), day.list.some((e) => clash(e, day)) ? "Some overlap" : null];
+  const [list, work, both] = [eventsOf(day), workLine(day) ?? day.blocked, day.list.some((e) => clash(e, day)) ? "Some overlap" : null];
   const shown = list.length > max ? list.slice(0, max - 1) : list;
   const more = list.length > shown.length ? `${list.length - shown.length} more` : null;
   const said = [today && "Today", name, list.length ? cap(things(list.length)) : empty, ...shown.map((e) => spoken(e, day, null, null)), more, both, work];
@@ -319,7 +319,7 @@ function DayCell({ cell: { date, day }, today, name, gone, now, banded, height, 
   }
   const list = eventsOf(day).filter((e) => !banded.includes(e));
   const all = eventsOf(day).length;
-  const said = [today && "Today", name, all ? cap(things(all)) : emptyDay(day, now), ...day.list.filter((e) => dayCount(e, day)).map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day)];
+  const said = [today && "Today", name, all ? cap(things(all)) : emptyDay(day, now), ...day.list.filter((e) => dayCount(e, day)).map((e) => `${e.title}, ${dayCount(e, day)}`), workLine(day) ?? day.blocked];
   return (
     <Press pressRef={ref} onPress={() => onDay(date)} label={said.filter(Boolean).join(". ")} testID={`cell-${date}`} containerStyle={styles.cellBox} style={[styles.cell, { height }]}>
       {number}

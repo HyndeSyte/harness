@@ -180,6 +180,26 @@ describe("a parcel as days", () => {
     const d = daysOf(events, over);
     return dayOf(d, entries(d), "2027-01-05")!;
   };
+  test("work over a whole day at home is only a blocked calendar, over the clocks changing too; the hours on either side stay work", () => {
+    // What each day has of it. Home is New York, five hours behind this clock in winter and four in summer.
+    const says = (from: string, ...work: [string, string][]) => {
+      const d = { ...daysOf([], { tz: "America/New_York" }), from, to: plusDays(from, 4), work };
+      return [0, 1, 2, 3, 4].map((n) => dayOf(d, entries(d), plusDays(from, n))!).map((x) => x.blocked ?? x.list.map((e) => `${e.title}, ${(e.to - e.from) / 3_600_000}h`).join(" + "));
+    };
+    const block = "Work calendar blocked";
+    expect(says("2027-01-05", ["2027-01-06T05:00:00Z", "2027-01-07T05:00:00Z"])).toEqual(["", block, "", "", ""]);
+    // The clocks go forward on March 14 and back on November 7.
+    expect(says("2027-03-13", ["2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z"])).toEqual(["", block, "", "", ""]);
+    expect(says("2027-11-06", ["2027-11-07T04:00:00Z", "2027-11-08T05:00:00Z"])).toEqual(["", block, "", "", ""]);
+    // An hour short of that day is work, not a blocked day.
+    expect(says("2027-11-06", ["2027-11-07T04:00:00Z", "2027-11-08T04:00:00Z"])).toEqual(["", "Work, 24h", "", "", ""]);
+    // Several days, sent as one or as pieces that touch; and a day and a bit at both ends.
+    expect(says("2027-01-05", ["2027-01-06T05:00:00Z", "2027-01-07T05:00:00Z"], ["2027-01-07T05:00:00Z", "2027-01-09T05:00:00Z"])).toEqual(["", block, block, block, ""]);
+    expect(says("2027-01-05", ["2027-01-05T22:00:00Z", "2027-01-07T17:00:00Z"])).toEqual(["Work, 7h", block, "Work, 12h", "", ""]);
+    // Over midnight without a whole day in it: one stretch on both days, as it was.
+    expect(says("2027-01-05", ["2027-01-05T22:00:00Z", "2027-01-06T17:00:00Z"])).toEqual(["Work, 19h", "Work, 19h", "", "", ""]);
+  });
+
   test("a time says its half of the day, and an end says it only when it changes", () => {
     const day = one([ev("trip", "2027-01-04", "2027-01-07"), ev("a", at(4, 23), at(5, 1)), ev("b", at(5, 9), at(5, 9)), ev("c", at(5, 10, 30), at(5, 11, 15)), ev("d", at(5, 11), at(5, 13)), ev("e", at(5, 22), at(6, 1))]);
     expect(day.list.map((e) => times(e, day))).toEqual([["All day", null], ["Until 1:00 AM", null], ["9:00 AM", null], ["10:30 AM", "to 11:15"], ["11:00 AM", "to 1:00 PM"], ["10:00 PM", "to 1:00 AM, Jan 6"]]);
@@ -501,6 +521,41 @@ describe("the page", () => {
     expect(label("day-8")).toBe("Friday, January 8. Nothing in this copy");
   });
 
+  test("a day his work calendar is blocked is never Work or a thing he has on: on the day, the week, the five weeks and Home", () => {
+    const [read, says] = [{ me: made, family: made, work: made }, "Work calendar blocked"];
+    const none = "Nothing on your own calendar or Family";
+    const only = daysOf([], { read, work: [[at(5, 0), at(7, 0)]] });
+    show(only);
+    expect(text("heading")).toBe(`${none} today`);
+    // Nothing on, and that line under it, on both days.
+    expect(text("days")).toContain(`Today${none} today.${says}Tomorrow${none} tomorrow.${says}`);
+    expect([screen.queryAllByTestId(/^event-/), /Work all day|All day/.test(text("days")!)]).toEqual([[], false]);
+    tap("view-week");
+    expect([text("heading"), text("day-6"), label("day-6")]).toEqual([`${none} this week`, `Wed6Nothing${says}`, `Wednesday, January 6. Nothing. ${says}`]);
+    tap("day-6");
+    expect(text("days")).toContain(`${none} on Wednesday, January 6.${says}`);
+    tap("view-five");
+    expect([text("heading"), label("cell-2027-01-06")]).toEqual([`${none} in five weeks`, `Wednesday, January 6. Nothing. ${says}`]);
+    cleanup();
+    // Beside other things it isn't counted, and work with a time is still work.
+    const two = [ev("a", "2027-01-05", "2027-01-06"), ev("b", "2027-01-05", "2027-01-06", { c: "family" })];
+    show(daysOf(two, { read, work: [[at(5, 0), at(6, 0)], [at(6, 9), at(6, 17)]] }));
+    expect([text("heading"), lines().length, screen.getAllByText(says).length]).toEqual(["Two things all day", 3, 1]);
+    tap("view-week");
+    expect([label("day-5"), label("day-6")]).toEqual([expect.stringMatching(/^Today\. Tuesday, January 5\. Two things\. .*\. Work calendar blocked$/), "Wednesday, January 6. Work from 9:00 AM to 5:00 PM"]);
+    cleanup();
+    // Not all was read, and an old copy: no more is claimed than on another day.
+    show(daysOf([], { read: { ...read, family: null }, work: only.work }));
+    expect(text("heading")).toBe("Nothing on your own calendar today");
+    cleanup();
+    show(only, {}, new Date(now.getTime() + 2 * 3_600_000));
+    expect(screen.getAllByText(says)).toHaveLength(2);
+    // Home says it of today, whatever it names.
+    const row = (events: DayEvent[]) => homeRow({ state: "open", reason: null, offline: false, days: { ...only, events } }, now)!;
+    expect([row([]).title, row([]).line]).toEqual([`${none} today`, `${says} today. As of 8:59 AM.`]);
+    expect([row([ev("a", at(5, 10), at(5, 11))]).title, row([ev("a", at(5, 10), at(5, 11))]).line]).toEqual(["Thing a at 10:00 AM", `${says} today. As of 8:59 AM.`]);
+  });
+
   test("a day with only work still says what may be missing, on the week and in the five weeks", () => {
     const say = (read: Partial<DaysAhead["read"]>, clock = now) => {
       cleanup();
@@ -615,6 +670,14 @@ describe("the page", () => {
     tap("view-five");
     expect(label("cell-2027-01-06")).toBe("Wednesday, January 6, home time. One thing");
     expect(screen.getAllByTestId("bare")[0].textContent).toBe("Sunday, January 3, home time. Gone by");
+    // An old copy at home says nothing of home time, on the week either.
+    cleanup();
+    show(daysOf([ev("a", at(6, 9), at(6, 10))]), {}, new Date(now.getTime() + 26 * 3_600_000));
+    tap("view-week");
+    expect(label("day-6")).toMatch(/^Today\. Wednesday, January 6\. One thing\. /);
+    tap("view-five");
+    expect(screen.getAllByTestId("bare").slice(1, 3).map((n) => n.textContent)).toEqual(["Monday, January 4. Gone by", "Tuesday, January 5. Gone by"]);
+    expect(label("cell-2027-01-06")).toBe("Today. Wednesday, January 6. One thing");
   });
 
   test("the sample's clock runs only for the sample: what reads his calendar isn't drawn again each minute", () => {
