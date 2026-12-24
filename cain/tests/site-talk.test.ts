@@ -336,6 +336,28 @@ describe("0.29.0: site.json's talk", () => {
     }
   });
 
+  // Review of 0.35.8: overdue-live moves only on a queue answer whose body passed its checks.
+  test("a malformed queue answer never moves overdue-live, whatever its header says or lacks; a good one does", async () => {
+    const r = rig();
+    const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
+    const store = new SiteStore(dir);
+    let reply: () => Response = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+      load: () => r.state(), store, now: () => r.t.now, fetch: (async () => reply()) as any,
+      tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
+    await site.tick();
+    const bad = (headers: Record<string, string>) => [new Response("{broken", { headers }), Response.json({ entries: "none" }, { headers }), Response.json("x", { headers })];
+    for (const res of bad({ "x-surface-reads": "3,4,5,6,7,8" })) { reply = () => res; await site.tick(); expect(store.overdueLive()).toBe(false); }
+    reply = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7,8" } });
+    await site.tick();
+    expect(store.overdueLive()).toBe(true);
+    for (const res of [...bad({}), ...bad({ "x-surface-reads": "3,4,5,6,7" })]) { reply = () => res; await site.tick(); expect(store.overdueLive()).toBe(true); }
+    // A good answer with no header at all is a site that reads no version 8: it goes off.
+    reply = () => Response.json([]);
+    await site.tick();
+    expect(store.overdueLive()).toBe(false);
+  });
+
   test("null until the inbox key exists (made once the Worker says it reads version 7); then sealed, and stable across writes", async () => {
     const r = rig();
     const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));

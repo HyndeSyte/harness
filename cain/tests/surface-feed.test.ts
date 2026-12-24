@@ -6,20 +6,28 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.
 setDefaultTimeout(30_000);
-import { appendFileSync, chmodSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, renameSync, rmSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { keyIdOf, probe, probeBody, readNoFollow } from "../rootfs/opt/cain/feed/side.ts";
-import { liveFilter, makeFeed, readOptions, resetLockLib, spawnAs, takeLock, treeHash, wordListHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
+import { liveFilter, makeFeed, readOptions, resetLockLib, rowTexts, spawnAs, takeLock, treeHash, wordListHash, type Env } from "../rootfs/opt/cain/feed/main.ts";
 import * as Main from "../rootfs/opt/cain/feed/main.ts";
 import * as X from "../rootfs/opt/cain/surface/export/index.ts";
 import { UP_HOME } from "../rootfs/opt/cain/feed/side.ts";
 import { signedBytes, wellFormed } from "../rootfs/opt/cain/surface/shared/canonical.ts";
 import { EXIT_DRY_REFUSED } from "../rootfs/opt/cain/surface/export/index.ts";
+import { buildSnapshot, buildSnapshotV3, makePolicy, rowIdPrint } from "../rootfs/opt/cain/surface/export/lib.ts";
+import { feedEnable } from "../rootfs/opt/cain/link/feedtap.ts";
+import { FEED_STALE } from "../rootfs/opt/cain/link/core.ts";
+import { rig as linkRig } from "./link-rig";
 
 const OPT = join(import.meta.dir, "..", "rootfs", "opt", "cain");
+// The tests' own user: the App writes the enabled file as root's (link/feedtap.ts).
+const ME = { uid: process.getuid!(), gid: process.getgid!() };
+// Round 3, point 1: root's pending file, `<the run's token> <dry run id>`; the card carries the token.
+const pendOf = (feed: string) => readFileSync(join(feed, "pending"), "utf8").trim().split(" ");
 const sh = (cwd: string, ...a: string[]) => {
   const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", cwd, ...a], { stdout: "pipe", stderr: "pipe" });
   if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`);
@@ -45,6 +53,14 @@ describe("the rules", () => {
     const c = (left: number, up = 10) => ({ rowsIn: left + up, term: left, word: 0, other: 0, up, vocab: 0, allow: 0 });
     expect([C.gate(c(4), 0, [], [], 0), C.gate(c(5), 0, [], [], 0), C.gate(c(11), 6, [], [], 0), C.gate(c(12), 6, [], [], 0)]).toEqual(["ok", "jump", "ok", "jump"]);
     expect(C.gate(c(0, 0), 0, [], [], 0)).toBe("empty");
+    // Cain 0.35.13: the rows that can't be read, from the report's own part only, by the item's id or its line, never text.
+    const list = "| Id | Item |\n|--|--|\n| p8 | Fence |\n| Juniper | Fence |\n| P9 | Fence |\n";
+    const row = (n: number, why = "row skipped, no valid Since time") => `/r/state/PENDING.md:${n}: ${why}\n`;
+    const got = C.unreadOf(`a\n${C.ROW_WARNINGS}\n${row(3)}${row(4)}${row(5, "row left out, a cell longer than 4000 characters")}\nmore:\n${row(5)}`, list)!;
+    expect(got.map((x) => x.name)).toEqual(["P8", "line 4", "P9"]);
+    expect(JSON.stringify(got)).not.toMatch(/Juniper|Fence/);
+    expect([C.unreadOf(`a\n${C.ROW_WARNINGS}\n\nmore:\n${row(5)}`, list), C.unreadOf(row(3), list)]).toEqual([[], null]);
+    expect(X.reportText({ areas: {}, warnings: [], leftovers: [], unknowns: [], nameLike: [] })).toContain(`\n${C.ROW_WARNINGS}\n\n`);
     expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
     expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary, 0 by the allow list.")).toBeNull();
     expect(C.countsOf("unattended: 8 in, 1 term, 2 word, 0 other, 5 up, 6 by the vocabulary, 0 by the allow list.")).toBeNull();
@@ -156,17 +172,20 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, rc: a.includes("--waiting") && existsSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json")) ? readFileSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json"), "utf8") : null }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, o: a.includes("--overdue") ? readFileSync(at("--overdue"), "utf8") : undefined, rc: a.includes("--waiting") && existsSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json")) ? readFileSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   writeFileSync(at("--keygen") + "/surface.pub.entry", createHash("sha256").update(raw).digest("hex").slice(0, 16) + ":" + raw.toString("base64") + "\\n");
 } else if (a.includes("--dry-run")) {
-  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n")
+  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.unread === null ? "" : ${JSON.stringify(C.ROW_WARNINGS)} + "\\n"
+    + (c.unread ?? []).map((n) => "/r/state/PENDING.md:" + n + ": row skipped, no valid Since time\\n").join("") + "\\n") + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n")
     + (c.held === null ? "" : ${JSON.stringify(C.HELD_PRINTS)} + (c.held ?? ["a1".repeat(8), "a2".repeat(8)]).join(" ") + "\\n" + ${JSON.stringify(C.UP_PRINTS)} + (c.up ?? ["b1".repeat(8)]).join(" ") + "\\n"
-      + (c.noId === null ? "" : ${JSON.stringify(C.HELD_NO_ID)} + (c.noId ?? 0) + "\\n")));
+      + (c.noId === null ? "" : ${JSON.stringify(C.HELD_NO_ID)} + (c.noId ?? 0) + "\\n")
+      + (c.noLine === null ? "" : ${JSON.stringify(C.NOLINE_PRINTS)} + (c.noLine ?? []).join(" ") + "\\n")));
   if (c.touch) writeFileSync(c.touch, "Juniper\\nChanged\\n");
   const n = c.counts ?? [10, 1, 1, 0, 8];
+  if (c.unwritten) console.error("Dry run: 0 items (0 stale), 0 counted by theme, 0 rows left out, 0 skipped, " + c.unwritten + " with no line in state/surface.md yet. Nothing written.");
   if (!c.noCounts) console.error("unattended: " + n[0] + " in, " + n[1] + " term, " + n[2] + " word, " + n[3] + " other, " + n[4] + " up, " + (n[5] ?? 0) + " by the vocabulary, " + (n[6] ?? 0) + " by the allow list.");
   if (!c.noApproval) console.error("--approved " + at("--report") + ".signed.json --approve " + "a".repeat(64));
   process.exit(c.check ?? 0);
@@ -181,7 +200,14 @@ if (a.includes("--keygen")) {
   let now = Date.parse("2026-12-01T00:00:00Z");
   const worker_ = { active: new Set([oldId]) };
   const answer = (kid: string) => (worker_.active.has(kid) ? worker(400, C.TOO_OLD + "; export again") : worker(403, C.SIGNATURE));
+  // Cain 0.35.7: the link's card route as the feed calls it (what it was asked, and its answer; null: the link is down).
+  const card = { answer: null as string | null, asked: [] as object[] };
+  // Review round 1, point 5: the link's relay as the feed calls it: each line it was handed, and whether it took it
+  // (refuse: how many more lines it refuses).
+  const relay = { lines: [] as string[], took: [] as string[], refuse: 0 };
   const e: Env = {
+    relay: (t) => { relay.lines.push(t); if (relay.refuse > 0) { relay.refuse--; return false; } relay.took.push(t); return true; },
+    card: (b) => (card.asked.push(b), card.answer),
     feed: join(R, "feed"), policy, options: opts, surface, exporter: join(R, "exporter.ts"), side: join(OPT, "feed", "side.ts"), askpass: join(OPT, "feed", "askpass"),
     remote, link: join(R, "link", "state.json"), oldKey: { path: join(cain, "key", "surface.key"), id: oldId }, pending: join(cain, "pending-terms.txt"), asSurface: [], asCain: [],
     notice: [join(R, "notice")], rootUid: process.getuid!(), surfaceIds: [process.getuid!(), process.getgid!()], gitExtra: ["-c", "protocol.file.allow=always"],
@@ -191,7 +217,7 @@ if (a.includes("--keygen")) {
   const lines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []);
   const tick = async () => { now += 2 * C.MIN; return makeFeed(e).tick(); };
   const puts = () => lines(calls).map((l) => JSON.parse(l)).filter((x) => x.a.includes("--put"));
-  return { R, e, commit, keys, oldId, cain, ctl: (o: object) => writeFileSync(ctl, JSON.stringify(o)), tick, puts, calls: () => lines(calls), notices: () => lines(notices),
+  return { R, e, commit, keys, oldId, cain, card, relay, ctl: (o: object) => writeFileSync(ctl, JSON.stringify(o)), tick, puts, calls: () => lines(calls), notices: () => lines(notices),
     noticeExit: (n: number | null) => (n === null ? rmSync(noticeCode, { force: true }) : writeFileSync(noticeCode, String(n))),
     worker: worker_, advance: (ms: number) => (now += ms), entry: () => readFileSync(join(R, "feed", "key", "surface.pub.entry"), "utf8").trim() };
 }
@@ -708,7 +734,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   mkdirSync(join(dir, "opt"));
   writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ -e "${dir}/down" ] && exit 22\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
   const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"),
-    NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
+    NOTICE_HOUR: "12", NOTICE_BOOT: "0", NOTICE_FEED_STATUS: join(dir, "opt", "alert.sh") };
   writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
   const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
   const sent = () => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
@@ -723,6 +749,7 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   mkdirSync(join(dir, "surface-feed"));
   writeFileSync(join(dir, "surface-feed", "status.txt"), "x\n");
   Bun.spawnSync(["touch", "-d", "20 minutes ago", join(dir, "surface-feed", "status.txt")]);
+  env.NOTICE_FEED_STATUS = join(dir, "surface-feed", "status.txt");
   n("tick");
   expect(sent().at(-1)).toContain("the feed stopped writing its status");
   expect(n("clear", "surface")).toBe(0);
@@ -734,7 +761,7 @@ describe("round 1", () => {
     mkdirSync(join(dir, "opt"), { recursive: true });
     writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
-    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), ...extra };
+    const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_HOUR: "12", ...extra };
     return (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
   };
   const sent = (dir: string) => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
@@ -933,7 +960,7 @@ describe("round 2", () => {
     mkdirSync(join(dir, "opt"), { recursive: true });
     writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
     writeFileSync(join(dir, "probed"), `${Math.floor(Date.now() / 1000)} x\n`);
-    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
+    return { NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed"), NOTICE_BOOT: "0", NOTICE_HOUR: "12" };
   };
   const sent = (dir: string) => (existsSync(join(dir, "sent")) ? readFileSync(join(dir, "sent"), "utf8").trim().split("\n") : []);
   const state = (dir: string, g: string) => (existsSync(join(dir, "c1", "notice.d", g)) ? readFileSync(join(dir, "c1", "notice.d", g), "utf8") : "");
@@ -956,7 +983,7 @@ describe("round 2", () => {
     expect(env).not.toContain("root-x");
   });
 
-  test("2: the watchdog has its own kind and group: it never replaces a feed failure, and clears once the status is fresh", () => {
+  test("2: the watchdog has its own kind and group: it never replaces a feed failure, and clears once the site is up to date", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-wd-"));
     const env = { ...process.env, ...home(dir) };
     const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
@@ -969,11 +996,145 @@ describe("round 2", () => {
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
     expect(state(dir, "surfacewd")).toContain("kind surface-stopped");
     expect(sent(dir).at(-1)).toContain("the feed stopped writing its status");
-    Bun.spawnSync(["touch", fs]);
+    // Running again, with no word yet of the site (the first tick after an install): the alarm stands, nothing is said.
+    const before = sent(dir).length;
+    writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+    n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd").includes("kind surface-stopped")]).toEqual([before, true]);
+    writeFileSync(fs, "surface feed: up to date\n");
     n("tick");
     expect(state(dir, "surfacewd")).toBe("");
-    expect(sent(dir).at(-1)).toContain("site feed is running again");
+    expect(sent(dir).at(-1)).toContain("Your site is up to date again");
     expect(state(dir, "surfaceoff")).toContain("the upload failed (exit 1)");
+  });
+
+  test("a feed that runs but leaves the site behind is told once, by day, after 2 hours, or a day when it waits on his OK; over once it is up to date", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-behind-"));
+    const env: Record<string, string | undefined> = { ...process.env, ...home(dir) };
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current"), UP = "last upload 2026-11-20 15:00 (3 up, 1 left out)";
+    const says = (why: string, last = UP) => writeFileSync(fs, `surface feed: ${why}; key-list line x; ${last}\n`);
+    const seen = (ago: string) => { writeFileSync(cur, ""); Bun.spawnSync(["touch", "-d", `${ago} ago`, cur]); };
+    says("up to date"); seen("5 hours"); n("tick");                     // seen up to date now, so the clock starts here
+    says("held: rows left out jumped"); n("tick");
+    seen("110 minutes"); n("tick");
+    expect(sent(dir)).toEqual([]);
+    // Waiting on his OK, which he was asked for: a day.
+    says("uploads are off until the owner enables the dry run"); seen("20 hours"); n("tick");
+    expect(sent(dir)).toEqual([]);
+    seen("42 hours");
+    env.NOTICE_BOOT = String(Math.floor(Date.now() / 1000) - 600); n("tick");   // the App was off meanwhile: the feed gets its time
+    env.NOTICE_BOOT = "0"; env.NOTICE_HOUR = "3"; n("tick");
+    expect(sent(dir)).toEqual([]);
+    env.NOTICE_HOUR = "9"; n("tick"); n("tick");
+    expect(sent(dir).length).toBe(1);
+    expect(sent(dir)[0]).toMatch(/^\*\*Your site isn't being updated\*\* .*\(behind your list since \w+day at \d+:\d\d [AP]M\)/);
+    // The feed then stops too, and runs again with the site still behind: the same outage.
+    Bun.spawnSync(["touch", "-d", "20 minutes ago", fs]); n("tick");
+    says("held: rows left out jumped"); n("tick");
+    expect(sent(dir).length).toBe(1);
+    says("uploaded"); n("tick"); n("tick");
+    expect([sent(dir).length, state(dir, "surfacewd"), sent(dir)[1]]).toEqual([2, "", "Your site is up to date again."]);
+    // While the feed's own stop, lock or setup alarm stands, he knows.
+    says("the last try failed; it retries soon"); seen("5 hours");
+    for (const [i, k] of ["surface-off", "surface-lock", "surface-setup"].entries()) {
+      n("tell", k, "x"); n("tick");
+      expect([k, sent(dir).length, state(dir, "surfacewd")]).toEqual([k, 3 + i, ""]);
+      Bun.spawnSync(["rm", "-r", join(dir, "c1", "notice.d")]);
+    }
+  }, 120_000);
+
+  test("a site that never uploaded and stays behind starts its clock, and is told after 2 hours like any other", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-never-"));
+    const env = { ...process.env, ...home(dir) };
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+    writeFileSync(fs, "surface feed: the key list doesn't list the feed's key alone; key-list line x; last upload never\n");
+    n("tick"); n("tick");
+    expect([existsSync(cur), sent(dir)]).toEqual([true, []]);
+    Bun.spawnSync(["touch", "-d", "3 hours ago", cur]);
+    n("tick"); n("tick");
+    expect(sent(dir).length).toBe(1);
+    expect(sent(dir)[0]).toContain("behind your list since");
+  });
+
+  test("on a retry a lag alarm stays back once the feed's own stop, lock or setup alarm stands; a stopped feed's still goes", () => {
+    for (const lag of [true, false]) {
+      const dir = mkdtempSync(join(tmpdir(), "feed-retry-"));
+      const env = { ...process.env, ...home(dir) };
+      writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ ! -e "${dir}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
+      const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+      mkdirSync(join(dir, "surface-feed"));
+      const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+      writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+      writeFileSync(cur, "");
+      Bun.spawnSync(["touch", "-d", lag ? "3 hours ago" : "20 minutes ago", lag ? cur : fs]);
+      writeFileSync(join(dir, "down"), "");
+      n("tick");                                                         // raised, not through
+      expect(state(dir, "surfacewd")).toContain(lag ? "cause behind your list since" : "cause the feed stopped writing its status");
+      n("tell", "surface-off", "the upload failed (exit 1)");
+      rmSync(join(dir, "down"));
+      n("tick"); n("tick");
+      expect([lag, sent(dir).length, sent(dir).some((l) => l.includes("isn't being updated"))]).toEqual([lag, lag ? 1 : 2, !lag]);
+    }
+  });
+
+  test("a lag alarm not yet through gives way to the stop alarm once the feed stops, while another feed alarm stands", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-lagstop-"));
+    const env = { ...process.env, ...home(dir) };
+    writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\n[ ! -e "${dir}/down" ] || exit 1\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
+    const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+    mkdirSync(join(dir, "surface-feed"));
+    const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+    writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+    writeFileSync(cur, "");
+    Bun.spawnSync(["touch", "-d", "3 hours ago", cur]);
+    writeFileSync(join(dir, "down"), "");
+    n("tick");
+    expect(state(dir, "surfacewd")).toContain("cause behind your list since");
+    n("tell", "surface-off", "the upload failed (exit 1)");
+    rmSync(join(dir, "down"));
+    n("tick");
+    Bun.spawnSync(["touch", "-d", "20 minutes ago", fs]);
+    n("tick"); n("tick");
+    const wd = sent(dir).filter((l) => l.includes("isn't being updated"));
+    expect([state(dir, "surfacewd").includes("cause the feed stopped writing its status"), wd.length, wd[0]]).toEqual([true, 1, expect.stringContaining("the feed stopped writing its status")]);
+  });
+
+  test("a damaged or partial state file of the feed's other alarms doesn't count as standing", () => {
+    for (const body of ["", "cause x\nsent 0\n", "kind \nclear 0\n", "kind nonsense\n"]) {
+      const dir = mkdtempSync(join(tmpdir(), "feed-torn-"));
+      const env = { ...process.env, ...home(dir) };
+      const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+      mkdirSync(join(dir, "surface-feed"));
+      mkdirSync(join(dir, "c1", "notice.d"), { recursive: true });
+      writeFileSync(join(dir, "c1", "notice.d", "surfaceoff"), body);
+      writeFileSync(join(dir, "surface-feed", "status.txt"), "surface feed: held: rows left out jumped; last upload never\n");
+      writeFileSync(join(dir, "surface-feed", "current"), "");
+      Bun.spawnSync(["touch", "-d", "3 hours ago", join(dir, "surface-feed", "current")]);
+      n("tick");
+      expect([body, sent(dir).length, sent(dir)[0]]).toEqual([body, 1, expect.stringContaining("behind your list since")]);
+    }
+  });
+
+  test("a status or clock file that goes between its check and its read is taken as missing: the tick goes on", () => {
+    for (const gone of ["status.txt", "current"]) {
+      const dir = mkdtempSync(join(tmpdir(), "feed-race-"));
+      const real = Bun.which("stat")!;
+      writeFileSync(join(dir, "opt", "..", "stat"), `#!/bin/bash\ncase "\${@: -1}" in *${gone}) exit 1 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+      const env = { ...process.env, ...home(dir), PATH: `${dir}:${process.env.PATH}` };
+      const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+      mkdirSync(join(dir, "surface-feed"));
+      const fs = join(dir, "surface-feed", "status.txt"), cur = join(dir, "surface-feed", "current");
+      writeFileSync(fs, "surface feed: held: rows left out jumped; last upload 2026-11-20 15:00 (3 up, 1 left out)\n");
+      writeFileSync(cur, "");
+      Bun.spawnSync(["touch", "-d", "3 hours ago", cur]);
+      n("tell", "surface-lock", "x");
+      const rc = n("tick");
+      expect([gone, rc, sent(dir).length, Date.now() / 1000 - statSync(cur).mtimeMs / 1000 < 60]).toEqual([gone, 0, gone === "current" ? 1 : 2, gone === "current"]);
+    }
   });
 
   test("3: a blocked feed keeps its grace clock through another stop and a new reason; the alarm goes once", async () => {
@@ -1113,7 +1274,7 @@ describe("0.24.0 follow-ups", () => {
     const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
     // As 0.21.0 kept it: its report had no digests line, so its id was another.
     const [id, d] = Object.entries(st.dry)[0] as [string, Record<string, unknown>];
-    delete d.prints; delete d.vocab; delete st.dry[id]; st.dry["0".repeat(16)] = d;
+    delete d.prints; delete d.vocab; delete d.g; delete st.dry[id]; st.dry["0".repeat(16)] = d;
     delete st.last.prints;
     writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(st));
     writeFileSync(join(r.e.feed, "enabled"), "0".repeat(16) + "\n");
@@ -1137,7 +1298,7 @@ describe("0.24.0 follow-ups", () => {
       const r = await enabled();
       const st = JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
       const d = Object.values(st.dry)[0] as Record<string, unknown>;
-      delete d.prints; delete d.vocab; delete st.last.prints;
+      delete d.prints; delete d.vocab; delete d.g; delete st.last.prints;
       const old = "0".repeat(16), held = "1".repeat(16);
       st.dry = { [old]: { ...d, at: st.last.at - 1 }, [held]: { ...d, at: st.last.at + 1 } };
       if (!uploaded) delete st.last;
@@ -1668,6 +1829,17 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(C.touches(["state/surface.md"])).toBe(true);
   });
+  test("state/later.md only makes an upload due: the exporter is handed the same files, and its copy is the whole commit whatever is watched", async () => {
+    const r = await enabled();
+    const before = r.puts().at(-1);
+    r.commit("notes.md", "Juniper\n");
+    expect(await r.tick()).toBe("up to date");
+    r.commit("state/later.md", "Juniper\n");
+    expect(await r.tick()).toBe("uploaded");
+    const { a, w, o } = r.puts().at(-1);
+    expect([a, w, o]).toEqual([before.a, before.w, before.o]);
+    expect(sh(join(r.e.feed, "run", "record"), "ls-tree", "-r", "--name-only", "HEAD").split("\n").sort()).toEqual(["notes.md", "state/PENDING.md", "state/later.md"]);
+  });
   // --- Round 2 of review (the round 1 verdicts on pull request 177) ------------------------------------------------
   const T0 = Date.parse("2026-12-01T00:00:00Z");
   const open1 = (o: Record<string, unknown> = {}) => ask({ posted: T0, expires: T0 + 30 * C.DAY, ...o });
@@ -2072,12 +2244,14 @@ describe("0.28.0: answering from the site", () => {
       overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), freeze: true, list: list.map((c, n) => ({ id: `K${n}`, due: "2026-11-20", class: "owner", text: "Call about Juniper", area: "home", ...c })), ...o } }));
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("uploaded");
-    expect(handed(r)).not.toHaveProperty("overdue");
+    expect(r.puts().at(-1)).not.toHaveProperty("o");
     writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
-    expect(first.overdue).toEqual([{ item: "P8", days: 3 }]);
-    expect(JSON.stringify(first)).not.toContain("Juniper");
+    expect(JSON.parse(r.puts().at(-1).o)).toEqual({ count: 1, list: [{ item: "P8", days: 3 }] });
+    expect(r.puts().at(-1).w + r.puts().at(-1).o).not.toContain("Juniper");
+    expect(first).not.toHaveProperty("overdue");
+    expect(existsSync(join(r.e.feed, "run", "overdue.json"))).toBe(false);
     // The keeper works it out again every round: the same promises are nothing new, another day late is.
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("up to date");
@@ -2086,7 +2260,34 @@ describe("0.28.0: answering from the site", () => {
     expect(handed(r).live).toBeGreaterThan(first.live);
     keeper([{ item: "P8", days: 4 }], { stale: { since: "2026-12-01T00:00:00.000Z", why: "the keeper's round stopped" } });
     expect(await r.tick()).toBe("uploaded");
-    expect(handed(r).overdue).toBeNull();
+    expect(r.puts().at(-1).o).toBe("null");
+  });
+
+  test("overdue promises go up with no rows waiting on him, and so does a count of none", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r, { offers: {} });
+    writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 3, messages: {} }));
+    writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
+    r.e.keeper = join(r.e.link, "..", "record-holds.json");
+    for (const list of [[{ item: "P8", days: 3 }], []]) {
+      writeFileSync(r.e.keeper, JSON.stringify({ commitments: { next: 2, count: 1 }, overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), list } }));
+      expect(await r.tick()).toBe("uploaded");
+      expect([handed(r).rows, JSON.parse(r.puts().at(-1).o)]).toEqual([[], { count: list.length, list }]);
+      expect(await r.tick()).toBe("up to date");
+    }
+  });
+
+  test("overdue promises that can't be written go up as not known, with the rows and the upload", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r);
+    writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
+    mkdirSync(join(r.e.feed, "run", "overdue.json.tmp"), { recursive: true });
+    // The stand-in exporter reads the file it is handed; the real one takes a missing file as null (surface/export/v8.test.ts).
+    writeFileSync(r.e.exporter, readFileSync(r.e.exporter, "utf8").replace('readFileSync(at("--overdue"), "utf8")', 'existsSync(at("--overdue"))'));
+    expect(await r.tick()).toBe("uploaded");
+    expect([r.puts().at(-1).o, handed(r).rows.length]).toEqual([false, 2]);
   });
 
   test("a missing or malformed site file is no site file: the rows go as version 6 with an empty site field (never version 5), never a crash, and its trouble is logged once", async () => {
@@ -2445,6 +2646,102 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(r.puts().length).toBe(2);
     expect(st_(r).carry).toBeUndefined();
   });
+  // Cain 0.35.7: the baseline is a row's words. P7 is held at his approval and under the carry that follows.
+  const P7 = rowIdPrint({ id: "P7", raw: "" });
+  const site = (title: string, area = "home") => `| id | area | theme | title | status | waits | done | move | asked | written |\n|--|--|--|--|--|--|--|--|--|--|\n| P7 | ${area} | | ${title} | open | | when it is booked | you | | |\n`;
+  const LET_UP = { words: "let up", counts: [10, 0, 1, 0, 9], held: [H2], up: [U1, P7] };
+  async function approved(carry: boolean) {
+    const r = await rotated();
+    r.commit("state/surface.md", site("Juniper visit"));
+    r.ctl({ held: [P7, H2] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toHaveLength(1);
+    if (carry) { code(r, "export, updated"); expect(await r.tick()).toBe("uploaded"); expect(st_(r).carry).toBeDefined(); }
+    return r;
+  }
+  test("0.35.7: under a proven carry a baseline row reworded in the record goes up with no ask; its old words put back are refused", async () => {
+    const r = await approved(true);
+    const before = asks(r), puts = r.puts().length;
+    r.ctl(LET_UP);
+    r.commit("state/surface.md", site("A visit"));
+    expect(await r.tick()).toBe("uploaded");
+    expect([asks(r), r.puts().length, !!st_(r).carry]).toEqual([before, puts + 1, true]);
+    // A second exporter update keeps it up: it is on his site with these very words. With others, it asks.
+    expect(st_(r).base.out).toEqual({ [P7]: expect.any(String) });
+    code(r, "export, updated again");
+    expect(await r.tick()).toBe("uploaded");
+    // The first words come back and the exporter still lets the row up: the code, not the record.
+    r.commit("state/surface.md", site("Juniper visit"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts + 2, undefined]);
+  });
+  test("0.35.7: a baseline row let up with its words unchanged is refused, whatever else of the record moved", async () => {
+    const r = await approved(true);
+    const before = asks(r), puts = r.puts().length;
+    r.ctl(LET_UP);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P7 |\n| P31 |\n");
+    r.commit("state/surface.md", site("Juniper visit", "work"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts, undefined]);
+  });
+  test("0.35.7: words a carried check still held are refused later; and a new exporter's first upload lets no held row up, reworded or not", async () => {
+    const r = await approved(true);
+    r.ctl({ held: [P7, H2] });
+    r.commit("state/surface.md", site("Juniper again"));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toHaveLength(2);
+    r.ctl(LET_UP);
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P32 |\n");
+    expect(await r.tick()).toBe("dry run sent");
+    const r2 = await approved(false);
+    r2.ctl(LET_UP);
+    r2.commit("state/surface.md", site("A visit"));
+    code(r2, "export, updated");
+    expect(await r2.tick()).toBe("dry run sent");
+    expect(r2.puts().length).toBe(1);
+  });
+  test("0.35.8 round 1, point 7: the 33rd rewording under a carry is refused, and the pause told to Cain names why", async () => {
+    const r = await approved(true);
+    r.ctl({ held: [P7, H2] });
+    for (let i = 1; i <= 32; i++) { r.commit("state/surface.md", site(`Juniper visit ${i}`)); expect(await r.tick()).toBe("uploaded"); }
+    expect(st_(r).base.cut).toEqual([P7]);
+    r.ctl(LET_UP);
+    r.commit("state/surface.md", site("A plain visit"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect(st_(r).refused).toContain("reworded more than 32 times");
+    r.advance(C.PAUSE_TELL);
+    await r.tick();
+    expect(r.relay.took.at(-1)).toMatch(/^His site has not updated since .*\(the carried approval ended: 1 row the last approved upload held back would go up: a row held back at his approval was reworded more than 32 times/);
+    expect(r.relay.took.at(-1)).not.toContain("Juniper");
+  });
+  test("review round 1, point 1: originally held A, reworded to B and still held, then a carry: A stays held (a baseline that kept no words at his approval)", async () => {
+    const r = await approved(true);
+    // As on every install from before 0.35.7: the baseline kept no words at his approval.
+    const f = join(r.e.feed, "state.json"), s0 = st_(r);
+    delete s0.base.texts;
+    writeFileSync(f, JSON.stringify(s0));
+    r.ctl({ held: [P7, H2] });
+    r.commit("state/surface.md", site("Juniper again"));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toEqual([{ d: expect.stringMatching(/^[0-9a-f]{16}$/), how: "held" }]);
+    const before = asks(r), puts = r.puts().length;
+    r.ctl(LET_UP);
+    r.commit("state/surface.md", site("Juniper visit"));
+    expect(await r.tick()).toBe("dry run sent");
+    expect([asks(r), r.puts().length, st_(r).carry]).toEqual([before + 1, puts, undefined]);
+  });
+  test("0.35.7 round 2, point 5: a held row reworded between the approved dry run and the upload keeps the dry run's words as approved, the new ones only held", async () => {
+    const r = await rotated();
+    r.commit("state/surface.md", site("Juniper visit"));
+    r.ctl({ held: [P7, H2] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    r.commit("state/surface.md", site("A visit"));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st_(r).base.texts[P7]).toEqual([{ d: rowTexts(site("Juniper visit"))[P7], how: "approval" }, { d: rowTexts(site("A visit"))[P7], how: "held" }]);
+  });
   // Review round 2, point 3.
   test("round 2: a held row with no stable id blocks carry: once its id is repaired it does not go up under a carry", async () => {
     const R1 = "c3".repeat(8), I1 = "c4".repeat(8);
@@ -2466,5 +2763,638 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, { held: [], up: [H1] })).toBe("1 row the last approved upload held back would go up");
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, null)).toBe("the new check gave no row digests");
     expect(C.baseRefuses(undefined, { held: [], up: [] })).not.toBeNull();
+  });
+});
+
+// Cain 0.35.13: rows the exporter couldn't read.
+describe("rows that can't be read", () => {
+  type R = Awaited<ReturnType<typeof enabled>>;
+  let n = 200;
+  // A commit whose list has these rows, then a tick whose check can't read any of them, beside `hidden` others left out.
+  const go = (r: R, rows: number[], hidden = 2) => {
+    r.ctl({ counts: [20 + hidden + rows.length, 1, 0, hidden - 1 + rows.length, 20], unread: rows.map((_, i) => 3 + i) });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${rows.map((i) => `| P${100 + i} |\n`).join("")}| P${++n} |\n`);
+    return r.tick();
+  };
+  const upTo = (k: number) => Array.from({ length: k }, (_, i) => i);
+  const told = (r: R) => r.notices().filter((x) => x.startsWith("say ")).map((x) => /^say Cain can't read (.*) on your list, so your site leaves (?:it|them) out until that is fixed\. quiet$/.exec(x)?.[1]);
+  // What Cain was told of, through the link's relay.
+  const cain = (r: R) => r.relay.took.map((x) => /^His site leaves out what can't be read on his list: (.*?)\. Fix each in the record: /.exec(x)?.[1]).filter(Boolean);
+  const approve = (r: R) => writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+  const HELD = "held: rows left out jumped";
+
+  test("a slow drain: each row is told once by its item, and the fifth stops the uploads however slowly they came", async () => {
+    const r = await enabled();
+    for (const k of [1, 2, 3, 4]) expect(await go(r, upTo(k))).toBe("uploaded");
+    // The count of rows left out that the next check is held against keeps none of the 4 (0.35.7's saved count too).
+    expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).last.left).toBe(2);
+    expect(await go(r, upTo(5))).toBe(HELD);
+    expect(told(r)).toEqual(["P100", "P101", "P102", "P103", "P104"]);
+    expect(cain(r)).toEqual(told(r));
+    // The card that follows counts them among the rows that stay home for another reason (rows in less up, term, word).
+    expect(r.card.asked.at(-1)).toMatchObject({ n: [27, 1, 0, 20, 0, 0] });
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read");
+    // One repaired: uploads go on by themselves. Turning on the dry run accepts the count instead.
+    expect(await go(r, upTo(4))).toBe("uploaded");
+    expect(await go(r, upTo(8))).toBe(HELD);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(await go(r, upTo(12))).toBe("uploaded");
+    expect(await go(r, upTo(15))).toBe("uploaded");
+    expect(await go(r, upTo(16))).toBe(HELD);
+    // Repaired past what he accepted, it is held against the fewest since.
+    expect(await go(r, [])).toBe("uploaded");
+    expect(await go(r, upTo(5))).toBe(HELD);
+  });
+
+  test("rows with no line growing by up to 11 a day for three weeks never stop an upload, and never make room for unreadable ones", async () => {
+    const r = await enabled();
+    // The first day's come in a few at a time: many at once against few before still hold, as they always did.
+    let hidden = 2;
+    for (const more of [4, 4, 3, ...Array(20).fill(11)]) {
+      expect(await go(r, [], (hidden += more))).toBe("uploaded");
+      if (hidden >= 13) r.advance(C.DAY);
+    }
+    expect(await go(r, upTo(5), hidden)).toBe(HELD);
+    expect(told(r)).toEqual([upTo(5).map((i) => `P${100 + i}`).join(", ")]);
+  }, 180_000);
+
+  test("the pause line says so when unreadable rows are the reason, and what happens next", () => {
+    const text = (cause: string) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dropped", cause]).stdout.toString();
+    const t = text("5 rows on your list can't be read");
+    for (const x of ["5 rows on your list can't be read, too many", "Cain's to keep, not yours to fix", "updates again by itself once enough of those rows can be read"]) expect(t).toContain(x);
+    expect(t).not.toContain("word list");
+    expect(text("12 rows left out, 8 up")).toContain("Many more rows than before would be left off your site");
+  });
+
+  test("rows newly held for a private term still stop the upload when rows that can't be read were left out before", async () => {
+    // Both ways the count is saved: by an upload, and by the dry run he turns on.
+    const r = await enabled(), left = "tell surface-dropped 7 rows left out, 20 up";
+    expect(await go(r, upTo(3), 2)).toBe("uploaded");
+    expect(await go(r, upTo(3), 7)).toBe(HELD);
+    expect(r.notices()).toContain(left);
+    expect(await go(r, upTo(8), 2)).toBe(HELD);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(await go(r, upTo(8), 7)).toBe(HELD);
+    expect(r.notices().filter((x) => x === left)).toHaveLength(2);
+  });
+
+  test("20 rows left out already and 19 unreadable at once: held", async () => {
+    const r = await enabled();
+    for (const k of [6, 10, 16, 20]) expect(await go(r, [], k)).toBe("uploaded");
+    expect(await go(r, upTo(19), 20)).toBe(HELD);
+  });
+
+  test("with nothing left to send, unreadable rows or not, it is the empty list that holds", async () => {
+    const r = await enabled();
+    r.ctl({ counts: [7, 1, 0, 6, 0], unread: [3, 4, 5, 6, 7] });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${upTo(5).map((i) => `| P${100 + i} |\n`).join("")}`);
+    expect(await r.tick()).toBe("held: the list is empty");
+    expect(r.notices().some((x) => x.startsWith("tell surface-empty"))).toBe(true);
+  });
+
+  test("under a carried approval the unreadable count is still held against what he last approved himself", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    for (const words of ["export, updated", "export, updated twice"]) {
+      writeFileSync(join(r.e.surface, "export", "x.ts"), words);
+      // The dry run he named is gone from the state; the carry stands on the last upload.
+      const st = JSON.parse(readFileSync(f, "utf8"));
+      st.dry = {};
+      writeFileSync(f, JSON.stringify(st));
+      expect(await go(r, words.endsWith("twice") ? upTo(5) : upTo(4))).toBe(words.endsWith("twice") ? HELD : "uploaded");
+    }
+  });
+
+  test("one odd row that stays for days is told once and stops nothing; broken again and again, at most once a day", async () => {
+    const r = await enabled();
+    for (let day = 0; day < 4; day++) {
+      expect(await go(r, [0])).toBe("uploaded");
+      r.advance(C.DAY);
+    }
+    expect(told(r)).toEqual(["P100"]);
+    for (const rows of [[], [0], [0, 1], [1], [0, 1], [1], [0, 1]]) expect(await go(r, rows)).toBe("uploaded");
+    expect(told(r)).toEqual(["P100", "P100", "P101"]);
+    // Still broken a day after he was told: said once more, with nothing new on the list, and then not again.
+    for (let day = 0; day < 3; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["P100", "P100", "P101", "P100"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+
+  test("a row with no id is told by its line, and not again because the line moved", async () => {
+    const r = await enabled();
+    for (const above of [0, 1, 3]) {
+      r.ctl({ counts: [10, 1, 0, 2, 7], unread: [3 + above] });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n${"| P1 |\n".repeat(above)}| Fence |\n| P2 |\n`);
+      expect(await r.tick()).toBe("uploaded");
+      r.advance(C.DAY);
+    }
+    expect(told(r)).toEqual(["line 3"]);
+  });
+
+  test("a line his bot didn't take is tried again with nothing new to upload; many rows go in lines of 20", async () => {
+    const r = await enabled();
+    r.noticeExit(1);
+    expect(await go(r, [0])).toBe("uploaded");
+    expect(await r.tick()).toBe("up to date");
+    expect(told(r)).toEqual(["P100"]);
+    r.noticeExit(null);
+    r.advance(5 * C.MIN);
+    expect(await r.tick()).toBe("up to date");
+    r.advance(C.DAY);
+    expect(await r.tick()).toBe("up to date");
+    expect(told(r)).toEqual(["P100", "P100"]);
+    expect(await go(r, upTo(45))).toBe(HELD);
+    expect(told(r).slice(2).map((x) => x!.split(", ").length)).toEqual([20, 20, 4]);
+  });
+
+  test("a line the link didn't take for Cain is tried again by itself: he isn't told twice, nor Cain", async () => {
+    const r = await enabled();
+    r.relay.refuse = 1;
+    expect(await go(r, [0])).toBe("uploaded");
+    expect([told(r), cain(r)]).toEqual([["P100"], []]);
+    r.advance(5 * C.MIN);
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("up to date");
+    expect([told(r), cain(r)]).toEqual([["P100"], ["P100"]]);
+  });
+
+  test("a report that doesn't say which rows couldn't be read, or names more than were left out, uploads nothing", async () => {
+    const r = await enabled();
+    for (const unread of [null, [3]]) {
+      r.ctl({ unread });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${++n} |\n`);
+      r.advance(C.HOUR);
+      expect(await r.tick()).toBe("the check failed");
+    }
+  });
+});
+
+describe("0.35.7: his card for a dry run, and the pause told to Cain", () => {
+  const st = (r: ReturnType<typeof rig>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const WAITS = "uploads are off until the owner enables the dry run";
+  test("a passing dry run asks the link for the card and names its id in root's pending file; no plain notice; his tap uploads and retires it", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const [id, dry] = pendOf(r.e.feed);
+    expect(st(r).dry[dry].g).toBe(id);
+    expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }]);
+    expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
+    expect(st(r).card).toBe(id);
+    // Asked again each tick it waits (the link posts only when none is up), so a card the link lost comes again.
+    r.card.answer = "open";
+    expect(await r.tick()).toBe(WAITS);
+    expect(r.card.asked).toEqual([{ id, n: [10, 1, 1, 8, 0, 0] }, { id, n: [10, 1, 1, 8, 0, 0] }]);
+    expect(r.notices().some((x) => x.startsWith("tell surface-dryrun"))).toBe(false);
+    // His tap, as the link keeps it (link/feedtap.ts): another id writes nothing, his own uploads.
+    expect(feedEnable(r.e.feed, "0".repeat(16), ME).ok).toBe(false);
+    expect(await r.tick()).toBe(WAITS);
+    expect(feedEnable(r.e.feed, id, ME)).toEqual({ ok: true, why: "" });
+    expect(await r.tick()).toBe("uploaded");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(r.card.asked.at(-1)).toEqual({ retire: "back" });
+    expect(st(r).card).toBeUndefined();
+    expect(feedEnable(r.e.feed, id, ME).ok).toBe(false);
+  });
+  test("the link down or stopped: the notice goes as before, and the card is asked for each tick, for a dry run from before 0.35.7 too", async () => {
+    const r = await rotated();
+    expect(await r.tick()).toBe("dry run sent");
+    const id = r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2];
+    const f = join(r.e.feed, "state.json"), s0 = st(r);
+    delete s0.dry[id].n;
+    writeFileSync(f, JSON.stringify(s0));
+    rmSync(join(r.e.feed, "pending"));
+    r.card.answer = "stopped";
+    expect(await r.tick()).toBe(WAITS);
+    expect(st(r).card).toBeUndefined();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe(WAITS);
+    const g = st(r).dry[id].g;
+    // 0.35.8 round 1, point 5: the notice gives word and other together, so they go in as other.
+    // 0.35.8 round 2, point 4: and the card is told they are mixed, so it never claims 0 for words.
+    expect(r.card.asked.at(-1)).toEqual({ id: g, n: [10, 1, 0, 8, 0, 0], mixed: true });
+    expect(readFileSync(join(r.e.feed, "pending"), "utf8")).toBe(`${g} ${id}\n`);
+    expect(st(r).card).toBe(g);
+    expect(r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length).toBe(1);
+  });
+  test("a tap for a dry run whose filter has since changed uploads nothing: a new dry run and a new card follow", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const id = st(r).card;
+    writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
+    r.ctl({ words: "another filter" });
+    expect(feedEnable(r.e.feed, id, ME).ok).toBe(true);
+    expect(await r.tick()).toBe("dry run sent");
+    expect(r.puts().length).toBe(0);
+    expect(st(r).card).not.toBe(id);
+    expect(pendOf(r.e.feed)[0]).toBe(st(r).card);
+  });
+  test("0.35.7: rows with no line yet never count as a jump, under his fresh approval; rows newly held for a private term do", async () => {
+    const r = await rotated();
+    r.ctl({ counts: [161, 8, 0, 0, 153] });
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    r.ctl({ counts: [174, 8, 0, 19, 147], unwritten: 19 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P60 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect([st(r).last.left, st(r).last.up]).toEqual([8, 147]);
+    r.ctl({ counts: [174, 27, 0, 0, 147] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P61 |\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(2);
+  });
+  test("a site behind for half an hour is told to Cain once, with no row text, and once more when it updates again", async () => {
+    const r = await enabled();
+    const told = () => r.relay.took;
+    r.ctl({ put: 3, words: "zorblat" });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P50 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    expect(told()).toEqual([]);
+    r.advance(C.PAUSE_TELL);
+    await r.tick();
+    expect(told().length).toBe(1);
+    expect(told()[0]).toMatch(/^His site has not updated since \d{4}-\d\d-\d\d \d\d:\d\d UTC: .*Open an item for it in your record/);
+    expect(told()[0]).not.toContain("zorblat");
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told().length).toBe(1);
+    r.ctl({});
+    r.advance(2 * C.HOUR);
+    expect(await r.tick()).toBe("uploaded");
+    expect(told().length).toBe(2);
+    expect(told()[1]).toMatch(/^His site is updating again .*Close the item/);
+    expect(st(r).pause).toBeUndefined();
+    expect(await r.tick()).toBe("up to date");
+    expect(told().length).toBe(2);
+  });
+});
+
+describe("0.35.7 review round 1: the stop check, only the newest filter run, the relay, and his tap", () => {
+  const st = (r: ReturnType<typeof rig>) => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8"));
+  const put = (r: ReturnType<typeof rig>, f: (s: any) => void) => { const s = st(r); f(s); writeFileSync(join(r.e.feed, "state.json"), JSON.stringify(s)); };
+  // Open rows P1 to Pn in a real open table, and their stable digests as the exporter prints them.
+  const pendingOf = (ids: number[], note = "") => "| ID | Item | Who | Next step | Waits for | Done when | Since |\n|--|--|--|--|--|--|--|\n"
+    + ids.map((i) => `| P${i} | thing${note} | Cain | next | | done | 2026-12-01 |\n`).join("");
+  const span = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const pending = (n: number, note = "") => pendingOf(span(1, n), note);
+  const pr = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => rowIdPrint({ id: `P${from + i}`, raw: "" }));
+  async function approvedWith(o: object, n: number) {
+    const r = await rotated();
+    r.ctl(o);
+    r.commit("state/PENDING.md", pending(n));
+    expect(await r.tick()).toBe("dry run sent");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().find((x) => x.startsWith("tell surface-dryrun"))!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    return r;
+  }
+  test("point 2: 30 old missing lines can't hide 30 new private hold-backs; a count that can't be worked out again asks for a fresh dry run", async () => {
+    for (const how of ["recount", "none"]) {
+      const r = await approvedWith({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 }, 80);
+      // As an install from before 0.35.7 saved it: every row with no line counted as left out, and no basis or rows up.
+      put(r, (s) => {
+        s.last.left = 35; delete s.last.basis; delete s.last.upRows;
+        for (const d of Object.values(s.dry) as any[]) { d.left = 35; delete d.basis; }
+        if (how === "none") delete s.last.held;
+      });
+      const puts = r.puts().length;
+      r.ctl({ counts: [80, 35, 0, 30, 15], held: pr(1, 35), up: pr(36, 50), unwritten: 30 });
+      r.commit("state/PENDING.md", pending(80, " again"));
+      expect(await r.tick()).toBe(how === "recount" ? "held: rows left out jumped" : "dry run sent");
+      expect(r.puts().length).toBe(puts);
+    }
+  });
+  test("point 3: rows never on his site leave the count; when half the lines vanish, the upload stops", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    expect(st(r).last.upRows).toEqual(pr(6, 50));
+    // 20 new rows with no line yet: never on his site, no jump.
+    r.ctl({ counts: [70, 5, 0, 20, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 20, noLine: pr(51, 70) });
+    r.commit("state/PENDING.md", pending(70));
+    expect(await r.tick()).toBe("uploaded");
+    expect([st(r).last.left, st(r).last.basis]).toEqual([5, C.BASIS]);
+    // A truncated state/surface.md: 22 rows on his site lost their line, still open. They count.
+    r.ctl({ counts: [70, 5, 0, 42, 23], held: pr(1, 5), up: pr(6, 28), unwritten: 42, noLine: pr(29, 70) });
+    r.commit("state/surface.md", "half of it\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(2);
+    // Closed instead of losing their line: they are no longer open, so nothing is left out.
+    r.ctl({ counts: [48, 5, 0, 20, 23], held: pr(1, 5), up: pr(6, 28), unwritten: 20, noLine: pr(51, 70) });
+    r.commit("state/PENDING.md", pendingOf([...span(1, 28), ...span(51, 70)]));
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("point 4: a filter superseded before any new run: the pending id goes, the card comes off as replaced, and a tap on it writes nothing", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const a = st(r).card;
+    expect(pendOf(r.e.feed)[0]).toBe(a);
+    // A new filter, and nothing can run yet (the link's records unreadable).
+    writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
+    writeFileSync(r.e.link, "not json");
+    r.card.answer = "retired";
+    expect(await r.tick()).toBe("held: the link's records can't be read");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(r.card.asked.at(-1)).toEqual({ retire: "replaced" });
+    expect([st(r).card, st(r).cardOff]).toEqual([undefined, undefined]);
+    expect(feedEnable(r.e.feed, a, ME)).toEqual({ ok: false, why: FEED_STALE });
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+  });
+  test("point 4: a newer dry run that fails takes the older one off; the card's retirement is tried until the link takes it", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const a = st(r).card;
+    writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
+    r.ctl({ check: 1 });
+    r.card.answer = null;
+    expect(await r.tick()).toBe("dry run sent");
+    expect(existsSync(join(r.e.feed, "pending"))).toBe(false);
+    expect(r.card.asked.at(-1)).toEqual({ retire: "replaced" });
+    expect([st(r).card, st(r).cardOff]).toEqual([a, "replaced"]);
+    expect(feedEnable(r.e.feed, a, ME).ok).toBe(false);
+    r.card.answer = "retired";
+    await r.tick();
+    expect(r.card.asked.at(-1)).toEqual({ retire: "replaced" });
+    expect([st(r).card, st(r).cardOff]).toEqual([undefined, undefined]);
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+  });
+  test("point 5: the pause line goes through the link's relay; refused once, it is not told, and goes at the next tick", async () => {
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P50 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    r.advance(C.PAUSE_TELL);
+    r.relay.refuse = 1;
+    await r.tick();
+    expect([r.relay.lines.length, r.relay.took.length, !!st(r).pause.told]).toEqual([1, 0, false]);
+    expect(existsSync(join(r.R, "relay.queue"))).toBe(false);
+    await r.tick();
+    expect([r.relay.lines.length, r.relay.took.length, st(r).pause.told]).toEqual([2, 1, true]);
+    expect(r.relay.took[0]).toMatch(/^His site has not updated since/);
+  });
+  test("point 6, as 0.35.8 round 1 point 1 has it: one setup wait starts no pause; setup that never finishes is told once", async () => {
+    const r = await enabled();
+    r.keys("nothing listed\n");
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    expect([r.relay.lines, st(r).pause.soft]).toEqual([[], true]);
+    r.advance(C.DAY);
+    expect(await r.tick()).toBe("the key list doesn't list the feed's key alone");
+    r.advance(C.HOUR);
+    await r.tick();
+    expect(r.relay.took.length).toBe(1);
+    expect(r.relay.took[0]).toMatch(/^His site has not updated since/);
+  });
+  test("0.35.8 round 1, point 1: a dry run failing for over half an hour is told once", async () => {
+    const r = await enabled();
+    writeFileSync(join(r.e.policy, "exporter.json"), '{"names": []}\n');
+    r.ctl({ check: 1 });
+    expect(await r.tick()).toBe("dry run sent");
+    for (let i = 0; i < 7; i++) { r.advance(5 * C.MIN); expect(await r.tick()).toBe("the dry run failed; it runs again later"); }
+    expect(r.relay.took.length).toBe(1);
+    expect(r.relay.took[0]).toMatch(/^His site has not updated since .*the dry run failed/);
+  });
+  test("0.35.8 round 1, point 2: consecutive ok ticks after a told pause give one back; one the link refused goes at the next", async () => {
+    const r = await enabled();
+    r.ctl({ put: 3 });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P50 |\n");
+    expect(await r.tick()).toBe("the upload failed");
+    r.advance(C.PAUSE_TELL);
+    await r.tick();
+    expect(r.relay.took.length).toBe(1);
+    r.ctl({});
+    r.advance(2 * C.HOUR);
+    r.relay.refuse = 1;
+    expect(await r.tick()).toBe("uploaded");
+    expect([r.relay.took.length, st(r).pause.told]).toEqual([1, true]);
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("up to date");
+    expect(r.relay.took.length).toBe(2);
+    expect(r.relay.took[1]).toMatch(/^His site is updating again/);
+    expect(st(r).pause).toBeUndefined();
+  });
+  test("point 7: from his tap to the feed: the enabled file is the owner's 0644, as the way back by hand leaves it, and the feed uploads on it", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const asked = r.card.asked.at(-1) as { id: string; n: number[] };
+    const L = linkRig({ extra: { enableFeed: (id: string) => feedEnable(r.e.feed, id, ME) } });
+    const out = await L.link.feedCard(asked.id, asked.n), dry = pendOf(r.e.feed)[1];
+    expect(await L.tap(L.msg(out.message!), `k:feed-on:${asked.id}`)).toBe("feed on");
+    const f = statSync(join(r.e.feed, "enabled"));
+    expect([f.mode & 0o7777, f.uid, f.gid, readFileSync(join(r.e.feed, "enabled"), "utf8")]).toEqual([0o644, ME.uid, ME.gid, `${dry} ${asked.id}\n`]);
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("0.35.8 round 1, point 3: a pending file that can't be read is no stale tap: the card stays live, he is told, and his next tap works", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const asked = r.card.asked.at(-1) as { id: string; n: number[] }, pf = join(r.e.feed, "pending"), good = readFileSync(pf);
+    const L = linkRig({ extra: { enableFeed: (id: string) => feedEnable(r.e.feed, id, ME) } });
+    const out = await L.link.feedCard(asked.id, asked.n);
+    for (const bad of ["dir", "garbled"]) {
+      rmSync(pf, { force: true, recursive: true });
+      if (bad === "dir") mkdirSync(pf); else writeFileSync(pf, "not a token\n");
+      const w = feedEnable(r.e.feed, asked.id, ME);
+      expect([w.ok, w.why === FEED_STALE, w.why]).toEqual([false, false, expect.stringMatching(/^the feed's pending file couldn't be read/)]);
+      expect(await L.tap(L.msg(out.message!), `k:feed-on:${asked.id}`)).toBe("refused");
+      expect([L.state().messages[out.message!].outcome, L.buttons(out.message!)]).toEqual([undefined, ["Turn it on"]]);
+    }
+    rmSync(pf, { force: true, recursive: true });
+    expect(feedEnable(r.e.feed, asked.id, ME)).toEqual({ ok: false, why: FEED_STALE });
+    writeFileSync(pf, good);
+    expect(await L.tap(L.msg(out.message!), `k:feed-on:${asked.id}`)).toBe("feed on");
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(true);
+  });
+  test("round 2, point 1, and round 3, point 1: filter A passes, B fails, back to A: a fresh dry run with a token of its own; A's old card is refused, the new one's tap uploads", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const [g1, a] = pendOf(r.e.feed), f = join(r.e.policy, "exporter.json"), A = readFileSync(f);
+    // The old card stays open at the link: the link is down when the failed run retires it.
+    const L = linkRig({ extra: { enableFeed: (id: string) => feedEnable(r.e.feed, id, ME) } });
+    const old = await L.link.feedCard(g1, (r.card.asked.at(-1) as { n: number[] }).n);
+    writeFileSync(f, '{"names": []}\n');
+    r.ctl({ check: 1, words: "filter B" });
+    r.card.answer = null;
+    expect(await r.tick()).toBe("dry run sent");
+    expect(Object.keys(st(r).dry).length).toBe(2);
+    const failed = Math.max(...Object.values(st(r).dry).map((x: any) => x.at));
+    writeFileSync(f, A);
+    r.ctl({});
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const [g2, a2] = pendOf(r.e.feed);
+    expect([a2, st(r).card, st(r).dry[a].g]).toEqual([a, g2, g2]);
+    expect(g2).not.toBe(g1);
+    expect(st(r).dry[a].at).toBeGreaterThan(failed);
+    // The same report, so the same dry run id: the old card's token is refused all the same, and writes nothing.
+    expect(await L.tap(L.msg(old.message!), `k:feed-on:${g1}`)).toBe(`dead: ${FEED_STALE}`);
+    expect(feedEnable(r.e.feed, g1, ME)).toEqual({ ok: false, why: FEED_STALE });
+    expect(existsSync(join(r.e.feed, "enabled"))).toBe(false);
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(0);
+    const fresh = await L.link.feedCard(g2, (r.card.asked.at(-1) as { n: number[] }).n);
+    expect(await L.tap(L.msg(fresh.message!), `k:feed-on:${g2}`)).toBe("feed on");
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a} ${g2}\n`);
+    expect(await r.tick()).toBe("uploaded");
+  });
+  test("round 2, point 2: a count saved while the rows on his site were unknown can't hide newly private rows once they are known", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    // As an upload from before 0.35.7 left it: no rows up kept, and its report gone.
+    put(r, (s) => { delete s.last.upRows; });
+    rmSync(join(r.e.feed, "left-out.txt"));
+    r.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r.commit("state/PENDING.md", pending(80));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).last.left).toBe(5);
+    // Known now: the 30 rows get their lines, held for a private term. They count.
+    r.ctl({ counts: [80, 35, 0, 0, 45], held: [...pr(1, 5), ...pr(51, 80)], up: pr(6, 50) });
+    r.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(2);
+  });
+  test("round 3, point 2: a dry run made while the rows on his site are unknown saves no row with no line as slack: rows that turn private before his tap stop the first upload", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    put(r, (s) => { delete s.last.upRows; });
+    rmSync(join(r.e.feed, "left-out.txt"));
+    r.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r.commit("state/PENDING.md", pending(80));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    const id = r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2];
+    expect(st(r).dry[id].left).toBe(5);
+    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
+    // Before his tap is used: 30 rows that were up turn private, and the 30 with no line get theirs and go up.
+    r.ctl({ counts: [80, 35, 0, 0, 45], held: pr(1, 35), up: pr(36, 80) });
+    r.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(1);
+    // Up in his approved dry run, then left with no line: still counted, so they can't hide there either.
+    const r2 = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    put(r2, (s) => { delete s.last.upRows; });
+    rmSync(join(r2.e.feed, "left-out.txt"));
+    r2.ctl({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30 });
+    r2.commit("state/PENDING.md", pending(80));
+    expect(await r2.tick()).toBe("held: rows left out jumped");
+    writeFileSync(join(r2.e.feed, "enabled"), r2.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+    r2.ctl({ counts: [80, 5, 0, 60, 15], held: pr(1, 5), up: pr(36, 50), unwritten: 60, noLine: [...pr(6, 35), ...pr(51, 80)] });
+    r2.commit("state/PENDING.md", pending(80, " again"));
+    expect(await r2.tick()).toBe("held: rows left out jumped");
+    expect(r2.puts().length).toBe(1);
+  });
+  test("round 2, point 3, as 0.35.8 round 1 point 4 has it: only rows on the site that now have no line are lost; new rows with no line never are", async () => {
+    const r = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    // 22 rows up at the last upload now have no line, beside 20 new rows with no line: the 22 count.
+    r.ctl({ counts: [70, 5, 0, 42, 23], held: pr(1, 5), up: pr(6, 28), unwritten: 42, noLine: pr(29, 70) });
+    r.commit("state/PENDING.md", pending(70));
+    r.commit("state/surface.md", "half of it\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    expect(r.puts().length).toBe(1);
+    // The same 42 rows with no line, but all of them new: none was on the site, none counts.
+    const r2 = await approvedWith({ counts: [50, 5, 0, 0, 45], held: pr(1, 5), up: pr(6, 50) }, 50);
+    r2.ctl({ counts: [92, 5, 0, 42, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 42, noLine: pr(51, 92) });
+    r2.commit("state/PENDING.md", pending(92));
+    expect(await r2.tick()).toBe("uploaded");
+    expect(st(r2).last.left).toBe(5);
+  });
+  test("0.35.8 round 1, point 4: up and no line digests are stable row ids, not word digests: a reworded row keeps its digest", async () => {
+    // lib.ts rowIdPrint: the digest of the row's id alone, so the last upload's up rows and the no line rows meet.
+    const a = pendingOf([7]), a2 = a.replace("thing", "a reworded thing");
+    expect([...Main.openPrints(a)!]).toEqual([...Main.openPrints(a2)!]);
+    expect([...Main.openPrints(a)!]).toEqual(pr(7, 7));
+    expect([C.HELD_PRINTS, C.UP_PRINTS, C.NOLINE_PRINTS]).toEqual([X.HELD_PRINTS, X.UP_PRINTS, X.NOLINE_PRINTS]);
+    expect(C.rowsOf(`${X.HELD_PRINTS}\n${X.UP_PRINTS}${pr(1, 1)[0]}\n${X.NOLINE_PRINTS}${pr(7, 7)[0]}\n`)).toEqual({ held: [], up: pr(1, 1), noLine: pr(7, 7) });
+    // The real exporter: a row whose line is cut is in its no line digests, by its id, and in neither held nor up.
+    const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures"), rec = mkdtempSync(join(tmpdir(), "noline-"));
+    cpSync(join(FIX, "plain"), rec, { recursive: true });
+    const sf = join(rec, "state", "surface.md"), pol = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+    const before = buildSnapshot(rec, pol);
+    writeFileSync(sf, readFileSync(sf, "utf8").split("\n").filter((l) => !l.startsWith("| P204 ")).join("\n"));
+    const b = buildSnapshot(rec, pol), p204 = rowIdPrint({ id: "P204", raw: "" });
+    expect([before.upPrints!.includes(p204), b.noLinePrints!.filter((x) => !before.noLinePrints!.includes(x)), b.upPrints!.includes(p204), b.heldPrints!.includes(p204)]).toEqual([true, [p204], false, false]);
+    expect(C.rowsOf(X.reportText(b, null, null, []))!.noLine).toEqual(b.noLinePrints!);
+  });
+  test("0.35.8 round 2, point 1: a fresh run of a report already turned on needs a new tap, and its upload takes a new baseline", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    r.ctl({ counts: [20, 8, 0, 0, 12] });
+    expect(await r.tick()).toBe("dry run sent");
+    const [g1, a] = pendOf(r.e.feed);
+    expect(feedEnable(r.e.feed, g1, ME).ok).toBe(true);
+    expect(readFileSync(join(r.e.feed, "enabled"), "utf8")).toBe(`${a} ${g1}\n`);
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).base.id).toBe(`${a} ${g1}`);
+    r.ctl({ counts: [20, 0, 0, 0, 20] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P2 |\n");
+    expect(await r.tick()).toBe("uploaded");
+    // The first report again jumps against the last upload: a fresh dry run, the same id with a new token.
+    r.ctl({ counts: [20, 8, 0, 0, 12] });
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P3 |\n");
+    expect(await r.tick()).toBe("held: rows left out jumped");
+    const [g2, a2] = pendOf(r.e.feed);
+    expect([a2, st(r).dry[a].g, g2 === g1]).toEqual([a, g2, false]);
+    // The enabled file from the first tap turns nothing on.
+    r.commit("state/PENDING.md", "| ID |\n|--|\n| P4 |\n");
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.puts().length).toBe(2);
+    expect(feedEnable(r.e.feed, g2, ME).ok).toBe(true);
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).base.id).toBe(`${a} ${g2}`);
+  });
+  test("0.35.8 round 2, point 1: the way back by hand (the id alone) is bound to the run it was written for, so it can't turn on a later run", async () => {
+    const r = await approvedWith({}, 3);
+    const [id, g] = readFileSync(join(r.e.feed, "enabled"), "utf8").trim().split(" ");
+    expect(st(r).dry[id].g).toBe(g);
+    // An id alone from before 0.35.8, for the approval in force: it still stands.
+    writeFileSync(join(r.e.feed, "enabled"), `${id}\n`);
+    put(r, (s) => { s.last.enabled = id; });
+    r.commit("state/PENDING.md", pending(4));
+    expect(await r.tick()).toBe("uploaded");
+    // A fresh run of that report: the id alone, written before it, turns it on no longer.
+    put(r, (s) => { s.dry[id].at = s.last.at + 1; s.dry[id].g = "f".repeat(16); });
+    r.commit("state/PENDING.md", pending(5));
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+  });
+  test("0.35.8 round 2, point 2: a pending file there but unreadable keeps pending and the card, logged once; one gone retires the card", async () => {
+    const r = await rotated();
+    r.card.answer = "posted";
+    expect(await r.tick()).toBe("dry run sent");
+    const g = st(r).card, pf = join(r.e.feed, "pending"), logs: string[] = [], was = console.log;
+    r.card.answer = "open";
+    console.log = (m: unknown) => { logs.push(String(m)); };
+    try {
+      rmSync(pf);
+      mkdirSync(pf);
+      for (let i = 0; i < 2; i++) expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    } finally { console.log = was; }
+    expect([st(r).card, existsSync(pf), r.card.asked.some((x: any) => x.retire)]).toEqual([g, true, false]);
+    expect(logs.filter((l) => l.includes("the pending file couldn't be read")).length).toBe(1);
+    rmSync(pf, { recursive: true });
+    expect(await r.tick()).toBe("uploads are off until the owner enables the dry run");
+    expect(r.card.asked.some((x: any) => x.retire === "replaced")).toBe(true);
+  });
+  test("0.35.8 round 2, point 3: a report with no no-line digests (an older exporter) counts its rows with no line in, so new work doesn't pause the site", async () => {
+    const r = await approvedWith({ counts: [80, 5, 0, 30, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 30, noLine: null }, 80);
+    expect(st(r).last.left).toBe(35);
+    r.ctl({ counts: [85, 5, 0, 35, 45], held: pr(1, 5), up: pr(6, 50), unwritten: 35, noLine: null });
+    r.commit("state/PENDING.md", pending(85));
+    expect(await r.tick()).toBe("uploaded");
+    expect(st(r).last.left).toBe(40);
+  });
+  test("0.35.8 round 2, point 5: the exporter counts a row once, for a private term or for a word, never both", () => {
+    const FIX = join(import.meta.dir, "..", "..", "surface", "export", "fixtures"), rec = mkdtempSync(join(tmpdir(), "once-"));
+    cpSync(join(FIX, "plain"), rec, { recursive: true });
+    const pol = makePolicy(readFileSync(join(FIX, "private-terms.txt"), "utf8"), JSON.parse(readFileSync(join(FIX, "exporter.json"), "utf8")));
+    const sf = join(rec, "state", "surface.md"), pf = join(rec, "state", "PENDING.md");
+    // A row with a private term and an unknown word, in its line (version 4) and its cells (version 3).
+    writeFileSync(sf, readFileSync(sf, "utf8").replace("| Tidy the shed |", "| Tidy the shed for Juniper zorblatqux |"));
+    writeFileSync(pf, readFileSync(pf, "utf8").replace("| Gate latch, projects/home.", "| Gate latch, projects/home. Juniper zorblatqux."));
+    const b = buildSnapshot(rec, pol), v3 = buildSnapshotV3(rec, pol, new Date(), null, undefined, { dropWords: true });
+    expect([b.leftOut.term >= 1, b.leftOut.term + b.leftOut.word <= b.snapshot.excluded_rows]).toEqual([true, true]);
+    expect([v3.leftOut.term >= 1, v3.leftOut.term + v3.leftOut.word <= v3.snapshot.excluded_rows]).toEqual([true, true]);
   });
 });

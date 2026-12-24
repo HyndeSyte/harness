@@ -1233,6 +1233,28 @@ describe("round 2, fix 3: a final round with no result owes the card, saying so"
     expect(t.runner.admitAndQueue(brief({ id: "ls-4" }))).toContain("has had 3");
   });
 
+  // Cain 0.35.9: a costly-to-undo review needs both; one clean answer of two is not a round with nothing serious.
+  test("round 3 of a costly-to-undo review where only one outside seat answers is lost, still counts, and is held", async () => {
+    let hung = false;
+    const t = runnerRig({ openai: answerWith(), seat: async () => { if (hung) throw new SeatError("timeout", "no answer within 600 s"); return answerWith("SERIOUS: x")(); } });
+    for (const id of ["oa-1", "oa-2"]) { t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
+    hung = true;
+    t.runner.admitAndQueue(brief({ id: "oa-3", consequential: true }));
+    for (let i = 0; i < 12; i++) { await t.runner.tick(); t.later(10 * 60_000); }
+    const r = t.get("oa-3");
+    expect([r.status, r.seats.filter((s) => s.state === "done").map((s) => s.seat)]).toEqual(["incomplete", ["openai"]]);
+    const rec = t.rounds().changes["pr-40"].rounds[2];
+    expect([rec.state, rec.serious]).toEqual(["lost", undefined]);
+    expect(countedRounds(t.rounds(), "pr-40").length).toBe(3);
+    expect(decisionOf(t.rounds(), "pr-40")).toMatchObject({ id: "pr-40#3", round: 3, lost: true });
+    expect(capStateFor(PRN(40), t.rounds(), {})).toMatchObject({ state: "waiting" });
+    const said = t.relays().join("\n");
+    expect(said).toContain("Round 3 of 3 for pr-40 (fix-only) was lost: it didn't get both outside answers, so it has no result. It still counts.");
+    expect(said).toContain("so by his review rule it's held");
+    expect(said).not.toContain("0 serious findings left");
+    expect(t.runner.admitAndQueue(brief({ id: "oa-4" }))).toContain("has had 3");
+  });
+
   test("a round counted but never queued (a crash between the two writes) is lost at the next start, and at the cap is held with no card", async () => {
     const t = runnerRig({ seat: answerWith("FOLLOW-UP: wording") });
     for (const id of ["cr-1", "cr-2"]) { t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
