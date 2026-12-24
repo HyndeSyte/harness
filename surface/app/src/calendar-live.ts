@@ -14,7 +14,7 @@ import { loadJson, type Reason } from "./snapshot";
 
 export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
-const JOIN_MS = 3_600_000; // how long after its set-up a device counts as just added
+const JOIN_MS = 3 * 60_000; // how long a device counts as just added
 // off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
 // nohome: the board names no key of home's. noboard: there is no board to go by.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
@@ -57,11 +57,11 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
   const same = (stopped: boolean): Kept => ({ parcel: held, stopped, gone: kept?.gone });
   // Only what came can be unreadable: an error page isn't an update.
   let fine = false;
-  let site = NaN; // the site's own time, from the answer (Date)
+  let site = NaN; // the site's own time (Date), only from an answer nothing on the way may keep
   const ask: typeof fetchImpl = async (url, init) => {
     const res: { headers?: Headers } & Awaited<ReturnType<NonNullable<typeof fetchImpl>>> = await (fetchImpl ?? fetch)(url, init);
     fine = !!res.ok;
-    site = Date.parse(res.headers?.get("date") ?? "");
+    site = /\bno-store\b/i.test(res.headers?.get("cache-control") ?? "") ? Date.parse(res.headers?.get("date") ?? "") : NaN;
     return res;
   };
   type Got = { ok: true; kept: Kept } | { ok: false; reason: Reason };
@@ -73,9 +73,9 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
     { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
   );
   if (!got.ok) throw got.reason === "unreadable" && !fine ? new Error("the site answered with an error") : new LoadError(got.reason);
-  const notFor = () => {
+  const notFor = (): Kept => {
     if (held) floor.raise(held.n + 1);
-    return same(true);
+    return { parcel: null, stopped: true };
   };
   if (got.kept.stopped) return notFor();
   const next = got.kept.parcel;
@@ -99,12 +99,17 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   const id = device?.id;
   const key = [...CALENDAR_KEY, id ?? ""];
   const ready = phase === "ready" && !!box && !!id && !!inbox;
+  // Just added: this page saw home's list take it. Timed by the page, since this device's clock may be wrong.
+  const added = useRef({ waiting: false, at: -Infinity });
+  if (phase === "waiting" && board) added.current.waiting = true;
+  else if (phase === "ready" && added.current.waiting) added.current = { waiting: false, at: performance.now() };
+  const joining = () => performance.now() - added.current.at < JOIN_MS;
   const q = useQuery({
     queryKey: key,
     queryFn: () => fetchParcel(id!, floor, client.getQueryData<Kept>(key), (p) => openCalendar(box!, inbox!, id!, p)),
     enabled: ready,
-    // On its way: it asks again by itself, so there is nothing to tap. Every few seconds for the first two minutes.
-    refetchInterval: ({ state: { data, dataUpdateCount, errorUpdateCount } }) => (data?.parcel && !data.stopped ? 5 * 60_000 : dataUpdateCount + errorUpdateCount < 24 ? 5_000 : SOON_MS),
+    // On its way: it asks again by itself, so there is nothing to tap. Every few seconds only while just added.
+    refetchInterval: ({ state: { data } }) => (data?.parcel && !data.stopped ? 5 * 60_000 : joining() ? 5_000 : SOON_MS),
   });
   const offline = useNoSignal(q.dataUpdatedAt);
   const kept = q.data && dropSpent(q.data);
@@ -161,9 +166,9 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   const useless = ready && (under || !!kept?.gone || typeof got === "string");
   const asked = useRef(false);
   useEffect(() => {
-    const was = asked.current;
-    asked.current = useless;
-    if (!useless || was) return;
+    if (!useless) asked.current = false;
+    if (!useless || asked.current) return;
+    asked.current = true;
     void refetch({ cancelRefetch: false });
   }, [useless, refetch]);
   const state: Calendar["state"] =
@@ -174,7 +179,7 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
     : !box ? "nokey"
     : !inbox ? "nohome"
     : days ? "open"
-    : stopped ? (!kept.parcel && !floor.get() && Date.now() - Date.parse(device.made) < JOIN_MS ? "joining" : "stopped")
+    : stopped ? (!kept.parcel && !floor.get() && joining() ? "joining" : "stopped")
     : kept && goneWhy(kept) ? goneWhy(kept)!
     : under || kept?.gone ? (q.isFetching ? "opening" : "none")
     : kept && !parcel ? "waiting"

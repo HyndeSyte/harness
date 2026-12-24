@@ -305,7 +305,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
     await open();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     type("Hello");
     fireEvent.click(screen.getByTestId("talk-send"));
     await flush();
@@ -438,15 +438,15 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
   test("postTimed: no answer in time, or a network failure, is unconfirmed; an HTTP refusal is definite", async () => {
     const e = { kind: "box" } as never;
     expect(await postTimed(() => new Promise(() => {}), e, 5)).toEqual({ ok: false, failure: "unconfirmed" });
-    expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
+    expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "offline" });
     expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postTimed(async () => ({ ok: false, failure: "busy" }), e, 1000)).toEqual({ ok: false, failure: "busy" });
     expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
-    // The phone's word that it has no connection only names a failure: it is tried all the same.
+    // The phone's word that it has no connection changes none of it once it was handed over.
     const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     try {
       expect(await postTimed(async () => ({ ok: true }), e, 1000)).toEqual({ ok: true });
-      expect(await postTimed(async () => ({ ok: false, failure: "offline" }), e, 1000)).toEqual({ ok: false, failure: "offline" });
+      expect(await postTimed(async () => Promise.reject(new Error("x")), e, 1000)).toEqual({ ok: false, failure: "unconfirmed" });
       expect(await postTimed(async () => ({ ok: false, failure: "signin" }), e, 1000)).toEqual({ ok: false, failure: "signin" });
       expect(await postTimed(() => new Promise(() => {}), e, 5)).toEqual({ ok: false, failure: "unconfirmed" });
     } finally {
@@ -454,22 +454,31 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     }
   });
 
-  test("with no signal it says it didn't send; Send again goes though the phone still says there is none", async () => {
+  test("with no signal it says it didn't send; once handed over it never does, though the phone still says there is none", async () => {
     const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     try {
       const d = await storedDevice();
       live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
       await flush();
       await open();
+      const sent = () => posts().filter(([u]) => u === "/answers").map(([, i]) => JSON.parse(i.body as string).message.nonce);
+      // The read that asks the site first fails: nothing went.
       fetchMock.mockRejectedValueOnce(new TypeError("offline"));
       type("Hello");
       fireEvent.click(screen.getByTestId("talk-send"));
       await flush();
-      const nonce = bodies()[0].message.nonce;
-      expect(text(`talk-sent-${nonce}-status`)).toBe("You're offline, so it didn't send.");
-      fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`));
-      await flush();
-      expect([bodies()[1].message.nonce, text(`talk-sent-${nonce}-status`)]).toEqual([nonce, "Sent. On its way to Cain."]);
+      const status = screen.getByText("You're offline, so it didn't send.");
+      const nonce = status.getAttribute("data-testid")!.replace(/^talk-sent-|-status$/g, "");
+      expect(sent()).toEqual([]);
+      // It gets through, home takes the message, and only the word back is lost.
+      const again = async () => (fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`)), await flush(), [sent().length, text(`talk-sent-${nonce}-status`)]);
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("offline"));
+      expect(await again()).toEqual([1, "Not confirmed yet"]);
+      // Taken again, and a gateway on the way answers for it. Home knows it by its id and takes it once.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockResolvedValueOnce({ ok: false, status: 504, type: "basic", redirected: false });
+      expect(await again()).toEqual([2, "Not confirmed yet"]);
+      expect(await again()).toEqual([3, "Sent. On its way to Cain."]);
+      expect(new Set(sent())).toEqual(new Set([nonce]));
     } finally {
       line.mockRestore();
     }
