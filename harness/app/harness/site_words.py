@@ -67,14 +67,26 @@ def _b64(text) -> bytes:
         raise NotHis("the signed message isn't one") from None
 
 
-def said_digest(salt: str, about, text: str) -> str:
-    """What a device signs for its words (surface/shared/talk.ts saidDigest, the same bytes; the vectors both
+HEAD = ("v", "purpose", "device", "box", "at", "nonce")
+
+
+def said_head(m: dict) -> str:
+    """The part of a message its words are bound to: who sent it, when, and its one-time id, as the site writes
+    it (canonical JSON: sorted keys, no spaces)."""
+    return json.dumps({k: m[k] for k in HEAD}, sort_keys=True, separators=(",", ":"))
+
+
+def said_digest(salt: str, head: str, about, text: str) -> str:
+    """What a device signs for its words (surface/shared/talk.ts saidDigest, the same bytes; the examples both
     sides are tested against are tests/fixtures/site-said-vectors.json): the SHA-256, in hex, of the lead, the
-    32 bytes of a salt sealed with the words, then `about` and the text, each as UTF-8 behind its length in 4
-    bytes, `about` behind one byte saying whether there is one."""
+    32 bytes of a salt only the device and the link can work out, then the message's head (said_head), `about`
+    and the text, each as UTF-8 behind its length in 4 bytes, `about` behind one byte saying whether there is
+    one. A message that signs its words carries the first 12 bytes of this as its `iv` (96 bits)."""
+    h = head.encode("utf-8")
     a = b"" if about is None else about.encode("utf-8")
     t = text.encode("utf-8")
-    return hashlib.sha256(b"heycain-said v1\n" + bytes.fromhex(salt) + (b"\x00" if about is None else b"\x01")
+    return hashlib.sha256(b"heycain-said v1\n" + bytes.fromhex(salt) + len(h).to_bytes(4, "big") + h
+                          + (b"\x00" if about is None else b"\x01")
                           + len(a).to_bytes(4, "big") + a + len(t).to_bytes(4, "big") + t).hexdigest()
 
 
@@ -82,7 +94,7 @@ def read(proof, now: datetime) -> Signed:
     """The link's answer for one copy, checked: shape, key against device id, signature, send time."""
     m = proof.get("message") if isinstance(proof, dict) else None
     said = proof.get("said") if isinstance(proof, dict) else None
-    if not isinstance(m, dict) or set(m) - {"said"} != FIELDS or not isinstance(said, dict) \
+    if not isinstance(m, dict) or set(m) != FIELDS or not isinstance(said, dict) \
             or m["v"] != 1 or isinstance(m["v"], bool) or m["purpose"] != "heycain-message" \
             or not all(isinstance(m[k], str) and m[k].isascii() for k in set(m) - {"v"}) \
             or not re.fullmatch(r"[0-9a-f]{16}", m["device"]) or not re.fullmatch(r"[0-9a-f]{32}", m["nonce"]) \
@@ -103,18 +115,16 @@ def read(proof, now: datetime) -> Signed:
         raise NotHis("it took more than 5 minutes to get here")
     if age < -AHEAD_S:
         raise NotHis("that device's clock is ahead")
-    bound = "said" in m
-    if bound:
-        # A page that signs its words: they must be the very ones. One that doesn't (an older page) is read as
-        # before, and its change waits on a card (runner._on_change).
-        salt, a = said.get("salt"), said.get("about")
-        try:
-            same = isinstance(salt, str) and re.fullmatch(r"[0-9a-f]{64}", salt) and (a is None or isinstance(a, str)) \
-                and said_digest(salt, a, said["text"]) == m["said"]
-        except UnicodeError:
-            same = False
-        if not same:
-            raise NotHis("its words aren't the ones his device signed")
+    # His words are bound to the signature through a field every message has, so every page, link and App takes
+    # every other's message: a page that signs its words sets `iv` to the first 12 bytes of said_digest, under a
+    # salt the link hands over. Words that hash to it are his very words. Anything else (a page that doesn't sign
+    # them, a salt held back, words changed on the way) is not bound, and nothing may rest on it.
+    salt, a = said.get("salt"), said.get("about")
+    try:
+        bound = isinstance(salt, str) and bool(re.fullmatch(r"[0-9a-f]{64}", salt)) and (a is None or isinstance(a, str)) \
+            and bytes.fromhex(said_digest(salt, said_head(m), a, said["text"]))[:12] == _b64(m["iv"])
+    except (UnicodeError, NotHis):
+        bound = False
     label = proof.get("label") if isinstance(proof.get("label"), str) else ""
     # Words his device didn't sign are the link's claim: kept apart under that name, never in `text` or `about`.
     return Signed(m["device"], same_key(proof["key"]), m["nonce"], at.astimezone(timezone.utc),
@@ -178,7 +188,7 @@ WAITING = ("Not done: that device isn't cleared to change his calendar from his 
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked}. "removed": the link said the device isn't added at his site. The row stays, so
+    words, "at": when it was asked, "signs": a message with signed words has come from it (signs)}. "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
     NEW message, asked at most once every ASK_REMOVED for that device."""
 
@@ -211,6 +221,16 @@ class Devices:
 
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"
+
+    def signs(self, device: str, seen: bool = False) -> bool:
+        """Whether a message with signed words has come from this device. `seen`: one just did, from a listed
+        device, and it is written down. From then on that device's page is one that signs, so a message of its
+        without signed words is no older page's: it is refused, never put on a card."""
+        row = self._row(device)
+        if seen and row.get("state") == "listed" and not row.get("signs"):
+            self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "signs": True}))
+            return True
+        return row.get("signs") is True
 
     def drop(self, device: str) -> None:
         with self.ledger.tx() as db:

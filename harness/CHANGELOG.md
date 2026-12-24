@@ -19,7 +19,7 @@
 - **The message leads with the code.** The device's name in it is only what your site says, so the code is what to compare. A device already on the list is never replaced by another key.
 - **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
 - **Words your device didn't sign are kept apart,** as what Cain's link says you typed, never as your words.
-- **Your words can be signed too.** When your site's page signs what you typed along with the message, Harness checks they are the very words. A page that doesn't yet is still read; the next update gives its changes a card.
+- **Your words can be signed too.** Your site's page can have the device sign the very words you typed, with no change to the message's shape, so an older page, Cain or Harness still takes it. Harness checks the words against what was signed (96 bits). Words that weren't signed are kept apart and nothing may rest on them.
 
 ## 0.29.8
 
