@@ -12,7 +12,8 @@ const WHY: Record<Calendar["state"], string | null> = {
   open: null,
   add: "It shows on devices you've added.",
   removed: "This device was removed, so your calendar isn't kept on it.",
-  nokey: "This device isn't ready to open your calendar yet. It tries again each time the site opens.",
+  nokey: "This device couldn't make the key that opens your calendar. It tries again each time the site opens.",
+  nohome: "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.",
   opening: "Opening your calendar…",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
@@ -34,7 +35,7 @@ export default function Days() {
     const failed = offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet.";
     const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: `${failed} ${AGAIN}`, action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null)}
       </Screen>
     );
@@ -48,13 +49,14 @@ export default function Days() {
   const tomorrow = dayOf(days, all, plusDays(day, 1), live);
   const age = asOf(days.made, now);
   const next = today && live ? nextOf(today, live) : null;
-  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date.
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
   const away = awayLine(days, now);
-  const on = (d: Day, word: string) => (away ? `on ${longDay(d.day)}` : word.toLowerCase());
+  const name = (d: string) => (away ? `${longDay(d)}, home time` : longDay(d));
+  const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
     d && (d.list.length || !live || d !== today) ? (
       <>
-        <Section title={away ? longDay(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
         {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
       </>
     ) : null;
@@ -64,7 +66,7 @@ export default function Days() {
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
       heading={() => (today && live ? dayHeading(today, on(today, "Today"), live) : `Your calendar, ${age}`)}
-      sub={() => (live ? `${longDay(day)} · ${age}` : longDay(day))}
+      sub={() => (live ? `${name(day)} · ${age}` : name(day))}
       testID="days"
     >
       {() => (
