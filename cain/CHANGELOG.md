@@ -6,6 +6,7 @@
 - If there is still no answer 15 minutes after that, your phone tells you once, with the time of your message. A quiet line follows when he has caught up.
 - Your phone also tells you once when the App can't read your Discord chat for 20 minutes, since it can't tell then.
 - When Cain is stopped, signed out or frozen you still get that one alarm, not a second one about the message.
+- A long job of Cain's doesn't set it off: it waits while he is at work, for up to 2 hours.
 - A message that needs no words from Cain, a thanks for one, gets a thumbs up from him.
 
 ## 0.35.12

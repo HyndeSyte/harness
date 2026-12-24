@@ -303,11 +303,13 @@ change is still asked for in Discord. (surface/README.md, Talking to Cain on the
 open and keeps a list of yours that have no answer (`/data/link/owed.json`: ids and times, never words). One comes off
 when Cain replies to it, puts a reaction on it, records it as the answer to his question, or sends you a later reply that
 names nothing, the last only if your message reached the session he runs now. After 10 minutes Cain gets one line with
-the message's id; 15 minutes later one alarm reaches your phone. It waits while another alarm explains the silence (he is
-stopped, signed out or frozen, or nothing goes in to him), then hands the message over anew, and while he is being
-started fresh quietly, at most until the message is 45 minutes old. A day after he was handed it, the App stops waiting
-and says so. If the plugin puts a reaction on every message by itself (`ackReaction`), a reaction doesn't count. Messages
-from your site keep their own watch (above). To test it on the Pi, as root in the App: `touch /data/link/owed-drill`, wait
+the message's id; 15 minutes later one alarm reaches your phone. While another alarm says he can't be reached (he is
+stopped, signed out, frozen, waiting on his screen or in a turn of over 2 hours, or nothing goes in to him) it waits, then
+hands the message over anew. Three other waits have an end, and Cain gets 15 minutes after each: a turn at work, until the
+message is 2 hours old (the long-turn alarm comes then); an alarm that he keeps restarting, 45 minutes; and a quiet fresh
+start, 30 minutes. A day after he was handed it, the App stops waiting and says so. If the plugin puts a reaction on every
+message by itself (`ackReaction`), a reaction doesn't count, and the line to Cain asks for a reply instead. After a clock
+jump or a restart the waits start anew. Messages from your site keep their own watch (above). To test it on the Pi, as root in the App: `touch /data/link/owed-drill`, wait
 5 seconds, then `/opt/cain/notice.sh say "Alarm test, nothing for you to do" quiet`. The link takes that one line as
 yours, once, and its alarm says it is a test; it clears when Cain replies to the line.
 

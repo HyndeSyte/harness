@@ -221,7 +221,7 @@ group_of() {
     *) return 1 ;;
   esac
 }
-# link/owed.ts. "clear unanswered": no message of his waits long; "clear unansweredold": one was let go after a day.
+# link/owed.ts. "clear unanswered": no message of his waits long; "clear unansweredold": one was let go without an answer.
 GROUPS_ALL+=" unanswered"
 alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for no such alarm
   local c="${2:+ (${2})}"
@@ -402,7 +402,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     unanswered) CT="Cain has caught up"; CM="Cain has caught up: no message of yours in Discord has waited long for an answer."
-      case "$cause" in old) CT="Cain's App stopped waiting"; CM="Cain didn't answer your message within a day, so his App stopped waiting for it." ;;
+      case "$cause" in old) CT="Cain's App stopped waiting"; CM="Cain's App saw no answer to your message, and has stopped waiting for one." ;;
         "Cain's App can't"*) CT="Cain's App sees your messages again"; CM="Cain's App can read your Discord chat again." ;;
         "this is a test"*) CT="The alarm test is over"; CM="The alarm test is over: it worked." ;; esac ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;

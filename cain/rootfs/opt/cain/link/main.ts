@@ -385,10 +385,10 @@ siteWrite = () => site.soon();
 site.start();
 
 // A message of his in Discord without an answer (owed.ts). Judged on a timer of its own, so a look that hangs is told too.
-const owed = new Owed({ look: (after) => link.dmAfter(after, reactionsCount(ACCESS)), closed: (id) => link.named(id), notice: noticeExit,
+const owed = new Owed({ look: (after, reactions) => link.dmAfter(after, reactions), reactions: () => reactionsCount(ACCESS), closed: (id) => link.named(id), notice: noticeExit,
   relay: (text) => link.relayLine(text), save: (body) => writeSynced(`${DIR}/owed.json`, body), now: Date.now,
   log: (line) => console.log(`[cain] link: ${line}`), tz: process.env.CHECKIN_TZ ?? "America/New_York",
-  paths: { file: `${DIR}/owed.json`, drill: `${DIR}/owed-drill`, notices: "/data/c1/notice.d", stuck: "/data/probe/stuck.json", session: "/run/cain/discord.state" } });
+  paths: { file: `${DIR}/owed.json`, drill: `${DIR}/owed-drill`, notices: "/data/c1/notice.d", stuck: "/data/probe/stuck.json", hourly: "/data/probe/hourly.json", session: "/run/cain/discord.state" } });
 for (const pass of [() => owed.look(), () => owed.judge()]) every(SWEEP_MS, pass, (line) => console.log(`[cain] link: ${line}`));
 if (!reactionsCount(ACCESS)) console.log("[cain] link: the Discord plugin may react to every message by itself (ackReaction), so a reaction doesn't count as Cain's answer");
 void noticeExit("hooked").then((rc) => { if (rc === 1) console.log("[cain] link: notice_hook isn't set: the alarm for a message without an answer reaches him in Discord only"); }, () => {});

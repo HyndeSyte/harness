@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dueCause, holdNow, judge, nudgeLine, Owed, type OwedFile, reactionsCount, type Seen, settle, sinceNow, standing } from "../rootfs/opt/cain/link/owed";
+import { dueCause, holdNow, judge, LOOP, nudgeLine, Owed, type OwedFile, reactionsCount, type Seen, settle, sinceNow, standing, TOLD } from "../rootfs/opt/cain/link/owed";
 import { BOT, DM, HOUR, MIN, rig } from "./link-rig";
 
 const T0 = 1_700_000_000_000;                         // a made-up day
@@ -12,7 +12,7 @@ const id = (min: number, n = 0) => String(((BigInt(T0 + min * MIN) - 14200704000
 const his = (m: number, x: Partial<Seen> = {}): Seen => ({ id: id(m), at: T0 + m * MIN, who: "his", ...x });
 const cain = (m: number, x: Partial<Seen> = {}): Seen => ({ id: id(m), at: T0 + m * MIN, who: "cain", ...x });
 // The minutes as they pass: a look (unless the chat can't be read), then the judge.
-const run = (msgs: Seen[], until: number, o: { since?: number; hold?: (m: number) => "" | "told" | "healing"; blind?: (m: number) => boolean; closed?: (id: string, m: number) => boolean } = {}) => {
+const run = (msgs: Seen[], until: number, o: { since?: number; hold?: (m: number) => "" | "told" | "healing" | "loop" | "working"; blind?: (m: number) => boolean; closed?: (id: string, m: number) => boolean } = {}) => {
   let f: OwedFile = { v: 1, from: id(-1), looked: T0, open: {} }, up: "" | "due" | "blind" = "";
   const ev: string[] = [];
   for (let m = 0; m <= until; m++) {
@@ -79,9 +79,19 @@ describe("when it speaks", () => {
     // It stands already when the other comes: its end isn't said, since nothing was answered.
     expect(run([his(0)], 120, { hold: (m) => (m >= 30 && m < 60 ? "told" : "") })).toEqual([...LOUD, "line1@60"]);
   });
-  test("a quiet fresh start holds the alarm, never past 45 minutes", () => {
-    expect(run([his(0)], 90, { hold: (m) => (m < 30 ? "healing" : "") })).toEqual(["line1@10", "due@30"]);
-    expect(run([his(0)], 90, { hold: () => "healing" })).toEqual(["line1@10", "due@45"]);
+  test("a quiet fresh start holds the alarm, never past 45 minutes, and leaves him his 15 after it", () => {
+    expect(run([his(0)], 90, { hold: (m) => (m < 21 ? "healing" : "") })).toEqual(["line1@10", "due@35"]);
+    expect(run([his(0)], 90, { hold: () => "healing" })).toEqual(["line1@10", "due@44"]);
+  });
+  test("a job of his longer than 25 minutes sets nothing off; one that never ends does, once the message is 2 hours old", () => {
+    expect(run([his(0), cain(61)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10"]);
+    expect(run([his(0)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10", "due@74"]);
+    expect(run([his(0)], 200, { hold: () => "working" })).toEqual(["line1@10", "due@134"]);
+    // It stands already when a job starts: said once.
+    expect(run([his(0)], 200, { hold: (m) => (m >= 40 && m < 90 ? "working" : "") })).toEqual(LOUD);
+  });
+  test("an alarm that he keeps restarting stands for up to a day: the line still goes, and the alarm by an hour", () => {
+    expect(run([his(0)], 300, { hold: () => "loop" })).toEqual(["line1@10", "due@59"]);
   });
   test("the chat can't be read: after 20 minutes that is told, once, and nothing is claimed about his message", () => {
     expect(run([his(0)], 120, { blind: (m) => m >= 5 })).toEqual(["blind@24"]);
@@ -94,20 +104,41 @@ describe("when it speaks", () => {
 
 describe("what the App keeps on disk", () => {
   const dir = () => mkdtempSync(join(tmpdir(), "owed-"));
-  test("an alarm stands until it is cleared; only the groups that explain the silence hold", () => {
-    const d = dir(), stuck = join(d, "stuck.json");
-    expect([holdNow(d, stuck), standing(d, "stop")]).toEqual(["", ""]);
-    for (const g of ["stop", "session", "probe", "login", "stuck", "deliver"]) {
-      writeFileSync(join(d, g), "kind x\ncause a b\nclear 0\n");
-      expect([g, holdNow(d, stuck), standing(d, g)]).toEqual([g, "told", "a b"]);
-      writeFileSync(join(d, g), "kind x\ncause a b\nclear 1\n");
-      expect([g, holdNow(d, stuck)]).toEqual([g, ""]);
+  const put = (d: string, g: string, clear = 0) => writeFileSync(join(d, g), `kind x\ncause a b\nclear ${clear}\n`);
+  const places = (d: string) => ({ notices: d, stuck: join(d, "stuck.json"), hourly: join(d, "hourly.json") });
+  test("an alarm stands until it is cleared; each group that explains the silence holds, the others don't", () => {
+    const now = Date.now();
+    for (const [groups, hold] of [[TOLD, "told"], [LOOP, "loop"], [["surfacewd", "unanswered", "usage"], ""]] as const) for (const g of groups) {
+      const d = dir(), p = places(d);
+      expect([holdNow(p, now), standing(d, g)]).toEqual(["", ""]);
+      put(d, g); expect([g, holdNow(p, now), standing(d, g)]).toEqual([g, hold, "a b"]);
+      put(d, g, 1); expect([g, holdNow(p, now)]).toEqual([g, ""]);
     }
-    writeFileSync(join(d, "surfacewd"), "kind x\ncause \nclear 0\n");
-    expect(holdNow(d, stuck)).toBe("");
-    writeFileSync(stuck, JSON.stringify({ raised: "frozen", told: false }));
-    expect(holdNow(d, stuck)).toBe("healing");
-    for (const t of [JSON.stringify({ raised: "frozen", told: true }), JSON.stringify({ raised: "frozen" }), "{}", "{ damaged"]) { writeFileSync(stuck, t); expect(holdNow(d, stuck)).toBe(""); }
+  });
+  test("every group notice.sh keeps is sorted: it explains a silence, or it is named here as one that doesn't", () => {
+    const not = ["phone", "tamper", "panel", "review", "decisions", "holds", "surfaceoff", "surfacedrop", "surfaceempty", "surfacerot", "surfacelock", "surfacestale", "surfacesetup",
+      "surfaceready", "surfacedry", "surfacewd", "siteanswers", "heals", "freshlock", "usage", "signinend", "unanswered"];
+    const src = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/notice.sh"), "utf8");
+    const all = new Set([...[...src.matchAll(/^GROUPS_ALL\+?="([^"]*)"/gm)].flatMap((m) => m[1].trim().split(/\s+/)),
+      ...[...src.slice(src.indexOf("group_of() {"), src.indexOf("alarm() {")).matchAll(/\) echo ([a-z]+) ;;/g)].map((m) => m[1])]);
+    expect(all.size).toBeGreaterThan(30);
+    expect([...TOLD, ...LOOP, ...not].sort()).toEqual([...all].sort());
+  });
+  test("a quiet fresh start, and a turn at work as the probe's last pass saw it", () => {
+    const d = dir(), p = places(d), now = Date.now(), s = Math.floor(now / 1000);
+    writeFileSync(p.stuck, JSON.stringify({ raised: "frozen", told: false }));
+    expect(holdNow(p, now)).toBe("healing");
+    for (const t of [JSON.stringify({ raised: "frozen", told: true }), JSON.stringify({ raised: "frozen" }), "{}", "{ damaged"]) { writeFileSync(p.stuck, t); expect(holdNow(p, now)).toBe(""); }
+    const hourly = (h: object, minAgo = 0) => { writeFileSync(p.hourly, JSON.stringify(h)); utimesSync(p.hourly, s - minAgo * 60, s - minAgo * 60); return holdNow(p, now); };
+    expect(hourly({ busy: s - 3000, grew: s - 60 })).toBe("working");
+    expect(hourly({ busy: s - 60 })).toBe("working");
+    put(d, "boots"); expect(hourly({ busy: s - 60 })).toBe("working");
+    put(d, "turn"); expect(hourly({ busy: s - 8000, grew: s })).toBe("told");
+    put(d, "turn", 1); put(d, "boots", 1);
+    expect(hourly({ grew: s })).toBe("");                              // no turn on his screen
+    expect(hourly({ busy: s - 3000, grew: s - 1900 })).toBe("");       // his transcript hasn't moved for half an hour
+    expect(hourly({ busy: s - 3000, grew: s - 60 }, 12)).toBe("");     // the probe has stopped
+    writeFileSync(p.hourly, "{ damaged"); expect(holdNow(p, now)).toBe("");
   });
   test("the session's connection, and whether a reaction is Cain's: what can't be read never counts for an answer", () => {
     const d = dir(), p = join(d, "f");
@@ -127,22 +158,25 @@ test("the words: plain, no ids to him, the right day, and each kind of line", ()
   expect(dueCause([{ at: at - HOUR, drill: true }, { at }], at + 25 * MIN, tz)).toContain("your message from 3:12 PM");
   expect(dueCause([{ at, drill: true }], at, tz)).toStartWith("this is a test");
   const many = Array.from({ length: 12 }, (_, i) => id(i)), open = Object.fromEntries(many.map((x) => [x, { at }]));
-  const line = nudgeLine(many, open);
+  const line = nudgeLine(many, open, true);
   expect(line.length).toBeLessThan(1000);                                              // main.ts cuts a line there
   for (const x of many) expect(line).toContain(x);
   expect(line).toContain("never do again what it asked for");
-  expect(nudgeLine([id(0)], { [id(0)]: { at, drill: true } })).toStartWith(`Message ${id(0)} is the App's own alarm test`);
+  const reply = nudgeLine(many, open, false);
+  expect([line.includes("put your thumbs up on it"), reply.includes("put your thumbs up"), reply.includes("reply with reply_to set to its id")]).toEqual([true, false, true]);
+  expect(reply.length).toBeLessThan(1000);
+  expect(nudgeLine([id(0)], { [id(0)]: { at, drill: true } }, true)).toStartWith(`Message ${id(0)} is the App's own alarm test`);
 });
 
 // The watch itself over the fake Discord, its files real, notice.sh a stand-in that keeps the group's state.
-function watch(o: { rc?: () => number; r?: ReturnType<typeof rig> } = {}) {
+function watch(o: { rc?: () => number; r?: ReturnType<typeof rig>; reactions?: () => boolean } = {}) {
   const r = o.r ?? rig(), dir = mkdtempSync(join(tmpdir(), "owed-")), notices = join(dir, "n");
   mkdirSync(notices);
-  const paths = { file: join(dir, "owed.json"), drill: join(dir, "owed-drill"), notices, stuck: join(dir, "stuck.json"), session: join(dir, "discord.state") };
+  const paths = { file: join(dir, "owed.json"), drill: join(dir, "owed-drill"), notices, stuck: join(dir, "stuck.json"), hourly: join(dir, "hourly.json"), session: join(dir, "discord.state") };
   writeFileSync(paths.session, `connected ${Math.floor(r.t.now / 1000) - 60}\n`);
-  const told: string[][] = [], logs: string[] = [];
+  const told: string[][] = [], logs: string[] = [], skew = { ms: 0 };
   const deps = {
-    look: (after: string) => r.link.dmAfter(after, true), closed: (x: string) => r.link.named(x),
+    look: (after: string, reactions: boolean) => r.link.dmAfter(after, reactions), reactions: () => o.reactions?.() ?? true, mono: () => r.t.now - skew.ms, closed: (x: string) => r.link.named(x),
     notice: async (...a: string[]) => {
       told.push(a);
       const rc = o.rc?.() ?? 0;
@@ -151,7 +185,7 @@ function watch(o: { rc?: () => number; r?: ReturnType<typeof rig> } = {}) {
     },
     relay: (x: string) => r.link.relayLine(x), save: (b: string) => writeFileSync(paths.file, b), now: () => r.t.now, log: (l: string) => { logs.push(l); }, tz: "America/New_York", paths,
   };
-  const w = { r, dir, paths, told, logs, owed: new Owed(deps), restart: () => { w.owed = new Owed(deps); },
+  const w = { r, dir, paths, skew, told, logs, owed: new Owed(deps), restart: () => { w.owed = new Owed(deps); },
     pass: async (min: number) => { for (let i = 0; i < min; i++) { r.later(MIN); await w.owed.look(); await w.owed.judge(); } },
     kept: () => JSON.parse(readFileSync(paths.file, "utf8")) as OwedFile };
   return w;
@@ -204,16 +238,63 @@ describe("the watch over his DM", () => {
     await w.pass(2);
     expect(Object.keys(w.kept().open)).toEqual([b.id]);
     // Not when the plugin may react by itself.
-    expect((await w.r.link.dmAfter(String(BigInt(a.id) - 1n), false)).some((x) => x.mine)).toBe(false);
+    expect((await w.r.link.dmAfter(String(BigInt(a.id) - 1n), false)).seen.some((x) => x.mine)).toBe(false);
   });
-  test("more than one page is read whole, oldest first; a chat longer than that is no look at all", async () => {
+  test("more than one page is read whole, oldest first", async () => {
     const w = watch(), first = w.r.his("first");
     for (let i = 0; i < 250; i++) { const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "", author: { id: BOT } }; }
     const last = w.r.his("last");
     await w.pass(1);
     expect(Object.keys(w.kept().open).sort()).toEqual([first.id, last.id].sort());
-    for (let i = 0; i < 800; i++) { const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "", author: { id: BOT } }; }
-    await expect(w.r.link.dmAfter(String(BigInt(first.id) - 1n), true)).rejects.toThrow("goes back further");
+  });
+  test("over 1000 messages: it goes on from the newest page, says so once, and never says he answered", async () => {
+    const w = watch(); w.r.his("first");
+    await w.pass(27);
+    expect(w.told.map((x) => x[0])).toEqual(["tell"]);
+    for (let i = 0; i < 1100; i++) { const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "", author: { id: BOT } }; }
+    const last = w.r.his("last");
+    await w.pass(5);
+    expect(w.logs.filter((l) => l.includes("over 1000 messages")).length).toBe(1);
+    expect(w.logs.some((l) => l.includes("can't read his DM"))).toBe(false);
+    expect(Object.keys(w.kept().open)).toEqual([last.id]);
+    expect(w.told.at(-1)).toEqual(["clear", "unansweredold"]);
+  });
+  test("the line to Cain and the check agree: a thumbs up is asked for only where it closes the message", async () => {
+    let on = false;
+    const w = watch({ reactions: () => on }), m: any = w.r.his("thanks");
+    await w.pass(10);
+    expect(lines(w)[0]).toContain("a thumbs up doesn't count");
+    m.reactions = [{ me: true, emoji: { name: "👍" } }];
+    await w.pass(2); expect(Object.keys(w.kept().open)).toEqual([m.id]);
+    on = true; await w.pass(1); expect(w.kept().open).toEqual({});
+    w.r.his("thanks again"); await w.pass(10);
+    expect(lines(w)[1]).toContain("put your thumbs up on it");
+  });
+  test("a clock that jumps, forward or back, brings no alarm at once; the real wait still ends in one", async () => {
+    for (const jump of [6 * HOUR, -6 * HOUR]) {
+      const w = watch(); await w.pass(1);
+      w.r.t.now += jump; w.skew.ms += jump; await w.pass(2);
+      expect([w.told, w.logs.filter((l) => l.includes("the clock jumped")).length]).toEqual([[], 1]);
+      const v = watch(); v.r.his("hello"); await v.pass(12);
+      v.r.t.now += 6 * HOUR; v.skew.ms += 6 * HOUR; await v.pass(3);
+      expect([v.told, lines(v).length]).toEqual([[], 1]);
+      await v.pass(15); expect(v.told.length).toBe(1);
+      // The chat can't be read when it jumps.
+      const u = watch(); await u.pass(1); u.r.failing.add(`GET /channels/${DM}/messages`);
+      u.r.t.now += jump; u.skew.ms += jump; await u.pass(15); expect(u.told).toEqual([]);
+      await u.pass(10); expect(u.told.length).toBe(1);
+    }
+  });
+  test("back after hours down, a message he was handed before gets its 15 minutes anew", async () => {
+    const w = watch(); w.r.his("hello"); await w.pass(12);
+    w.r.later(5 * HOUR); w.restart(); await w.pass(5);
+    expect(w.told).toEqual([]);
+    await w.pass(12); expect([w.told.length, lines(w).length]).toEqual([1, 1]);
+  });
+  test("the list is written when it changes, not every minute", async () => {
+    const w = watch(); w.r.his("hello"); await w.pass(1);
+    const was = readFileSync(w.paths.file, "utf8"); await w.pass(5);
+    expect(readFileSync(w.paths.file, "utf8")).toBe(was);
   });
   test("a restart between the line and the alarm repeats neither", async () => {
     const w = watch(); w.r.his("hello");
@@ -302,7 +383,7 @@ const has = (c: string) => Bun.spawnSync(["bash", "-c", `command -v ${c}`]).exit
 test.skipIf(!has("jq") || !has("sha256sum"))("notice.sh: one alarm to his bot and his phone, not again the next day, and an end that says what is true", () => {
   const ends: [string, string, string][] = [
     ["Cain hasn't answered your message from 3:12 PM, and handing it to him again didn't help", "unanswered", "Cain has caught up"],
-    ["Cain hasn't answered your message from 3:12 PM, and handing it to him again didn't help", "unansweredold", "his App stopped waiting"],
+    ["Cain hasn't answered your message from 3:12 PM, and handing it to him again didn't help", "unansweredold", "has stopped waiting for one"],
     ["Cain's App can't read your Discord chat, so it can't tell whether Cain has answered you", "unanswered", "can read your Discord chat again"],
     ["this is a test of the alarm for a message without an answer, and there is nothing for you to do", "unanswered", "The alarm test is over"]];
   for (const [cause, name, end] of ends) {

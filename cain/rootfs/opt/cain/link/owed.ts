@@ -8,13 +8,20 @@ import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { NOTICE } from "../capfiles";
 
-export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20 * 60_000, HOLD_CAP_MS = 45 * 60_000;
+export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20 * 60_000;
 const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line to Cain is cut at 1000 characters (main.ts)
 // link: a card or notice the link posted; app: a line of the App's (alert.sh).
 export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean }
 export interface Open { at: number; nudged?: number; drill?: boolean }
 export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean }
-export type Hold = "" | "told" | "healing";    // an alarm that explains the silence stands; the probe starts him fresh quietly
+// told: an alarm that says he can't be reached stands, and it waits for its end. The others end at the message's age here,
+// and give Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (a day,
+// some of them, while he answers); a turn is at work, up to when the long-turn alarm tells of it (probe/core.ts TURN_LONG_S).
+const HOLD_MS = { healing: 30 * 60_000, loop: 45 * 60_000, working: 120 * 60_000 };
+export type Hold = "" | "told" | keyof typeof HOLD_MS;
+// notice.sh's groups that explain a silence. tests/discord-owed.test.ts fails on a group of its that is in no list.
+export const TOLD = ["stop", "session", "screen", "deliver", "probe", "login", "turn", "stuck"];
+export const LOOP = ["switch", "restarts", "self", "boots", "asked", "all", "update", "unseen", "watchdog", "selfrestart"];
 type Up = "" | "due" | "blind";
 const older = (a: string, b: string) => BigInt(a) < BigInt(b);
 const idAt = (ms: number) => String((BigInt(ms) - 1420070400000n) << 22n);
@@ -40,18 +47,21 @@ export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; 
   // Handed to him anew, with its 15 minutes, once that alarm is over.
   if (o.hold === "told") { for (const r of rows) delete r.nudged; return out; }
   out.nudge = Object.keys(open).filter((id) => open[id].nudged === undefined && f.looked - open[id].at >= NUDGE_MS).slice(0, LINE_IDS);
-  out.due = rows.filter((r) => r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS && (!o.hold || f.looked - r.at >= HOLD_CAP_MS));
+  if (o.hold) for (const r of rows) if (r.nudged !== undefined && o.now - r.at < HOLD_MS[o.hold]) r.nudged = o.now;
+  out.due = rows.filter((r) => r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS);
   for (const id of out.nudge) open[id].nudged = o.now;
   if (out.due.length) return o.up === "due" ? out : { ...out, raise: "due" };
   if (o.now - Math.max(f.looked, o.start) >= BLIND_MS) return o.up ? out : { ...out, raise: "blind" };
   return o.up && !rows.some((r) => f.looked - r.at >= NUDGE_MS) ? { ...out, clear: true } : out;
 }
 
-export function nudgeLine(ids: string[], open: Record<string, Open>): string {
+// reactions: whether a thumbs up would close it (reactionsCount), so it is never asked for in vain.
+export function nudgeLine(ids: string[], open: Record<string, Open>, reactions: boolean): string {
   const real = ids.filter((id) => !open[id]?.drill), test = ids.filter((id) => open[id]?.drill);
   return [real.length ? `No answer of yours is on ${real.length > 1 ? "these messages" : "this message"} of his in Discord: ${real.join(", ")}. Read ${real.length > 1 ? "each" : "it"} there, `
-    + "and check what you already did and said about it: never do again what it asked for. If you answered it, or it needs no words, put your "
-    + "thumbs up on it. Otherwise reply with reply_to set to its id." : "",
+    + "and check what you already did and said about it: never do again what it asked for. "
+    + (reactions ? "If you answered it, or it needs no words, put your thumbs up on it. Otherwise reply with reply_to set to its id."
+      : "Then reply with reply_to set to its id, in a few words if you answered it or it needs none: a thumbs up doesn't count.") : "",
   test.length ? `Message ${test.join(", ")} is the App's own alarm test: no reply and no reaction to it until the laptop asks.` : ""].filter(Boolean).join(" ");
 }
 export function dueCause(due: Open[], now: number, tz?: string): string {
@@ -69,30 +79,40 @@ export const standing = (dir: string, group: string): string => {
   const t = read(join(dir, group));
   return t && !/^clear 1$/m.test(t) ? /^cause (.+)$/m.exec(t)?.[1] ?? "none given" : "";
 };
-export function holdNow(notices: string, stuck: string): Hold {
-  if (["stop", "session", "probe", "login", "stuck", "deliver"].some((g) => standing(notices, g))) return "told";
-  try { const s = JSON.parse(read(stuck)); return s?.raised !== undefined && s.told === false ? "healing" : ""; } catch { return ""; }
+const json = (p: string): any => { try { return JSON.parse(read(p)); } catch { return null; } };
+export function holdNow(p: { notices: string; stuck: string; hourly: string }, now: number): Hold {
+  const up = (groups: string[]) => groups.some((g) => standing(p.notices, g)), s = json(p.stuck), h = json(p.hourly);
+  if (up(TOLD)) return "told";
+  if (s?.raised !== undefined && s.told === false) return "healing";
+  // The probe's last pass (every 5 minutes) saw a turn at work, and his transcript moved in the half hour a freeze takes to be told.
+  let at = 0;
+  try { at = statSync(p.hourly).mtimeMs; } catch { /* no pass yet */ }
+  if (h?.busy && Math.abs(now - at) < 11 * 60_000 && now - Math.max(h.busy, h.grew ?? 0) * 1000 < 30 * 60_000) return "working";
+  return up(LOOP) ? "loop" : "";
 }
 // When the session that runs now connected (discord/broker-main.ts); none runs: nothing counts as having reached it.
 export const sinceNow = (state: string): number => { const m = /^connected (\d+)$/.exec(read(state).trim()); return m ? Number(m[1]) * 1000 : Infinity; };
 // Whether a reaction by the bot is Cain's: not when the plugin puts one on every message (ackReaction), or that can't be read.
 export function reactionsCount(access: string): boolean {
-  try { const a = JSON.parse(read(access)); return !!a && typeof a === "object" && !Array.isArray(a) && !a.ackReaction; } catch { return false; }
+  const a = json(access);
+  return !!a && typeof a === "object" && !Array.isArray(a) && !a.ackReaction;
 }
 
 export const noticeExit = async (...args: string[]): Promise<number> =>
   Bun.spawn(["timeout", "-k", "2", "40", NOTICE, ...args], { stdout: "inherit", stderr: "inherit" }).exited;
 export interface OwedDeps {
-  look: (after: string) => Promise<Seen[]>;            // his DM after an id (core.ts dmAfter)
+  look: (after: string, reactions: boolean) => Promise<{ seen: Seen[]; cut?: boolean }>;   // his DM after an id (core.ts dmAfter)
+  reactions: () => boolean;                            // reactionsCount
   closed: (id: string) => boolean;                     // keeper.sh answered named it
   notice: (...args: string[]) => Promise<number>;      // notice.sh, its exit
-  relay: (text: string) => void; save: (body: string) => void; now: () => number; log: (line: string) => void; tz?: string;
-  paths: { file: string; drill: string; notices: string; stuck: string; session: string };
+  relay: (text: string) => void; save: (body: string) => void; now: () => number; mono?: () => number; log: (line: string) => void; tz?: string;
+  paths: { file: string; drill: string; notices: string; stuck: string; hourly: string; session: string };
 }
 export class Owed {
   private f: OwedFile; private start: number; private failing = false; private tried = ""; private again = 0;
+  private clock: number; private kept = "";
   constructor(private d: OwedDeps) {
-    this.start = d.now();
+    this.start = d.now(); this.clock = this.start - this.mono();
     const fresh: OwedFile = { v: 1, from: idAt(this.start), looked: this.start, open: {} };
     let f: any = fresh;
     if (existsSync(d.paths.file)) {
@@ -101,25 +121,43 @@ export class Owed {
         f = fresh; d.log("the list of his messages without an answer was damaged: it starts over from now");
       }
     }
-    this.f = f; this.keep();
+    this.f = f; this.anew(); this.keep();
   }
-  private keep(): void { try { this.d.save(JSON.stringify(this.f)); } catch (e) { this.d.log(`couldn't keep the list of his messages without an answer: ${String(e).slice(0, 80)}`); } }
+  private mono() { return (this.d.mono ?? (() => performance.now()))(); }
+  // After a start or a clock that jumped (after a boot, say) no wait counts from before: Cain's 15 minutes and the 20 run anew.
+  private anew(): void {
+    const now = this.start = this.d.now();
+    this.f = { ...this.f, looked: Math.min(this.f.looked, now), open: Object.fromEntries(Object.entries(this.f.open).map(([id, r]) => [id, r.nudged === undefined ? r : { ...r, nudged: now }])) };
+  }
+  private jumped(): boolean {
+    const clock = this.d.now() - this.mono(), jump = Math.abs(clock - this.clock) > 60_000;
+    this.clock = clock;
+    if (jump) { this.anew(); this.d.log("the clock jumped: the waits for an answer to his messages start anew"); }
+    return jump;
+  }
+  // Written when more than the time of the look changed.
+  private keep(): void { try { const k = JSON.stringify({ ...this.f, looked: 0 }); if (k !== this.kept) this.d.save(JSON.stringify(this.f)); this.kept = k; } catch (e) { this.d.log(`couldn't keep the list of his messages without an answer: ${String(e).slice(0, 80)}`); } }
 
   async look(): Promise<void> {
     const { d } = this, ids = Object.keys(this.f.open).sort((a, b) => (older(a, b) ? -1 : 1));
-    let seen: Seen[];
-    try { seen = await d.look(ids.length ? String(BigInt(ids[0]) - 1n) : this.f.from); }
+    let seen: Seen[], cut: boolean | undefined;
+    try { ({ seen, cut } = await d.look(ids.length ? String(BigInt(ids[0]) - 1n) : this.f.from, d.reactions())); }
     catch (e) {
       if (!this.failing) d.log(`can't read his DM for messages without an answer: ${String(e).slice(0, 80)}; tried again each minute`);
       this.failing = true; return;
     }
     if (this.failing) d.log("his DM reads again");
     this.failing = false;
+    if (this.jumped()) return;
     this.drill(seen);
     const was = this.f;
     this.f = settle(was, seen, { now: d.now(), since: sinceNow(d.paths.session), closed: d.closed });
     for (const m of seen) if (m.who === "his" && !was.open[m.id] && older(was.from, m.id)) d.log(`his message ${m.id} ${this.f.open[m.id] ? "waits for an answer" : "is answered"}`);
-    for (const id of ids) if (!this.f.open[id]) d.log(`his message ${id} is off the list: answered, deleted or a day old`);
+    if (cut) {
+      d.log("over 1000 messages in his DM since the last look: only the newest 100 were looked at, not the older ones");
+      if (ids.some((id) => !seen.some((m) => m.id === id))) this.f.aged = true;       // let go, not answered
+    }
+    for (const id of ids) if (!this.f.open[id]) d.log(`his message ${id} is off the list: answered, deleted or let go`);
     this.keep();
   }
   // The alarm test (DOCS.md): root puts the file there, then the App posts one line, which is taken as his, once.
@@ -134,10 +172,11 @@ export class Owed {
   }
 
   async judge(): Promise<void> {
+    if (this.jumped()) return;
     const { d } = this, now = d.now(), cause = standing(d.paths.notices, "unanswered");
-    const j = judge(this.f, { now, start: this.start, hold: holdNow(d.paths.notices, d.paths.stuck), up: !cause ? "" : cause === BLIND ? "blind" : "due" });
+    const j = judge(this.f, { now, start: this.start, hold: holdNow(d.paths, now), up: !cause ? "" : cause === BLIND ? "blind" : "due" });
     if (j.nudge.length) {
-      d.relay(nudgeLine(j.nudge, j.f.open));           // a throw leaves them for the next minute (every logs it)
+      d.relay(nudgeLine(j.nudge, j.f.open, d.reactions()));           // a throw leaves them for the next minute (every logs it)
       d.log(`handed to Cain again, no answer after 10 minutes: ${j.nudge.join(", ")}`);
     }
     if (JSON.stringify(j.f) !== JSON.stringify(this.f)) { this.f = j.f; this.keep(); }

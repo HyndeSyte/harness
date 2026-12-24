@@ -1950,11 +1950,13 @@ export class Link {
   }
 
   // For owed.ts: his DM after an id, by ids and marks only, never words. reactions: whether one by the bot is Cain's.
-  // Throws when it can't be read whole, so nothing is judged on part of it.
-  async dmAfter(after: string, reactions: boolean): Promise<import("./owed").Seen[]> {
+  // More than ten pages: the newest alone (cut), so one long gap never stops the watch.
+  async dmAfter(after: string, reactions: boolean): Promise<{ seen: import("./owed").Seen[]; cut?: boolean }> {
     const { owner, dm, bot } = await this.identity(), out: import("./owed").Seen[] = [];
-    for (let page = 0; page < 2 * HISTORY_PAGES; page++) {
-      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100&after=${after}`);
+    for (let page = 0; ; page++) {
+      const cut = page === 2 * HISTORY_PAGES;
+      if (cut) out.length = 0;
+      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${cut ? "" : `&after=${after}`}`);
       if (!Array.isArray(batch)) throw new Error("no list of messages");
       const s = this.d.load();
       for (const m of batch) {
@@ -1967,9 +1969,8 @@ export class Link {
           ...(m.message_reference?.message_id ? { ref: String(m.message_reference.message_id) } : {}),
           ...(reactions && Array.isArray(m.reactions) && m.reactions.some((x: any) => x?.me === true) ? { mine: true } : {}) });
       }
-      if (batch.length < 100) return out;
+      if (cut || batch.length < 100) return { seen: out, ...(cut ? { cut } : {}) };
     }
-    throw new Error("his DM goes back further than the link looks");
   }
   named(id: string): boolean { return !!this.d.load().closed?.[id]; }
 
