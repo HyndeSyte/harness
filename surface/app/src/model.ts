@@ -176,8 +176,9 @@ export const nextFromCain = (b: Board) => {
 export function roadmap(b: Board): { moving: Item[]; next: Item[]; later: Item[] } {
   const code = (i: Item) => Number(/\d+$/.exec(i.id)?.[0] ?? 0);
   const at = (i: Item) => {
-    if (!i.asked) return i.since ? Date.parse(i.since) : Infinity;
-    const d = new Date(i.asked);   // midnight UTC of its day: read as that day here, as the row does
+    const day = instant(i.asked);
+    if (Number.isNaN(day)) return i.since ? instant(i.since) : Infinity;
+    const d = new Date(day);   // midnight UTC of its day: read as that day here, as the row does
     return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime();
   };
   const listed = [...b.items].sort((x, y) => at(x) - at(y) || code(x) - code(y));
@@ -410,7 +411,7 @@ export const themeCountSpoken = (t: { count: number; paused: number }) =>
   `${t.count} open${t.paused > 0 ? `, ${t.paused} paused` : ""}`;
 
 // His own items' last move, by calendar day; one that can't be read says so, never an age made from nothing.
-const lastMove = (item: Item, now: Date) => (Number.isFinite(Date.parse(item.last_moved)) ? `moved ${daysAgo(item.last_moved, now)}` : "last move can't be checked");
+const lastMove = (item: Item, now: Date) => (Number.isFinite(instant(item.last_moved)) ? `moved ${daysAgo(item.last_moved, now)}` : "last move can't be checked");
 
 // The sheet's line under the title: "Outdoors · You asked 18 days ago · moved 2 days ago". `withMoved`
 // false leaves out the moved part: the sheet of an item that isn't his move shows its proof line instead
@@ -420,21 +421,27 @@ export function whenLine(item: Item, now: Date, withMoved = true): string {
   return [areaName(item.area), ageLine(item, now), moved].filter(Boolean).join(" · ");
 }
 
-// How old an item is: "You asked 18 days ago", else "On the list 18 days"; null when neither time can be read.
+// That he asked, and when if that day can be read; null for what he didn't ask for.
+export const askedLine = (asked: string | null, now: Date) => asked && (Number.isFinite(instant(asked)) ? `You asked ${daysAgo(asked, now, true)}` : "You asked");
+
+// How old an item is: "You asked 18 days ago", else "On the list 18 days" (after "You asked" when only that day can't be
+// read); null when it says neither.
 export function ageLine(item: Item, now: Date): string | null {
-  if (item.asked) return `You asked ${daysAgo(item.asked, now, true)}`;
-  if (!item.since) return null;
+  const asked = askedLine(item.asked, now);
+  if (!Number.isFinite(instant(item.since)) || Number.isFinite(instant(item.asked))) return asked;
   const since = daysAgo(item.since, now);
-  return since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
+  const listed = since === "today" || since === "yesterday" ? `Added ${since}` : `On the list ${since.replace(/ ago$/, "")}`;
+  return asked ? `${asked} · ${listed[0].toLowerCase()}${listed.slice(1)}` : listed;
 }
 
 // The Needs you card's small line: "Outdoors · you asked 18 days ago".
 export function askLine(item: Item, now: Date): string {
-  return item.asked ? `${areaName(item.area)} · you asked ${daysAgo(item.asked, now, true)}` : `${areaName(item.area)} · ${lastMove(item, now)}`;
+  const asked = askedLine(item.asked, now);
+  return asked ? `${areaName(item.area)} · y${asked.slice(1)}` : `${areaName(item.area)} · ${lastMove(item, now)}`;
 }
 
 // A live ask's small line (Cain 0.27.0): "In Discord · asked today".
-export const waitLine = (posted: string, now: Date) => `In Discord · asked ${daysAgo(posted, now)}`;
+export const waitLine = (posted: string, now: Date) => (Number.isFinite(instant(posted)) ? `In Discord · asked ${daysAgo(posted, now)}` : "In Discord");
 // A hand-kept Needs you card's small line: a thing to do, not a tap.
 export const toDoLine = (item: Item, now: Date) => `To do · ${askLine(item, now)}`;
 
