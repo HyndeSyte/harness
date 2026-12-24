@@ -4012,7 +4012,10 @@ class Controller:
                     pass
             if scope:
                 words = words + "\n" + " ".join(scope)
-            words += self.calendar_change.day_note(job_id, ids) if self.calendar_change else ""
+            try:
+                words += self.calendar_change.day_note(job_id, ids) if self.calendar_change else ""
+            except Exception as e:  # noqa: BLE001  (a note for Cain never costs the answer to a change that is in)
+                log.warning("no day note for %s: %s", render.short(job_id), type(e).__name__)
             for h in waiting:
                 h.finish(status, words, cards=cards, buttons=tap)
             del self._handover_jobs[job_id]
