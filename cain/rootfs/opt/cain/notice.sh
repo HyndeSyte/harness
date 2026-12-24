@@ -172,7 +172,11 @@ GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 GROUPS_ALL+=" siteanswers sitecalendar"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
-let_in() { [ "$1" = site-calendar ] && [[ "$2" = *"can still open the last calendar"* ]]; }   # link/calendar.ts REMOVED
+# let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
+# site holds (link/calendar.ts REMOVED and UNSURE). It is about that device, not about an alarm being let through.
+let_in() { [ "$1" = site-calendar ] && [[ "$2" = *"still open the last calendar"* ]]; }
+# The cause a removal's gives way to once the device is shut out (link/calendar.ts UNREAD).
+list_unread() { [ "$1" = site-calendar ] && [[ "$2" = *"list of your devices"* ]]; }
 waits() {   # waits <kind> [cause]
   local h="${NOTICE_HOUR:-$(date +%-H)}"
   case "$1" in usage-most|signin-ends|surface-stopped|site-calendar) ! let_in "$1" "${2:-}" && { [ "$h" -lt 9 ] || [ "$h" -ge 21 ]; } ;; *) return 1 ;; esac
@@ -410,7 +414,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     # While the sign-in alarm stands, its end is the one he hears.
     signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
-    sitecalendar) CT="Your site's calendar is updating again"; CM="The calendar on your site is up to date again." ;;
+    sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -693,6 +697,10 @@ tell() {   # tell <kind> [cause] [ref]
   fi
   if load "$g" && [ "$clear" != 1 ]; then
     if [ "$kind" = "$1" ] && { [ "$cause" = "$c" ] || { [ "$1" = site-calendar ] && { let_in "$1" "$cause" || ! let_in "$1" "$c"; }; }; }; then
+      # (0.35.22) The removed device is shut out and the other cause goes on: kept as that, with no new message.
+      # (third review) Only the list that can't be read is that other cause: the link says it then, and nothing else over a
+      # removal. Any other word leaves the removal standing, so it is never held for the morning as a late update.
+      if let_in "$1" "$cause" && list_unread "$1" "$c"; then cause="$c"; fi
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi
