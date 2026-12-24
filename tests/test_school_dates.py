@@ -439,7 +439,7 @@ def test_a_new_senders_apply_adds_that_email_and_trusts_no_one(s):
     text = only_a_card(s)
     assert "Art show" in text and "Play" in text and f"Sent from: {new}" in text and "isn't in school_senders" in text
     assert "once its address is in the list; any other sender asks every time" in text and "straight on" not in text
-    assert tap(s, "Apply") == "Putting that on Family now."
+    assert tap(s, "Apply") == "Putting that on Family now. I'll say here how it went."
     assert family(s) == ["20261109 On: Art show", "20261110 On: Play"]
     assert not [k for k, in s.ledger.db.execute("SELECT key FROM meta WHERE key LIKE 'mail_school_sender:%'")]
     told(s)
@@ -628,7 +628,7 @@ def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it,
 def test_apply_puts_a_moves_new_day_on_and_leaves_the_old_one(s):
     with_concert(s)
     get(s, "Winter concert news", "The winter concert has moved to December 15.", concert("2026-12-15", moved=True))
-    assert "If the old one is there, it stays until you take it off" in told(s)[0][0]
+    assert "If the old one is there, it stays until you take it off or tell Cain to." in told(s)[0][0]
     tap(s, "Apply")
     assert family(s) == [*PUT, "20261215 On: Winter concert"]
     assert told(s)[0][1] == ["Undo"]

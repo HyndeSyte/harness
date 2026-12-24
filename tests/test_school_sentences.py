@@ -2,15 +2,20 @@
 called off, put off or not settled never does, whatever the reading says. On test_school_dates.py's rig; all mail is
 made up. Today is Wed Oct 21, 2026."""
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 
 import test_school_dates as t
+from fake_caldav import FAMILY_PATH
+from harness import ics_edit
 from harness.school_dates import _DATE, _is, _undotted, plain, stated
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
-from test_school_dates import CONCERT, CONCERT_TEXT, PUT, family, get, item, no_network, s, seed, tap, told  # noqa: F401
+from test_discord_keeper import OWNER
+from test_plain_commands import TZ, Morning, change as ask_cain
+from test_school_dates import (CONCERT, CONCERT_TEXT, PUT, family, get, item, no_network, options, s, seed, tap, tick,  # noqa: F401
+                               told)
 
 TODAY, DAY = date(2026, 10, 21), date(2026, 12, 10)
 C = "The winter concert is Thursday, Dec 10 at 6 PM."
@@ -254,6 +259,10 @@ def sentence(day, said):
     return f"The winter concert is {said}, December {day} at 6:30 PM.", [item("Winter concert", f"2026-12-{day:02}", "18:30")]
 
 
+SECOND = ("The earlier day stays on Family whatever you tap. Add this day too keeps both, and Leave it adds nothing. If the "
+          "day changed, tap Leave it and tell Cain to move the earlier one to the new day, or to take it off.")
+
+
 @pytest.mark.parametrize("first, second", [
     (dates(10), dates(11)), (dates(10), sentence(11, "Friday")), (sentence(10, "Thursday"), dates(11)),
     (sentence(10, "Thursday"), sentence(11, "Friday")), (dates(17), dates(11))])
@@ -265,11 +274,120 @@ def test_a_second_mail_with_another_day_that_week_asks_and_names_both(s, first, 
     get(s, "More news", second[0], *second[1], running=True)
     [(text, buttons)] = [m for m in told(s) if "Winter concert" in m[0]]
     old = "Thu Dec 17" if first == dates(17) else "Thu Dec 10"
-    assert buttons == ["Apply", "Leave it"] and f"Fri Dec 11 at 6:30 PM: On: Winter concert (an earlier email said {old})" in text
-    assert "One by that name is there on another day or at another time" in text
+    assert buttons == ["Add this day too", "Leave it"] and text.endswith(
+        f"Fri Dec 11 at 6:30 PM: On: Winter concert (an earlier email said {old})\nSent from: office@maple.example\n{SECOND}")
     assert [e for e in family(s) if "concert" in e] == [e for e in before if "concert" in e] != []
-    tap(s, "Apply")
-    assert len([e for e in family(s) if "concert" in e]) == 2
+    assert tap(s, "Add this day too") == "Putting that on Family now. I'll say here how it went."
+    [(text, buttons)] = told(s)
+    assert len([e for e in family(s) if "concert" in e]) == 2 and buttons == ["Undo"]
+    assert text.endswith(f"Fri Dec 11 at 6:30 PM: On: Winter concert (it's also on {old})")
+
+
+def second_sentence():
+    text, items = sentence(11, "Friday")
+    return text, *items
+
+
+def two_mails(s, second, **kw):
+    get(s, "Maple School news", dates(10)[0], *dates(10)[1], running=True)
+    told(s)
+    get(s, "More news", second[0], *second[1], running=True, **kw)
+    [out] = [m for m in told(s) if "concert" in m[0]]
+    return out
+
+
+def test_leave_it_on_the_second_day_adds_nothing(s):
+    two_mails(s, dates(11))
+    assert tap(s, "Leave it") == "Left it off Family."
+    get(s, "Once more", *second_sentence(), running=True)
+    assert [e for e in family(s) if "concert" in e] == PUT and told(s) == []
+
+
+@pytest.mark.parametrize("day", ["2026-12-10", "2026-12-10T18:30:00-05:00"])
+@pytest.mark.parametrize("op", ["move", "remove"])
+def test_what_the_card_says_to_tell_cain_works(ledger, tmp_path, clock, op, day):
+    """An event as Harness writes a school date, and his words handed over by Cain."""
+    m = Morning(ledger, tmp_path, clock)
+    timed = "T" in day
+    start = datetime.fromisoformat(day) if timed else date.fromisoformat(day)
+    end = start + (timedelta(hours=1) if timed else timedelta(days=1))
+    m.icloud.seed(FAMILY_PATH + "hm-abc.ics", ics_edit.build("hm-abc", "On: Winter concert", start, end, "", "", TZ, m.clock()))
+    new, last = (day.replace("-10", "-11", 1), end.isoformat().replace("-10", "-11", 1)) if timed else ("2026-12-11",) * 2
+    asked = ask_cain("family", op, "winter concert", "2026-12-10", *((new, last) if op == "move" else ()))
+    out = m.handover(paired=OWNER, message=m.he_says(
+        "move the winter concert to Dec 11" if op == "move" else "take the winter concert on Dec 10 off"),
+        change={"changes": [dict(asked, every="", kind="")]})
+    assert out["status"] == "executed", out
+    on = [ics for _, ics in m.icloud.events.values() if "Winter concert" in ics]
+    assert len(on) == (op == "move") and all("20261211" in ics and "DTSTART:20261210" not in ics for ics in on)
+
+
+def test_after_the_old_day_is_moved_a_late_tap_adds_no_second_one(s):
+    two_mails(s, dates(11))
+    path = next(p for p, e in s.icloud.events.items() if "Winter concert" in str(e))
+    s.icloud.human_edit(path, "DTSTART:20261210T233000Z", "DTSTART:20261211T233000Z")
+    s.icloud.human_edit(path, "DTEND:20261211T003000Z", "DTEND:20261212T003000Z")
+    tap(s, "Add this day too")
+    assert "Already on your calendars" in told(s)[0][0] and len([e for e in family(s) if "concert" in e]) == 1
+
+
+def test_a_first_day_no_longer_on_family_asks_nothing_and_isnt_named(s):
+    get(s, "Maple School news", dates(10)[0], *dates(10)[1], running=True)
+    told(s)
+    s.icloud.events.pop(next(p for p, e in s.icloud.events.items() if "Winter concert" in str(e)))
+    get(s, "More news", *second_sentence(), running=True)
+    [(text, buttons)] = told(s)
+    assert buttons == ["Undo"] and "also" not in text
+
+
+def test_a_first_day_that_has_passed_asks_nothing(s):
+    get(s, "Maple School news", "The winter concert is Thursday, October 22 at 6:30 PM.", item(
+        "Winter concert", "2026-10-22", "18:30"), running=True)
+    assert [b for _, b in told(s)] == [["Undo"]]
+    s.clock.advance(hours=48)
+    get(s, "More news", "The winter concert is Monday, October 26 at 6:30 PM.", item(
+        "Winter concert", "2026-10-26", "18:30"), running=True)
+    [(text, buttons)] = told(s)
+    assert buttons == ["Undo"] and "also" not in text
+
+
+def test_a_first_day_still_on_its_way_to_family_counts(s, monkeypatch):
+    get(s, "Maple School news", dates(10)[0], *dates(10)[1], running=True)
+    told(s)
+    s.icloud.events.pop(next(p for p, e in s.icloud.events.items() if "Winter concert" in str(e)))
+    s.ledger.db.execute("UPDATE mail_dates SET state='fam_add' WHERE what='Winter concert'")
+    monkeypatch.setattr(s.md.family, "put_new", lambda *a, **k: None)          # Family doesn't take it yet
+    get(s, "More news", *second_sentence(), running=True)
+    assert ["Add this day too", "Leave it"] in [b for _, b in told(s)]
+
+
+@pytest.mark.parametrize("second", [dates(17), sentence(18, "Friday")])
+def test_a_new_day_a_week_or_more_off_goes_on_and_its_line_names_the_first(s, second):
+    text, buttons = two_mails(s, second)
+    assert buttons[0].startswith("Undo") and "On: Winter concert (it's also on Thu Dec 10)" in text
+
+
+def test_a_second_day_from_an_unlisted_sender_names_both_and_says_the_first_stays(s):
+    options(s, school_senders="office@maple.example")
+    text, buttons = two_mails(s, sentence(11, "Friday"), frm="r.lane@maple.example")
+    assert buttons == ["Apply", "Leave it"] and "(an earlier email said Thu Dec 10)" in text and text.endswith(
+        "An earlier day stays on Family until you tell Cain to move it or take it off.")
+
+
+def test_a_day_only_date_sent_back_to_a_card_has_its_time_again(s):
+    """Its write fails, and by the next try the school is off the list."""
+    s.icloud.down = True
+    text = "The winter concert is Thursday, December 10. We sing at 6:30 PM."
+    get(s, "Maple School news", text, CONCERT, running=True)
+    row = s.ledger.db.execute("SELECT * FROM mail_dates WHERE what='Winter concert'").fetchone()
+    s.ledger.db.execute("UPDATE mail_dates SET state='fam_add', told='school_day', at='', shown='day 18:30', batch='x',"
+                        " told_batch='x', wrote_at=created_at WHERE key=?", (row["key"],))
+    options(s, school_senders="")
+    s.icloud.down = False
+    for _ in range(3):
+        tick(s, minutes=2)
+    [(text, buttons)] = told(s)
+    assert "Thu Dec 10 at 6:30 PM: On: Winter concert" in text and buttons == ["Apply", "Leave it"] and family(s) == []
 
 
 def test_a_weekly_thing_goes_on_with_no_question(s):
@@ -287,6 +405,8 @@ def test_a_thing_an_earlier_mail_gave_every_few_days_goes_on_with_no_question(s)
     cards = [t for t, b in told(s) if b == ["Apply", "Leave it"]]
     assert len(cards) == 2 and "earlier email" not in str(cards)
     s.ledger.db.execute("UPDATE mail_dates SET state='family' WHERE what='Chess practice'")      # he applied both
+    for day in (1, 3):
+        seed(s, "On: Chess practice", f"DTSTART;VALUE=DATE:2026120{day}", f"DTEND;VALUE=DATE:2026120{day + 1}")
     text, items = dates(8, what="Chess practice")
     get(s, "More news", text, *items, running=True)
     assert [b for _, b in told(s)] == [["Undo"]] and any("20261208T233000Z On: Chess practice" in e for e in family(s))

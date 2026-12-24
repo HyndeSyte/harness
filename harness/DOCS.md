@@ -1600,9 +1600,12 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
-  never passed over: both go on from one email, and from two emails a card asks. An email that gives another
-  day, less than a week from the one an earlier email put on, asks too, as it may correct it, and the card names
-  both days. That isn't asked when the earlier email gave the thing more than one day, as with practices.
+  never passed over: both go on from one email, and from two emails a card asks.
+- An email that gives another day, less than a week from one another email put on Family that is still ahead and
+  still there, asks too, as it may correct it. The card names both days: *Add this day too* keeps both, *Leave it*
+  adds nothing, and the card says to tell Cain when the earlier one should move or come off. That isn't asked when
+  the other email gave the thing more than one day, as with practices. A day a week or more off goes on, and its
+  line names the first one ("it's also on Thu Dec 10").
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 
@@ -1611,8 +1614,8 @@ else from the email. *Undo* leaves an event anyone has changed alone, and says s
 or cancels a school date changes nothing on Family by itself, whoever sent it. You get a message that says
 what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
 the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
-there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
-there. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
+there stays until you take it off or tell Cain to. A cancellation has no button: if the event is on Family, it's
+still there until you tell Cain. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
 Family doesn't confirm a date within a day of tries, the line says not to count on it.
 
 Right before each date that no tap of yours approved goes on, Harness checks again that `school_dates` is on, that
