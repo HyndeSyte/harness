@@ -74,6 +74,7 @@ const FAILED: Record<Failure, string> = {
   signin: "Your sign-in ran out, so it didn't send. Reload the page, then send again.",
   offline: "You're offline, so it didn't send.",
   cancelled: "Not sent.",
+  outdated: "It didn't send. Reload the page, then send again.",
   other: "It didn't send.",
 };
 

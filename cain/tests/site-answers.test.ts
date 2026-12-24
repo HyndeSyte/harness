@@ -6,13 +6,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, toBase64url,
+  type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, strongBytes, toBase64url,
 } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { deviceTag, ENROLL_PREFIX, FORGET_LIFE_MS, FORGET_PREFIX, KEEP_PREFIX, SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
-import { DM, MIN, PR, rig, SHA1 } from "./link-rig";
+import { DM, MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const snap = (m: any) => JSON.parse(JSON.stringify(m));
@@ -110,7 +110,10 @@ async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTo
   const ans = (d: Dev, card: string, choice: number, label: string, over: Partial<Answer> = {}): Answer => ({
     v: 1, purpose: "heycain-answer", card, rev: rev(card), choice, label, at: new Date(r.t.now).toISOString(), nonce: nonce(), device: d.id, ...over } as Answer);
   const plain = async (d: Dev, a: Answer) => ({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a)) });
-  const strong = async (d: Dev, a: Answer) => ({ kind: "strong", answer: a, assertion: await assertion(d, a) });
+  const strong = async (d: Dev, a: Answer, over?: Awaited<ReturnType<typeof assertion>>) => {
+    const part = over ?? await assertion(d, a);
+    return { kind: "strong", answer: a, sig: await signWithDevice(d.key, strongBytes(a, part)), assertion: part };
+  };
   const ask = async (options = ["Yes", "Not now"]) => ((await r.link.ask({ text: "Book the plumber for Tuesday?", options, item: "none" })) as any).message as string;
   const ship = async () => ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message as string;
   const answers = () => store.site().answers;
@@ -457,6 +460,56 @@ describe("Cain 0.28.0: Ship from the site", () => {
     expect(t.r.relayed.at(-1)).toContain("from his site");
   });
 
+  test("the same whole answer twice, together and again later, lands once; one over 10 minutes old lands nothing", async () => {
+    const t = await setup({ extra: { siteHoldMs: 5 } });
+    const s = await t.ship();
+    const d = await device();
+    t.pin(d);
+    const old = t.ans(d, s, 0, "Ship", { at: new Date(t.r.t.now - 11 * MIN).toISOString() });
+    t.q.push(await t.strong(d, old));
+    await t.site.tick();
+    await sleep(40);
+    expect(t.answers()).toEqual([{ nonce: old.nonce, state: "expired", why: "Too late" }]);
+    expect(t.r.github.landings).toEqual([]);
+    expect(t.r.buttons(s)).toEqual(["Ship", "Not now"]);
+    const a = t.ans(d, s, 0, "Ship");
+    const env = await t.strong(d, a);
+    for (const n of [2, 1]) {
+      for (let i = 0; i < n; i++) t.q.push(env);
+      await t.site.tick();
+      await sleep(40);
+      expect(t.answers()).toEqual([{ nonce: a.nonce, state: "applied", why: null }, { nonce: old.nonce, state: "expired", why: "Too late" }]);
+      expect(t.r.github.landings.length).toBe(1);
+      expect(t.r.relayed.filter((x) => x.includes("from his site")).length).toBe(1);
+    }
+  });
+
+  test("an answer holds only for the head its card named: a card re-made for a newer head, same words, never takes it", async () => {
+    const t = await setup({ extra: { siteHoldMs: 5 } });
+    const s1 = await t.ship();
+    const d = await device();
+    t.pin(d);
+    const first = t.ans(d, s1, 0, "Ship"), words = t.r.msg(s1).content;
+    const s2 = ((await t.r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA2 })) as any).message as string;
+    // Same words and buttons, yet another card with another rev: each button's id is made from the head too.
+    expect(s2).not.toBe(s1);
+    expect(t.r.msg(s2).content).toBe(words);
+    expect(t.rev(s2)).not.toBe(first.rev);
+    t.q.push(await t.strong(d, first));
+    // Even one he signed for the newer card with the older card's rev.
+    const mixed = t.ans(d, s2, 0, "Ship", { rev: first.rev });
+    t.q.push(await t.strong(d, mixed));
+    await t.site.tick();
+    await sleep(40);
+    expect(t.answers()).toEqual([{ nonce: mixed.nonce, state: "refused", why: "The question changed" }, { nonce: first.nonce, state: "expired", why: expect.any(String) }]);
+    expect(t.r.github.landings).toEqual([]);
+    expect(t.r.buttons(s2)).toEqual(["Ship", "Not now"]);
+    t.q.push(await t.strong(d, t.ans(d, s2, 0, "Ship")));
+    await t.site.tick();
+    await sleep(40);
+    expect(t.r.github.main).toEqual([SHA2]);
+  });
+
   test("a Stop during the hold voids it", async () => {
     const t = await setup({ extra: { siteHoldMs: 60 } });
     const s = await t.ship();
@@ -469,6 +522,207 @@ describe("Cain 0.28.0: Ship from the site", () => {
     await sleep(200);
     expect(t.r.github.main).toEqual([]);
     expect(t.r.github.landings).toEqual([]);
+  });
+});
+
+describe("a strong answer is signed by the device as well", () => {
+  const DROPPED = "its device's signature doesn't verify; dropped";
+  // One Ship card up, one added device; `body` is pushed and read, and nothing may come of it but a log line and the ack.
+  async function refused(make: (t: Awaited<ReturnType<typeof setup>>, d: Dev, s: string) => Promise<unknown>, line: string) {
+    const t = await setup({ extra: { siteHoldMs: 5 } });
+    const s = await t.ship();
+    const d = await device();
+    t.pin(d);
+    const seq = t.q.push(await make(t, d, s));
+    await t.site.tick();
+    await sleep(40);
+    const said = t.logs.join("\n");
+    expect(said).toContain(line);
+    // The log names the check, never a key, a signature or a nonce.
+    for (const secret of [d.b64, d.passkey.id, d.passkey.key]) expect(said).not.toContain(secret);
+    expect(said).not.toMatch(/[A-Za-z0-9+/_-]{32,}/);
+    // His site hears nothing of it, whichever check it was: the ack is all the queue sees.
+    expect(t.answers()).toEqual([]);
+    expect(t.q.w.acks).toEqual([seq]);
+    expect(t.r.github.main).toEqual([]);
+    expect(t.r.buttons(s)).toEqual(["Ship", "Not now"]);
+    expect(t.r.state().messages[s].outcome).toBeUndefined();
+    // Nothing is spent either: the device's own answer, both signatures over it, still lands.
+    t.q.push(await t.strong(d, t.ans(d, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.answers()[0].state).toBe("applied");
+    await sleep(60);
+    expect(t.r.github.main).toEqual([SHA1]);
+    return t;
+  }
+
+  // The shape before this one: the passkey's part with no device signature.
+  const older = async (t: Awaited<ReturnType<typeof setup>>, d: Dev, a: Answer) => { const { sig: _, ...rest } = await t.strong(d, a); return rest; };
+  test("the passkey alone (the shape before this) presses nothing, and he hears it once: on his site and under the card", async () => {
+    const t = await setup({ extra: { siteHoldMs: 5 } });
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const was = t.store.devices();
+    const a = t.ans(d, s, 0, "Ship"), env = await older(t, d, a);
+    for (let i = 0; i < 2; i++) {
+      t.q.push(env);
+      t.q.push(env);
+      await t.site.tick();
+      await sleep(40);
+      expect(t.answers()).toEqual([{ nonce: a.nonce, state: "refused", why: "Answer in Discord, or reload and tap again" }]);
+      expect(wasntUsed(t, s).map((m: any) => m.content)).toEqual([
+        'Your answer from your site, "Ship", wasn\'t used: the page it came from is out of date; answer here, or reload it and tap again. The card is still up.']);
+    }
+    expect((wasntUsed(t, s)[0] as any).flags & 4096).toBe(4096);
+    expect(t.r.github.landings).toEqual([]);
+    expect(t.r.buttons(s)).toEqual(["Ship", "Not now"]);
+    // A passkey alone never says the device was used.
+    expect(t.store.devices()).toEqual(was);
+    // An ordinary answer beside one, and the whole answer after it, still count.
+    const id = await t.ask();
+    t.q.push(await older(t, d, t.ans(d, id, 0, "Yes")));
+    const plain = t.ans(d, id, 1, "Not now"), whole = t.ans(d, s, 0, "Ship");
+    t.q.push(await t.plain(d, plain));
+    t.q.push(await t.strong(d, whole));
+    await t.site.tick();
+    await sleep(40);
+    expect(t.answers().slice(0, 2)).toEqual([{ nonce: whole.nonce, state: "applied", why: null }, { nonce: plain.nonce, state: "applied", why: null }]);
+    expect(t.r.github.main).toEqual([SHA1]);
+  });
+  test("the passkey alone, when its refusal must be tried again: the entry stays in the queue until it is settled", async () => {
+    const t = await setup();
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const site = t.site as any, one = site.one.bind(site), env = await older(t, d, t.ans(d, s, 0, "Ship"));
+    site.one = async () => "retry";
+    expect(await t.site.settle({ seq: 1, body: env } as any)).toBe("retry");
+    site.one = one;
+    expect(await t.site.settle({ seq: 1, body: env } as any)).toBe("done");
+    expect(t.answers()[0].state).toBe("refused");
+  });
+  test("the passkey alone, over 10 minutes old or for a card that is closed: his site says so, and a closed card gets no line", async () => {
+    const t = await setup();
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const late = t.ans(d, s, 0, "Ship", { at: new Date(t.r.t.now - 11 * MIN).toISOString() });
+    t.q.push(await older(t, d, late));
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: late.nonce, state: "expired", why: "Too late" });
+    expect(wasntUsed(t, s).length).toBe(1);
+    t.q.push(await t.strong(d, t.ans(d, s, 1, "Not now")));
+    await t.site.tick();
+    const closed = t.ans(d, s, 0, "Ship");
+    t.q.push(await older(t, d, closed));
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: closed.nonce, state: "refused", why: "Answer in Discord, or reload and tap again" });
+    expect(wasntUsed(t, s).length).toBe(1);
+  });
+  test("the passkey alone that doesn't check out is a log line only: another passkey, another answer's, an unknown or lapsed device, an extra field", async () => {
+    const NOT = "not exactly a strong envelope";
+    const say = async (make: Parameters<typeof refused>[0]) => { const t = await refused(make, NOT); expect(Object.values(t.r.posted).filter((m: any) => /wasn't used/.test(m.content))).toEqual([]); };
+    await say(async (t, d, s) => older(t, { ...d, passkey: { ...d.passkey, priv: (await device()).passkey.priv } }, t.ans(d, s, 0, "Ship")));
+    await say(async (t, d, s) => ({ ...(await older(t, d, t.ans(d, s, 0, "Ship"))), assertion: await assertion(d, t.ans(d, s, 0, "Ship")) }));
+    await say(async (t, _d, s) => { const x = await device(); return older(t, x, t.ans(x, s, 0, "Ship")); });
+    await say(async (t, _d, s) => { const x = await device(); t.pin(x, { last_used: t.r.t.now - 121 * 24 * 60 * MIN }); return older(t, x, t.ans(x, s, 0, "Ship")); });
+    await say(async (t, d, s) => ({ ...(await older(t, d, t.ans(d, s, 0, "Ship"))), more: 1 }));
+  });
+  test("a wrong signature is dropped", async () => {
+    await refused(async (t, d, s) => ({ ...(await t.strong(d, t.ans(d, s, 0, "Ship"))), sig: toBase64(new Uint8Array(64).fill(7)) }), DROPPED);
+  });
+  test("a good passkey from a device he never added (a synced one), naming an added device, is dropped", async () => {
+    await refused(async (t, d, s) => {
+      const synced: Dev = { ...(await device()), id: d.id, passkey: d.passkey };
+      return t.strong(synced, t.ans(d, s, 0, "Ship"));
+    }, DROPPED);
+  });
+  test("another added device's signature is dropped", async () => {
+    await refused(async (t, d, s) => {
+      const second = await device();
+      t.pin(second);
+      const a = t.ans(d, s, 0, "Ship");
+      const env = await t.strong(d, a);
+      return { ...env, sig: await signWithDevice(second.key, strongBytes(a, env.assertion)) };
+    }, DROPPED);
+  });
+  test("parts of two answers never make one: whichever of the two it names, the other's part is dropped", async () => {
+    const two = async (t: Awaited<ReturnType<typeof setup>>, d: Dev, s: string) => {
+      const x = t.ans(d, s, 0, "Ship"), y = { ...x, nonce: nonce() };
+      return [await t.strong(d, x), await t.strong(d, y)];
+    };
+    await refused(async (t, d, s) => { const [x, y] = await two(t, d, s); return { ...x, sig: y.sig }; }, DROPPED);
+    // An assertion swapped for another fails the device's signature, which covers the one made for this answer...
+    await refused(async (t, d, s) => { const [x, y] = await two(t, d, s); return { ...x, assertion: y.assertion }; }, DROPPED);
+    await refused(async (t, d, s) => { const x = t.ans(d, s, 0, "Ship"); await assertion(d, x); return { ...(await t.strong(d, x)), assertion: await assertion(d, x) }; }, DROPPED);
+    // ...and even signed by the device, another answer's assertion fails the passkey's own check.
+    await refused(async (t, d, s) => t.strong(d, t.ans(d, s, 0, "Ship"), await assertion(d, t.ans(d, s, 0, "Ship"))), "its passkey assertion was refused (another answer's challenge); dropped");
+  });
+  test("an ordinary answer's signature is never a strong one's", async () => {
+    await refused(async (t, d, s) => { const env = await t.strong(d, t.ans(d, s, 0, "Ship")); return { ...env, sig: await signWithDevice(d.key, bytesOf(env.answer)) }; }, DROPPED);
+  });
+  test("the device's signature alone isn't enough: a passkey that isn't this device's is dropped", async () => {
+    await refused(async (t, d, s) => t.strong({ ...d, passkey: { ...d.passkey, priv: (await device()).passkey.priv } }, t.ans(d, s, 0, "Ship")), "its passkey assertion was refused (a signature that does not verify); dropped");
+  });
+  test("the device's signature is judged first: with both parts bad, the log names it and never the passkey", async () => {
+    const t = await refused(async (t, d, s) => {
+      const other = await device();
+      return t.strong({ ...other, id: d.id }, t.ans(d, s, 0, "Ship"));
+    }, DROPPED);
+    expect(t.logs.join("\n")).not.toContain("passkey");
+  });
+  test("the passkey's part taken off and sent first as an ordinary answer: dropped with its nonce unspent, and the real one after it counts", async () => {
+    const t = await setup({ extra: { siteHoldMs: 5 } });
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const real = await t.strong(d, t.ans(d, s, 0, "Ship"));
+    t.q.push({ kind: "answer", answer: real.answer, sig: real.sig });
+    await t.site.tick();
+    await sleep(40);
+    expect(t.logs.join("\n")).toContain(DROPPED);
+    expect(t.answers()).toEqual([]);
+    expect(t.store.state().nonces[real.answer.nonce]).toBeUndefined();
+    expect(t.r.github.main).toEqual([]);
+    t.q.push(real);
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: real.answer.nonce, state: "applied", why: null });
+    await sleep(60);
+    expect(t.r.github.main).toEqual([SHA1]);
+  });
+  test("a removed device's strong answer is dropped; set up again, only its new keys count", async () => {
+    const t = await setup();
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    expect(t.site.remove(d.id)).toBe(true);
+    t.q.push(await t.strong(d, t.ans(d, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.logs.join("\n")).toContain("a device that isn't added");
+    // Set up again it has a new device key, so a new id; the passkey may be the old one, synced.
+    const again: Dev = { ...(await device()), passkey: d.passkey };
+    t.pin(again);
+    t.q.push(await t.strong({ ...d, id: again.id }, t.ans(again, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.logs.join("\n")).toContain(DROPPED);
+    expect(t.answers().filter((a) => a.state === "applied")).toEqual([]);
+    expect(t.r.state().messages[s].outcome).toBeUndefined();
+    t.q.push(await t.strong(again, t.ans(again, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.answers()[0].state).toBe("applied");
+  });
+  test("a device removed while its two signatures are being checked: dropped", async () => {
+    const t = await setup();
+    const s = await t.ship(), d = await device();
+    t.pin(d);
+    const real = t.store.devices.bind(t.store);
+    let first = true;
+    t.store.devices = () => {
+      const out = real();
+      if (first) { first = false; queueMicrotask(() => t.store.saveDevices([])); }
+      return out;
+    };
+    t.q.push(await t.strong(d, t.ans(d, s, 0, "Ship")));
+    await t.site.tick();
+    expect(t.logs.join("\n")).toContain("its device was removed or its key changed while it was checked; dropped");
+    expect(t.answers()).toEqual([]);
+    expect(t.r.state().messages[s].outcome).toBeUndefined();
   });
 });
 

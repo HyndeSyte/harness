@@ -30,6 +30,7 @@ import {
   WHY_HELD,
   type WaitingInput,
 } from "./lib";
+import { questionsOf } from "../worker/src/alerts";
 import { main, reportText } from "./index";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -76,6 +77,9 @@ describe("version 6: answering from the site", () => {
       },
       { text: "Tidy the shed this weekend?", link: `https://discord.com/channels/@me/${DM}/${MSG(2)}`, posted: "2026-12-03T09:00:00.000Z", item: null, offer: null },
     ]);
+    // The Worker names a question by its row's link, and an answer from the site by its offer's card (alerts.ts): the same id,
+    // or one he answered would still bring an alert.
+    expect([questionsOf(s), s.waiting[0].offer!.card]).toEqual([[MSG(1), MSG(2)], questionsOf(s)[0]]);
     expect(s.answers).toEqual([{ nonce: NONCE(1), state: "applied", why: null }, { nonce: NONCE(2), state: "refused", why: "Answered in Discord first" }]);
     expect(s.devices).toEqual([{ id: DEV(1), label: "Chrome on Windows" }]);
     expect(s.pending).toBeNull();
@@ -136,6 +140,7 @@ describe("version 6: answering from the site", () => {
     for (const label of ["Do it", "Drop it", "Filed", "Not now", "Not yet called", "Approve", "Mark done"]) expect([label, labelProblem(label, policy)]).toEqual([label, null]);
     for (const label of ["Call Morgan", "Do Morgan", "Ask Juniper", "Ask Bartholomew"]) expect(labelProblem(label, policy)).not.toBeNull();
     expect(answerWhy("Answered in Discord first", policy)).toEqual({ why: "Answered in Discord first", held: false });
+    expect(answerWhy("Answer in Discord, or reload and tap again", policy).held).toBe(false);
     expect(answerWhy("Morgan answered first", policy)).toEqual({ why: WHY_HELD, held: true });
     // The rows keep their own gate: a capitalised word that is also a name still fails there.
     for (const text of ["Do it", "Call someone about the fence?"]) expect(liveTextProblem(text, policy)).toBe("a capitalised word off the lists");

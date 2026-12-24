@@ -5,8 +5,10 @@
 // Keys:
 // - device key: ECDSA P-256, made in the browser non-extractable, kept in IndexedDB. Signs ordinary answers,
 //   batches and the enrollment. Its id is the first 16 hex digits of the SHA-256 of its raw public key.
-// - passkey: a WebAuthn platform credential on RP_ID with user verification, ES256. Signs strong answers: the
-//   assertion's challenge is the SHA-256 of the answer's bytes.
+// - passkey: a WebAuthn platform credential on RP_ID with user verification, ES256. A strong answer carries both:
+//   the passkey's assertion, its challenge the SHA-256 of the answer's bytes, and the device key's signature over
+//   the answer and that assertion together under a purpose of their own (strongBytes), so a strong answer with its
+//   passkey part taken off is never a signed ordinary one. A passkey may be synced, so alone it never says which device.
 // The Worker only checks shapes (envelopeProblem). Only the Pi judges, and only a key he confirmed in Discord
 // (the enrollment card, matched by enrollCode) may answer.
 import { canonical, fromBase64, hex, isIsoTime, isLine, isPlainObject, toBase64 } from "./canonical";
@@ -16,6 +18,7 @@ import { CHOICES_MAX, isDeviceId, isNonce, isRev, LABEL_MAX } from "./v6";
 
 export const ANSWER_V = 1;
 export const PURPOSE_ANSWER = "heycain-answer";
+export const PURPOSE_STRONG = "heycain-strong";
 export const PURPOSE_ANSWERS = "heycain-answers";
 export const PURPOSE_ENROLL = "heycain-enroll";
 export const RP_ID = "heycain.com";
@@ -78,7 +81,7 @@ export const ASSERTION_FIELDS = ["credential", "authenticator_data", "client_dat
 // What the site posts (POST /answers or POST /devices) and the Worker queues as is.
 export type Envelope =
   | { kind: "answer"; answer: Answer; sig: string } // ordinary: device key, base64 P1363 (r||s)
-  | { kind: "strong"; answer: Answer; assertion: Assertion } // strong: the passkey
+  | { kind: "strong"; answer: Answer; sig: string; assertion: Assertion } // strong: the passkey over the answer, the device key over both (strongBytes)
   | { kind: "batch"; batch: Batch; sig: string } // several ordinary answers, one device signature
   | { kind: "enroll"; enroll: Enroll; sig: string } // a new device, signed by its own device key
   | { kind: "message"; message: Message; sig: string } // what he typed, sealed for the Pi (talk.ts), signed by the device key
@@ -142,8 +145,8 @@ export function envelopeProblem(b: unknown): string | null {
       if (!exactly(b, ["kind", "answer", "sig"])) return "not exactly an answer envelope";
       return answerProblem(b.answer) ?? (isB64(b.sig, 100) ? null : "sig: not base64");
     case "strong":
-      if (!exactly(b, ["kind", "answer", "assertion"])) return "not exactly a strong envelope";
-      return answerProblem(b.answer) ?? assertionProblem(b.assertion);
+      if (!exactly(b, ["kind", "answer", "sig", "assertion"])) return "not exactly a strong envelope";
+      return answerProblem(b.answer) ?? (isB64(b.sig, 100) ? assertionProblem(b.assertion) : "sig: not base64");
     case "batch": {
       if (!exactly(b, ["kind", "batch", "sig"])) return "not exactly a batch envelope";
       const t = b.batch;
@@ -177,6 +180,9 @@ export function envelopeProblem(b: unknown): string | null {
 // --- bytes ----------------------------------------------------------------------------------------
 
 export const bytesOf = (v: Answer | Batch | Enroll): Uint8Array => new TextEncoder().encode(canonical(v));
+// What the device key signs for a strong answer: the kind, the answer and the very assertion made for it.
+export const strongBytes = (answer: Answer, assertion: Assertion): Uint8Array =>
+  new TextEncoder().encode(canonical({ v: ANSWER_V, purpose: PURPOSE_STRONG, answer, assertion }));
 
 // WebCrypto takes bytes over a plain ArrayBuffer (TypeScript 5.7 and later say so in the DOM types the app
 // checks against); a copy is one, whatever the caller's bytes sit on. Nothing signed or checked changes.

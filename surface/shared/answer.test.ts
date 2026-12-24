@@ -13,6 +13,7 @@ import {
   RP_ID,
   signWithDevice,
   SITE_ORIGIN,
+  strongBytes,
   toBase64url,
   verifyAssertion,
   verifyDeviceSig,
@@ -101,6 +102,38 @@ describe("answer envelopes", () => {
     expect(code).toMatch(/^\d{3} \d{3}$/);
     expect(await enrollCode({ device_key: e.device_key, passkey: e.passkey })).toBe(code);
     expect(await enrollCode({ ...e, passkey: { ...e.passkey, id: "cred-2" } })).not.toBe(code);
+  });
+});
+
+describe("a strong envelope", () => {
+  test("carries the device's signature and the passkey's assertion over one answer; neither may be missing", async () => {
+    const d = await device(), pass = await device();
+    const a = answer(d.id);
+    const assertion = await assertionFor(pass.pair, a);
+    const env = { kind: "strong", answer: a, sig: await signWithDevice(d.pair.privateKey, strongBytes(a, assertion)), assertion };
+    expect(envelopeProblem(env)).toBeNull();
+    const { sig: _s, ...noSig } = env;
+    const { assertion: _a, ...noAssertion } = env;
+    expect(envelopeProblem(noSig)).toBe("not exactly a strong envelope"); // the passkey alone, as before
+    expect(envelopeProblem(noAssertion)).toBe("not exactly a strong envelope");
+    for (const sig of ["", "not base64!", null, 7, "A".repeat(101)]) expect(envelopeProblem({ ...env, sig })).toBe("sig: not base64");
+    expect(envelopeProblem({ ...env, assertion: { ...env.assertion, signature: "" } })).toBe("not base64 parts");
+    expect(envelopeProblem({ ...env, more: 1 })).toBe("not exactly a strong envelope");
+  });
+
+  test("the device signs the kind, the answer and its assertion; an ordinary answer's bytes stay the answer alone", async () => {
+    const d = await device(), pass = await device();
+    const a = answer(d.id), assertion = await assertionFor(pass.pair, a);
+    const sig = await signWithDevice(d.pair.privateKey, strongBytes(a, assertion));
+    expect(await verifyDeviceSig(d.raw, strongBytes(a, assertion), sig)).toBe(true);
+    expect(await verifyDeviceSig(d.raw, bytesOf(a), sig)).toBe(false);
+    expect(await verifyDeviceSig(d.raw, strongBytes({ ...a, choice: 1 }, assertion), sig)).toBe(false);
+    expect(await verifyDeviceSig(d.raw, strongBytes(a, await assertionFor(pass.pair, a, { count: 1 })), sig)).toBe(false);
+    expect(JSON.parse(new TextDecoder().decode(strongBytes(a, assertion)))).toEqual({ v: 1, purpose: "heycain-strong", answer: a, assertion });
+    // What an installed App already checks for an ordinary answer, byte for byte.
+    expect(new TextDecoder().decode(bytesOf(answer("0123456789abcdef")))).toBe(
+      '{"at":"2026-12-07T10:00:00.000Z","card":"1234567890123456789","choice":0,"device":"0123456789abcdef","label":"Yes","nonce":"' + "ab".repeat(16) + '","purpose":"heycain-answer","rev":"0123456789abcdef","v":1}',
+    );
   });
 });
 

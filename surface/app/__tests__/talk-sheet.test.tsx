@@ -162,6 +162,9 @@ const open = async () => {
   fireEvent.click(screen.getByTestId("talk-bar"));
   await flush();
 };
+// The pages' locks that say words are typed and not sent (src/unsent.ts).
+let unsent = 0;
+Object.defineProperty(navigator, "locks", { value: { request: async (_: string, __: object, f: () => Promise<void>) => (unsent++, await f(), void unsent--) } });
 const type = (v: string) => fireEvent.change(screen.getByTestId("talk-input"), { target: { value: v } });
 
 const fetchMock = jest.fn();
@@ -208,8 +211,10 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     await flush();
     await open();
     type("  Book the dentist  ");
+    expect(unsent).toBe(1); // so a tapped alert never moves the page from under his words
     fireEvent.click(screen.getByTestId("talk-send"));
     expect((screen.getByTestId("talk-input") as HTMLTextAreaElement).value).toBe("");
+    await waitFor(() => expect(unsent).toBe(0));
     await flush();
     expect(posts().map(([u]) => u)).toEqual(["/answers"]);
     const env = bodies()[0];

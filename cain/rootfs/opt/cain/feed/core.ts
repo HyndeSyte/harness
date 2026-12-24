@@ -68,13 +68,16 @@ export function proposedTerms(text: string, have: Set<string>): { add: string[];
 // The exporter's counts line (surface/export --unattended --dry-run).
 // vocab: of the rows up, those that pass only because of the exporter's large word list; allow: those a
 // name-like word would have left out but for the owner's allow list (round 2, point 5).
-export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number }
+export interface Counts { rowsIn: number; term: number; word: number; other: number; up: number; vocab: number; allow: number; unread?: number }
 export function countsOf(stderr: string): Counts | null {
   const m = /^unattended: (\d+) in, (\d+) term, (\d+) word, (\d+) other, (\d+) up, (\d+) by the vocabulary, (\d+) by the allow list\.$/m.exec(stderr);
   if (!m) return null;
   const [rowsIn, term, word, other, up, vocab, allow] = m.slice(1).map(Number);
   return rowsIn === term + word + other + up && vocab <= up && allow <= up ? { rowsIn, term, word, other, up, vocab, allow } : null;
 }
+// Cain 0.35.13: the counts without the rows that can't be read, which have a count of their own.
+export const readable = (c: Counts | null, unread = 0): Counts | null =>
+  c && unread <= c.other ? { ...c, rowsIn: c.rowsIn - unread, other: c.other - unread, unread } : null;
 // Cain 0.35.7: an open row with no line in state/surface.md yet can't be on the site, and new work adds them all day,
 // so the feed leaves them out of its counts (rows in, and other): they never make a jump in rows left out. The number
 // is the exporter's own, from its dry run line; one larger than its other rows is not taken. Review round 1, point 3:
@@ -109,6 +112,41 @@ export const approvalOf = (stderr: string) => /--approved (\S+) --approve ([0-9a
 // The gate between check and put (design section 6): a jump in rows left out, a jump in new rows up only
 // through the vocabulary or the allow list (Cain 0.24.0), or an empty list.
 export const isJump = (left: number, base: number) => left >= base + 5 && left >= 2 * base;
+// Cain 0.35.13: the rows the exporter couldn't read, apart from the private ones and those with no line yet: the row
+// warnings of its private report, each with the item's id as the pinned list has it, or its line there without one, and
+// a key to know it by; never its text. Null when the report has no such part, or one with a line of
+// any other shape: the check then counts nothing and nothing is uploaded. The rows with no id are one thing between
+// them (NO_ID): a line moves with every row added above it, so no row is known by its line. The lines are only what
+// the message shows; what tells a new row from the ones already told is the short digests of the rows' own text
+// (sigs: digests only, sorted, the first 20, with the rows past them known by their count).
+export const ROW_WARNINGS = "row warnings (fix the row in the record):";
+export interface Unread { key: string; name: string; rows?: number; sigs?: string[] }
+export const NO_ID = "no id", SIGS = 20;
+// What a telling covered: the digests then, and how many rows stood past the ones kept.
+export interface Seen { sigs: string[]; more: number }
+export const seenOf = (x: { sigs?: string[]; rows?: number }): Seen => ({ sigs: x.sigs ?? [], more: Math.max(0, (x.rows ?? 0) - (x.sigs ?? []).length) });
+// True when a row stands that the last telling didn't cover: a digest more than it held (two rows alike are two), or
+// more rows past the bound. A state saved before the digests has no telling to compare: nothing was told yet.
+export function unreadNews(x: { sigs?: string[]; rows?: number }, seen?: Seen): boolean {
+  if (!Array.isArray(seen?.sigs)) return true;
+  const left = [...seen!.sigs], now = seenOf(x);
+  return now.more > (seen!.more ?? 0) || now.sigs.some((s) => { const i = left.indexOf(s); return i < 0 || (left.splice(i, 1), false); });
+}
+// At most once a day; a last time ahead of the clock (the clock was set back) is no wait at all.
+export const unreadLate = (last: number, now: number) => last > now || now - last >= DAY;
+export function unreadOf(report: string, pending: string): Unread[] | null {
+  const part = report.split(`\n${ROW_WARNINGS}`)[1]?.split("\n\n")[0], rows = pending.split("\n");
+  if (part === undefined || part.split("\n").some((l) => l.trim() && !/^.*PENDING\.md:\d+: row (?:skipped|left out), /.test(l))) return null;
+  const out: Unread[] = [], lines: string[] = [], sigs: string[] = [];
+  for (const [, n] of part.matchAll(/^.*PENDING\.md:(\d+): row (?:skipped|left out), /gm)) {
+    const raw = rows[Number(n) - 1] ?? "", id = /^\s*\|\s*([A-Za-z]{1,3}\d{1,9})\s*\|/.exec(raw)?.[1].toUpperCase();
+    if (id) out.push({ key: id, name: id });
+    else lines.push(`line ${n}`), sigs.push(createHash("sha256").update(raw).digest("hex").slice(0, 16));
+  }
+  // 10 lines named at most: the line he reads is cut at 400 characters.
+  if (lines.length) out.push({ key: NO_ID, name: lines.slice(0, 10).join(", ") + (lines.length > 10 ? ` and ${lines.length - 10} more` : ""), rows: lines.length, sigs: sigs.sort().slice(0, SIGS) });
+  return out;
+}
 // The row digests from the exporter's private report (Cain 0.24.0): digests only, never row text. Null when the
 // report has no such line (an exporter from before 0.24.0).
 export const ROW_PRINTS = "row digests (rows up only through the large word list or the allow list): ";
@@ -301,7 +339,9 @@ export const GROUPS: Record<string, string> = {
   "surface-lock": "surfacelock", "surface-stale": "surfacestale", "surface-setup": "surfacesetup", "surface-ready": "surfaceready",
   "surface-dryrun": "surfacedry", "surface-stopped": "surfacewd",
 };
-export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock"];
+// The pause for a new filter is among them: an upload goes through only once no pause stands, and one that comes back
+// in the same words is then told again.
+export const FAILURES = ["surface-off", "surface-dropped", "surface-empty", "surface-rotation", "surface-lock", "surface-dryrun"];
 // At most one dry run ask a day because of the word-list gate.
 export const ASK_GAP = DAY;
 
@@ -604,7 +644,10 @@ export const liveKey = (w: Waiting | null, s: SiteFile | null, records?: string)
 export const LATE_MAX_AGE = HOUR, LATE_SKEW = 5 * MIN;
 // record/core.ts's ITEM, held the same by a test; not imported, since the signer (side.ts) loads this file.
 export const LATE_ITEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
-export function lateOf(status: string | null, now: number): { item: string; days: number }[] | null {
+export interface Late { item: string; days: number }
+// What the exporter reads them from (surface/README.md, version 8): a file of their own, the count with the list.
+export const overdueFile = (list: Late[] | null) => JSON.stringify(list && { count: list.length, list });
+export function lateOf(status: string | null, now: number): Late[] | null {
   let o: any, held: unknown;
   try { const j = JSON.parse(status ?? ""); o = j.overdue; held = j.commitments?.next; } catch { return null; }
   if (!isCount(held) || held <= 1) return null;

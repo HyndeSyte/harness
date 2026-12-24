@@ -9,13 +9,14 @@ import { join, relative } from "node:path";
 const LINE = /^const SHELL = .*;$/m;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept and itself.
-// Both start at once, and neither is waited on for long.
+export const OFF = `// The off switch (scripts/make-sw.mjs --off): takes over from any earlier worker, removes what it kept, this device's alerts and itself.
+// All start at once, and none is waited on for long.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) =>
   e.waitUntil(
     Promise.race([
       Promise.allSettled([
+        self.registration.pushManager?.getSubscription().then((s) => s?.unsubscribe()),
         self.registration.unregister(),
         caches.keys().then((ks) => Promise.all(ks.filter((k) => /^(shell-|signed-out$)/.test(k)).map((k) => caches.delete(k)))),
       ]),

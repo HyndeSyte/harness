@@ -53,6 +53,39 @@ describe("the rules", () => {
     const c = (left: number, up = 10) => ({ rowsIn: left + up, term: left, word: 0, other: 0, up, vocab: 0, allow: 0 });
     expect([C.gate(c(4), 0, [], [], 0), C.gate(c(5), 0, [], [], 0), C.gate(c(11), 6, [], [], 0), C.gate(c(12), 6, [], [], 0)]).toEqual(["ok", "jump", "ok", "jump"]);
     expect(C.gate(c(0, 0), 0, [], [], 0)).toBe("empty");
+    // Cain 0.35.13: the rows that can't be read, from the report's own part only, by the item's id or its line, never text.
+    const list = "| Id | Item |\n|--|--|\n| p8 | Fence |\n| Juniper | Fence |\n| P9 | Fence |\n";
+    const row = (n: number, why = "row skipped, no valid Since time") => `/r/state/PENDING.md:${n}: ${why}\n`;
+    const got = C.unreadOf(`a\n${C.ROW_WARNINGS}\n${row(3)}${row(4)}${row(5, "row left out, a cell longer than 4000 characters")}\nmore:\n${row(5)}`, list)!;
+    // The rows with no id are one thing, named by their lines, with the rows' digests; nothing of a row's text.
+    const sig = /^[0-9a-f]{16}$/;
+    expect(got).toEqual([{ key: "P8", name: "P8" }, { key: "P9", name: "P9" }, { key: C.NO_ID, name: "line 4", rows: 1, sigs: [expect.stringMatching(sig)] }]);
+    expect(JSON.stringify(got)).not.toMatch(/Juniper|Fence/);
+    const many = C.unreadOf(`a\n${C.ROW_WARNINGS}\n${Array.from({ length: 12 }, (_, i) => row(40 + i)).join("")}`, list)!;
+    expect(many).toEqual([{ key: C.NO_ID, name: `${Array.from({ length: 10 }, (_, i) => `line ${40 + i}`).join(", ")} and 2 more`, rows: 12, sigs: expect.any(Array) }]);
+    // The digests: of the row itself, so the same wherever it stands; sorted; 20 at most, the rest a count.
+    const bad = (n: number) => Array.from({ length: n }, (_, i) => `| Gate ${i} |\n`).join(""), warned = (from: number, n: number) => `a\n${C.ROW_WARNINGS}\n${Array.from({ length: n }, (_, i) => row(from + i)).join("")}`;
+    const at = (n: number, above = "") => C.unreadOf(warned(1 + above.split("\n").length - 1, n), above + bad(n))!.at(-1)!;
+    expect(at(3, "| P1 |\n| P2 |\n").sigs).toEqual(at(3).sigs);
+    expect(at(3).sigs).toEqual([...at(3).sigs!].sort());
+    expect([at(25).sigs!.length, C.seenOf(at(25)).more, C.seenOf(at(3)).more]).toEqual([C.SIGS, 5, 0]);
+    // News: a row the last telling didn't cover. A row gone, or the same rows, is none; one more alike is; one more
+    // past the 20 is; and a state saved before the digests was told nothing.
+    const seen = C.seenOf(at(3));
+    expect([C.unreadNews(at(3), seen), C.unreadNews(at(2), seen), C.unreadNews(at(4), seen), C.unreadNews(at(3), undefined), C.unreadNews(at(3), {} as never)]).toEqual([false, false, true, true, true]);
+    const alike = (n: number) => C.unreadOf(warned(1, n), "| Fence |\n".repeat(n))!.at(-1)!;
+    expect([C.unreadNews(alike(2), C.seenOf(alike(1))), C.unreadNews(alike(2), C.seenOf(alike(2)))]).toEqual([true, false]);
+    expect([C.unreadNews(at(26), C.seenOf(at(25))), C.unreadNews({ sigs: at(25).sigs, rows: 26 }, C.seenOf(at(25))), C.unreadNews({ sigs: at(25).sigs, rows: 24 }, C.seenOf(at(25)))]).toEqual([true, true, false]);
+    // Once a day, and no wait when the last time is ahead of the clock.
+    expect([C.unreadLate(100, 100 + C.DAY - 1), C.unreadLate(100, 100 + C.DAY), C.unreadLate(100, 99), C.unreadLate(0, 0)]).toEqual([false, true, true, false]);
+    expect([C.unreadOf(`a\n${C.ROW_WARNINGS}\n\nmore:\n${row(5)}`, list), C.unreadOf(row(3), list)]).toEqual([[], null]);
+    // A line of any other shape counts nothing at all, wherever it stands: never passed over.
+    for (const odd of ["/r/state/surface.md:4: row skipped, two lines for one item", "/r/state/PENDING.md:3: row dropped, new words", "  - and 3 more"])
+      for (const part of [`${row(3)}${odd}\n`, `${odd}\n${row(3)}`]) expect([odd, C.unreadOf(`a\n${C.ROW_WARNINGS}\n${part}\nmore:\n`, list)]).toEqual([odd, null]);
+    // Taken out and put back is the count as it was; more than the other rows is no count.
+    const all = { rowsIn: 9, term: 1, word: 0, other: 3, up: 5, vocab: 0, allow: 0 }, out = C.readable(all, 2);
+    expect([out, C.readable(out, -2), C.readable(all, 4), C.readable(null, 1)]).toEqual([{ ...all, rowsIn: 7, other: 1, unread: 2 }, { ...all, unread: -2 }, null, null]);
+    expect(X.reportText({ areas: {}, warnings: [], leftovers: [], unknowns: [], nameLike: [] })).toContain(`\n${C.ROW_WARNINGS}\n\n`);
     expect(C.gate({ rowsIn: 0, term: 0, word: 0, other: 0, up: 0, vocab: 0, allow: 0 }, 0, [], [], 0)).toBe("empty");
     expect(C.countsOf("unattended: 9 in, 1 term, 2 word, 0 other, 5 up, 0 by the vocabulary, 0 by the allow list.")).toBeNull();
     expect(C.countsOf("unattended: 8 in, 1 term, 2 word, 0 other, 5 up, 6 by the vocabulary, 0 by the allow list.")).toBeNull();
@@ -164,13 +197,14 @@ function rig() {
 import { generateKeyPairSync, createHash } from "node:crypto";
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1];
 const c = existsSync(${JSON.stringify(ctl)}) ? JSON.parse(readFileSync(${JSON.stringify(ctl)}, "utf8")) : {};
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, rc: a.includes("--waiting") && existsSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json")) ? readFileSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json"), "utf8") : null }) + "\\n");
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, tokened: !!process.env.SURFACE_PUBLISHER_TOKEN, home: process.env.HOME, tmp: process.env.TMPDIR, w: a.includes("--waiting") ? readFileSync(at("--waiting"), "utf8") : null, o: a.includes("--overdue") ? readFileSync(at("--overdue"), "utf8") : undefined, rc: a.includes("--waiting") && existsSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json")) ? readFileSync(at("--waiting").replace(/waiting\\.json$/, "link-records.json"), "utf8") : null }) + "\\n");
 if (a.includes("--keygen")) {
   const k = generateKeyPairSync("ed25519"), raw = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   writeFileSync(at("--keygen") + "/surface.key", k.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   writeFileSync(at("--keygen") + "/surface.pub.entry", createHash("sha256").update(raw).digest("hex").slice(0, 16) + ":" + raw.toString("base64") + "\\n");
 } else if (a.includes("--dry-run")) {
-  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n")
+  writeFileSync(at("--report"), "PRIVATE words: " + (c.words ?? "none") + "\\n" + (c.unread === null ? "" : ${JSON.stringify(C.ROW_WARNINGS)} + "\\n"
+    + (c.unread ?? []).map((n) => "/r/state/PENDING.md:" + n + ": row skipped, no valid Since time\\n").join("") + "\\n") + (c.prints === null ? "" : ${JSON.stringify(C.ROW_PRINTS)} + (c.prints ?? []).join(" ") + "\\n")
     + (c.held === null ? "" : ${JSON.stringify(C.HELD_PRINTS)} + (c.held ?? ["a1".repeat(8), "a2".repeat(8)]).join(" ") + "\\n" + ${JSON.stringify(C.UP_PRINTS)} + (c.up ?? ["b1".repeat(8)]).join(" ") + "\\n"
       + (c.noId === null ? "" : ${JSON.stringify(C.HELD_NO_ID)} + (c.noId ?? 0) + "\\n")
       + (c.noLine === null ? "" : ${JSON.stringify(C.NOLINE_PRINTS)} + (c.noLine ?? []).join(" ") + "\\n")));
@@ -258,6 +292,32 @@ describe("the feed's loop", () => {
     r.advance(2 * C.MIN);
     expect(await r.tick()).toBe("up to date");
     expect(r.puts().length).toBe(1);
+  });
+  test("a pause that comes back in the same words is told again: a good upload clears it, and nothing does while it stands", async () => {
+    const r = await enabled();
+    const pauses = () => r.notices().filter((n) => n.startsWith("tell surface-dryrun"));
+    const raised = () => JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).raised["surface-dryrun"];
+    const before = pauses().length;
+    let row = 2;
+    const next = async (ctl: object, why: string) => {
+      r.ctl(ctl);
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${row++} |\n`);
+      expect(await r.tick()).toBe(why);
+    };
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    const told = pauses().slice(before);
+    expect(told).toHaveLength(1);
+    // While it stands: the same hold again tells nothing more and clears nothing.
+    const mark = r.notices().length;
+    r.advance(C.DAY);
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    expect([r.notices().slice(mark).filter((n) => n.startsWith("clear") || n.startsWith("tell surface-dryrun")), typeof raised()]).toEqual([[], "string"]);
+    // An upload goes through: cleared with the failures.
+    await next({}, "uploaded");
+    expect([r.notices().at(-1), raised()]).toEqual(["clear surface", undefined]);
+    // The same pause, in the same words, is told again.
+    await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
+    expect(pauses().slice(before)).toEqual([told[0], told[0]]);
   });
   test("a jump, an empty list, or a policy change while it is prepared sends nothing", async () => {
     for (const [ctl, why] of [[{ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped"], [{ counts: [3, 3, 0, 0, 0] }, "held: the list is empty"]] as const) {
@@ -660,7 +720,7 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   feed.pin(tip, feed.digests()!);
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0 });
+  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0, unread: 0 });
   // Cain 0.24.0 kept the allow-listed rows' digests; from version 4 no row is up through a list, so the
   // report's digests line is there and empty.
   expect(c.prints).toEqual([]);
@@ -744,6 +804,29 @@ test("notice.sh: a feed alarm is sent once, marked only when his bot took it, an
   n("tick");
   expect(sent().at(-1)).toContain("the feed stopped writing its status");
   expect(n("clear", "surface")).toBe(0);
+});
+
+test("notice.sh: the pause for a new filter comes down with the failures, and only with them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feed-pause-"));
+  mkdirSync(join(dir, "opt"));
+  writeFileSync(join(dir, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s\\n' "\${1//$'\\n'/ }" >> "${dir}/sent"\n`, { mode: 0o755 });
+  const env = { ...process.env, NOTICE_OPT: join(dir, "opt"), NOTICE_DATA: dir, NOTICE_OPTIONS: join(dir, "none.json"), NOTICE_PROBED: join(dir, "probed") };
+  const n = (...a: string[]) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), ...a], { env }).exitCode;
+  const state = () => (existsSync(join(dir, "c1", "notice.d", "surfacedry")) ? readFileSync(join(dir, "c1", "notice.d", "surfacedry"), "utf8") : "");
+  const words = "8de57a24930ed48a 189 8 12 169 0 0";
+  expect(n("tell", "surface-dryrun", words)).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
+  // Another group's clear leaves it standing.
+  expect(n("clear", "surfacestale")).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
+  expect(n("clear", "surface")).toBe(0);
+  expect(state()).toBe("");
+  // Its end names no cause: it was up for a filter, a jump or rows that can't be read, or is an old one no upload cleared.
+  const said = readFileSync(join(dir, "sent"), "utf8").trim().split("\n").at(-1)!;
+  expect(said).toContain("an earlier notice that it was paused is out of date");
+  expect(said).not.toMatch(/filter|is over|no longer/);
+  expect(n("tell", "surface-dryrun", words)).toBe(0);
+  expect(state()).toContain("8de57a24930ed48a");
 });
 
 // Round 1 of the feed's outside review: each point's test.
@@ -1820,6 +1903,17 @@ describe("0.27.0: what waits on his tap", () => {
     expect(await r.tick()).toBe("uploaded");
     expect(C.touches(["state/surface.md"])).toBe(true);
   });
+  test("state/later.md only makes an upload due: the exporter is handed the same files, and its copy is the whole commit whatever is watched", async () => {
+    const r = await enabled();
+    const before = r.puts().at(-1);
+    r.commit("notes.md", "Juniper\n");
+    expect(await r.tick()).toBe("up to date");
+    r.commit("state/later.md", "Juniper\n");
+    expect(await r.tick()).toBe("uploaded");
+    const { a, w, o } = r.puts().at(-1);
+    expect([a, w, o]).toEqual([before.a, before.w, before.o]);
+    expect(sh(join(r.e.feed, "run", "record"), "ls-tree", "-r", "--name-only", "HEAD").split("\n").sort()).toEqual(["notes.md", "state/PENDING.md", "state/later.md"]);
+  });
   // --- Round 2 of review (the round 1 verdicts on pull request 177) ------------------------------------------------
   const T0 = Date.parse("2026-12-01T00:00:00Z");
   const open1 = (o: Record<string, unknown> = {}) => ask({ posted: T0, expires: T0 + 30 * C.DAY, ...o });
@@ -2224,12 +2318,16 @@ describe("0.28.0: answering from the site", () => {
       overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), freeze: true, list: list.map((c, n) => ({ id: `K${n}`, due: "2026-11-20", class: "owner", text: "Call about Juniper", area: "home", ...c })), ...o } }));
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("uploaded");
-    expect(handed(r)).not.toHaveProperty("overdue");
+    expect(r.puts().at(-1)).not.toHaveProperty("o");
+    expect(r.puts().at(-1).a).toContain("--waiting");
+    expect(r.calls().join()).not.toContain("--overdue");   // no check and no upload names one: version 7 (surface/export/v8.test.ts)
     writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
     expect(await r.tick()).toBe("uploaded");
     const first = handed(r);
-    expect(first.overdue).toEqual([{ item: "P8", days: 3 }]);
-    expect(JSON.stringify(first)).not.toContain("Juniper");
+    expect(JSON.parse(r.puts().at(-1).o)).toEqual({ count: 1, list: [{ item: "P8", days: 3 }] });
+    expect(r.puts().at(-1).w + r.puts().at(-1).o).not.toContain("Juniper");
+    expect(first).not.toHaveProperty("overdue");
+    expect(existsSync(join(r.e.feed, "run", "overdue.json"))).toBe(false);
     // The keeper works it out again every round: the same promises are nothing new, another day late is.
     keeper([{ item: "P8", days: 3 }]);
     expect(await r.tick()).toBe("up to date");
@@ -2238,7 +2336,34 @@ describe("0.28.0: answering from the site", () => {
     expect(handed(r).live).toBeGreaterThan(first.live);
     keeper([{ item: "P8", days: 4 }], { stale: { since: "2026-12-01T00:00:00.000Z", why: "the keeper's round stopped" } });
     expect(await r.tick()).toBe("uploaded");
-    expect(handed(r).overdue).toBeNull();
+    expect(r.puts().at(-1).o).toBe("null");
+  });
+
+  test("overdue promises go up with no rows waiting on him, and so does a count of none", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r, { offers: {} });
+    writeFileSync(r.e.link, JSON.stringify({ dm: DM, next: 1, cards: {}, saveGen: 3, messages: {} }));
+    writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
+    r.e.keeper = join(r.e.link, "..", "record-holds.json");
+    for (const list of [[{ item: "P8", days: 3 }], []]) {
+      writeFileSync(r.e.keeper, JSON.stringify({ commitments: { next: 2, count: 1 }, overdue: { count: list.length, at: new Date(r.e.now()).toISOString(), list } }));
+      expect(await r.tick()).toBe("uploaded");
+      expect([handed(r).rows, JSON.parse(r.puts().at(-1).o)]).toEqual([[], { count: list.length, list }]);
+      expect(await r.tick()).toBe("up to date");
+    }
+  });
+
+  test("overdue promises that can't be written go up as not known, with the rows and the upload", async () => {
+    const r = await enabled();
+    links(r);
+    writeSite(r);
+    writeFileSync(join(r.e.link, "..", "overdue-live"), "2026-12-01T00:00:00.000Z");
+    mkdirSync(join(r.e.feed, "run", "overdue.json.tmp"), { recursive: true });
+    // The stand-in exporter reads the file it is handed; the real one takes a missing file as null (surface/export/v8.test.ts).
+    writeFileSync(r.e.exporter, readFileSync(r.e.exporter, "utf8").replace('readFileSync(at("--overdue"), "utf8")', 'existsSync(at("--overdue"))'));
+    expect(await r.tick()).toBe("uploaded");
+    expect([r.puts().at(-1).o, handed(r).rows.length]).toEqual([false, 2]);
   });
 
   test("a missing or malformed site file is no site file: the rows go as version 6 with an empty site field (never version 5), never a crash, and its trouble is logged once", async () => {
@@ -2714,6 +2839,325 @@ describe("0.29.1: the approval rests on his filter, not the exporter's code", ()
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, { held: [], up: [H1] })).toBe("1 row the last approved upload held back would go up");
     expect(C.baseRefuses({ id: "e", held: [H1], noId: false }, null)).toBe("the new check gave no row digests");
     expect(C.baseRefuses(undefined, { held: [], up: [] })).not.toBeNull();
+  });
+});
+
+// Cain 0.35.13: rows the exporter couldn't read.
+describe("rows that can't be read", () => {
+  type R = Awaited<ReturnType<typeof enabled>>;
+  let n = 200;
+  // A commit whose list has these rows, then a tick whose check can't read any of them, beside `hidden` others left out.
+  const go = (r: R, rows: number[], hidden = 2) => {
+    r.ctl({ counts: [20 + hidden + rows.length, 1, 0, hidden - 1 + rows.length, 20], unread: rows.map((_, i) => 3 + i) });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${rows.map((i) => `| P${100 + i} |\n`).join("")}| P${++n} |\n`);
+    return r.tick();
+  };
+  const upTo = (k: number) => Array.from({ length: k }, (_, i) => i);
+  const told = (r: R) => r.notices().filter((x) => x.startsWith("say ")).map((x) => /^say Cain can't read (.*) on your list, so your site leaves (?:it|them) out from its next update until that is fixed\. quiet$/.exec(x)?.[1]);
+  // What Cain was told of, through the link's relay.
+  const cain = (r: R) => r.relay.took.map((x) => /^His site leaves out what can't be read on his list: (.*?)\. Fix each in the record: /.exec(x)?.[1]).filter(Boolean);
+  const approve = (r: R) => writeFileSync(join(r.e.feed, "enabled"), r.notices().filter((x) => x.startsWith("tell surface-dryrun")).at(-1)!.split(" ")[2] + "\n");
+  const HELD = "held: rows left out jumped";
+
+  test("a slow drain: each row is told once by its item, and the fifth stops the uploads however slowly they came", async () => {
+    const r = await enabled();
+    for (const k of [1, 2, 3, 4]) expect(await go(r, upTo(k))).toBe("uploaded");
+    // The count of rows left out that the next check is held against keeps none of the 4 (0.35.7's saved count too).
+    expect(JSON.parse(readFileSync(join(r.e.feed, "state.json"), "utf8")).last.left).toBe(2);
+    expect(await go(r, upTo(5))).toBe(HELD);
+    expect(told(r)).toEqual(["P100", "P101", "P102", "P103", "P104"]);
+    expect(cain(r)).toEqual(told(r));
+    // The card that follows counts them among the rows that stay home for another reason (rows in less up, term, word).
+    expect(r.card.asked.at(-1)).toMatchObject({ n: [27, 1, 0, 20, 0, 0] });
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read");
+    // One repaired: uploads go on by themselves. Turning on the dry run accepts the count instead.
+    expect(await go(r, upTo(4))).toBe("uploaded");
+    expect(await go(r, upTo(8))).toBe(HELD);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(await go(r, upTo(12))).toBe("uploaded");
+    expect(await go(r, upTo(15))).toBe("uploaded");
+    expect(await go(r, upTo(16))).toBe(HELD);
+    // Repaired past what he accepted, it is held against the fewest since.
+    expect(await go(r, [])).toBe("uploaded");
+    expect(await go(r, upTo(5))).toBe(HELD);
+  });
+
+  test("rows with no line growing by up to 11 a day for three weeks never stop an upload, and never make room for unreadable ones", async () => {
+    const r = await enabled();
+    // The first day's come in a few at a time: many at once against few before still hold, as they always did.
+    let hidden = 2;
+    for (const more of [4, 4, 3, ...Array(20).fill(11)]) {
+      expect(await go(r, [], (hidden += more))).toBe("uploaded");
+      if (hidden >= 13) r.advance(C.DAY);
+    }
+    expect(await go(r, upTo(5), hidden)).toBe(HELD);
+    expect(told(r)).toEqual([upTo(5).map((i) => `P${100 + i}`).join(", ")]);
+  }, 180_000);
+
+  test("the pause line says so when unreadable rows are the reason, and what happens next", () => {
+    const text = (cause: string) => Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dropped", cause]).stdout.toString();
+    const t = text("5 rows on your list can't be read");
+    for (const x of ["5 rows on your list can't be read, too many", "Cain's to keep, not yours to fix", "updates again by itself once enough of those rows can be read"]) expect(t).toContain(x);
+    expect(t).not.toContain("word list");
+    expect(text("12 rows left out, 8 up")).toContain("Many more rows than before would be left off your site");
+  });
+
+  test("rows newly held for a private term still stop the upload when rows that can't be read were left out before", async () => {
+    // Both ways the count is saved: by an upload, and by the dry run he turns on.
+    const r = await enabled(), left = "tell surface-dropped 7 rows left out, 20 up";
+    expect(await go(r, upTo(3), 2)).toBe("uploaded");
+    expect(await go(r, upTo(3), 7)).toBe(HELD);
+    expect(r.notices()).toContain(left);
+    expect(await go(r, upTo(8), 2)).toBe(HELD);
+    approve(r);
+    expect(await r.tick()).toBe("uploaded");
+    expect(await go(r, upTo(8), 7)).toBe(HELD);
+    expect(r.notices().filter((x) => x === left)).toHaveLength(2);
+  });
+
+  test("20 rows left out already and 19 unreadable at once: held", async () => {
+    const r = await enabled();
+    for (const k of [6, 10, 16, 20]) expect(await go(r, [], k)).toBe("uploaded");
+    expect(await go(r, upTo(19), 20)).toBe(HELD);
+  });
+
+  test("with nothing left to send, unreadable rows or not, it is the empty list that holds", async () => {
+    const r = await enabled();
+    r.ctl({ counts: [7, 1, 0, 6, 0], unread: [3, 4, 5, 6, 7] });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${upTo(5).map((i) => `| P${100 + i} |\n`).join("")}`);
+    expect(await r.tick()).toBe("held: the list is empty");
+    expect(r.notices().some((x) => x.startsWith("tell surface-empty"))).toBe(true);
+  });
+
+  test("under a carried approval the unreadable count is still held against what he last approved himself", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    for (const words of ["export, updated", "export, updated twice"]) {
+      writeFileSync(join(r.e.surface, "export", "x.ts"), words);
+      // The dry run he named is gone from the state; the carry stands on the last upload.
+      const st = JSON.parse(readFileSync(f, "utf8"));
+      st.dry = {};
+      writeFileSync(f, JSON.stringify(st));
+      expect(await go(r, words.endsWith("twice") ? upTo(5) : upTo(4))).toBe(words.endsWith("twice") ? HELD : "uploaded");
+    }
+  });
+
+  test("one odd row that stays for days is told once and stops nothing; broken again and again, at most once a day", async () => {
+    const r = await enabled();
+    for (let day = 0; day < 4; day++) {
+      expect(await go(r, [0])).toBe("uploaded");
+      r.advance(C.DAY);
+    }
+    expect(told(r)).toEqual(["P100"]);
+    for (const rows of [[], [0], [0, 1], [1], [0, 1], [1], [0, 1]]) expect(await go(r, rows)).toBe("uploaded");
+    expect(told(r)).toEqual(["P100", "P100", "P101"]);
+    // Still broken a day after he was told: said once more, with nothing new on the list, and then not again.
+    for (let day = 0; day < 3; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["P100", "P100", "P101", "P100"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+
+  // The list with rows that have no id at these lines (3 is the first row), the rest readable; each such row says
+  // "Fence" unless given other words.
+  const noId = (r: R, at: number[], words: Record<number, string> = {}) => {
+    const last = Math.max(2, ...at);
+    r.ctl({ counts: [10, 1, 0, 2, 7], unread: at });
+    r.commit("state/PENDING.md", `| ID |\n|--|\n${Array.from({ length: last - 2 }, (_, i) => (at.includes(i + 3) ? `| ${words[i + 3] ?? "Fence"} |\n` : `| P${++n} |\n`)).join("")}| P${++n} |\n`);
+    return r.tick();
+  };
+  test("rows with no id are one thing: a row that only shifts, all day and over three days, is told once", async () => {
+    const r = await enabled();
+    for (const line of [3, 4, 5, 6, 7]) {
+      expect(await noId(r, [line])).toBe("uploaded");
+      r.advance(C.MIN);
+    }
+    expect(told(r)).toEqual(["line 3"]);
+    for (const line of [8, 9, 10]) {
+      r.advance(C.DAY);
+      expect(await noId(r, [line])).toBe("uploaded");
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3"]);
+    expect(cain(r)).toEqual(told(r));
+    // No text of the row in what is saved, only its digest.
+    const saved = readFileSync(join(r.e.feed, "state.json"), "utf8");
+    expect(saved).not.toContain("Fence");
+    expect(JSON.parse(saved).unread[C.NO_ID].sigs).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/)]);
+  });
+  test("a second row with no id on the same day waits for the next day's line; none left, then a new one, is told again", async () => {
+    const r = await enabled();
+    expect(await noId(r, [3])).toBe("uploaded");
+    r.advance(C.MIN);
+    expect(await noId(r, [3, 5])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toEqual(["line 3", "line 3, line 5"]);
+    expect(r.notices().filter((x) => x.startsWith("say ")).at(-1)).toContain("leaves them out");
+    // None left: nothing more is said, and the next one is new.
+    expect(await noId(r, [])).toBe("uploaded");
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toHaveLength(2);
+    expect(await noId(r, [4])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3", "line 3, line 5", "line 4"]);
+  });
+  test("another row at the same line is new, though the line he reads is the same: told the next day, once", async () => {
+    const r = await enabled();
+    expect(await noId(r, [3])).toBe("uploaded");
+    r.advance(C.MIN);
+    expect(await noId(r, [3], { 3: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    for (let day = 0; day < 3; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+  test("an eleventh row with no id is told the next day, though only ten lines are named", async () => {
+    const r = await enabled(), ten = Array.from({ length: 10 }, (_, i) => 3 + i), named = ten.map((i) => `line ${i}`).join(", ");
+    expect(await noId(r, ten)).toBe("uploaded");
+    r.advance(C.DAY);
+    expect(await noId(r, [...ten, 13])).toBe("uploaded");
+    expect(told(r)).toEqual([named, `${named} and 1 more`]);
+    // A twelfth, which leaves ten lines and "more" in the line: still new.
+    r.advance(C.DAY);
+    expect(await noId(r, [...ten, 13, 14], { 14: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual([named, `${named} and 1 more`, `${named} and 2 more`]);
+  });
+  test("the clock set back a day: a new row with no id is still told, and the ones told are not said again", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    expect(await noId(r, [3])).toBe("uploaded");
+    // As the state reads once the clock is a day behind: the last line is a day ahead of now.
+    const st = JSON.parse(readFileSync(f, "utf8")), x = st.unread[C.NO_ID];
+    Object.assign(x, { told: x.told + C.DAY, cain: x.cain + C.DAY });
+    writeFileSync(f, JSON.stringify(st));
+    r.advance(C.MIN);
+    expect(await noId(r, [3])).toBe("uploaded");
+    await r.tick();
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.MIN);
+    expect(await noId(r, [3, 5], { 5: "Gate" })).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3", "line 3, line 5"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+  test("a state saved before the digests: the rows with no id count as not told yet, a day after the last line at the soonest", async () => {
+    const r = await enabled(), f = join(r.e.feed, "state.json");
+    expect(await noId(r, [3])).toBe("uploaded");
+    const st = JSON.parse(readFileSync(f, "utf8")), { told: at, cain: by } = st.unread[C.NO_ID];
+    st.unread[C.NO_ID] = { name: "line 3", rows: 1, told: at, cain: by, gone: false };
+    writeFileSync(f, JSON.stringify(st));
+    r.advance(C.MIN);
+    expect(await noId(r, [3])).toBe("uploaded");
+    expect(told(r)).toEqual(["line 3"]);
+    r.advance(C.DAY);
+    await r.tick();
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    for (let day = 0; day < 2; day++) {
+      r.advance(C.DAY);
+      await r.tick();
+    }
+    expect(told(r)).toEqual(["line 3", "line 3"]);
+    expect(cain(r)).toEqual(told(r));
+  });
+
+  test("a line his bot didn't take is tried again with nothing new to upload; many rows go in lines of 20", async () => {
+    const r = await enabled();
+    r.noticeExit(1);
+    expect(await go(r, [0])).toBe("uploaded");
+    expect(await r.tick()).toBe("up to date");
+    expect(told(r)).toEqual(["P100"]);
+    r.noticeExit(null);
+    r.advance(5 * C.MIN);
+    expect(await r.tick()).toBe("up to date");
+    r.advance(C.DAY);
+    expect(await r.tick()).toBe("up to date");
+    expect(told(r)).toEqual(["P100", "P100"]);
+    expect(await go(r, upTo(45))).toBe(HELD);
+    expect(told(r).slice(2).map((x) => x!.split(", ").length)).toEqual([20, 20, 4]);
+  });
+
+  test("a line the link didn't take for Cain is tried again by itself: he isn't told twice, nor Cain", async () => {
+    const r = await enabled();
+    r.relay.refuse = 1;
+    expect(await go(r, [0])).toBe("uploaded");
+    expect([told(r), cain(r)]).toEqual([["P100"], []]);
+    r.advance(5 * C.MIN);
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toBe("up to date");
+    expect([told(r), cain(r)]).toEqual([["P100"], ["P100"]]);
+  });
+
+  test("a telling that keeps failing is tried further and further apart, up to an hour, and logged once; his goes on without Cain's", async () => {
+    const r = await enabled();
+    r.relay.refuse = 99;
+    const lines: string[] = [], was = console.log, tries = () => r.relay.lines.filter((x) => x.startsWith("His site leaves out")).length;
+    console.log = (...x: unknown[]) => void lines.push(x.join(" "));
+    try {
+      expect(await go(r, [0])).toBe("uploaded");
+      for (const [i, wait] of [5, 10, 20, 40, 60, 60].entries()) {
+        // A tick 2 minutes before it is due tries nothing; the next one does.
+        r.advance((wait - 4) * C.MIN);
+        await r.tick();
+        expect([wait, tries()]).toEqual([wait, i + 1]);
+        await r.tick();
+        expect([wait, tries()]).toEqual([wait, i + 2]);
+      }
+    } finally { console.log = was; }
+    expect(lines.filter((x) => x.includes("couldn't be told which rows can't be read"))).toHaveLength(1);
+    expect(await go(r, [0, 1])).toBe("uploaded");
+    expect(told(r)).toEqual(["P100", "P101"]);
+    r.relay.refuse = 0;
+    r.advance(C.HOUR);
+    await r.tick();
+    expect(cain(r)).toEqual(["P100, P101"]);
+  });
+
+  test("two reasons at once are both told, and new rows by a word list still ask once a day at most", async () => {
+    const r = await enabled(), prints = Array.from({ length: 5 }, (_, i) => `${i}`.repeat(16));
+    const both = async (o: object, k: number) => {
+      r.ctl({ unread: upTo(k).map((i) => 3 + i), ...o });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n${upTo(k).map((i) => `| P${100 + i} |\n`).join("")}| P${++n} |\n`);
+      return r.tick();
+    };
+    expect(await both({ counts: [37, 1, 0, 16, 20] }, 5)).toBe(HELD);
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read; 12 rows left out, 20 up");
+    const asks = () => r.card.asked.filter((x) => "n" in x).length + r.notices().filter((x) => x.startsWith("tell surface-dryrun")).length;
+    expect(await both({ counts: [27, 1, 0, 6, 20, 5], prints }, 5)).toBe(HELD);
+    expect(r.notices()).toContain("tell surface-dropped 5 rows on your list can't be read; 5 new rows up only through a word list, 0 before");
+    const n1 = asks();
+    expect(await both({ counts: [28, 1, 0, 7, 20, 5], prints }, 6)).toBe("held: many new rows up only through a word list; asked already today");
+    expect(asks()).toBe(n1);
+    const t = Bun.spawnSync(["bash", join(OPT, "notice.sh"), "text", "surface-dropped", "5 rows on your list can't be read; 12 rows left out, 20 up"]).stdout.toString();
+    for (const x of ["Many more rows than before would be left off your site", "5 rows on your list can't be read; 12 rows left out, 20 up"]) expect(t).toContain(x);
+  });
+
+  test("with the run's copy of the list gone the check counts nothing; with the live rows not pinned, no overdue file is named", async () => {
+    const r = await enabled();
+    r.ctl({ counts: [10, 1, 0, 3, 6], unread: [3, 4] });
+    const feed = makeFeed({ ...r.e }), pin = () => feed.pin(sh(join(r.R, "work"), "rev-parse", "HEAD"), feed.digests()!);
+    pin();
+    expect(feed.check().counts).toMatchObject({ unread: 2 });
+    rmSync(join(r.e.feed, "run", "record", "state", "PENDING.md"));
+    expect(feed.check().counts).toBeNull();
+    pin();
+    mkdirSync(join(r.e.feed, "run", "waiting.json.tmp"), { recursive: true });
+    expect(() => feed.pinWaiting("{}", undefined, [])).toThrow();
+    feed.check();
+    expect(JSON.parse(r.calls().at(-1)!).a).not.toContain("--overdue");
+  });
+
+  test("a report that doesn't say which rows couldn't be read, or names more than were left out, uploads nothing", async () => {
+    const r = await enabled();
+    for (const unread of [null, [3]]) {
+      r.ctl({ unread });
+      r.commit("state/PENDING.md", `| ID |\n|--|\n| P${++n} |\n`);
+      r.advance(C.HOUR);
+      expect(await r.tick()).toBe("the check failed");
+    }
   });
 });
 
