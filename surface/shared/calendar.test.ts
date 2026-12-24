@@ -35,7 +35,8 @@ describe("the days ahead", () => {
     expect(edit((d) => (d.read.alerts = null))).toBeNull();
     for (const a of [-1, 1.5, 40321, "30"]) expect(edit((d) => (d.events[2].a = a))).toStartWith("events[2]: a:");
     expect(edit((d) => (d.read.alerts = "today"))).toStartWith("read:");
-    const known = loose(); known.events[2].a = null; known.read.alerts = MADE;
+    expect([edit((d) => (d.remind = true)), edit((d) => (d.remind = false)), edit((d) => (d.remind = "on"))]).toEqual([null, "remind: not true or left out", "remind: not true or left out"]);
+    const known = loose(); known.events[2].a = null; known.read.alerts = MADE; known.remind = true;
     expect(onlyKnown(known)).toEqual(known);
     const bad: [string, (d: ReturnType<typeof loose>) => void][] = [
       ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "2027-01-05T14:00:00.000Z")], ["made:", (d) => (d.made = "2027-02-30T14:00:00Z")],

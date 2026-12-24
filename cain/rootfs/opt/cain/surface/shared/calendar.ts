@@ -57,8 +57,9 @@ export interface DaysAhead {
   read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
+  remind?: true; // reminders are really on at home: only then does a device show one. The link's own word, from its switch
 }
-const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work"] as const;
+const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
 const ALERT_MAX_MIN = 28 * 24 * 60; // Google's most
 const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "o", "a"] as const;
@@ -127,6 +128,7 @@ export function daysProblem(d: unknown): string | null {
     keys.add(x.k);
     last = place;
   }
+  if (d.remind !== undefined && d.remind !== true) return "remind: not true or left out";
   if (!Array.isArray(d.work) || d.work.length > WORK_MAX) return `work: not at most ${WORK_MAX}`;
   if (d.work.length && read.work === null) return "work: busy times that nothing read";
   for (const [i, w] of d.work.entries()) {
