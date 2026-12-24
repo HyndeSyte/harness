@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.29.10
+
+- **"Undo that" now works for a change you made by tapping a card.** Before, it could answer that nothing was undone, and asking again gave the same answer. If you reply to a message with "undo that", the change that message is about is the one undone.
+- **It undoes only what you can have meant.** When anything else could be it (a second change, a date from your mail, an invitation update, a message about a school run left off), when your last request changed nothing, or when the newest change is over a week old, nothing is undone and Cain asks which one you mean.
+- **Saying "undo that" again right after an undo takes back nothing more by itself.** Cain asks which change you mean. Naming one, like "undo the dentist one too", still undoes it.
+- **You're told which change was undone,** with the time it was made.
+- **Dates that go on from your mail by themselves** still come off with the Undo button on their own message.
+
+## 0.29.9
+
+- **A school date written in a plain sentence now goes on Family by itself too,** not only one in a list. The sentence has to give one full date with its weekday, and the weekday has to be right for that date ("Thursday, December 10 at 6 PM"), with the event's name and its time in the same sentence. Anything loose still asks: no weekday, two dates, a range, "if", "may", "moved", or a later sentence that gives another day. Only for addresses on your `school_senders` list, with the same one line and Undo.
+- **When the sentence gives the day but the time is somewhere else,** the event goes on for the whole day and the line says its time wasn't clear.
+- **Fixed: a second school email with another day could put the same event on Family twice.** When the new day is less than a week from the first, a card names both: *Add this day too* keeps both, *Leave it* adds nothing, and you can tell Cain to move the first one or take it off. A day a week or more off still goes on by itself, and its line now names the first one too.
+- **Fixed: a list line marked cancelled could go on Family as a live event.** A line such as "Jan 5: Winter concert 6:00 PM - CANCELLED", or one under a heading like "The following events are cancelled:", went on by itself when the reading missed the word. Now, when anything in a school email or its subject says a date is cancelled, postponed, moved, corrected or not settled, every date in that email asks first. So does an email with anything struck through.
+- **Mail from a school on your `school_senders` list is always read,** whatever its subject says.
+
+## 0.29.8
+
+- **A plain town is no longer asked about.** When an event's place is only a town and its state, like "Maple Hollow, VA", Harness finds the town on the map and works out the drive to it, instead of asking you where it is. If the state has two towns of that name, or the map doesn't know it, you're still asked. A place in a town, like "Mill House, Maple Hollow, VA", goes as before.
+
+## 0.29.7
+
+- The answer to a change names the first and last day of an event over more than one day, also when it's taken off, or undone and seen back as it was. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
+- If an all-day event seems to end a day after your words, it still goes in, and Cain is told to check it. You get no question.
+- A stay whose checkout is at midnight no longer shows a day longer on Family.
+- When you move or take off an event, the answer says what else changes to match: your Gmail block, and on a move into work hours, work.
+
+## 0.29.6
+
+- **A second fix to the same message goes through.** When you correct something Harness already did from a message, the new fix now runs, with its own receipt and its own undo. Before, the answer was "already" and nothing changed. "Undo that" afterwards undoes the fix.
+- **Asking again changes nothing.** The same fix sent twice, or a late retry of an earlier one, answers "already" and never reverses what you corrected.
+- **A fix waits its turn.** While a card is open, a write is running or an undo is under way, the fix isn't started and Cain is asked to send it again.
+- **No doubles, and a swap goes whole or not at all.** A fix that would leave the same event on your calendar twice is turned down in words, naming any part already done or that you turned down. If one half of a swap can't be done, the other half isn't done either, and you're told.
+
+## 0.29.5
+
+- **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.

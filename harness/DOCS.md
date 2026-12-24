@@ -333,7 +333,8 @@ for the Family calendar. The app can't turn that off. Each phone's own Calendar 
 
 Since 0.29.0, with Cain in front: Cain builds each change from your words and hands it over, and it
 is done with no card and no button; Cain tells you "Done" with what changed, and "undo that" puts it
-back. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
+back, a change you made by tapping a card too. When it can't tell which change you mean, nothing is
+undone and Cain asks you. A card comes only for a choice that is yours alone (an event like it already in that slot, or a
 change that reaches past the day you named when your message didn't say "every week", "from now on"
 or the like), one per message, and your tap acts at once. Mail that would change your plan is one card
 with Apply and Leave it, except an invitation update from the event's own organizer, which is applied
@@ -1548,8 +1549,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - The email writes the day out as a date ("Nov 9", "11/9") on a line of a list: a row, a bullet or a plain line
   with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
   or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
-  line of a paragraph included; the subject line doesn't count). A date in a sentence always asks, even when the
-  list has it too. So does a line that reads on: one ending in a comma, "and", "the" or a word like "in", or with
+  line of a paragraph included; the subject line doesn't count). A date in a sentence goes by the sentence rule
+  below (0.29.9), and asks when the list has it too. A line that reads on asks: one ending in a comma, "and", "the" or a word like "in", or with
   a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
   "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
   however long it is. A dated line is running text too when the line before it has no date and reads on into it
@@ -1560,6 +1561,40 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
   days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
   "now", "every Monday", and a date with no year more than 180 days off.
+- From 0.29.9 no date in an email goes on by itself when anything in that email, its subject included, is a sign
+  that a date is off, moved, corrected or not settled, whatever the reading says and whichever event it is about.
+  Every date in it gets its card. The signs: cancel, postpone, reschedule, replace, revise, suspend, delay,
+  tentative, provisional (any ending); moved, changed, a date, day, time or plan changing, switched, pushed,
+  shifted, bumped, instead; "off" (but not day off, time off, drop off, kick off, off campus, off to and the
+  like); on hold, axed, nixed, scrapped, shelved, deferred, withdrawn, abandoned; "not", "won't", "never" or
+  "cannot" before take place, happen, be held, go ahead, run, confirmed or "this year"; no longer, TBD, pending,
+  unconfirmed, in doubt, to be confirmed, new date, should read, typo, snow date, weather permitting; a word
+  that takes something back (correction, wrong, mistake, ignore, after all, still on); and "no" before the name
+  of an event the email has ("no winter concert"). "No homework", "no school" and "bring no snacks" are fine.
+  A heading "Update:" counts too.
+- The reading has to agree: it marks each date as settled only when nothing in the email calls it off, moves,
+  strikes out, corrects or leaves it open, or limits it to a grade, class or school that isn't clearly the
+  children's own. A date it doesn't mark so asks, and so does one the words above catch.
+- An email with any words struck through (HTML `<s>`, `<strike>`, `<del>`, or "line-through" anywhere in its styles)
+  adds nothing by itself: the strike is lost when the email is read as text.
+- Or (0.29.9) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
+  with the weekday written beside it and right for that date ("Thursday, December 10"; a date with no weekday
+  asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
+  writes, with AM or PM or as "2 to 3pm" (when the event has no time, the sentence has none); and it has no
+  number left over, no word that spans days (as above, and "week", though "this week" and "next week" are fine),
+  nothing after "from", "after" or "now", and no word that leaves it unsure ("no", "not", "if", "unless", "or",
+  "may", "might", "could", "should", "would", "hope to", "probably", "was", "were", "but", "except", "rain date",
+  "make-up", "off", "changed", "moved", "cancelled", "postponed", "tentative", "TBD", "to be confirmed", or a
+  question mark). The same holds for a line with no sentence end right above it, which may read on into it, and
+  for the nearest heading that ends in a colon. No other sentence that names the event, nor the subject, has
+  another day, a weekday or a change. The sentences after it, to the next one with a date or the end of its
+  paragraph (and into the next paragraph when that starts with "It", "This" or "They"), give no other date,
+  weekday, month or "the 12th", no "daily", "through" or the like, and no doubt in one that speaks of a time, a
+  date or a weekday. A link doesn't count as words, and a bullet's wrapped lines are read as one. Exactly one
+  sentence may do all this. The rule above on signs of a change holds for a sentence too. Anything else asks, as before.
+- When such a sentence has the day but not the time, and the time is somewhere else in the email, the event goes
+  on for the whole day with no time, and its line says "for the whole day, as its time wasn't clear". A card for
+  the same date (an unlisted sender, or over the caps) still shows the time that was read.
 - Every time on that line says AM or PM itself, is noon or midnight, or is a bare 12:00 to 3:59, which is the
   afternoon. In "4:00 to 7:00 PM" the end's PM counts for the start too, when that puts the start first. Any
   other bare time asks, like "8:00", or the 9:00 in "9:00 to 3:00 PM".
@@ -1567,6 +1602,11 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
   never passed over: both go on from one email, and from two emails a card asks.
+- An email that gives another day, less than a week from one another email put on Family that is still ahead and
+  still there, asks too, as it may correct it. The card names both days: *Add this day too* keeps both, *Leave it*
+  adds nothing, and the card says to tell Cain when the earlier one should move or come off. That isn't asked when
+  the other email gave the thing more than one day, as with practices. A day a week or more off goes on, and its
+  line names the first one ("it's also on Thu Dec 10").
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 
@@ -1575,8 +1615,8 @@ else from the email. *Undo* leaves an event anyone has changed alone, and says s
 or cancels a school date changes nothing on Family by itself, whoever sent it. You get a message that says
 what the email moves or calls off, with a move's new day, its old one when the email writes that out, and
 the address the email gives as its sender. *Apply* on a move puts the new day on Family; an old one that's
-there stays until you take it off. A cancellation has no button: if the event is on Family, it's still
-there. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
+there stays until you take it off or tell Cain to. A cancellation has no button: if the event is on Family, it's
+still there until you tell Cain. When the email's sender isn't proven, the message says so. A day with no school still isn't an event. If
 Family doesn't confirm a date within a day of tries, the line says not to count on it.
 
 Right before each date that no tap of yours approved goes on, Harness checks again that `school_dates` is on, that
@@ -1591,6 +1631,8 @@ can't be read it keeps trying, and after a day of that it says Family couldn't b
 that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email too long to read whole always asks.
+
+A listed address's mail is always read, whatever its subject.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
@@ -1916,6 +1958,18 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## What a new version must do before it is installed (0.29.5)
+
+The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
+keys in a temporary folder, the network shut, the clock and time zone always the same. It must start, turn its loop five
+times, move its records over, report `ok` and stop, with no error line in its log. One that doesn't, or isn't done in 5
+minutes, fails the build, and Home Assistant's Supervisor log says `REHEARSAL FAILED` and why. An update builds before
+it stops the old version, so that one keeps running. *Rebuild* doesn't: it removes the installed version's image first,
+so a build that fails there leaves Harness off. RELEASING.md, step 5 of the install, has what to do then.
+
+Not caught: a version that runs and does the wrong thing, a fault that only your own records or a real answer from
+Google, iCloud or mail bring out, and anything outside the program (`run` is only read for errors, not run).
+
 ## Backups
 
 Backups include `/data` (the ledger, the keys, the app-specific password, the calendar
@@ -1937,7 +1991,7 @@ backup was taken is gone.
   host in the Family calendar address you entered, and, for those blocks,
   oauth2.googleapis.com and www.googleapis.com. With the school's address entered, drive times
   also use nominatim.openstreetmap.org and router.project-osrm.org, by GET, and they get street
-  addresses and map points only: never a title, name or time.
+  addresses, the words of an event's place and map points only: never a title or a time.
 - Act for anyone but the bot's owner, on his own fresh words in his DM with the bot. Messages
   from anyone else are never acted on and their text is never stored.
 - Keep messages that carry rights-protected document markers. (Screening by work

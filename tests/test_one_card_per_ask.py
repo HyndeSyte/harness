@@ -422,8 +422,8 @@ def test_undo_skips_a_date_edited_since_and_names_it(m):
     m.tap("Undo")
     assert _starts(m, ids) == ["13:00", "13:30", "13:00"]   # his edit stands; the rest are back
     said = m.seen()[-1]
-    assert said.startswith("Undone, except Fri Nov 20: that date was changed on the calendar since")
-    assert "Back the way it was: Fri Nov 13, 27." in said                # round 2: each date's outcome
+    assert said.startswith("Undone, except Fri Nov 20: it was changed on the calendar since")
+    assert ", and the rest is undone: Fri Nov 13, 27." in said                # round 2: each date's outcome
 
 
 # -- round 2: the rest of the series, days kept out, every field, the clock change, Undo by date ------------
@@ -589,4 +589,4 @@ def test_undo_reports_each_dates_outcome_and_never_says_a_failed_restore_is_done
     m.gmail.change = real
     m.tap("Undo")                                            # what's left: Nov 27 goes back, Nov 20 stays his
     assert _starts(m, ids) == ["13:00", "13:30", "13:00"]
-    assert m.seen()[-1].startswith("Undone, except Fri Nov 20:") and "Back the way it was: Fri Nov 27." in m.seen()[-1]
+    assert m.seen()[-1].startswith("Undone, except Fri Nov 20:") and ", and the rest is undone: Fri Nov 27." in m.seen()[-1]

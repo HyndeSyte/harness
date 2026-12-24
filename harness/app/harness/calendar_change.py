@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, undo_target)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -830,8 +830,10 @@ def changes_summary(changes: list[dict], tz: str, now: datetime) -> list[str]:
         c = cs[0]
         days = [d for x in cs for d in _dates(str(x.get("dates", "")))] or \
             [date.fromisoformat(str(x["start"])[:10]) for x in cs if x.get("start")]
-        if len(set(days)) <= 1:
-            out.append(clip(render.change_line(c, tz, now)))
+        # Each of these names its own days.
+        long = c.get("op") in ("add", "move") and (c.get("start") or "")[:10] < (c.get("end") or "")[:10]
+        if long or len(set(days)) <= 1:
+            out += [clip(render.change_line(x, tz, now)) for x in (cs if long else cs[:1])]
             continue
         title = render.family_text(render.no_dashes(str(c.get("title", ""))))
         where = f", {render.escape(str(c.get('calendar', '')).title())}"
@@ -1790,7 +1792,7 @@ class CalendarChange:
         # names what goes each day (_runs_line).
         return [("exception", index) if part.exception and (base.count(key) > 1 or part.exception == "clock")
                 else key if part.change and part.change.get("op") == "remove_runs"
-                else key + (self._resolved(part),) if part.change else key
+                else key + (self._resolved(part), self._stretch(vars(part))) if part.change else key
                 for index, (part, key) in enumerate(zip(parts, base))]
 
     @staticmethod
@@ -7197,14 +7199,55 @@ class CalendarChange:
             owner = render.day_owner(f.first, today)
             text = (f"{owner} {text}" if owner
                     else f"{name} from {render.date_words(f.first, today)} to {self._at_words(start, end)}")
-        return f"Move {text}{where}", f"Moved {text}{where}"
+        return f"Move {text}{where}", f"Moved {text}{self._and_then(where, f, start, end)}"
+
+    def _and_then(self, where: str, f: Found, start=None, end=None) -> str:
+        """`where` (_where), and what changes by itself to match: the sync's Gmail block for a Family event, and, on a
+        move into his script's hours at work (Monday to Friday, 8 to 6, nothing marked free), its hold there."""
+        held = False
+        if isinstance(start, datetime):
+            s, e = (x.astimezone(ZoneInfo(self.tz)) for x in (start, end))
+            held = s.weekday() < 5 and s.hour < 18 and (e.date() > s.date() or e.time() > dtime(8))
+        if f.calendar == "gmail":
+            then = "; work follows" if held and f.raw.get("transparency") != "transparent" else ""
+        else:
+            free = [google_cal.shown_free(r[0]) for r in self.ledger.db.execute(
+                "SELECT title FROM sync_owned WHERE cal='personal' AND state='live' AND source=?",
+                (f"family|{f.series}|{f.instance}",))]
+            then = ("; your Gmail block and work hold update to match" if held and False in free else
+                    "; your Gmail block updates to match" if free else "")
+        return f"{where[:-1]}{then})" if where else ""
+
+    def _stretch(self, part: dict, undone: bool = False) -> str:
+        """The first and last day of a part's events over more than one day, or (`undone`) of those its Undo put back."""
+        out, bound, c = [], part.get("bound") or [], part.get("change") or {}
+        for at in [b.get("print") or {} for b in bound] + ([] if undone and bound else [c]):
+            if at.get("start") and at.get("end"):
+                start, end = _when(at["start"]), _when(at["end"])      # a change names its last day; a print, the next
+                start, end = (start, end + timedelta(days=at is c)) if type(end) is date else (start, end)
+                if len(set(self._span(start, end))) > 1:
+                    out.append(self._at_words(start, end))
+        return "; ".join(dict.fromkeys(out))
+
+    def day_note(self, job_id: str, ids: list[str]) -> str:
+        """For Cain alone, once a message's first change is in: it seems a day too long. Nothing waits on it or runs."""
+        his, out = self.ledger.job_text(job_id).split(NOTE_HEAD, 1)[0], []
+        for j in [] if self.ledger.get_meta(f"job_rerun:{job_id}") else ids:
+            for p in self.ledger.db.execute("SELECT params_json FROM proposals WHERE state='executed' AND job_id=?"
+                                            " AND effect_type=?", (j, effects.CALENDAR_CHANGE)):
+                for c in json.loads(p[0])["changes"]:
+                    if day := provenance.day_past(c, his, date.fromisoformat(self._sent_day(job_id))):
+                        out.append(f"{c['title']} is in through {_day_words(day + timedelta(days=1))}, and his words seem "
+                                   f"to say {_day_words(day)}. ")
+        return "\nFor you, not him: " + "".join(out) + ("If his message doesn't mean that day too, hand over one "
+                                                        "correction, else nothing.") if out else ""
 
     def _remove_words(self, name: str, picked: list[Found], days: list[date], where: str) -> tuple[str, str]:
         """Take off today's 8:00 drop-off; Take School Day off Nov 23, Nov 25."""
-        today = self._today()
+        today, then = self._today(), self._and_then(where, picked[0])
         if len(picked) == 1:
             f = picked[0]
-            if isinstance(f.start, datetime):
+            if isinstance(f.start, datetime) and f.first == f.last:
                 clock = render.clock_words(f.start.astimezone(ZoneInfo(self.tz)))
                 owner = render.day_owner(f.first, today)
                 text = (f"{owner} {clock} {name}" if owner
@@ -7212,10 +7255,11 @@ class CalendarChange:
             elif f.first == f.last:
                 text = f"{name} {render.day_words(f.first, today)}"
             else:
-                text = f"{name}, {render.date_words(f.first, today)} to {render.date_words(f.last, today)}"
-            return f"Take off {text}{where}", f"Took off {text}{where}"
-        shown = sorted({f.first for f in picked})
-        return f"Take {name} off {_list(shown)}{where}", f"Took {name} off {_list(shown)}{where}"
+                text = f"{name}, {self._at_words(f.start, f.end)}"
+            return f"Take off {text}{where}", f"Took off {text}{then}"
+        shown = _list({f.first for f in picked}) if all(f.first == f.last for f in picked) else \
+            "; ".join(self._at_words(f.start, f.end) for f in picked)
+        return f"Take {name} off {shown}{where}", f"Took {name} off {shown}{then}"
 
     # -- working out what to write -------------------------------------------------------------
     def _plan(self, c: dict, key: str, *, settle: dict | None = None) -> tuple[list[Part], list[str]]:
@@ -9469,40 +9513,20 @@ class CalendarChange:
                 return "There's nothing to undo there."
         return "Undoing it now."
 
-    def undo_by_words(self, ref: str, chat_id: int | None = None) -> tuple[str, str, str | None]:
-        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the last change still open to undo,
-        or (`ref` a Discord message id of his) the newest one made from that message. (status, words for Cain, the
-        change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
-        carried out on the next tick (_undo), with its receipt."""
-        args: tuple = ()
-        where = ""
-        if ref and ref != "last":
-            job = self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND (? IS NULL OR chat_id=?)",
-                                         (int(ref), chat_id, chat_id)).fetchone() if ref.isdigit() else None
-            if job is None:
-                return "nothing", "I have no change from that message of his, so nothing was undone.", None
-            ids = self._family_ids(job["id"])
-            where = f" AND x.job_id IN ({','.join('?' * len(ids))})"
-            args = tuple(ids)
-        if not where:
-            # Review fix: "last" is the newest change whose undo is open or already under way, so a second "undo
-            # that" while the first is requested or settling never reaches past it to the next older change.
-            row = self.ledger.db.execute(
-                "SELECT x.* FROM calendar_changes x WHERE x.undo_state IN ('open','requested','undoing','settling')"
-                " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1").fetchone()
-            if row is not None and row["undo_state"] != "open":
-                return "undoing", "That undo is already under way.", None
-        else:
-            row = self.ledger.db.execute(
-                "SELECT x.* FROM calendar_changes x WHERE x.undo_state='open'" + where
-                + " ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1", args).fetchone()
+    def undo_by_words(self, ref: str, chat_id: int | None = None,
+                      asked: undo_target.Asked = undo_target.Asked(), busy=lambda row: None
+                      ) -> tuple[str, str, str | None]:
+        """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the one change he can mean
+        (undo_target.find: `ref` is "last", a Discord message id or a change's number), or nothing. (status, words for
+        Cain, the change's proposal id or None when nothing is undone). `busy`: (status, words) when the change found
+        must wait. It runs like a tap on Undo did: undo_state 'requested', carried out on the next tick (_undo), with
+        its receipt."""
+        row, status, words = undo_target.find(self, ref or "last", asked, chat_id, timedelta(seconds=UNDO_TTL_S))
         if row is None:
-            busy = self.ledger.db.execute(
-                "SELECT 1 FROM calendar_changes x WHERE x.undo_state IN ('requested','settling')" + where + " LIMIT 1",
-                args).fetchone()
-            return ("undoing", "That undo is already under way.", None) if busy else \
-                ("nothing", "There's no change of his left to undo there, so nothing was undone.", None)
-        what = self._undo_words([row])
+            return status, words, None
+        if (wait := busy(row)) is not None:
+            return *wait, None
+        what = self._undo_left(row)
         if commands.is_paused(self.ledger):
             with self.ledger.tx() as db:
                 commands.note_stopped_undo(self.ledger, "calendar_change", row["proposal_id"], what, db)
@@ -9514,7 +9538,7 @@ class CalendarChange:
                 self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
         if not took:
             return "nothing", "There's nothing to undo there.", None
-        return "undoing", f"Undoing {what}.", row["proposal_id"]
+        return "undoing", f"Undoing {what}, from {self._local(row['created_at'])}.", row["proposal_id"]
 
     def start_over(self, pid: str, again: bool) -> str:
         """His Try again (after the calendar refused its own safety check) or Start again from now (after
@@ -9546,6 +9570,13 @@ class CalendarChange:
         """His Undo, as its card after Turn back on names it: what each change did, in its words."""
         done = [part["done"] for row in rows for part in _plan(row).get("parts", []) if part.get("done")]
         return ("\u201c" + "; ".join(done) + "\u201d") if done else "that calendar change"
+
+    def _undo_left(self, row) -> str:
+        """_undo_words, without the parts an earlier try put back already: only what this undo would take back."""
+        plan, left = _plan(row), {self._object_key(s) for s in json.loads(row["undo_json"] or "[]")}
+        mine = [p for p in plan.get("parts", []) if any(
+            s.get("entry") and self._object_key(s["entry"]) in left for s in p.get("steps") or [])]
+        return self._undo_words([{"settle_json": json.dumps({**plan, "parts": mine})} if mine else row])
 
     def _no_undo(self, row, words: str, *, event: str = "calendar_change_undo_refused_legacy") -> None:
         """Nineteenth round: an Undo that can't be done safely from here (a step journaled with no version of what
@@ -9712,6 +9743,8 @@ class CalendarChange:
                 self.sleep(READ_BACK_PAUSE_S)
                 back = [self._undone_reads(step) for step in first.values()]
             log.info("undo of %s read back: %s", render.short(row["proposal_id"]), ",".join(back))
+            sent = {self._object_key(step) for step in steps}
+            is_back = {self._object_key(step) for step, b in zip(first.values(), back) if b == "ok"}
             owners = {(st["cal"], st.get("href") or st.get("id") or st.get("said")): g for st, g in zip(steps, groups)}
             if groups and groups[0][0] == "part" and (edited or failed or any(b != "ok" for b in back)):
                 # Round 2: a set's Undo says each date's outcome: put back, left because it was edited since, or
@@ -9722,7 +9755,10 @@ class CalendarChange:
                         unsure[owners[key]] = ("a read of the calendar afterward doesn't show it the way it was"
                                                if b == "differs" else "a read of the calendar afterward didn't answer")
                 restored = set(groups) - set(edited) - set(failed) - set(unsure)
-                words = self._undo_report(row, restored, edited, failed, unsure)
+                if family_left:                  # a date back on Gmail only is not back the way it was
+                    restored = {g for g in restored if self._part_back(plan["parts"][g[1]], sent, is_back)}
+                left_days = self._left_days(row, [(st, g) for st, g in zip(steps, groups) if g in edited])
+                words = self._undo_report(row, restored, edited, failed, unsure, left_days)
                 with self.ledger.tx() as db:
                     if failed or unsure:
                         self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish for every date", db)
@@ -9756,6 +9792,11 @@ class CalendarChange:
                     self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
                 elif family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
+                else:
+                    for part in plan.get("parts", []):   # each stay's days, only once it is wholly back
+                        if self._part_back(part, sent, is_back) and not part.get("already") \
+                                and (days := self._stretch(part, undone=True)):
+                            words += f" {'Taken off' if part.get('adds') else 'Back'}: {part['name']}, {days}."
                 self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
                           + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
             return
@@ -9773,6 +9814,16 @@ class CalendarChange:
             self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish", db)
         self._reopen(row, f"<b>Not fully undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
                           "Undo tries what's left again.")
+
+    def _part_back(self, part: dict, sent: set, back: set) -> bool:
+        """This Undo put back everything the part wrote, and read it back so (`back`, of the events in `sent`, its
+        steps). Wrote: landed, or sent and found on the calendar only later (_done_after_all)."""
+        try:
+            wrote = {self._object_key(s["entry"]) for s in part.get("steps") or [] if s.get("entry") and (
+                s["status"] == "landed" or s["status"] in ("trying", "unsure") and self._object_key(s["entry"]) in sent)}
+        except (KeyError, TypeError):
+            return False
+        return bool(wrote) and wrote <= back
 
     @staticmethod
     def _undo_order(pairs: list[tuple]) -> list[tuple]:
@@ -9835,24 +9886,27 @@ class CalendarChange:
                 + " was put back without the calendar's version check. It was read just before, but an edit made "
                 "at the same time by someone else could have been overwritten or deleted.</i>")
 
-    def _undo_report(self, row, restored: set, edited: set, failed: dict, unsure: dict) -> str:
-        """Round 2: a set's Undo, date by date: "<b>Undone, except Fri Nov 20:</b> that date was changed on the
-        calendar since, so I left it as it is. Back the way it was: Fri Nov 13, 27." and, for any date that
+    def _undo_report(self, row, restored: set, edited: set, failed: dict, unsure: dict, left: str) -> str:
+        """Round 2: a set's Undo, date by date: "<b>Undone, except Fri Nov 20:</b> it was changed on the
+        calendar since, so I left it as it is, and the rest is undone: Fri Nov 13, 27." and, for any date that
         didn't go back, "<b>Not fully undone.</b>" with each reason on its own sentence."""
         out: list[str] = []
         if failed or unsure:
             out.append("<b>Not fully undone.</b>")
         elif edited:
             one = len(edited) == 1
-            out.append(f"<b>Undone, except {self._undo_days(row, edited)}:</b> "
-                       f"{'that date was' if one else 'those dates were'} changed on the calendar since, so I left "
-                       f"{'it as it is' if one else 'them as they are'}.")
+            out.append(f"<b>Undone, except {left}:</b> "
+                       f"{'it was' if one else 'they were'} changed on the calendar since, so I left "
+                       f"{'it as it is' if one else 'them as they are'}"
+                       + (f", and the rest is undone: {self._undo_days(row, restored)}." if restored else "."))
+            if restored:
+                return out[0]
         if restored:
             out.append(f"Back the way it was: {self._undo_days(row, restored)}.")
         else:
             out.append("No date is back the way it was.")
         if edited and (failed or unsure):
-            out.append(f"Left as it is: {self._undo_days(row, edited)}, changed on the calendar since.")
+            out.append(f"Left as it is: {left}, changed on the calendar since.")
         by_why: dict[str, set] = {}
         for group, problem in failed.items():
             by_why.setdefault(_safe(WORDS.get(problem, "the calendar refused it")), set()).add(group)
@@ -10056,7 +10110,8 @@ class CalendarChange:
         every step is one group, so it's undone or left all together, as before."""
         owner: dict[tuple, int] = {}
         recs = _plan(row).get("parts", []) or []
-        keys = [ask_key(rec.get("change") or {}, self.tz) if rec.get("change") else ("none", pi)
+        same = {"dates": "", "start": "", "end": ""}           # stays asked for alike are a set, whatever their length
+        keys = [ask_key(rec["change"] | (same if self._stretch(rec) else {}), self.tz) if rec.get("change") else ("none", pi)
                 for pi, rec in enumerate(recs)]
         for pi, part in enumerate(recs):
             if keys.count(keys[pi]) < 2:
@@ -10083,16 +10138,60 @@ class CalendarChange:
     def _undo_days(self, row, groups: set) -> str:
         """The dates of the parts named by `groups`, as he reads them ("Fri Nov 20", "Fri Nov 13, 20")."""
         parts = _plan(row).get("parts", []) or []
-        days: set[date] = set()
+        spans, days = [], set()
         for kind, ident in groups:
             if kind != "part" or not isinstance(ident, int) or ident >= len(parts):
                 continue
             rec = parts[ident]
+            if span := self._stretch(rec, undone=True):
+                prints = [b["print"] for b in rec.get("bound") or [] if (b.get("print") or {}).get("start")]
+                spans.append((min(map(self._day_of, prints or [rec["change"]])), span))
+                continue
             mine = set(_dates(str((rec.get("change") or {}).get("dates", ""))))
             if not mine:
                 mine = {self._day_of(b) for b in rec.get("bound") or [] if b.get("start")}
             days |= mine
-        return dates_list(days) if days else "one event"
+        if not spans:
+            return dates_list(days) or "one event"
+        return "; ".join(words for _, words in sorted(spans + [(d, render.date_words(d, self._today())) for d in days]))
+
+    def _left_days(self, row, left: list[tuple]) -> str:
+        """The days of what an Undo leaves (`left`: its steps with their parts), as the calendar shows them now; not
+        read, as the change left them."""
+        parts, shown = _plan(row).get("parts", []) or [], []
+        for group in {g for _, g in left}:
+            if group[0] != "part" or not isinstance(group[1], int) or group[1] >= len(parts):
+                continue
+            now = [at for at in map(self._now_at, {self._object_key(s): s for s, g in left if g == group}.values()) if at]
+            c = parts[group[1]].get("change") or {}
+            if not now and c.get("start"):
+                start, end = _when(c["start"]), _when(c.get("end") or c["start"])
+                now = [(start, end if isinstance(end, datetime) else end + timedelta(days=1))]
+            shown += now or [(d, d + timedelta(days=1)) for d in _dates(str(c.get("dates", "")))]
+        spans = {self._span(*at): at for at in shown}
+        if all(first == last for first, last in spans):
+            return dates_list({first for first, _ in spans}) or "one event"
+        return "; ".join(self._at_words(*spans[d]) if d[0] != d[1] else render.date_words(d[0], self._today())
+                         for d in sorted(spans))
+
+    def _now_at(self, step: dict) -> tuple | None:
+        """When the one event a change wrote is now; None for a series, one that is gone or a read that failed."""
+        try:
+            at = None
+            if step["cal"] == "gmail":
+                kind, ev = self.google.look(self.address(), step["id"])
+                if kind == "ok" and ev.get("status") != "cancelled" and not ev.get("recurrence"):
+                    at = self._gmail_when(ev["start"]), self._gmail_when(ev["end"])
+            elif step["cal"] == "family":
+                got, body = self.client.fetch(step["href"])
+                days = [self._today() + timedelta(days=n) for n in (-400, 400)]
+                occs = self._occurrences(body, *self._bounds(days)) if got.kind == "ok" else []
+                at = (occs[0].start, occs[0].end) if len(occs) == 1 else None
+            if at and self._span(*at):             # one with no start or end that reads is not read
+                return at
+        except (Refuse, ValueError, KeyError, TypeError, AttributeError, ical.Unreadable):
+            pass
+        return None
 
     def _undo_ready_each(self, steps: list, groups: list[tuple]) -> tuple[str | None, set, dict]:
         """Each event as the last step of this change left it, read before anything is written, date by date

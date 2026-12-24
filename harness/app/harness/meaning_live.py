@@ -32,7 +32,7 @@ turns them into his calendar and lets him correct it, all model-free:
     allowed meanings only, bounded lengths, words cleaned. Sending the same table again
     changes nothing.
   * Where an event he goes to is: a street address in its location, else his place book
-    (places.py), else the map by the location's name near home (drive.find_place), whether
+    (places.py), else the map by the location's name near home (drive.find_where), whether
     or not the judgment named the place, unless it was judged to be at home. A place none of
     them knows gets one card asking him where it is. Judged to be at school (a school play, a
     class visit), a street address in the event's own location places it, else his place book

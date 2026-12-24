@@ -25,6 +25,7 @@ import os
 import queue
 import re
 import sqlite3
+import threading
 import time
 from concurrent.futures import Executor
 from dataclasses import replace
@@ -32,9 +33,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
+from . import (approvals, callbacks, choices, commands, corrections, daily, effects, ingress_filter, integrity,
+               migrate, handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
+from .canonical import canonical_hash
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -44,6 +46,7 @@ from .ledger import TERMINAL, Ledger, LedgerBusy, LedgerFenced, TransactionAbort
 from .outbox import Outbox
 from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
+from .undo_target import Asked
 
 log = logging.getLogger("harness.controller")
 
@@ -60,6 +63,12 @@ HEARD_FLOOR_S = 1_420_070_400   # 2015-01-01: an older "last heard from Discord"
 DISCORD_EPOCH_MS = 1_420_070_400_000
 CLOCK_TOLERANCE_S = 5
 SNOWFLAKE_FLOOR = datetime(2020, 1, 1).timestamp()
+BUSY_JUDGING = ("busy", "Not started: another change from that message is being judged just now, so nothing of this "
+                        "was done. Hand it over again once that's settled.")
+BUSY_UNDO = ("busy", "Nothing was undone: a change from that message is being judged or made just now. Hand the undo "
+                     "over again once that's settled.")
+BUSY_MOVED = ("busy", "Not started: a card, a write or an undo of that message began while this was being judged, so "
+                      "nothing of this change was done. Hand it over again once that's settled.")
 
 
 def snowflake_time(message_id) -> datetime | None:
@@ -75,6 +84,7 @@ def snowflake_time(message_id) -> datetime | None:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
 
+MAIL_FAMILY = "From his mail, for the Family calendar: {0}, {1:%a %b} {1.day}"      # a mail card's Apply, as a request
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # every fence starts so (calendar_change._his_words)
 _NOTE_WORD = re.compile(r"[a-z0-9]+")
 _NOTE_SKIP = frozenset("""a an and are as at be by for from he his i in is it its me my of off on or
@@ -187,6 +197,8 @@ class Controller:
         self._discord_seen: str | None = None    # fingerprint of the token it identified with
         self._reconciled = False
         self._handover_jobs: dict[str, list] = {}
+        self._correcting: dict[str, threading.Lock] = {}     # a message's correction being judged, by its root
+        self._correcting_guard = threading.Lock()              # over that map: an entry goes once it's let go
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
@@ -320,8 +332,7 @@ class Controller:
             return True
         owner = self.config.owner_user_id
         with self.ledger.tx() as db:
-            job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
-                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+            job_id = self.ledger.made_job(owner, MAIL_FAMILY.format(title, day), kind="mail_family", db=db)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
@@ -362,6 +373,8 @@ class Controller:
         if getattr(self.ledger, "copy_revs_problem", ""):
             self.notes["copy_revs"] = self.ledger.copy_revs_problem     # 0.26.3: the ended-copy path stays off
         integrity.check(self.ledger, self.base_config)
+        with self.ledger.tx() as db:                    # no correction is judged across a restart
+            db.execute("DELETE FROM meta WHERE key LIKE 'job_correcting:%'")
         self._family_note()
         for name, engine in self.engines.items():
             try:
@@ -3356,7 +3369,7 @@ class Controller:
                 + ("" if h.message else " Name the message it rests on with --message <its id>."))
             return
         if h.undo:
-            self._undo_handover(h, str(m["id"]))
+            self._undo_handover(h, self._undo_asked(h, m, msgs, owner))
             return
         text, flags, reply_to = self._discord_words(m, msgs, owner)
         if reply_to and self.mail_dates is not None:
@@ -3396,7 +3409,9 @@ class Controller:
             job_id = jobs[0]
             fixed = self.ledger.get_meta(f"correction_of:{m['id']}") if params is None else None
             if params is not None:
-                self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params))
+                with self.ledger.tx() as db:
+                    self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
+                    corrections.remember(self.ledger, job_id, job_id, params.get("changes"), db)
             if fixed:
                 # Sent while a no-tap change of his was being written (calendar_change._finish): a
                 # correction of that change, never a request of its own, and on a card.
@@ -3420,44 +3435,158 @@ class Controller:
                 return
             job_id = row["id"]
             self.ledger.set_meta(f"job_origin:{job_id}", json.dumps(origin))   # how many after it, now
-            if params is not None and not self._change_again(job_id, params):
-                st = (self.ledger.job(job_id) or {"state": ""})["state"]
-                h.finish("already", "That message's request was already taken ("
-                         + {"proposed": "its card is waiting for his choice", "approved": "it's being done",
-                            "executed": "it's done"}.get(st, "it isn't open to change") + "). Nothing more was done.")
+            told = self._change_again(job_id, params) if params is not None else None
+            if told is not None:
+                h.finish(*told)
                 return
             if note:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
-    def _change_again(self, job_id: str, params: dict) -> bool:
-        """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
-        after he was asked which event): it runs in place when the request is waiting on a question, was answered or
-        refused in words, or failed. Never beside a card or a change being done. Whether it was taken."""
-        job = self.ledger.job(job_id)
-        if job is None or job["state"] not in ("needs_clarification", "answered", "no_action", "failed", "cancelled"):
-            return False
-        with self.ledger.tx() as db:
-            self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
-            self.ledger.transition(job_id, "received", db=db)
-            db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"clarify_due:{job_id}", f"job_scope_note:{job_id}"))
-            self.ledger.set_meta(f"job_rerun_after:{job_id}", str(db.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id=?", (job_id,)).fetchone()[0]), db)
-            self.ledger.event("job_change_again", {"job": job_id}, db=db)
-        return True
+    def _change_again(self, job_id: str, params: dict) -> tuple[str, str] | None:
+        """A second handover for the same message with a change Cain built anew: (status, words) when nothing is
+        started, or None once it's taken. A request that ended in a question, an answer, a refusal or a failure runs
+        again in place (0.28.0); one whose change is done gets a request of its own for what corrections.judge says is
+        different. Judging and taking are one step: the message is reserved (a lock, and job_correcting in the ledger)
+        while it is judged, and what was judged is read again inside the write. Always answered, whatever fails."""
+        root = corrections.family(self.ledger, job_id)[0]
+        with self._correcting_guard:              # never waited on: taken at once, or busy
+            lock = self._correcting.setdefault(root, threading.Lock())
+            if not lock.acquire(blocking=False):
+                return BUSY_JUDGING
+        try:
+            if self._correcting_now(root):
+                return BUSY_JUDGING
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"job_correcting:{root}", iso(self.ledger.now()), db)
+            taken = False                            # past its commit: queued, whatever the cleanup does
+            try:
+                told = self._correct(job_id, params)
+                taken = told is None
+            finally:
+                try:
+                    with self.ledger.tx() as db:
+                        db.execute("DELETE FROM meta WHERE key=?", (f"job_correcting:{root}",))
+                except Exception:
+                    if not taken:
+                        raise
+                    log.exception("handover: job %s's correction was taken; its reservation stays until it's stale",
+                                  render.short(job_id))
+            return told
+        except Exception:
+            log.exception("handover: a correction for job %s couldn't be judged", render.short(job_id))
+            return "error", "That change couldn't be judged just now, so nothing of it was done. Nothing changed."
+        finally:
+            with self._correcting_guard:
+                lock.release()
+                if self._correcting.get(root) is lock:
+                    del self._correcting[root]
 
-    def _undo_handover(self, h, asked_in: str) -> None:
+    def _correcting_now(self, root: str | None) -> bool:
+        """A correction of that message is being judged: reserved under 5 minutes ago. One older, or that can't be
+        read, is stale: logged and cleared, never busy for ever."""
+        key = f"job_correcting:{root}"
+        for (value,) in self.ledger.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchall():
+            try:
+                age = (self.ledger.now() - datetime.fromisoformat(value)).total_seconds()
+            except (TypeError, ValueError):
+                age = None
+            if age is not None and age < 300:
+                return True
+            log.warning("handover: job %s's correction reservation is stale; cleared", render.short(root or ""))
+            with self.ledger.tx() as db:
+                db.execute("DELETE FROM meta WHERE key=? AND value=?", (key, value))
+        return False
+
+    def _family_busy(self, root: str | None) -> bool:
+        """A request of that message is taken and not yet done: a correction committed, waiting or running."""
+        ids = corrections.family(self.ledger, root) if root else []
+        return any((self.ledger.job(j) or {"state": ""})["state"] in ("received", "running") for j in ids)
+
+    def _undo_waits(self, ref: str, row) -> bool:
+        """The message of the change an undo found (`row`) is being corrected. For "last", any correction taken and not
+        yet done counts too: it is newer than the change found."""
+        root = corrections.family(self.ledger, row["job_id"])[0]
+        return self._correcting_now(root) or self._family_busy(root) or ref == "last" and self.ledger.db.execute(
+            "SELECT 1 FROM jobs j JOIN meta m ON m.key='job_asked:'||j.id WHERE j.state IN ('received','running')"
+        ).fetchone() is not None
+
+    def _correct(self, job_id: str, params: dict) -> tuple[str, str] | None:
+        cc = self.calendar_change
+        before = corrections.version(self.ledger, cc, job_id)
+        got = corrections.judge(self.ledger, cc, job_id, params, answering=job_id in self._handover_jobs)
+        if got.status:
+            return got.status, got.words
+        job, family = self.ledger.job(job_id), corrections.family(self.ledger, job_id)
+        with self.ledger.tx() as db:
+            if corrections.version(self.ledger, cc, job_id) != before:     # a card, write, undo or retry since
+                return BUSY_MOVED
+            if got.lead:
+                target = got.lead
+                self.ledger.transition(target, "received", db=db)
+                if not any(e.get("job") == target for e in corrections.forms(self.ledger, job_id)):  # from before
+                    corrections.remember(self.ledger, job_id, target, corrections._changes(self.ledger.get_meta(
+                        f"job_asked:{target}") or self.ledger.get_meta(f"job_change:{target}")), db)
+            else:                                    # its own time: the newest run of the message (the quote keeps his)
+                target = self.ledger.made_job(job["chat_id"], self.ledger.job_text(job_id), kind="message", db=db,
+                                              reply_to=job["reply_to_message_id"], state="received")
+                self.ledger.set_meta(f"job_parent:{target}", family[0], db)
+                for jid in {family[0], job_id}:          # the message's root, and the request that answers Cain
+                    parts = json.loads(self.ledger.get_meta(f"job_parts:{jid}") or "[]")
+                    self.ledger.set_meta(f"job_parts:{jid}", json.dumps([*parts, target]), db)
+                for key, none in (("job_flags", "[]"), ("job_origin", "{}")):
+                    self.ledger.set_meta(f"{key}:{target}", self.ledger.get_meta(f"{key}:{job_id}") or none, db)
+                self.ledger.set_meta(f"job_rerun:{job_id}", target, db)      # the one that answers for the message
+            if self.ledger.get_meta(f"job_asked:{target}") is None:          # never rewritten
+                self.ledger.set_meta(f"job_asked:{target}", json.dumps(params), db)
+            corrections.remember(self.ledger, job_id, target, params["changes"], db)
+            self.ledger.set_meta(f"job_change:{target}", json.dumps({**params, "changes": got.left}), db)
+            db.execute("DELETE FROM meta WHERE key=?", (f"clarify_due:{target}",))
+            for jid in family:                       # what an earlier answer said of its scope was said then
+                db.execute("DELETE FROM meta WHERE key=?", (f"job_scope_note:{jid}",))
+            if got.notes:
+                self.ledger.set_meta(f"job_scope_note:{target}", json.dumps(got.notes), db)
+            self.ledger.set_meta(f"job_rerun_after:{target}", str(db.execute(          # the message's own rows
+                "SELECT COALESCE(MAX(id), 0) FROM outbox WHERE job_id IN (SELECT value FROM json_each(?))",
+                (json.dumps([*family, target]),)).fetchone()[0]), db)
+            self.ledger.event("job_change_again", {"job": target}, db=db)
+        return None
+
+    def _undo_asked(self, h, m: dict, msgs: list[dict], owner: int) -> Asked:
+        """When he asked for an undo, and what that message replies to: a card (its request, or why it stands for no
+        change), a message of his own (its request), or neither."""
+        card = self._discord_words(m, msgs, owner)[2]
+        ref = m.get("message_reference") or {}
+        to = str(ref.get("message_id") or "") if ref.get("type", 0) == 0 else ""
+        jobs, more = (), {}
+        if card is not None:
+            row = self.ledger.outbound(owner, card)
+            jobs = (row["job_id"],) if row is not None and row["job_id"] else ()
+            if not jobs and self.mail_dates is not None:
+                words, why = self.mail_dates.card_change(card)
+                jobs = tuple(r["id"] for r in self.ledger.db.execute(
+                    "SELECT id FROM jobs WHERE kind='mail_family' AND text_hash=?",
+                    (canonical_hash(MAIL_FAMILY.format(*words)),)).fetchall()) if words else ()
+                more = {"why": why} if why else {}
+        elif to.isdigit():
+            jobs = tuple(r["id"] for r in self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND chat_id=?",
+                                                                 (int(to), owner)).fetchall())
+        return Asked(id=str(m["id"]), at=datetime.fromisoformat(m["timestamp"]), ref_at=snowflake_time(h.undo),
+                     reply_at=snowflake_time(to), card=card is not None, jobs=jobs, **more)
+
+    def _undo_handover(self, h, asked: Asked) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
         the message Cain names (keeper.sh handover --undo last, or --undo <his message id>). It runs as his Undo tap
-        did; Cain hears how it went once its receipt is out. Review fix: `asked_in` is his message asking for it
-        (read and found fresh above). What it took is kept as undo_for:<that id>, and a repeat for the same message
-        is answered from that record, never resolved again (a retried "undo that" never undoes a second change)."""
+        did; Cain hears how it went once its receipt is out. Review fix: `asked` is his message asking for it
+        (read and found fresh above). What it took is kept as undo_for:<its id>, and a repeat for the same message
+        is answered from that record, never resolved again (a retried "undo that" never undoes a second change). An
+        answer that nothing was undone is never kept: it may be asked again, better."""
         cc = self.calendar_change
         if cc is None or not cc.on():
             h.finish("refused", "Changing calendar events is off, so nothing was undone.")
             return
-        key = f"undo_for:{asked_in}"
+        key = f"undo_for:{asked.id}"
         try:
             done = json.loads(self.ledger.get_meta(key) or "null")
         except ValueError:
@@ -3470,17 +3599,22 @@ class Controller:
             row = self.ledger.db.execute("SELECT undo_state FROM calendar_changes WHERE proposal_id=?",
                                          (pid,)).fetchone()
             state = (row["undo_state"] if row is not None else "") or "none"
+            told = self.ledger.db.execute(           # how it went, so a part it left is never taken for undone
+                "SELECT o.text FROM outbox o JOIN calendar_changes c ON c.job_id=o.job_id WHERE c.proposal_id=? AND"
+                " o.state='sent' AND o.kind!='notice' ORDER BY o.id DESC LIMIT 1", (pid,)).fetchone()
+            done["words"] = " ".join(x for x in (done.get("words"), told and render.plain(told["text"])) if x)
             if state == "undone":
-                h.finish("undone", "That message's undo is already done: " + (done.get("words") or "") +
+                h.finish("undone", "That message's undo is already done: " + done["words"] +
                          " Nothing more was undone.")
             elif state in ("requested", "undoing", "settling"):
                 h.finish("undoing", "That message's undo is already under way. Nothing more was undone.")
             else:
-                h.finish("undo " + state, "That message's undo was already taken (" + (done.get("words") or "")
+                h.finish("undo " + state, "That message's undo was already taken (" + done["words"]
                          + "). Nothing more was undone.")
             return
-        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id)
-        if status != "stopped":              # stopped: nothing taken; his undo is asked again once he turns back on
+        status, words, pid = cc.undo_by_words(h.undo, self.config.owner_user_id, asked,
+                                              lambda row: BUSY_UNDO if self._undo_waits(h.undo, row) else None)
+        if status not in ("stopped", "nothing", "busy"):     # nothing taken: his undo is asked again, and may fit then
             with self.ledger.tx() as db:
                 self.ledger.set_meta(key, json.dumps({"proposal": pid, "status": status, "words": words,
                                                       "ref": h.undo}), db)
@@ -3504,7 +3638,7 @@ class Controller:
             if any(r["state"] not in ("sent", "dead") for r in rows):
                 continue
             sent = [r for r in rows if r["state"] == "sent"]
-            said = "\n\n".join(render.plain(r["text"]) for r in sent) or words
+            said = "\n\n".join([words] + [render.plain(r["text"]) for r in sent])     # which change, then how it went
             state = (row["undo_state"] if row is not None else "") or "none"
             h.finish("undone" if state == "undone" else "undo " + state, said,
                      cards=[int(r["message_id"]) for r in sent if r["message_id"]],
@@ -3860,7 +3994,8 @@ class Controller:
             rows = self.ledger.db.execute(
                 f"SELECT kind, text, state, message_id, buttons_json FROM outbox WHERE job_id IN ({','.join('?' * len(ids))})"
                 " AND kind!='notice' AND id>? ORDER BY id",
-                (*ids, int(self.ledger.get_meta(f"job_rerun_after:{job_id}") or 0))).fetchall()
+                (*ids, int(self.ledger.get_meta(f"job_rerun_after:{self.ledger.get_meta(f'job_rerun:{job_id}')}")
+                           or self.ledger.get_meta(f"job_rerun_after:{job_id}") or 0))).fetchall()
             if any(r["state"] not in ("sent", "dead") for r in rows):
                 continue                                      # not with Cain yet
             sent = [r for r in rows if r["state"] == "sent"]
@@ -3898,6 +4033,10 @@ class Controller:
                     pass
             if scope:
                 words = words + "\n" + " ".join(scope)
+            try:
+                words += self.calendar_change.day_note(job_id, ids) if self.calendar_change else ""
+            except Exception as e:  # noqa: BLE001  (a note for Cain never costs the answer to a change that is in)
+                log.warning("no day note for %s: %s", render.short(job_id), type(e).__name__)
             for h in waiting:
                 h.finish(status, words, cards=cards, buttons=tap)
             del self._handover_jobs[job_id]
