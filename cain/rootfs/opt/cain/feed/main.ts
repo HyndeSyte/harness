@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
 import * as C from "./core.ts";
+import { ran } from "../due.ts";
 import { exporterEnv, keyIdOf, probe, readNoFollow, type Tokens } from "./side.ts";
 // The exporter's own privacy rules for live text, run here as root (liveFilter).
 import { answerWhy, configProblem, deviceLabelOk, makePolicy, offerFor, openTable, parseSite, rowIdPrint, SURFACE_FILE, surfaceLines, toOpenRow, waitingText, type ExporterConfig, type Policy } from "../surface/export/lib.ts";
@@ -1058,6 +1059,7 @@ if (import.meta.main) {
     const seen = siteMark(e.site!);
     const feed = makeFeed(e);
     await feed.tick();
+    ran();
     await nextTick(e.site!, seen);
   }
 }

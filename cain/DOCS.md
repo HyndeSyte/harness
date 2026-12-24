@@ -1258,6 +1258,16 @@ back anything, it has no Supervisor access, and no switch.
   90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
   one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set
   aside as `late.json.bad`, a new one started, and Cain told. A job Cain never wrote a file for isn't seen.
+- **The App's own repeating jobs** (0.35.13). Each part that runs again and again starts through one helper in the
+  run script, which starts it again whatever ends it (after quick failures in a row with a longer pause, a minute
+  at most) and keeps a mark: `/run/cain/due/<job>` says how long it may take, the time of `/data/due/<job>.ran`
+  when it last finished. A part switched off (no key for it) has no mark. A round of the record or PC job keeper
+  that fails still counts as finished, as a new start mends no outage: after 2 hours of failed rounds Cain hears,
+  with the kind of the last error only, again each day (never at night), and once when they work again. GitHub out
+  of reach for the PC jobs has its own notice to you, so it isn't said twice. `/data/due/<job>.failing` is there from
+  the first failed round to the next good one. A turn of the alarms that got no lock doesn't count as finished.
+  The App's log names each failed end (the part, its exit and how long it ran); of a part that dies at once every
+  time, one an hour.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App

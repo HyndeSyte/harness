@@ -24,6 +24,7 @@
 import { chmodSync, chownSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { off, round as told } from "../due.ts";
 import { reuseOk, REUSE_SHAPE, unapprovedValues, normalUrl, reportValues, resultLines, ID, isReadOnly, jobFromAsk, jobText, listLine, newId, parseHeartbeat, parseJob, parseResult, resultText, stateAfter,
   DEFAULT_REPO, HEARTBEAT_INTERVAL_MS, QUEUE_ATTRIBUTES, SKEW_MS, TERMINAL, type Heartbeat, type Job, type OwnerReuse, type Result } from "./core.ts";
 
@@ -1290,7 +1291,9 @@ export function check(cfg: Config, raw: string, jobs: Job[], now: Date): { job: 
 // One round: the queue brought up to date, Cain's requests checked, the good ones
 // written and pushed. A request leaves its folder only once its outcome is known: a
 // refusal at once, a job once GitHub has its commit.
+let why: string | null | undefined;   // of the last round: due.ts round()
 export function round(cfg: Config): { ok: boolean; queued: number; refused: number } {
+  why = null;
   let names = existsSync(cfg.queue) ? readdirSync(cfg.queue).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort() : [];
   // Every notice still owed goes again first (twenty-third round), whatever its key.
   try { resendOwed(cfg); } catch (e) { log(`couldn't send the notices still owed: ${(e as Error).message}`); }
@@ -1303,6 +1306,7 @@ export function round(cfg: Config): { ok: boolean; queued: number; refused: numb
     catch (e) {
       // (fetchUnanswered also counts the fetch's own failure streak, twenty-ninth round: queueFetch.)
       // Twenty-eighth round: a fetch that got no answer counts toward the silent rounds, as a send with none does.
+      why = undefined;   // Dane hears of that himself (queue_unreachable)
       try { fetchUnanswered(cfg); } catch { /* counted next round */ }
       // A round that couldn't fetch can't settle a tap whose pushes were all refused (the third-refusal
       // settle): one more round of that wait for each, told once after WAIT_ROUNDS.
@@ -1420,6 +1424,7 @@ export function round(cfg: Config): { ok: boolean; queued: number; refused: numb
     return { ok: true, queued: made.filter((m) => m.job).length, refused };
   } catch (e) {
     log(`round didn't finish, will try again: ${(e as Error).message}`);
+    if (why === null) why = e instanceof ReuseUnsettled ? undefined : (e as Error).message;   // that one he hears of too
     return { ok: false, queued: 0, refused: 0 };
   }
 }
@@ -1430,6 +1435,7 @@ export async function keep(cfg: Config, pollMs = 2_000, fullMs = 60_000) {
     const waiting = existsSync(cfg.queue) && readdirSync(cfg.queue).some((n) => n.endsWith(".json") && !n.startsWith("."));
     if (Date.now() >= due || waiting) {
       round(cfg);
+      told(why);
       due = Date.now() + fullMs;
     }
     await Bun.sleep(pollMs);
@@ -1475,6 +1481,7 @@ if (import.meta.main) {
     delete process.env.PC_JOBS_TOKEN;   // kept only in cfg, handed to git per call
     if (!cfg.token) {
       log("no PC job queue token in the App's options; the PC job keeper is waiting");
+      off();
       while (true) await Bun.sleep(3_600_000);
     }
     log(`keeping the PC job queue (${cfg.remote.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")})`);

@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
+import { ran } from "../due.ts";
 import { configFromEnv } from "./config.ts";
 import { Runner, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
@@ -72,13 +73,16 @@ if (import.meta.main) {
     // Round 3: the self-check again at each tick, so the cap and guard come back without a restart once
     // the file is right (the alarm is raised or cleared only when its finding changes).
     try { runner.capOff = selfCheck({ log, prev: runner.capOff }); } catch (e) { log(`self-check error: ${(e as Error).message}`); }
-    try { await runner.tick(); } catch (e) { log(`tick error: ${(e as Error).message}`); }
+    try { await runner.tick(); ran(); } catch (e) { log(`tick error: ${(e as Error).message}`); }
+    // The seat check waits while Dane has everything stopped: on purpose, so not late.
+    const stop = readStop();
+    if (stop.stopped && stop.at !== null) ran("seat-check");
     const now = new Date();
     const hm = now.toLocaleTimeString("en-GB", { timeZone: cfg.tz, hour: "2-digit", minute: "2-digit" }).replace(":", "");
     const day = now.toLocaleDateString("en-CA", { timeZone: cfg.tz });
     if (hm >= checkAt && lastCheck !== day && Date.now() - lastTry > 3_600_000) {
       lastTry = Date.now();
-      try { await runner.selftest(); lastCheck = day; log("nightly seat check done"); }
+      try { await runner.selftest(); lastCheck = day; ran("seat-check"); log("nightly seat check done"); }
       catch (e) { log(`nightly seat check didn't finish: ${(e as Error).message}`); }
     }
     await Bun.sleep(Number(env.REVIEW_INTERVAL_S ?? 15) * 1000);

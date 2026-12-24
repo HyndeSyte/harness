@@ -72,6 +72,7 @@ import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
 import { relay } from "../data-upkeep";
 import { lateJobs } from "./late";
+import { ran } from "../due";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -1252,6 +1253,7 @@ if (import.meta.main) {
           ["the start count", () => { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }],
           ["the late jobs check", () => checkLate(p, Date.now(), tz, mode(), noticeCall(p))],
         ]);
+        ran();
         await restOf(p, () => look(true));
       }
     } else if (cmd === "pass") {

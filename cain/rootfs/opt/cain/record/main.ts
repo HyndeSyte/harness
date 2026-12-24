@@ -17,6 +17,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { off, ran, round } from "../due.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
 export type Config = {
@@ -507,7 +508,7 @@ function report(cfg: Config, o: Outcome, local: boolean, req: Request | undefine
 // One pass: apply everything waiting, one commit per request, then push once.
 // If the push loses a race (a laptop pushed meanwhile), start over from the
 // record as it now stands. Nothing leaves a queue until GitHub has the commit.
-export function cycle(cfg: Config): { applied: number; ok: boolean } {
+export function cycle(cfg: Config): { applied: number; ok: boolean; why?: string } {
   const clock = () => cfg.now?.() ?? new Date();
   for (let attempt = 0; attempt < 3; attempt++) {
     let items: Pending[] = [];
@@ -649,7 +650,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
     } catch (e) {
       log(`stopped this round, nothing let go: ${(e as Error).message}`);
       markStale(cfg, "the keeper's round stopped");
-      return { applied: 0, ok: false };
+      return { applied: 0, ok: false, why: (e as Error).message };
     }
     try {
       git(cfg, ["push", "--quiet", "origin", `HEAD:${cfg.branch}`]);
@@ -750,15 +751,16 @@ export function nightly(cfg: Config): boolean {
 // 2 seconds.
 export async function keep(cfg: Config, o: {
   pollMs?: number; fullMs?: number; stop?: () => boolean; nightly?: boolean;
-  clock?: () => number; sleep?: (ms: number) => Promise<unknown>; run?: (cfg: Config) => { ok: boolean };
+  clock?: () => number; sleep?: (ms: number) => Promise<unknown>; run?: (cfg: Config) => { ok: boolean; why?: string };
 } = {}) {
   const pollMs = o.pollMs ?? 2_000, fullMs = o.fullMs ?? 60_000;
   const clock = o.clock ?? Date.now, sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms)), run = o.run ?? cycle;
   let due = 0, paused = false, lastNight = "", lastTry = -Infinity;
   while (!o.stop?.()) {
     if (clock() >= due || (!paused && queued(cfg))) {
-      let ok = false;
-      try { ok = run(cfg).ok; } catch (e) { log(`cycle error: ${e}`); }
+      let ok = false, why = "";
+      try { const r = run(cfg); ok = r.ok; why = r.why ?? ""; } catch (e) { log(`cycle error: ${e}`); why = String(e); }
+      round(ok ? null : why);
       due = clock() + fullMs;
       paused = !ok;
     }
@@ -769,7 +771,8 @@ export async function keep(cfg: Config, o: {
       // At most one try an hour if it fails, so a broken check doesn't spam.
       if (hm >= cfg.hygieneAt && lastNight !== day && Date.now() - lastTry > 3_600_000) {
         lastTry = Date.now();
-        if (nightly(cfg)) lastNight = day;
+        if (nightly(cfg)) { lastNight = day; ran("record-nightly"); }
+        else if (paused) ran("record-nightly");   // told as the rounds' own failing
       }
     }
     await sleep(pollMs);
@@ -862,6 +865,7 @@ if (import.meta.main) {
   delete process.env.RECORD_TOKEN;   // kept only in cfg, handed to git per call
   if (!cfg.token) {
     log("no GitHub token in the add-on's options yet; the record keeper is waiting");
+    off("record-nightly");
     while (true) await Bun.sleep(3_600_000);
   }
   startStallKey(cfg);

@@ -2967,7 +2967,8 @@ def test_the_switch_waits_until_the_alarm_channel_is_shown_to_work():
     assert gate < loop.index("bashio::addon.restart || bashio::log.warning")
     assert '"$OPT/notice.sh" hooked' in loop and "File it as a note on P33 for the laptop session" in loop
     assert "find /data/c1/hook-told -mmin -1440" in loop
-    assert '( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &' in run
+    assert 'tick() { local rc=0; turn "$OPT/notice.sh" tick || rc=1; data_upkeep; return "$rc"; }' in run
+    assert '( sleep 60; job alarms 3600 600 "repeating the alarms you haven\'t seen" tick ) &' in run
     assert 'timeout -k 5 60 "$OPT/watch.sh" || true' in loop
     assert loop.index('"$OPT/unstick.sh"') < loop.index('"$OPT/watch.sh"')
     # Cain 0.34.1 (PR 284 review round 1): each long step of the main loop runs as "& wait" (bg_wait, as nap), so a TERM
@@ -3348,7 +3349,7 @@ def test_his_transcripts_and_files_are_found_where_his_session_keeps_them():
     assert "CAIN_TRANSCRIPTS=/data/.claude/projects" in old and 'export CAIN_AS=""' in old
     assert "CAIN_TRANSCRIPTS=/data/cain/.claude/projects" in new and 'export CAIN_AS="$OPT/as-cain"' in new
     exported = run.index("export TMUX_CMD\n")
-    for start in ('"$OPT/checkin.sh" || true; sleep 5', '"$OPT/unstick.sh"', '"$OPT/watch.sh"', '"$OPT/notice.sh" tick'):
+    for start in ('job check-ins 3600 5 "" turn "$OPT/checkin.sh"', '"$OPT/unstick.sh"', '"$OPT/watch.sh"', '"$OPT/notice.sh" tick'):
         assert run.index(start) > exported, start
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
     assert "export HOME=/data/cain" in session and "export HOME=/data\n" in session and "cd /data/work" in session
