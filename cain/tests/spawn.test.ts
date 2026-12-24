@@ -1,5 +1,6 @@
 // The link's bounded commands (link/spawn.ts): at the time limit the call returns,
 // whatever the command or its children are doing.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { runBounded } from "../rootfs/opt/cain/link/spawn.ts";
 

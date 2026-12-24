@@ -1,6 +1,7 @@
 // Cain 0.19.2: the link's drill store is the drill's own (link/drill.ts linkDrillStore, as main.ts builds it). From 0.19.0 main.ts
 // imported fileStore from both ./drill and ./watch; Bun binds the later one without checking, so the drill got the watch's store
 // ({load, save}: no highWater) and every install of Cain was refused ("the drill flags' high-water time can't be kept").
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,5 +1,6 @@
 // Cain 0.21.0: the seats judge by the owner's severity test word for word, and a pull request's brief can carry the
 // real diff (review/diff.ts, review.sh diff), with the privacy backstop unchanged.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";

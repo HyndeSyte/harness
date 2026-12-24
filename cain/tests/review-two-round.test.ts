@@ -1,4 +1,5 @@
 // Cain 0.32.0: the two-round review rules, off until the App's review_rules option says two-round.
+import "./own-git.ts";
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,5 +1,6 @@
 // The review inbox (C1): Cain leaves briefs; only the runner writes the queue that the
 // Reviewed lines on Ship cards are published from. A file of his can never become a line.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";

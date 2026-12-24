@@ -2,6 +2,7 @@
 // POST /devices on the app hostname, the Pi's GET /answers and POST /answers/ack on the ingest hostname, the
 // queue in the SnapshotStore Durable Object, and snapshot versions 6 and 7 in the store's order. Cain 0.29.0
 // (talking to Cain on the site): a message and a box note queue on POST /answers like an answer.
+import "../../cain/tests/own-git.ts";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

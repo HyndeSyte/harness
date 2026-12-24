@@ -1,6 +1,7 @@
 // Landing a pull request on Dane's Ship tap (link/merge.ts), against a small model of
 // GitHub: its API answers, and a commit graph that git's fetch, rev-parse,
 // merge-base and push read and change.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

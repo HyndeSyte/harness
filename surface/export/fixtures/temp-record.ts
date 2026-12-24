@@ -1,5 +1,6 @@
 // For the tests: a record in a temporary folder holding only the open rows given; the fixture record
 // without the rows the signer refuses; and a record made a git checkout with an upstream branch.
+import "../../../cain/tests/own-git.ts";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";

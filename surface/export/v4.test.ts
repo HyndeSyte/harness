@@ -1,6 +1,7 @@
 // Snapshot version 4 (shared/v4.ts; surface/README.md, The plain lines): the exporter's items and theme
 // counts from state/surface.md, its privacy gates on the plain cells, the shape every reader checks, the
 // signer's run-time gate, the command line, and the nightly lines check.
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { sign } from "node:crypto";

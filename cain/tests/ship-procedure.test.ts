@@ -2,6 +2,7 @@
 // before it installs (RELEASING.md), and Cain checks it before he shows a Ship card and
 // before he starts a Ship run (CLAUDE.md). A lapse reaches Dane only when he must sign
 // in again, as one notice with a link button, never a button to report back.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -6,6 +6,7 @@
 // Claude Code does (a list option takes every word up to the next option; "--" ends the
 // options), refuses an untagged channel with Claude Code's own error, and otherwise records what
 // it got, writes a start event naming the seed's plugin, and calls the stand-in broker's reply.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

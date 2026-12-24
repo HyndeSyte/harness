@@ -1,6 +1,7 @@
 // Round 2 of pull request 109, item 4: no silent ingest stop. The exporter logs every push that isn't a
 // 2xx with its status, and gives one clear line once 3 pushes in a row have failed, counted across runs
 // in a file beside the key.
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

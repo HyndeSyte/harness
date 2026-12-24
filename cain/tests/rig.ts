@@ -1,5 +1,6 @@
 // A record keeper on a real git repo standing in for GitHub, for the holds tests
 // (not a test file itself).
+import "./own-git.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

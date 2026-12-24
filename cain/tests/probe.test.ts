@@ -1,6 +1,7 @@
 // Cain 0.14.0: the probe (liveness, the hourly liveness check), the counts kept in /data (early exits
 // and late error exits of his session, starts of his App's container) and their alarms. Alarms only:
 // no restore code ships, no Supervisor access, no map and no switch in config.yaml.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

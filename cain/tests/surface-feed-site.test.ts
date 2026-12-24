@@ -3,6 +3,7 @@
 // hands it to the exporter as the waiting file's `site` field; its seq and a digest of its answers, devices and
 // pending enrollment join the key that makes an upload due. The pure parts here (no root, no rig); the loop itself is in
 // surface-feed.test.ts ("0.28.0: answering from the site"). Invented values only.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -3,6 +3,7 @@
 // idempotent: run on its own output, for every field and three policies, over the fixture and strict
 // corpora, it returns it unchanged (the signer re-runs it on every free text and refuses any change).
 // A ninth-round test (gates.test.ts) fails if either file leaves that job.
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

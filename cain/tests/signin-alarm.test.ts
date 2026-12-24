@@ -1,6 +1,7 @@
 // The sign-in alarm (probe/core.ts signedOut and transcriptSays, c1/signin-facts.ts state, notice.sh's needs-signin):
 // told once when Claude refuses his sign-in or it is gone, never while he works, whatever his screen or his output says.
 // The entries have the shape Claude Code 2.1.317 writes (seen in real transcripts); their text and ids are made up.
+import "./own-git.ts";
 import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 setDefaultTimeout(30_000);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";

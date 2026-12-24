@@ -1,6 +1,7 @@
 // The rebase step's tool: after any rebase of the PC worker's pull request, the hook, the
 // pinned settings and the suffix list are diffed against the reviewed head and the result
 // goes into the description (cain/tools/guard-surface.sh, cain/docs/pc-jobs.md).
+import "./own-git.ts";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";

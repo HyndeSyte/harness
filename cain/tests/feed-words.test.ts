@@ -1,5 +1,6 @@
 // Cain 0.35.7: the baseline of a carried approval is a row's words, not its number; the dry run his card is for; and
 // the pause told to Cain once. The rules alone, on invented rows (the loop is in surface-feed.test.ts).
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import * as C from "../rootfs/opt/cain/feed/core.ts";
 import { rowTexts } from "../rootfs/opt/cain/feed/main.ts";

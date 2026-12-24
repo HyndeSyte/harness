@@ -2,6 +2,7 @@
 // day Cain ran as his own user, lock.sh set /data/record-holds.json root:cain 0640, the record
 // keeper's next rewrite made a fresh file under umask 027 (root:root 0640), and his RemoteTrigger
 // hook could no longer read the holds: every Build and Ship run of his was refused.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

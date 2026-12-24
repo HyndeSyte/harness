@@ -1,4 +1,5 @@
 // Change notes and the stamp (link/release.ts), and a stamped candidate as onlyMain judges it (link/merge.ts), on real git.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -2,6 +2,7 @@
 // and even if they were... its a wall of text with no format/style/context."). What his bot says for each alarm:
 // a bold title, then a line or two, without the stock sentences, no shell command, and quiet (no push) for what
 // the App heals by itself.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,6 +1,7 @@
 // No deploy in CI, by design (surface/README.md, Deploy): the surface is deployed by hand from a main
 // commit. No GitHub workflow may deploy it or reference a Cloudflare token, the exporter's credentials or
 // any other production credential.
+import "../cain/tests/own-git.ts";
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

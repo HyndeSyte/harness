@@ -1,6 +1,7 @@
 // The message gate's rules (gate/rules.ts). The shared cases in gate-cases.json are run
 // here against rules.ts and by pytest against the Python port (tests/message_rules.py), so
 // the two stay equal.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

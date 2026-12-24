@@ -1,5 +1,6 @@
 // The stack tool (tools/ship-queue.ts) on a real git repository, judged by the landing's own rule (onlyMain),
 // and by the real check_pr.py where Python has yaml.
+import "./own-git.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
