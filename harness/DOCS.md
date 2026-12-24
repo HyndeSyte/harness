@@ -1600,8 +1600,9 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
-  never passed over: both go on from one email, and from two emails a card asks. A sentence that gives another day
-  less than a week from the one an earlier email put on asks too, as it may correct it.
+  never passed over: both go on from one email, and from two emails a card asks. An email that gives another
+  day, less than a week from the one an earlier email put on, asks too, as it may correct it, and the card names
+  both days. That isn't asked when the earlier email gave the thing more than one day, as with practices.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 

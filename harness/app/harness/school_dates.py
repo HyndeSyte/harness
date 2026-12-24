@@ -511,10 +511,8 @@ class SchoolDates:
             elif mail and _batch(row) != mail:
                 continue  # next tick
             elif (seen := self._seen(row | {"at": ""} if row["shown"] == "day" else row)) in ("clear", "close"):
-                near = row["shown"] and any(self._names(r["what"]) == self._names(row["what"]) for r in self._rows(
-                    "state IN ('fam_add','fam_live','family') AND message_id<>? AND abs(julianday(day)-julianday(?))<7",
-                    row["message_id"], row["day"]))       # it may correct an earlier mail's
-                (close if near else rows if seen == "clear" else close).append(row)
+                row["other"] = self._other_day(row)
+                (rows if seen == "clear" and not row["other"] else close).append(row)
                 mail = _batch(row)
             elif seen == "there":
                 self._set(row["key"], state="known")
@@ -529,7 +527,7 @@ class SchoolDates:
         go = on and trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
         if go:
             ask, batch = close, mail + "n"
-            why = "One by that name is there at another time. Apply puts this on Family too"
+            why = "One by that name is there on another day or at another time. Apply puts this on Family too"
         else:
             ask, batch = sorted(rows + close, key=lambda r: r["day"]), mail
             why = "School dates ask first while school_dates is off. Apply puts it on Family" if not on else (
@@ -544,8 +542,19 @@ class SchoolDates:
                 self._set(row["key"], db, state="fam_ask", batch=batch, told_batch=batch, told="", wrote_at="")
             if ask:
                 self.md._post_card({"key": batch}, "<b>From school mail, for the Family calendar?</b>\n"
-                                   + "\n".join(map(self._line, ask)) + f"\nSent from: {render.escape(sender)}\n{why}."
+                                   + "\n".join(self._line(r) + r["other"] for r in ask) + f"\nSent from: {render.escape(sender)}\n{why}."
                                    " Leave it puts it on no calendar.", _ASK, db)
+
+    def _other_day(self, row: dict) -> str:
+        """Words for the day an earlier email put this same thing on Family, less than a week off: this one may correct
+        it. "" when that email gave the thing more than one day, as with practices."""
+        def same(where, *args):
+            return [r for r in self._rows(where, *args) if self._names(r["what"]) == self._names(row["what"])]
+        for r in same("state IN ('fam_add','fam_live','family') AND message_id<>? AND day<>? AND "
+                      "abs(julianday(day)-julianday(?))<7", row["message_id"], row["day"], row["day"]):
+            if len({x["day"] for x in same("message_id=?", r["message_id"])}) == 1:
+                return f" (an earlier email said {_day(r['day'])})"
+        return ""
 
     def _there(self, row: dict, skip=frozenset()) -> tuple[str | None, list]:
         """On his calendars: "there"; "close" (that name, another time or number); "" or None (unread). And the day.

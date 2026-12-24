@@ -244,16 +244,53 @@ def test_a_date_an_earlier_mail_put_on_is_not_put_on_twice(s):
     assert family(s) == PUT and told(s) == []
 
 
-@pytest.mark.parametrize("day, said, on_", [
-    ("2026-12-11", "Friday, December 11", 0), ("2026-12-09", "Wednesday, December 9", 0), ("2026-12-17", "Thursday, December 17", 1)])
-def test_a_second_mail_with_another_day_that_week_asks(s, day, said, on_):
-    """It may correct the first, with no word that says so: both days would have been on Family."""
-    get(s, "Maple School news", CONCERT_TEXT, CONCERT, running=True)
+def dates(*days, what="Winter concert", at="18:30"):
+    """A mail's list of one thing on these December days, with two others of its own."""
+    clock = " 6:30 PM" if at else ""
+    return "Nov 2: Play\nNov 12: Hat day\n" + "\n".join(f"Dec {d}: {what}{clock}" for d in days), [
+        item("Play", "2026-11-02"), item("Hat day", "2026-11-12"), *(item(what, f"2026-12-{d:02}", at) for d in days)]
+
+
+def sentence(day, said):
+    return f"The winter concert is {said}, December {day} at 6:30 PM.", [item("Winter concert", f"2026-12-{day:02}", "18:30")]
+
+
+@pytest.mark.parametrize("first, second", [
+    (dates(10), dates(11)), (dates(10), sentence(11, "Friday")), (sentence(10, "Thursday"), dates(11)),
+    (sentence(10, "Thursday"), sentence(11, "Friday")), (dates(17), dates(11))])
+def test_a_second_mail_with_another_day_that_week_asks_and_names_both(s, first, second):
+    """It may correct the first, with no word that says so. Two lists put both days on Family in 0.29.4."""
+    get(s, "Maple School news", first[0], *first[1], running=True)
     told(s)
-    get(s, "More news", f"The winter concert is {said} at 6:30 PM.", item("Winter concert", day, "18:30"), running=True)
-    [(text, buttons)] = told(s)
-    assert len(family(s)) == 1 + on_ and buttons == (["Undo"] if on_ else ["Apply", "Leave it"])
-    assert on_ or "One by that name is there at another time" in text
+    before = family(s)
+    get(s, "More news", second[0], *second[1], running=True)
+    [(text, buttons)] = [m for m in told(s) if "Winter concert" in m[0]]
+    old = "Thu Dec 17" if first == dates(17) else "Thu Dec 10"
+    assert buttons == ["Apply", "Leave it"] and f"Fri Dec 11 at 6:30 PM: On: Winter concert (an earlier email said {old})" in text
+    assert "One by that name is there on another day or at another time" in text
+    assert [e for e in family(s) if "concert" in e] == [e for e in before if "concert" in e] != []
+    tap(s, "Apply")
+    assert len([e for e in family(s) if "concert" in e]) == 2
+
+
+def test_a_weekly_thing_goes_on_with_no_question(s):
+    for day in (3, 10, 17):
+        text, items = dates(day, what="Library day", at="")
+        get(s, f"Maple School news {day}", text, *items, running=True)
+    assert all(b in (["Undo"], ["Undo these"]) for _, b in told(s))
+    assert [e for e in family(s) if "Library" in e] == [f"202612{d:02} On: Library day" for d in (3, 10, 17)]
+
+
+def test_a_thing_an_earlier_mail_gave_every_few_days_goes_on_with_no_question(s):
+    """Two of a kind in one list ask as they did in 0.29.4, each for its own day; the next mail's day isn't a correction."""
+    text, items = dates(1, 3, what="Chess practice")
+    get(s, "Maple School news", text, *items, running=True)
+    cards = [t for t, b in told(s) if b == ["Apply", "Leave it"]]
+    assert len(cards) == 2 and "earlier email" not in str(cards)
+    s.ledger.db.execute("UPDATE mail_dates SET state='family' WHERE what='Chess practice'")      # he applied both
+    text, items = dates(8, what="Chess practice")
+    get(s, "More news", text, *items, running=True)
+    assert [b for _, b in told(s)] == [["Undo"]] and any("20261208T233000Z On: Chess practice" in e for e in family(s))
 
 
 @pytest.mark.parametrize("frm, senders, direct", [
