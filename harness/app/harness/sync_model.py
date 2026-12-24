@@ -110,6 +110,7 @@ class Plan:
     # Calendars with an unreadable resource that maps to no uid (sync_read.resolve_uids): its blocks
     # can't be told apart, so nothing is sent for owned blocks on the other calendar while it lasts.
     blind: frozenset[str] = frozenset()
+    bare: frozenset[str] = frozenset()      # of `held`, those marked private: their blocks show no name
     # The days of his trips (rule 6), and the times he is away (UTC) that a kids block gives way to.
     trip_days: frozenset[date] = frozenset()
     away: tuple[tuple[datetime, datetime], ...] = ()

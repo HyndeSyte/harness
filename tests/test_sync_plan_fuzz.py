@@ -1,7 +1,7 @@
-"""0.28.9: a seeded fuzz of the drive-block planner against main's (read from git at BASE, fetched if missing).
+"""0.28.9: a seeded fuzz of the drive-block planner against main's: the installed release's, from its fixture.
 
-BASE is the installed release's commit, the one the Family replay is recorded from (family_replay.RELEASE_COMMIT),
-so the two can't drift apart. If its planner can't be read the test fails: it never skips.
+The fixture is recorded with the Family replay's (tests/tools/family_replay.py --record), whose header has its
+SHA-256, so the two can't drift apart. If that planner can't be read the test fails: it never skips.
 
 A day none of the rules changed since then applies to is planned exactly as main plans it. On any day: no block is
 empty, or overlaps another (on any calendar) or an event, and every minute busy under main is busy still, but those he
@@ -9,9 +9,9 @@ needs for no drive around something at home (_needed), and what main's drive ran
 Something at home over a gap's edge (from before it, past it, or all day) sends him nowhere: review round 1, 2."""
 from __future__ import annotations
 
+import json
 import math
 import random
-import subprocess
 import sys
 import types
 from dataclasses import replace
@@ -28,8 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 
 import family_replay  # noqa: E402
 
-BASE = family_replay.RELEASE_COMMIT
-ROOT = Path(__file__).resolve().parents[1]
 TZ, UTC = "America/New_York", timezone.utc
 Z = ZoneInfo(TZ)
 HOME, SCHOOL = "10 Home St, Town, VA", "1 School St, Town, VA"
@@ -44,21 +42,11 @@ BLOCKS = (SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK)
 
 
 def _main_planner():
-    def show():
-        return subprocess.run(["git", "show", f"{BASE}:harness/app/harness/sync_plan.py"], cwd=ROOT,
-                              capture_output=True, text=True, encoding="utf-8")
-    got = show()
-    if got.returncode:
-        subprocess.run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", "origin", BASE], cwd=ROOT,
-                       capture_output=True)
-        got = show()
-    if got.returncode:
-        pytest.fail(f"main's planner at {BASE} (the installed release) can't be read from git, nor fetched: "
-                    f"{got.stderr.strip()}")
+    source = family_replay.release_planner()
     mod = types.ModuleType("harness.sync_plan_main")
     mod.__package__ = "harness"                    # its own imports are relative
     sys.modules[mod.__name__] = mod
-    exec(compile(got.stdout, "sync_plan_main.py", "exec"), mod.__dict__)
+    exec(compile(source, "sync_plan_main.py", "exec"), mod.__dict__)
     return mod
 
 
@@ -223,18 +211,28 @@ def test_the_overrun_excuse_never_holds_a_runs_drive_home():
     assert _overrun([run, block(DRIVE_BACK, "b", 10, 40)], stops) == {}          # another stop's
 
 
-def test_the_base_is_the_installed_release():
-    """Review round 1, 6: the planner compared against is the installed release's, the replay fixture's commit."""
-    import json
-    assert BASE == family_replay.RELEASE_COMMIT
-    assert json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]["commit"] == BASE
+def test_the_planner_compared_against_is_the_installed_releases():
+    """Review round 1, 6: it is the one recorded with the replay fixture, of the release that fixture names."""
+    header = json.loads(family_replay.FIXTURE.read_text(encoding="utf-8"))["recorded_from"]
+    assert header["release"] == family_replay.RELEASE
+    assert family_replay.PLANNER.stem == "sync_plan_" + header["release"].removeprefix("Harness ").replace(".", "_")
     assert _main_planner().__name__ == "harness.sync_plan_main"
 
 
-def test_a_base_that_cant_be_read_fails_and_never_skips(monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
-    with pytest.raises(pytest.fail.Exception, match="can't be read"):
+def test_a_planner_missing_or_changed_fails_and_never_skips(monkeypatch, tmp_path):
+    other = tmp_path / "sync_plan.py"
+    monkeypatch.setattr(family_replay, "PLANNER", other)
+    with pytest.raises(FileNotFoundError):
         _main_planner()
+    other.write_text("def plan(*a, **k): ...\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="isn't the planner recorded"):
+        _main_planner()
+
+
+def _unnamed(p):
+    """The blocks, whatever each release calls them on Gmail."""
+    return {k: replace(w, title=new.PLAIN_TITLES.get(w.role, w.title), location="", private=True)
+            for k, w in _as_main_wrote(p.wants).items()}
 
 
 @pytest.mark.parametrize("seed", range(4))
@@ -278,7 +276,7 @@ def test_the_planner_against_mains(seed, monkeypatch):
         applies |= bool(over or _marks(needs) - _marks(spans) or _over(spans, [s[:2] for s in stops]))
         free_ok -= _marks(needs)
         if not applies:
-            if (p_new.wants, p_new.issues) != (_as_main_wrote(p_old.wants), p_old.issues):
+            if (_unnamed(p_new), p_new.issues) != (_unnamed(p_old), p_old.issues):
                 wrong.append(f"differs from main where the rule doesn't apply, {what}")
             counted["same"] += 1
             continue

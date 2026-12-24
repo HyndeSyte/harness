@@ -18,7 +18,7 @@ import pytest
 
 import json
 
-from harness import caldav, family_gmail, family_rules, google_cal, ical, mail_dates
+from harness import calendar_change, caldav, family_gmail, family_rules, google_cal, ical, mail_dates
 from harness.handover import Handover
 from harness.ledger import iso
 from harness.mail_dates import (CANT_COMPARE, CLARIFY, DUE, LEFT_OFF, NEWER_CARD, NO_APPLY, NO_LEAVE, NOT_CURRENT,
@@ -133,6 +133,17 @@ def gmail_up(m):
 def live(m, cid):
     """The card still has its buttons."""
     return "Apply" in labels_on(m, cid) and cid not in m.link.edits
+
+
+def test_a_date_he_taps_onto_family_is_known_as_from_his_mail(m):
+    """So its block on Gmail shows no name (sync_engine.plan_now)."""
+    found(m)
+    before = set(m.icloud.events)
+    card_out(m)
+    m.tap("Apply")
+    m.c.tick()
+    [path] = set(m.icloud.events) - before
+    assert calendar_change.mail_uids(m.ledger) == {path.rsplit("/", 1)[1].removesuffix(".ics")}
 
 
 # A change Cain might build from his words on the card: a Family event titled from the mail.

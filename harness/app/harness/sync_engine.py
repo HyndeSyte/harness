@@ -20,14 +20,14 @@ from dataclasses import replace
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
+from . import calendar_change, caldav, family_copy, google_cal, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
 from .sync_model import (CALENDARS, CLS_KIDS, CLS_SCHOOL, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK,
-                         Issue, Plan, Src, Want)
-from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
+                         MAYBE, Issue, Plan, Src, Want, source_of)
+from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, READBACK, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
-                         caldav_block, google_block, look_of, reconcile, want_hash)
+                         caldav_block, google_block, hash_of, hides, look_of, paced, reconcile, want_hash)
 
 log = logging.getLogger("harness.sync")
 
@@ -37,6 +37,7 @@ FAMILY_EVERY = timedelta(minutes=2)
 FAMILY_EVERY_NIGHT = timedelta(minutes=10)
 NIGHT = (time(22, 0), time(6, 0))
 FULL_AT = time(3, 0)                   # the nightly full read of both
+RENAMES = 10                           # blocks given a new name or look alone in one cycle (sync_write.paced)
 PLAN_EVERY = timedelta(minutes=15)     # a plan at least this often, even with nothing read changing
 BACK = timedelta(days=1)
 AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
@@ -102,6 +103,8 @@ class SyncEngine:
         self._failed: set[str] = set()              # calendars whose last read failed: nothing comes off there
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
+        self._hiding: set[str] = set()              # blocks on Gmail whose name should go, not seen gone yet
+        self._hide_waits = google_cal.Waits()       # and when each that failed is tried again
         self._read_clean: set[str] = set()          # calendars read in full and stored since the last cycle, no failure after
         self._when: dict[str, datetime] = {}        # health key -> the earliest moment it is about (_can_wait)
 
@@ -182,18 +185,21 @@ class SyncEngine:
         if not (self.google.configured() and self.client.configured() and self.address_fn()):
             return
         self._recover()
+        # A name that should be gone: at the reads, not only at each plan.
+        again = self._due(PERSONAL, now) and any(self._hide_waits.due(k, now) for k in self._hiding)
         read_any = self._reads(now)
         if self.proof is not None and self.proof.running():
             self._dirty = True
         last = self._last_plan_at()
-        if not (read_any or self._dirty or last is None or now - last >= PLAN_EVERY):
+        due = read_any or self._dirty or last is None or now - last >= PLAN_EVERY
+        if not (due or again):
             self._health_lines(now)
             return
         if not all((self.store.cursor(c) and self.store.cursor(c).complete) for c in CALENDARS):
             self._health_lines(now)
             return
         self._dirty = False
-        self._cycle(now)
+        self._cycle(now, count=due)         # one more try to hide a name is no new failure towards a roll back
         if self.proof is not None:
             self.proof.step(now)
         if self.store.mode() == SHADOW:
@@ -356,8 +362,11 @@ class SyncEngine:
         why: dict[str, dict[str, str]] = {cal: {} for cal in CALENDARS}
         personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz,
                                              unreadable=unread[PERSONAL], reasons=why[PERSONAL])
-        family = sync_read.expand_family(views[FAMILY], start, end, self.tz,
-                                         unreadable=unread[FAMILY], reasons=why[FAMILY])
+        # A date this put on Family from his mail is private here, as one Google found there is.
+        mailed = {f"hm-{r['key']}" for r in self.ledger.db.execute("SELECT key FROM mail_dates WHERE state LIKE 'fam%'")}
+        mailed |= calendar_change.mail_uids(self.ledger)
+        family = [replace(s, private=s.private or s.uid in mailed) for s in sync_read.expand_family(
+            views[FAMILY], start, end, self.tz, unreadable=unread[FAMILY], reasons=why[FAMILY])]
         self._say_unreadable(unread, why)
         # An event a read couldn't place is absent from the expansion: without this its blocks would look
         # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
@@ -383,6 +392,8 @@ class SyncEngine:
                                 held=held)
         plan = sync_plan.plan(world, drive=self._drive, place=self._place)
         plan.blind = frozenset(cal for cal in CALENDARS if unmapped[cal])
+        plan.bare = frozenset(f"{cal}|{uid}" for cal in CALENDARS for uid in sync_read.resolve_uids(
+            cal, views[cal], {r for r in unread[cal] if sync_read.says_private(cal, views[cal].get(r) or "")})[0])
         sources = {s.key: s for s in personal + family}
         return plan, sources
 
@@ -450,7 +461,7 @@ class SyncEngine:
                  if r.role in (SCHOOL_DROP, SCHOOL_PICK)}
         return frozenset(keys)
 
-    def _cycle(self, now: datetime) -> None:
+    def _cycle(self, now: datetime, count: bool = True) -> None:
         plan, sources = self.plan_now(now)
         self.last_plan, self.last_sources = plan, sources
         self._issues(plan, now)
@@ -463,6 +474,7 @@ class SyncEngine:
         writers = self._writers()
         failures, why = 0, ""
         soon = [datetime.max.replace(tzinfo=ZoneInfo("UTC"))]     # when each block a write failed for begins
+        self._hide_waits.prune(now)
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
             owned = self.store.owned_in(cal)
@@ -482,14 +494,31 @@ class SyncEngine:
             if _OTHER[cal] in plan.blind:
                 # An unreadable event on the other calendar that can't be tied to its blocks: nothing here
                 # is sent this cycle (no create either: a block made under a new key would sit beside the
-                # old one it can't take off), as for an incomplete read.
-                ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
+                # old one it can't take off), as for an incomplete read. Only a name still comes off.
+                ops = [o for o in ops if hides(o) or o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
+            if cal == PERSONAL:
+                for k, r in owned.items() if plan.bare else ():
+                    b, title = actual.get(r.ext_id), sync_plan.PLAIN_TITLES.get(r.role)
+                    if title and source_of(r.source) in plan.bare and b and not b.cancelled and b.title != title:
+                        ops.append(Op(UPDATE, cal, k, Want(cal, k, r.role, title, r.start, r.end, r.all_day, r.source, r.day,
+                                                           free=r.role == MAYBE), r, b.etag or r.etag))
+                ops = paced(ops, RENAMES)
+                # One just written is seen gone only by a read made since (_actual).
+                wrote = {k for k, r in owned.items() if r.live and r.ext_id in actual and actual[r.ext_id].wrote}
+                self._hiding = {o.key for o in ops if hides(o)} | self._hiding & wrote
             writer = writers.get(cal)
             if writer is None:
                 continue
             for op in ops:
+                if hides(op) and not self._hide_waits.due(op.key, now):
+                    continue
                 got = writer.apply(op, fence)
+                if got.state == READBACK:
+                    self._hiding.discard(op.key)
+                    self._hide_waits.over(op.key)
+                elif hides(op):
+                    self._hide_waits.failed(op.key, now)
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
                     soon += [self._moment(b.start) for b in (op.want, op.row) if b is not None]   # a move: either end
@@ -505,8 +534,9 @@ class SyncEngine:
                           f"{why}; it keeps trying.", now if urgent else now + WRITE_DUE)
             self._raise_once(issue)
             self.store.raise_health(issue)      # one already open: its latest reason, and due now if urgent
-            self._count_fails(now, failures)
-        else:
+            if count:
+                self._count_fails(now, failures)
+        elif not self._hiding:              # one waiting for its next try isn't over
             self.store.clear_health("write|any")
         digest = hashlib.sha256(json.dumps(sorted((k, w.title, str(w.start), str(w.end))
                                                   for k, w in plan.wants.items())).encode()).hexdigest()[:16]
@@ -772,7 +802,7 @@ class SyncEngine:
 
     def _adoption(self, plan: Plan) -> tuple[list[OwnedRow], list[OwnedRow]]:
         """The old copiers' blocks, as their tables list them and a read still finds them: each that
-        matches a want (same calendar, title and times) becomes that want's, kept where it is; each other
+        matches a want (same calendar, times and old words) becomes that want's, renamed in place later; each other
         one comes off. Blocks in neither table (his own, a requested add) are never touched."""
         views = self._views()
         etags = {cal: {rid: r.etag for rid, r in self.store.source(cal).items()} for cal in CALENDARS}
@@ -780,7 +810,8 @@ class SyncEngine:
         free = {k: w for k, w in plan.wants.items() if self.store.owned(k) is None or not self.store.owned(k).live}
         by_shape: dict[tuple, str] = {}     # by its words and times alone, as each block is looked up; its look apart
         for k, w in free.items():
-            by_shape.setdefault((w.cal, Block(w.title, w.start, w.end, w.all_day).words_hash()), k)
+            title = sync_plan.PLAIN_TITLES.get(w.role, w.title)
+            by_shape.setdefault((w.cal, hash_of(title, w.start, w.end, w.all_day)), k)
         now = iso(self.ledger.now())
         adopted, legacy = [], []
         # The old copier records href "" for each copy it makes itself (hand=0): it put it at its uid's
@@ -808,9 +839,9 @@ class SyncEngine:
             etag = block.etag or etags[cal].get(rid, "")
             if key is not None:
                 w = plan.wants[key]
-                # One that already looks as the want does is kept as it is; else its look is put right once.
-                said = want_hash(w) if look_of(w) == block.look(w.free) else h
-                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, w.title,
+                # One that already is as the want is, is kept as it is; else its name and look are put right once.
+                said = want_hash(w) if w.title == block.title and look_of(w) == block.look(w.free) else h
+                adopted.append(OwnedRow(key, cal, rid, href if cal == FAMILY else "", etag, 0, w.role, block.title,
                                         w.start, w.end, w.all_day, w.source, w.day, LIVE, now, said))
             else:
                 legacy.append(OwnedRow(f"legacy|{cal}|{rid}", cal, rid, href if cal == FAMILY else "", etag, 0,

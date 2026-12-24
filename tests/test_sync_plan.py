@@ -311,7 +311,7 @@ def test_kids_block_only_over_work_hours(start, end, want):
     got = p.wants.get(k(KIDS, src))
     assert (got and (got.start, got.end)) == (want if want else None)
     if got:
-        assert (got.cal, got.title, got.day, got.source) == (PERSONAL, "Busy (watching kids)", "2026-12-14", src.key)
+        assert (got.cal, got.title, got.day, got.source) == (PERSONAL, f"Watching kids ({src.title})", "2026-12-14", src.key)
 
 
 @pytest.mark.parametrize("flag", ["transparent", "cancelled", "ours"])
@@ -327,7 +327,7 @@ def test_unclassified_gives_maybe_busy_and_an_issue():
     p = run(family=[lunch, evening, nothing], classes={nothing.key: "none"})
     assert set(p.wants) == {k(MAYBE, lunch)}
     w = p.wants[k(MAYBE, lunch)]
-    assert (w.title, w.start, w.end) == ("Maybe busy (family)", at(14, 12), at(14, 13))
+    assert (w.title, w.start, w.end) == ("Maybe busy: Lunch thing", at(14, 12), at(14, 13))
     issue = p.issues[f"{UNCLASSIFIED}|{lunch.key}"]
     assert issue.due == at(14, 12)
     assert issue.detail == "Lunch thing on Mon Dec 14 at 12:00 PM isn't sorted yet, so it shows as maybe busy."
@@ -340,11 +340,11 @@ def test_attend_gets_block_and_drives():
     recital = fam("r", "Recital", at(15, 18), at(15, 19), GYM)
     p = run(family=[recital], classes={recital.key: "attend"})
     assert span(p, k(ATTEND, recital)) == (at(15, 18), at(15, 19))
-    assert p.wants[k(ATTEND, recital)].title == "Busy (family)"
+    assert p.wants[k(ATTEND, recital)].title == "Recital"
     assert span(p, k(DRIVE_THERE, recital, "there")) == (at(15, 17, 30), at(15, 18))   # 25 rounds to 30
     assert span(p, k(DRIVE_BACK, recital, "back")) == (at(15, 19), at(15, 19, 30))
-    assert p.wants[k(DRIVE_THERE, recital, "there")].title == "Busy (drive there)"
-    assert p.wants[k(DRIVE_BACK, recital, "back")].title == "Busy (drive back)"
+    assert p.wants[k(DRIVE_THERE, recital, "there")].title == "Drive to Recital"
+    assert p.wants[k(DRIVE_BACK, recital, "back")].title == "Drive back from Recital"
 
 
 def test_own_events_get_drives_but_not_calls_online_or_unanswered():
@@ -431,8 +431,8 @@ def test_school_runs_from_home():
     p = run(family=[school], classes={school.key: "school"}, now=DEC_14)
     assert span(p, k(SCHOOL_DROP, school, "drop")) == (at(16, 7, 45), at(16, 8, 15))
     assert span(p, k(SCHOOL_PICK, school, "pick")) == (at(16, 14, 45), at(16, 15, 15))
-    assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "Busy (school drop-off)"
-    assert p.wants[k(SCHOOL_PICK, school, "pick")].title == "Busy (school pickup)"
+    assert p.wants[k(SCHOOL_DROP, school, "drop")].title == "School drop-off"
+    assert p.wants[k(SCHOOL_PICK, school, "pick")].title == "School pickup"
     assert len(p.wants) == 2 and not p.issues
 
 
@@ -995,7 +995,7 @@ def _minutes(spans):
 
 
 def _main_and_this(personal, family, classes, drive, now=DEC_14):
-    """The run and drive blocks (every calendar) of main's planner (the installed release, read from git) and this one."""
+    """The run and drive blocks (every calendar) of main's planner (the installed release's, from its fixture) and this one."""
     from test_sync_plan_fuzz import _main_planner
     from harness import sync_plan as this
     got = []

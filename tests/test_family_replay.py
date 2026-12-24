@@ -5,12 +5,11 @@ loop with the drive dry run on write to Google exactly what the installed releas
 (method, title, start, end, read by read) and make exactly as many map lookups on the Family path. The
 dry run's own lookups (it looks his drives up) are counted apart and its writes for him are none. The
 release's own run is the fixture tests/tools/family_replay_main.json, made by
-tests/tools/family_replay.py --record from the release's tag or commit (never main): the CI checkout has
+tests/tools/family_replay.py --record from a copy of the release (never main): the CI checkout has
 no release to import (see that file).
 """
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -27,14 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
 import family_replay  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-# The installed release. The repository has no release tags (the CI checkout has none either), so the
-# commit is hard-coded with the tag name it will have: the last commit on main that changed harness/.
-INSTALLED_TAG = "harness-0.29.3"
-INSTALLED_COMMIT = "07561454a6976b54014239affc03f8dd9291333c"
-
-
-def _git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+# The installed release: the tag name it goes by and its commit, the last on main that changed harness/.
+# Both are labels in the fixture's header; the checkout needn't have either.
+INSTALLED_TAG = "harness-0.29.4"
+INSTALLED_COMMIT = "d087fa73165c239f580a2a61c48eac8043853fb1"
 
 
 def test_the_dry_run_writes_to_google_and_looks_up_exactly_what_the_installed_release_does(drives, monkeypatch):
@@ -63,9 +58,9 @@ def test_the_fixture_was_recorded_from_the_installed_release():
     named = header["release"].removeprefix("Harness ")
     assert named in changelog_versions((ROOT / "harness" / "CHANGELOG.md").read_text(encoding="utf-8"))[1:]
     assert header["tag"] == f"harness-{named}"
-    shown = _git("show", f"{header['commit']}:harness/config.yaml")
-    if shown.returncode == 0:
-        assert f'\nversion: "{named}"\n' in shown.stdout
+    # And its planner's fixture is that version's, the very file recorded.
+    assert family_replay.PLANNER.name == f"sync_plan_{named.replace('.', '_')}.py"
+    assert "def plan(" in family_replay.release_planner()
 
 
 def test_the_fixture_is_the_newest_release_where_tags_exist():

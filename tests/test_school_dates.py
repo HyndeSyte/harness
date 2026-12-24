@@ -1106,3 +1106,21 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     assert len(family(s)) == 15
     get(s, "School Mint", "Mint day Jan 27.", item("Mint day", "2027-01-27"))
     assert len(family(s)) == 15 and any("more than I add" in t for t, _ in told(s))
+
+
+def test_a_block_on_gmail_is_no_second_event_unless_family_cant_be_read(s, monkeypatch):
+    """The sync's block carries its Family event's name: it says nothing Family doesn't."""
+    def there():
+        return sorted(t for t, _ in s.md._on_day(GMAIL, date(2026, 11, 12)))
+
+    def put(uid, title, **private):
+        s.google.events[uid] = {"id": uid, "status": "confirmed", "etag": '"1"', "summary": title,
+                                "start": {"dateTime": "2026-11-12T16:00:00-05:00"}, "end": {"dateTime": "2026-11-12T17:00:00-05:00"},
+                                "extendedProperties": {"private": private}}
+    put("hs" + "1" * 32, "Drive to Parent conference", harness="onesync", sync_key="drive_there|family|a|")
+    put("his", "Parent conference")
+    put("hb" + "2" * 32, "Appt: Checkup", harness="mail_dates")        # a date from his mail still counts
+    seed(s, "Conference", "DTSTART:20261112T210000Z", "DTEND:20261112T220000Z")
+    assert there() == ["Appt: Checkup", "Conference", "Parent conference"]
+    monkeypatch.setattr(s.md.family, "items_between", lambda *a, **k: None)
+    assert there() == ["Appt: Checkup", "Drive to Parent conference", "Parent conference"]

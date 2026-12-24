@@ -229,6 +229,18 @@ Rules:
 9. **Determinism:** the same inputs always give the same wants. There is no randomness and no clock.
 10. **Times are compared in UTC** (0.28.1), never by the wall clock of one zone: in the hour repeated
    when summer time ends, 1:15 the second time is after 1:30 the first time.
+11. **Names** (`sync_plan._block`; the owner's decision of Dec 2): a block on Gmail is named for its event (`TITLES`),
+   and one over a Family event carries its place. The old words above (`PLAIN_TITLES`) are what an event marked
+   private, one from his mail or one with no name still gives, with no place and visibility private. Free or busy is
+   the block's own field (`Want.free`), never read from its title. A name or a place is shown whole or not at all
+   (`_shared`): no part of one is ever cut out. One with a link, an address to write to, a number that isn't plainly a
+   time, a date or a street, any word for a password, a word for a lock, Wi-Fi, a PIN or a code with any digit between
+   the same commas but a clock time's or a date's (a house number too), or with a word told as its value ("code: x",
+   "PIN is x", "door code x", "PIN x!", or "gate x" as the last part after a comma, a dash or a bracket), or a word
+   for a booking or a payment with something like its code beside it, gives the old words (a place: nothing, as one
+   with a "#" after a number). Such a word alone, but a password's, is an ordinary name, and a bare "Gate bluebird",
+   "PIN bluebird" or "Lockbox 3/14" is shown: nothing marks it as a secret. A name the reader cut at 80 characters
+   gives the old words too. A date this App put on Family from his mail, by itself or on his tap, is from his mail.
 
 ## Store (`sync_store.py`): tables added to `ledger.SCHEMA` with `CREATE TABLE IF NOT EXISTS`
 
@@ -236,7 +248,8 @@ Rules:
 - `sync_cursor(cal PRIMARY KEY, token, ctag, full_at, complete)`.
 - `sync_owned(key PRIMARY KEY, cal, ext_id, href, etag, gen, role, title, start, end, all_day,
   source, day, state, written_at, written_hash)`. state is `live` or `gone`. `written_hash` is the
-  hash of what we last wrote, so a hand edit is seen as a mismatch.
+  hash of what we last wrote, so a hand edit is seen as a mismatch. Place, privacy and shown-as are in it
+  only when they aren't the old look, so older hashes still hold.
 - `sync_journal(id INTEGER PRIMARY KEY, key, cal, op, ext_id, gen, state, before, after, at, fence)`.
   op is create, update or delete. state is planned, sent, confirmed, readback, failed or unknown.
 - `sync_exception(role, day, source, why, at, PRIMARY KEY(role, day, source))`.
@@ -251,6 +264,13 @@ Rules:
   - A want with no owned row: create.
   - An owned row whose live block differs from the want, by `written_hash` or by the block as
     read: update back to the want. The owner decided that derived blocks are owned.
+    An update is a PATCH: his note, colour or alert on a block stays. A change of name or look alone goes
+    ten a cycle, soonest first (`paced`); a move never waits. One that hides a name (`hides`) goes before all
+    else, also past an unreadable event or for one that is itself unreadable and marked private,
+    and again at the reads of Gmail until one shows it gone (up to 5 minutes apart when it keeps failing).
+    A named block he made private himself stays private (`Op.marked`); its words and times are still the sync's.
+    An old-worded block he set a place, a privacy or a shown-as on is left until its event moves.
+    Adoption matches the old words, and the block is then renamed where it is.
   - An owned row with no want: delete, but only if its source is proven gone or its want has a
     rule reason (the source moved out of class, an exception, or past). The engine passes `proof`.
   - An owned Personal row whose block was deleted by hand (a tombstone for our id): no op. The

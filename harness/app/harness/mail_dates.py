@@ -1590,13 +1590,14 @@ class MailDates:
     def _on_day(self, address: str, day: date, skip=frozenset()) -> list[tuple[str, datetime | None]] | None:
         """(title, start) of everything that day on Gmail and Family: ours too, since a note he
         moved there by hand counts. None when Gmail can't be read; Family is a help, so a Family
-        that can't be read is just left out."""
+        that can't be read is just left out. A block of Harness's carries its Family event's name, so it
+        counts only then, in that event's place."""
         start = datetime.combine(day, datetime.min.time(), ZoneInfo(self.tz))
         end = start + timedelta(days=1)
         events = self.google.events_between(address, start, end)
         if events is None:
             return None
-        out = [(e.get("summary") or "", _start_of(e)) for e in events if e.get("status") != "cancelled"]
+        out, read = [], None
         try:
             read = self.family.items_between(start, end, self.tz) if self.family is not None else None
             for item in (read.items if read is not None else []):
@@ -1606,7 +1607,10 @@ class MailDates:
                 out.append((o.summary, o.start if isinstance(o.start, datetime) else None))
         except Exception as e:                     # never a stop
             log.warning("mail dates: Family read failed: %s", type(e).__name__)
-        return out
+            read = None
+        whole = read is not None and not read.unreadable
+        return [(e.get("summary") or "", _start_of(e)) for e in events if e.get("status") != "cancelled"
+                and not (whole and _block_or_own(e, frozenset()))] + out
 
     def _there(self, row, on_day: list[tuple[str, datetime | None]]) -> bool:
         """Already on his calendar: a name in common, or, for a date with a time, anything that
