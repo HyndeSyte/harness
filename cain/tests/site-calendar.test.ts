@@ -49,8 +49,7 @@ async function setup() {
   };
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const log = (l: string) => { logs.push(l); };
-  const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: () => store.talk.key(store.talkLive()),
-    sealedFor: { load: () => store.calendarFor(), save: (ids) => store.saveCalendarFor(ids) },
+  const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: () => store.talk.key(store.talkLive()), store,
     signer: () => (w.signer ? { key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") } : null) });
   const calendar = make();
   const answers = (c: SiteCalendar) => new SiteAnswers({ link: r.link as any, load: () => r.state(), store, now: () => t.now, fetch: fetch as any, tokens, log, calendar: c });

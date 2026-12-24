@@ -381,7 +381,7 @@ const siteStore = new SiteStore(DIR);
 // His calendar goes up signed with the key that signs the snapshot (the feed's, in its uploader's folder; root reads it
 // for each parcel and keeps no copy).
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
-  key: () => siteStore.talk.key(siteStore.talkLive()), sealedFor: { load: () => siteStore.calendarFor(), save: (ids) => siteStore.saveCalendarFor(ids) },
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore,
   signer: () => {
     const b = readNoFollow(`${KEY_DIR}/surface.key`, 4096);
     if (typeof b === "string") return null;
@@ -568,7 +568,6 @@ else if (requests.recoveredFrom) console.log(`[cain] link: its record of the spe
 const ops = new SignedOps(requests, Date.now, (p) => RERUN_SAFE.has(p) && !stateStore.lost(),
   (p, s) => p === "/card" && s.status === 200 && stateStore.lost() > 0 && s.at <= stateStore.lost());
 // A body larger than any route takes is refused before it's read, signed or not (C1-7).
-// /calendar alone takes more (calendar.ts bodyMax).
 const MAX_BODY = 16_384;
 // Recorded, durably, at the specialist's first signed request: until then the run script keeps
 // every process of Cain's user stopped (3.12), so an old Harness's bare key never meets one.
@@ -632,8 +631,7 @@ Bun.serve({
         const res = url.pathname === "/health" ? health(true) : await route(req, url, "specialist", raw);
         return signed(res.status, await res.text());
       }
-      // His calendar is never on disk, so it is taken outside the record of operations. A repeat does no harm: older
-      // days never take newer ones' place.
+      // Never on disk, so outside the record of operations. A repeat does no harm: older days never replace newer.
       if (url.pathname === CALENDAR_PATH) { const a = siteCalendar.take(raw); return signed(a.status, a.body); }
       // Each operation once (SignedOps): done, its stored answer; still running, the first's
       // answer; received but never done, reconciled, never simply repeated.

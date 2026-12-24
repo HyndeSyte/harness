@@ -164,8 +164,7 @@ export class SiteStore {
     const d = readJson<unknown>(this.devicesPath, null);
     return Array.isArray(d) && d.every((x) => isDeviceId(x?.id) && Number.isFinite(x.last_used));
   }
-  // The ids the calendar parcel at the site may be sealed for (calendar.ts): ids only, nothing of the calendar. None
-  // before the first; null when it can't be read.
+  // The device ids the site's calendar parcel may be sealed for (calendar.ts); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
   calendarFor(): string[] | null {
     const f = existsSync(this.calendarForPath) ? readJson<unknown>(this.calendarForPath, null) : [];
@@ -250,7 +249,7 @@ export interface SiteDeps {
   // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
   relay?: (text: string) => void;
   // His calendar (calendar.ts): told the devices he has added, each with its box key, at every write and after every poll.
-  // Null when that list can't be read: nothing new is sealed then, so the site tells nobody "not a device".
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out.
   calendar?: { devices: (boxes: Record<string, string> | null) => void };
 }
 
