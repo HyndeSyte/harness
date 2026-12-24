@@ -1112,7 +1112,7 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
 
 def test_when_only_the_sender_says_school_it_is_family_or_nothing_never_gmail(g):
     """Second review round: an unclear school-type sender gets Family and Skip only."""
-    rig_mail(g, [msg(1, "Bake sale", "Hello families!\nThe sale is Nov 20.", "Riverside School <news@riverside-school.example>")],
+    rig_mail(g, [msg(1, "Bake sale", "Hello Riverside School families!\nThe sale is Nov 20.", "Riverside School <news@riverside-school.example>")],
              {"Bake sale": [{"what": "Bake sale", "date": "2026-11-20", "kind": "event"}]})
     g.md.school.children = lambda: ["Wren"]
     g.md.to_family = lambda *a: True

@@ -24,23 +24,22 @@ log = logging.getLogger(__name__)
 MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from it, added in a day
 FAR = timedelta(days=180)             # for a date with no year
 TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
-UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days", "soon"}]: see _unread
-_WHY = {"private": "Not read, as it has something private about school in it", "failed": "I couldn't read this email",
+UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days"}]: see _unread
+_WHY = {"private": "Not read, as it has something private in it", "failed": "I couldn't read this email",
         "one": "This email from school isn't plainly to all families, so it wasn't sent to be read",
         "named": "This email names one of your children, so it wasn't sent to be read",
         "undated": "This school email is about today or a week, or says something is off or moved, but gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details"}
-_UNSET = ("School emails stay on the Pi, unread, while this App doesn't have your children's first names (its option "
-          "<b>children</b>). Nothing from them goes on a calendar.")
-_FOLDED, _UNSET_SAID = "mail_unread_folded", "mail_children_unset_said"     # when each was last said
-# Words that leave a day open (_held), the start of a sentence on the one before it, and words on every day in an email.
-_IF = re.compile(r"(?i)\b(?:if|unless|whether|provid(?:ed|ing)|assuming|depend\w*|in case|as long as|might|could|maybe|perhaps|"
-                 r"likely|probabl[ey]|possibl[ey]|expected|propos\w+|hop(?:e|ing) to(?! see)|tentativ\w*|provisional\w*|"
-                 r"(?:rain|snow|back-?up|make-?up) ?(?:date|day)s?|weather|pending|subject to|unconfirmed|t\.?b\.?[acd]|"
-                 r"to be (?:confirmed|announced|determined|decided)|(?-i:may)|may (?=be|change|move|need|have))\b")
-_IT = re.compile(r"(?i)\W*(?:it|they|this|that|these|those|both)\b")
-_ALL = re.compile(r"(?i):$|\b(?:dates|events|schedule|calendar|plans)\b")
+_UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then every school email "
+          "stays on the Pi, unread, and so does any other with a private word in it. Nothing from them goes on a calendar.")
+_FOLDED, _ASKED = "mail_unread_folded", "mail_children_asked"     # when each was last said
+# Words that leave a day open. One anywhere in the email, on this day or not, and its dates ask.
+_IF = re.compile(r"(?i)\b(?:if|unless|whether|until|once|provid(?:ed|ing)|assuming|depend\w*|in case|as long as|might|could|would|should|"
+                 r"may(?! \d)|maybe|perhaps|likely|probabl[ey]|possibl[ey]|expect\w*|estimat\w*|propos\w+|hop(?:e|es|ing|efully)|"
+                 r"plan(?:s|ned|ning)?|aim(?:s|ing)?|intend\w*|tentativ\w*|provisional\w*|draft|(?:rain|snow|back-?up|make-?up) ?(?:date|day)s?|"
+                 r"weather|permitting|pending|await\w*|approv\w*|subject to|(?:un)?confirm\w*|t\.?b\.?[acd]|"
+                 r"to be (?:announced|determined|decided)|yet|not (?:sure|certain|final))\b")
 GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
@@ -228,18 +227,7 @@ def stated(text: str, day: date, at: str, today: date, what: str = "", others=()
         times = _times(part)
         if row and names(what) and names(what) <= names(part) and "?" not in times and (at in times if times else not at):
             hits.append(day - today <= FAR or any(m[8] or m[9] for m in own))
-    return hits == [True] and not _held(parts, day, what)
-
-
-def _held(parts, day: date, what: str) -> bool:
-    """Whether anything conditional stands by this day: in a sentence or line that gives it or names the thing, in one
-    after it that goes on about it, in a heading, or in one on all the dates."""
-    names, on = mail_dates._names(what), False
-    for p in [p for p, _ in parts if p]:
-        on = bool(names & mail_dates._names(p) or any(_is(m, day) for m in _DATE.finditer(p)) or on and _IT.match(p))
-        if _IF.search(p) and (on or _ALL.search(p)):
-            return True
-    return False
+    return hits == [True] and not _IF.search(f"{subject}\n{text}")
 
 
 def listed(option, sender: str) -> tuple[bool, int]:
@@ -337,30 +325,27 @@ class SchoolDates:
         return self._trusted(mail_dates.sender_of(m.sender))
 
     def _unread(self) -> None:
-        """Emails no model read that he should know of (mail_dates._collect keeps them in UNREAD): each said once. One
-        about today or tomorrow, or with something off, is said at once; the rest in one message a day. While the children's
-        names aren't in the option, one line a week stands for all of them."""
+        """Emails no model read that he should know of (mail_dates._collect keeps them in UNREAD), each said once: at once
+        when its day is, or may be, today or tomorrow, else in the day's one message. While the children's names
+        aren't in the option, he's asked for them once a week, and that stands for all school mail."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return
-        rest = [u for u in kept if u["why"] != "unset"]
+        rest, due = [u for u in kept if u["why"] != "unset"], self.ledger.get_meta(_FOLDED) != self.today
         near = {self.today, (self.local + timedelta(days=1)).date().isoformat()}
-        now = [u for u in rest if u["soon"] or near & set(u["days"])]
-        left, said = [u for u in rest if u not in now], self.ledger.meta_time(_UNSET_SAID)
-        fold = left if self.ledger.get_meta(_FOLDED) != self.today else []
-
-        def shown(u):
-            return (f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
-                    + (f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else ""))
+        now, asked = [u for u in rest if due or not u["days"] or near & set(u["days"])], self.ledger.meta_time(_ASKED)
         with self.ledger.tx() as db:
-            if len(rest) < len(kept) and (said is None or self.ledger.now() - said >= timedelta(days=7)):
-                self.ledger.set_meta(_UNSET_SAID, iso(self.ledger.now()), db)
+            if not self.children() and (asked is None or self.ledger.now() - asked >= timedelta(days=7)):
+                self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
-            for part in [[u] for u in now] + [fold[i:i + 5] for i in range(0, len(fold), 5)]:    # five fit in one message
-                self._say("\n\n".join(map(shown, part)) + "\n\nNone of this went on a calendar.", db)
-            if fold:
+            for i in range(0, len(now), 5):        # as many as fit in one message
+                self._say("\n\n".join(
+                    f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
+                    + (f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
+                    for u in now[i:i + 5]) + "\n\nNone of this went on a calendar.", db)
+            if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
-            self.ledger.set_meta(UNREAD, json.dumps([] if fold else left), db)
+            self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)
 
     def _names(self, text: str) -> frozenset[str]:
         """The words that say which thing, and any number (Grade 2 isn't Grade 3)."""

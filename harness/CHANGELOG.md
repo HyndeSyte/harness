@@ -3,10 +3,10 @@
 ## 0.29.16
 
 - **Less of your mail leaves the Pi.** An email goes to a model only when it gives a day that may be still to come, as a date or in words like "tomorrow" or "Monday". Only its subject, the day it was sent and its own words go. Who sent it, addresses, links, attachments, signatures, quoted emails and a video call's link or passcode don't. Before, who sent it, the subject and the first 5,000 characters went, unchecked.
-- **School mail stays on the Pi unless it was plainly written to many,** which means it opens with a greeting to a group, like "Dear families". One to a single family stays, whatever it says.
-- **An email that names one of your children stays on the Pi too,** whoever sent it, and so does school mail with a private word like "absent" or "nurse". The first names come from a new option, `children`. While it's empty, no school mail leaves, and you get one line a week that says so.
-- **An email that stays and has a day in it isn't dropped.** You get its subject, its sender and the day. One message a day holds them all, unless it's about today or tomorrow.
-- **A school date with anything conditional by it always asks first,** like "if the hall is free", "tentative" or "rain date". Code decides that, not the model.
+- **School mail stays on the Pi unless it was plainly written to many,** which means it opens with a greeting that names the group, like "Dear Grade 2 families". One that opens "Dear parents" or "Hi all" stays, since a teacher can greet one family that way.
+- **An email that names one of your children stays on the Pi too,** whoever sent it, and so does school mail with a private word like "absent" or "nurse". The first names come from a new option, `children`. While it's empty, no school mail leaves, nor any other with a private word, and you're asked for the names once a week.
+- **An email that stays and has a day in it isn't dropped.** You get its subject, its sender and the day. One message a day holds them all, unless the day is, or may be, today or tomorrow. This covers any email whose only day is in a quoted email, a signature or a video call's details.
+- **A school date asks first when anything in its email is conditional,** like "if", "should", "tentative" or "rain date", wherever it stands. Code decides that, not the model.
 - **Every email from a sender in `school_senders` is looked at,** whatever its subject. Before, one with a subject like "Hats" was passed over without a word.
 - **With `mail_dates` off, no email is read for dates and none is sent.** Before, off only stopped the writing.
 - **One email that can't be read no longer holds up the mail after it.** After three tries it's passed over, and you're told once.

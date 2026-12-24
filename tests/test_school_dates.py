@@ -29,8 +29,8 @@ def item(what, day, time="", *, kind="event", school=True, sure=True, moved=Fals
             "sure": sure, "cancelled": cancelled, "was": was}
 
 
-def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain", hello="Hello families!"):
-    """One email, as Gmail gives it. It opens as a school's to all families does, unless `hello` says otherwise: any other
+def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain", hello="Hello Maple School families!"):
+    """One email, as Gmail gives it. It opens as a school's to all its families does, unless `hello` says otherwise: any other
     school email stays on the Pi (test_mail_gate.py)."""
     hello = hello and (f"<p>{hello}</p>" if kind == "html" else f"{hello}\n\n")
     domain = frm.rpartition("@")[2]

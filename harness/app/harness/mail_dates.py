@@ -65,7 +65,7 @@ import os
 import re
 import ssl
 from concurrent.futures import Executor, Future
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
@@ -875,7 +875,7 @@ class Read:
     error: str = ""
     stuck_uid: int = 0                     # the message it stopped on, to count its tries
     passed: list | None = None             # messages given up on after MAX_TRIES
-    unread: list = field(default_factory=list)   # those and any kept here: school_dates._unread
+    unread: tuple = ()                     # those and any kept here: school_dates._unread
     more: bool = False                     # stopped at a cap with mail left: read again at once
     skipped: int = 0                       # mail of a kind he said no to (SKIP_KINDS), for the log only
     skipped_list: list | None = None       # fifteenth round: {"sender", "subject", "rule"} each, for the status page
@@ -1167,8 +1167,8 @@ class MailDates:
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
                     if why:
-                        r.unread.append({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
-                                         "days": [d.isoformat() for d in days], "soon": mail_gate.soon(m.own)})
+                        r.unread += ({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
+                                      "days": [d.isoformat() for d in days]},)
                     r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
             else:
@@ -1196,7 +1196,7 @@ class MailDates:
     def _gate(self, fetch, m: Message, today: date) -> tuple[bool, str, list[date]]:
         """_days, once the email is fetched. Whatever goes wrong in it is this email's trouble: "failed"."""
         try:
-            fetch(m)
+            m.text = fetch(m)
             return self._days(m, today)
         except Exception as e:
             if _mailbox_down(e):
@@ -1212,12 +1212,12 @@ class MailDates:
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
             words, children = f"{m.subject}\n{m.own}", self.school.children()
-            why = "private" if school and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
+            why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
             return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
         if school and mail_gate.undated(title, m.own, m.sent):
             return False, "undated", []
-        days = mail_gate.coming(m.lines, today)
-        return False, "below" * bool(days or school and mail_gate.spoken(m.lines, m.sent)), days
+        days, given = mail_gate.ahead(m.lines, m.sent, today)
+        return False, "below" * given, days
 
     def _invites_in(self, box, m: Message, r: Read) -> None:
         """0.28.0: in the worker, an email's invitation updates (imip.py), read only when it carries a calendar part.
@@ -1464,7 +1464,7 @@ class MailDates:
                 self.ledger.event("mail_passed", {"subject": subject}, db=db)
             if r.unread and self.writes_on():
                 kept = json.loads(self.ledger.get_meta(school_dates.UNREAD) or "[]")
-                self.ledger.set_meta(school_dates.UNREAD, json.dumps(kept + r.unread), db)
+                self.ledger.set_meta(school_dates.UNREAD, json.dumps([*kept, *r.unread]), db)
             self.ledger.set_meta("mail_more", "1" if r.more and not r.error else "", db)
             self.ledger.event("mail_read", {"sent": r.sent_to_engine, "found": len(r.found),
                                             "skipped": r.skipped}, db=db)

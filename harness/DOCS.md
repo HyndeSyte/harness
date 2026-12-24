@@ -1524,22 +1524,25 @@ which day ("Monday", "next Thursday", "on Wednesdays", "within 30 days", "the 9t
 
 An email about the children at school has to pass three more checks, and stays here if it fails one:
 
-- **It was written to many.** The first greeting in its first five lines is to a group: "Dear families", "Hello everyone",
-  "Hi Grade 2 parents". "Hi" and a name, or no greeting at all, stays. A mailing list's marks in an email don't count, since a
-  note about one child's absence can carry them too.
-- **It names none of your children.** List their first names in the `children` option. This check covers all other mail too.
+- **It was written to many.** The first greeting in its first five lines names a group: "Dear Grade 2 families", "Hi everyone in
+  Room 4", "Hello all families". "Dear parents", "Dear families", "Hi all" or a name stays, since a teacher can greet one
+  child's parents that way. So does an email with no greeting. A mailing list's marks in an email don't count, since a note
+  about one child's absence can carry them too.
+- **It names none of your children.** List their first names in the `children` option. A longer form of a listed name counts too, but a short one
+  has to be listed itself. This check covers all other mail too.
   While the option is empty, no school email leaves the Pi. The option is never shown in a message, on the status page or in the log.
   A line about an email does give its own subject, with a name if one is in it.
-- **It has no private word,** like absent, struggling, an evaluation, upset, ill or nurse. Such a list can't be complete, so
-  it's only the second lock.
+- **It has no private word,** like absent, behind, struggling, an evaluation, upset, ill, nurse or unpaid. Such a list can't be
+  complete, so it's only the second lock. While `children` is empty, this check covers all other mail too, your own doctor's
+  included.
 
 Any email from a sender in `school_senders` counts as school mail, and is looked at whatever its subject.
 
 **What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it gives,
 and nothing from it goes on a calendar. So does a school email that gives no day to come but says something is off or moved, or
-is about today or a week, and any email whose only day is in a part that's taken out below. One about today or tomorrow, or
-with something off, is said at once. The rest come in one message a day. While `children` is empty, one line a week
-stands for all school mail with a day in it.
+is about today, a week or a holiday, and any email, about school or not, whose only day is in a part that's taken out below. One
+whose day is today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're
+asked for the names once a week, and that stands for all school mail with a day in it.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
 addresses, links, attachments, the signature, a disclaimer and an older email quoted below are taken out first, and so is any
@@ -1604,8 +1607,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   never passed over: both go on from one email, and from two emails a card asks.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
-- Nothing conditional stands by the date: a word like "if", "may", "tentative", "to be confirmed", "weather" or "rain date" in
-  its own line, in a sentence that names the event or goes on about it, in a heading, or in a sentence on all the dates.
+- Nothing in the email is conditional: no word like "if", "may", "should", "tentative", "to be confirmed", "weather" or "rain
+  date" anywhere in it, also when it's about something else.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
