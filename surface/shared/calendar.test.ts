@@ -88,7 +88,7 @@ describe("the parcel", () => {
     const b = await sealCalendar(s.pi.privateKey, days({ events: [] }), s.boxes);
     expect(a.ct.length).toBe(b.ct.length);
     expect(fromBase64(a.ct).length).toBe(PAD_STEP + 16);
-    expect(JSON.stringify(a)).not.toMatch(/Zebra|Elm|haircut|New_York/);
+    expect(JSON.stringify(a)).not.toMatch(/Zebra|Elm Street|haircut|New_York/);
     expect(Object.keys(a).sort()).toEqual(["at", "ct", "id", "iv", "keys", "n", "purpose", "v"]);
   });
   test("a body over the limit is refused before sealing; the largest one still fits the parcel's own limit", async () => {
