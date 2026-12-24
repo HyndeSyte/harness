@@ -185,7 +185,7 @@ test("his site's calendar: said once with its cause and nothing asked of him, tr
   w.run("tick"); w.run("tick"); w.run("tell", "site-calendar", cause);
   expect(w.lines("bot")).toEqual([`push|**Your site's calendar isn't updating** It still shows the days as of its last update (${cause}). The App keeps trying, and you hear once it works again.`]);
   expect(w.run("clear", "sitecalendar").exitCode).toBe(0); w.run("clear", "sitecalendar");
-  expect(w.lines("bot").slice(1)).toEqual(["quiet|The calendar on your site is up to date again."]);
+  expect(w.lines("bot").slice(1)).toEqual(["quiet|Cain's App can update the calendar on your site again."]);
   expect(w.lines("ha")).toEqual(["on site-calendar", "clear site-calendar"]);
 }, 30_000);
 
@@ -210,6 +210,50 @@ test("his site's calendar waits for 9 AM, but not when a device he removed is st
   // Removed at night, while the other cause stands: said at once, and the other says nothing over it.
   expect([at("23", "tell", "site-calendar", REMOVED), at("23", "tell", "site-calendar", LATE), at("9", "tick")]).toEqual([2, 2, 2]);
   expect(w.lines("bot")).toEqual([expect.stringContaining(LATE), expect.stringContaining(REMOVED)]);
+}, 60_000);
+
+// Cain 0.35.22, from the second review of the link's half.
+test("his site's calendar: held at night and over before morning, neither its start nor its end is said anywhere", () => {
+  const w = world();
+  w.env.NOTICE_HOUR = "22"; expect(w.run("tell", "site-calendar", LATE).exitCode).toBe(0);
+  w.env.NOTICE_HOUR = "23"; expect(w.run("clear", "sitecalendar").exitCode).toBe(0);
+  w.env.NOTICE_HOUR = "9"; w.run("tick");
+  expect([w.lines("bot"), w.lines("ha")]).toEqual([[], []]);
+}, 60_000);
+test("his site's calendar: a removal that is over goes back to the other cause with no new message, and the next removal is told again", () => {
+  const w = world({ ha: false });
+  for (const cause of [UNREAD, REMOVED, UNREAD]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining(UNREAD), expect.stringContaining(REMOVED)]);
+  w.env.NOTICE_HOUR = "23"; w.run("tell", "site-calendar", REMOVED);
+  expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(REMOVED)]);
+}, 60_000);
+// From the third review of the link's half.
+test("his site's calendar: a removal stays the cause over a late update, and gives way only to a list that can't be read", () => {
+  const w = world({ ha: false }), state = join(w.d, "c1", "notice.d", "sitecalendar");
+  for (const cause of [LATE, REMOVED, LATE]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  expect(readFileSync(state, "utf8")).toContain(REMOVED);
+  // Still the removal, so the same one again is no new message, and at night it isn't held for the morning.
+  w.env.NOTICE_HOUR = "23"; expect(w.run("tell", "site-calendar", REMOVED).exitCode).toBe(0); w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining(LATE), expect.stringContaining(REMOVED)]);
+  expect(w.run("tell", "site-calendar", UNREAD).exitCode).toBe(0);
+  expect(readFileSync(state, "utf8")).not.toContain(REMOVED);
+  // The words that say nobody is known to be off the list are let in like the removal's.
+  const { UNSURE } = require("../rootfs/opt/cain/link/calendar");
+  expect(w.run("tell", "site-calendar", UNSURE).exitCode).toBe(0);
+  expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(UNSURE)]);
+}, 60_000);
+test("the answers alarm goes to Home Assistant once: tried again when missed, not after a day", () => {
+  const w = world({ bot: "none" }), curl = join(w.d, "bin", "curl"), works = readFileSync(curl, "utf8");
+  writeFileSync(curl, "#!/bin/bash\nexit 1\n", { mode: 0o755 });
+  expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
+  writeFileSync(curl, works, { mode: 0o755 });
+  w.run("tick");
+  expect(w.lines("ha")).toEqual(["on site-answers"]);
+  const state = join(w.d, "c1", "notice.d", "siteanswers"), s = readFileSync(state, "utf8");
+  writeFileSync(state, s.replace(/^sent \d+$/m, `sent ${Math.floor(Date.now() / 1000) - 2 * 86_400}`));
+  w.run("tick");
+  expect(w.lines("ha")).toEqual(["on site-answers"]);
 }, 60_000);
 
 // Cain 0.35.21: the tick retries what is in GROUPS_ALL only, and "siteanswers" had been left out.
