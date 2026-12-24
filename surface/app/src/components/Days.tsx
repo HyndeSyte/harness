@@ -7,7 +7,8 @@ import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { FontScale, T } from "./Text";
 
-const unread = Platform.OS === "web" ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
+const web = Platform.OS === "web";
+const unread = web ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
 
 // The one pill: a Family event. His own carry none, and it never names a person: the data doesn't know who.
 function Family() {
@@ -26,15 +27,18 @@ function Row({ e, day, next, now }: { e: Entry; day: Day; next: Entry | null; no
   const scale = useContext(FontScale);
   const [at, to] = times(e, day);
   const [on, leave, both] = [mark(e, day, next, now), leaveLine(e, now), clash(e, day)];
+  const said = spoken(e, day, next, now);
   const up = e === next;
   // With large text the time stands over the title, so neither is squeezed.
   const tall = scale > 1.2;
   return (
-    // A screen reader gets one line that says it all, and none of the drawn pieces.
-    <View role="listitem" testID={`event-${e.k}`} style={[up ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }], tall ? styles.tall : null]}>
-      <T style={styles.spoken} testID="spoken">
-        {spoken(e, day, next, now)}
-      </T>
+    // A screen reader gets one line that says it all and none of the drawn pieces: text on the web, the row's label in an app.
+    <View {...(web ? null : { accessible: true, accessibilityLabel: said })} role="listitem" testID={`event-${e.k}`} style={[up ? [styles.next, elevate(theme, 2)] : [styles.row, { borderColor: theme.line }], tall ? styles.tall : null]}>
+      {web ? (
+        <T style={styles.spoken} testID="spoken">
+          {said}
+        </T>
+      ) : null}
       <View {...unread} style={tall ? styles.title : styles.time}>
         <T variant="subheadStrong" style={styles.digits}>
           {at}

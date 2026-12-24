@@ -52,7 +52,7 @@ export function Screen({
   barTitle?: string;
   heading: (board: Board) => string;
   sub?: (board: Board) => string;
-  // A page with data of its own says that data's state in place of the board's.
+  // The state of a page's own data, said in place of the board's. null: nothing is wrong with it. Left out: the board's.
   note?: ReturnType<typeof notice>;
   emptyHeading?: string;
   children: (board: Board) => ReactNode;
@@ -67,7 +67,7 @@ export function Screen({
   });
   const barH = insets.top + BAR;
   const { board, condition, reason, now, refresh, refreshing } = state;
-  const note = own === undefined || !board ? notice(condition, reason, board?.madeAt ?? null, now) : own;
+  const note = own || (own === null && board) ? own : notice(condition, reason, board?.madeAt ?? null, now);
   const pull = useWebPull(scrollY, refresh);
   const wide = bordered(width, home);
 
