@@ -1,0 +1,75 @@
+# The five alerts: automations made from alert.yaml. Put the phone's own notify entity in.
+
+- alias: "Alert: Cain"
+  use_blueprint:
+    path: HyndeSyte/alert.yaml
+    input:
+      phone: notify.owner_phone
+      trouble: binary_sensor.cain_needs_a_look
+      waited: 30
+      told: input_boolean.told_about_cain
+      title: Cain
+      message: >-
+        Cain has stopped, or can't be read, since at least {{ since }}. In Home Assistant, open
+        Settings, Apps, Cain. If it is not running, tap Start. If it is, ask Cain to fix the
+        reading.
+      over_message: "It is over: Cain is running again."
+
+- alias: "Alert: Harness"
+  use_blueprint:
+    path: HyndeSyte/alert.yaml
+    input:
+      phone: notify.owner_phone
+      trouble: binary_sensor.harness_needs_a_look
+      waited: 30
+      told: input_boolean.told_about_harness
+      title: Harness
+      message: >-
+        Harness has stopped, or can't be read, since at least {{ since }}. In Home Assistant, open
+        Settings, Apps, Harness. If it is not running, tap Start. If it is, ask Cain to fix the
+        reading.
+      over_message: "It is over: Harness is running again."
+
+- alias: "Alert: Keeper"
+  use_blueprint:
+    path: HyndeSyte/alert.yaml
+    input:
+      phone: notify.owner_phone
+      trouble: binary_sensor.keeper_needs_a_look
+      waited: 30
+      told: input_boolean.told_about_keeper
+      title: Keeper
+      message: >-
+        Keeper has stopped, or can't be read, since at least {{ since }}. In Home Assistant, open
+        Settings, Apps, Keeper. If it is not running, tap Start. If it is, ask Cain to fix the
+        reading.
+      over_message: "It is over: Keeper is running again."
+
+- alias: "Alert: disk"
+  use_blueprint:
+    path: HyndeSyte/alert.yaml
+    input:
+      phone: notify.owner_phone
+      trouble: binary_sensor.disk_needs_a_look
+      waited: 10
+      told: input_boolean.told_about_disk
+      title: Home Assistant's disk
+      message: >-
+        Home Assistant's disk is 85 percent full or more, or can't be read, since at least
+        {{ since }}. Ask Cain to clear it or fix the reading this week.
+      over_message: "It is over: Home Assistant's disk has room again."
+
+- alias: "Alert: backups"
+  use_blueprint:
+    path: HyndeSyte/alert.yaml
+    input:
+      phone: notify.owner_phone
+      trouble: binary_sensor.backups_need_a_look
+      waited: 90
+      told: input_boolean.told_about_backups
+      title: Backups
+      message: >-
+        Backups are behind, or can't be read, since at least {{ since }}. In Home Assistant, open
+        Settings, System, Backups, tap Backup now and choose Automatic backup. If today's is
+        already there, ask Cain to fix the reading.
+      over_message: "It is over: backups are up to date again."
