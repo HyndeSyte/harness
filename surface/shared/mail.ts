@@ -3,11 +3,11 @@
 //
 // A matter is one thing owed, however many emails it runs over. What leaves the house, sealed for his own devices and
 // read by nobody else, the site's host included, is only what is named here: the sender's name, the newest email's
-// subject, and one line the judge wrote. Never an address, an email's text, a link, an attachment's name or a
+// subject, and one line the judge wrote. No field for an address, an email's text, a link, an attachment's name or a
 // mailbox's own id. The subject is the sender's own words, so it is kept out of every log, alarm and error, here and at
 // the sender: a problem names a field and a place. The page sends nothing to anyone and changes no mail; it only shows.
-import { canonical, isLine as oneLine, isPlainObject } from "./canonical";
-import { dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
+import { charCount, isLine as oneLine, isPlainObject } from "./canonical";
+import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
 export const MAIL_V = 1;
 export const PURPOSE_MAIL = "heycain-mail";
@@ -38,7 +38,7 @@ export interface Matter {
   w: (typeof WAITING)[number];
   n: (typeof IF_NOTHING)[number];
   since: string; // the day its first email came
-  by?: string; // its last day, when it has one
+  by?: string; // its last day, when it has one. It may be before `since`: a last notice for a day already gone
   subj?: string; // the newest email's subject as the sender wrote it, one line: how he knows the mail and finds it in his
   // mail app. Left out by the sender when it carries a link
   u?: true; // the judge isn't sure it needs him
@@ -59,21 +59,33 @@ export interface MailOwed {
 const MAIL_FIELDS = ["v", "made", "tz", "read", "stop", "items", "more"] as const;
 const MATTER_FIELDS = ["k", "what", "who", "w", "n", "since", "by", "subj", "u", "f", "st", "on", "why"] as const;
 
-// Text from outside reaches the page, which shows it as plain text: nothing that hides, reorders or leads away.
-const HIDDEN = /[\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/;
-const LINK = /:\/\/|www\./i;
-const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && v.trim() !== "" && !HIDDEN.test(v);
+// Text from outside reaches the page, which shows it as plain text. Refused in every line: a character that hides,
+// reorders or draws nothing, and what leads somewhere, read as a browser reads it (NFKC, and the full stops it takes for
+// a dot): a scheme, www., or a site or IPv4 host with a path, a query, a fragment or a port after it. A store's name, a
+// file's name and an address lead nowhere, and they are what a line or a subject is about ("Reply to Zebra.example"). A
+// sender's name has no at sign.
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u2800\uFFFC]/u;
+const START = "(?:^|[^\\p{L}\\p{N}])";
+const HOST = "(?:(?:[\\p{L}\\p{N}-]+\\.)+(?:xn--[\\p{L}\\p{N}-]+|\\p{L}{2,})|\\d{1,3}(?:\\.\\d{1,3}){3})";
+// A word, a colon and a letter with no space is a scheme, but for "Re:" and "Fwd:"; the ones named act on a number too.
+const SCHEME = `:\\/\\/|${START}(?!(?:re|fwd?):)[a-z][a-z0-9+.-]+:(?=[\\p{L}/\\\\?])|${START}(?:facetime|geo|mailto|sips?|sms|tel):(?=\\S)`;
+const LEADS = new RegExp(`${SCHEME}|${START}www\\.|${HOST}\\.?(?:[/\\\\]|[?#](?=[\\p{L}\\p{N}_=&%-])|:(?=\\d))`, "iu");
+const read = (v: string) => v.normalize("NFKC").replaceAll("\u3002", ".");
+const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && !HIDDEN.test(v);
+const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LEADS.test(read(v));
+const isWho = (v: unknown): v is string => isLine(v, WHO_MAX) && !LEADS.test(read(v)) && !read(v).includes("@");
+const isSubject = (v: unknown): v is string => isLine(v, SUBJECT_MAX) && !LEADS.test(read(v));
 const among = (list: readonly string[], v: unknown) => typeof v === "string" && list.includes(v);
 function matterProblem(m: unknown, last: string): string | null {
   if (!isPlainObject(m)) return "not a matter";
   if (typeof m.k !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(m.k)) return `k: not a key of ${KEY_LENGTH} characters minted at home`;
-  if (!isLine(m.what, WHAT_MAX) || LINK.test(m.what)) return `what: not one plain line of at most ${WHAT_MAX} characters`;
-  if (!isLine(m.who, WHO_MAX) || /[@\uFF20\uFE6B]/.test(m.who)) return `who: not a name of at most ${WHO_MAX} characters`;
+  if (!isWhat(m.what)) return `what: not one plain line of at most ${WHAT_MAX} characters`;
+  if (!isWho(m.who)) return `who: not a name of at most ${WHO_MAX} characters`;
   if (!among(WAITING, m.w)) return "w: not someone who can wait";
   if (!among(IF_NOTHING, m.n)) return "n: not something that can happen";
   if (!isDay(m.since) || m.since > last) return "since: not a day up to the day it was made";
-  if (m.by !== undefined && (!isDay(m.by) || m.by < m.since)) return "by: not a day from the day it came";
-  if (m.subj !== undefined && (!isLine(m.subj, SUBJECT_MAX) || LINK.test(m.subj))) return `subj: not one plain line of at most ${SUBJECT_MAX} characters`;
+  if (m.by !== undefined && !isDay(m.by)) return "by: not a day";
+  if (m.subj !== undefined && !isSubject(m.subj)) return `subj: not one plain line of at most ${SUBJECT_MAX} characters`;
   for (const k of ["u", "f"] as const) if (m[k] !== undefined && m[k] !== true) return `${k}: not true or left out`;
   if (m.st === undefined ? m.on !== undefined : !among(STATES, m.st) || !isDay(m.on) || m.on > last || m.on < m.since) return "st, on: not a state with its day, or neither";
   if (m.st === "left" ? !among(WHYS, m.why) : m.why !== undefined) return "why: not the reason a matter left, or on one that hasn't";
@@ -100,7 +112,7 @@ export function mailProblem(d: unknown): string | null {
     if (keys.has(m.k)) return `items[${i}]: a key twice`;
     keys.add(m.k);
   }
-  return mailBytes(d as MailOwed) > MAIL_BYTES_MAX ? `items: over ${MAIL_BYTES_MAX} bytes as sealed` : null;
+  return mailBytes({ ...d, items: d.items }) > MAIL_BYTES_MAX ? `items: over ${MAIL_BYTES_MAX} bytes as sealed` : null;
 }
 
 // Only the fields named above, at both levels: what the link seals, so a field nobody decided on never leaves the
@@ -110,7 +122,45 @@ export function onlyKnown(d: MailOwed): MailOwed {
   return { ...pick(d, MAIL_FIELDS), items: d.items.map((m) => pick(m, MATTER_FIELDS)) };
 }
 
-const mailBytes = (d: MailOwed) => new TextEncoder().encode(canonical(onlyKnown(d))).length;
+// The size a list has when sealed: its known fields only, as onlyKnown leaves them.
+const named = (o: object, fields: readonly string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => fields.includes(k)));
+const mailBytes = (d: { items: object[] }) => bodyBytes({ ...named(d, MAIL_FIELDS), items: d.items.map((m) => named(m, MATTER_FIELDS)) }).length;
+
+// What the page shows in place of a line or a name that can't be shown as it came.
+export const WHAT_UNSAID = "A mail needs you";
+export const WHO_UNSAID = "Name not shown";
+// What cleanMail changed, in matters by field, for the sender to log.
+export type Cleaned = Record<"subj_dropped" | "what_replaced" | "who_replaced" | "subj_cut" | "what_cut" | "who_cut", number>;
+// How every sender makes each matter's text fit to show, so one odd mail never refuses the whole list: breaks, tabs and
+// runs of spaces become one space, hidden characters go, and each line is cut to its length; a subject that still can't
+// be shown is left out; a name or a line that still can't is replaced by fixed words, and the matter stays. A missing
+// line or name, or anything else left wrong, is the sender's own fault, and mailProblem names it by field.
+export function cleanMail(d: MailOwed): { list: MailOwed; cleaned: Cleaned } {
+  const cleaned: Cleaned = { subj_dropped: 0, what_replaced: 0, who_replaced: 0, subj_cut: 0, what_cut: 0, who_cut: 0 };
+  if (!isPlainObject(d) || !Array.isArray(d.items)) return { list: d, cleaned };
+  const tidy = (v: string) => v.replace(/[\t-\r\x85\p{Z}]/gu, " ").replace(new RegExp(HIDDEN.source, "gu"), "").replace(/ +/g, " ").trim();
+  const items = d.items.map((m) => {
+    if (!isPlainObject(m)) return m;
+    const out: Matter = { ...m };
+    for (const [k, max, ok, instead] of [["what", WHAT_MAX, isWhat, WHAT_UNSAID], ["who", WHO_MAX, isWho, WHO_UNSAID], ["subj", SUBJECT_MAX, isSubject, ""]] as const) {
+      if (typeof m[k] !== "string") continue;
+      const all = tidy(m[k]);
+      const cut = Array.from(all).slice(0, max).join("").trim();
+      if (ok(cut)) {
+        out[k] = cut;
+        if (charCount(all) > max) cleaned[`${k}_cut`]++;
+      } else if (k !== "subj") {
+        out[k] = instead;
+        cleaned[`${k}_replaced`]++;
+      } else {
+        delete out.subj;
+        if (all) cleaned.subj_dropped++;
+      }
+    }
+    return out;
+  });
+  return { list: { ...d, items }, cleaned };
+}
 // How every sender makes a list fit: at most ITEMS_MAX matters and MAIL_BYTES_MAX bytes, the least pressing (the end)
 // left home and counted in `more` when still open. A list mailProblem passes but for its size comes back passing.
 export function fitMail(d: MailOwed): MailOwed {
@@ -134,5 +184,12 @@ export const MAIL: Road<MailOwed, typeof PURPOSE_MAIL> = {
   made: (d) => d.made,
 };
 export type MailParcel = Sealed<typeof PURPOSE_MAIL>;
-export const sealMail = (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now()) => seal(MAIL, inboxPriv, list, boxes, n);
+// A list is cleaned and fitted here, so a sender can't forget to; `said` is told what was cleaned, even when the list is
+// then refused. What it still refuses is thrown with a field and a place only (mailProblem): the sender turns that into
+// an alarm naming the field, and the page shows the last list's age.
+export const sealMail = async (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now(), said?: (c: Cleaned) => void) => {
+  const c = cleanMail(list);
+  said?.(c.cleaned);
+  return seal(MAIL, inboxPriv, fitMail(c.list), boxes, n);
+};
 export const openMail = (boxPriv: CryptoKey, inbox: string, device: string, p: MailParcel) => open(MAIL, boxPriv, inbox, device, p);

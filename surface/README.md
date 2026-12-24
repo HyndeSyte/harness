@@ -1105,7 +1105,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   raising it is seen at once.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
-- A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
+- A copy home made more than 3 days ago by the device's own clock (`src/sealed-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
   to the 3 days, and one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
@@ -1498,7 +1498,7 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's seven routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
   hostname>/outages`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
@@ -1598,11 +1598,23 @@ for each matter and nothing more:
   unsure, replied to, archived or gone;
 - a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
 
-What never travels: an address, an email's text, a link, an attachment or its name, a mailbox's id. The shape refuses
-an at sign in a name, a link in the subject or the line, and characters that hide or reorder text; a sender leaves a
-subject out when it carries a link. No subject, name or line is ever in a log, an alarm or an error: a problem names a
-field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape itself, and
-`fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list yet.
+What never travels: an address of its own, an email's text, an attachment or its name, a mailbox's id. What the shape
+refuses, and no more than this. In every line: a character that hides, reorders or draws as nothing (all that Unicode
+says to ignore, every format and control character, the line and paragraph separators, half a surrogate pair, the
+empty braille pattern, the object mark), and what leads somewhere: `www.`, a scheme (`://`, a word, a colon and a
+letter or a slash with no space, or a known one such as `tel:` before anything), and a site or IPv4 host followed by a
+path, a query, a fragment or a port. Look-alike dots, slashes and letters are read as a browser reads them. In the
+name also an at sign. A store's name, a file's name or an address stays in a subject and in the judge's line, because
+it is what they are about; the page shows them as plain text. So one odd mail never stops the list, `cleanMail` turns
+breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its length, leaves out
+a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It gives back counts
+by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended but refused.
+`sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may be before
+the day the mail came. What is still refused is thrown with a field and a place only, for the sender to raise as an
+alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a
+problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape
+itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list
+yet.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching

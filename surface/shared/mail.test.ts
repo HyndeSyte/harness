@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { type DaysAhead, openCalendar, type Parcel, parcelBytes, parcelProblem, sealCalendar } from "./calendar";
 import { canonical, fromBase64 } from "./canonical";
-import { fitMail, ITEMS_MAX, MAIL, MAIL_BYTES_MAX, MAIL_PARCEL_MAX, type MailOwed, type MailParcel, mailProblem, type Matter, MORE_MAX, onlyKnown, openMail, sealMail } from "./mail";
+import { cleanMail, fitMail, ITEMS_MAX, MAIL, MAIL_BYTES_MAX, MAIL_PARCEL_MAX, type MailOwed, type MailParcel, mailProblem, type Matter, MORE_MAX, onlyKnown, openMail, sealMail, WHAT_UNSAID, WHO_UNSAID } from "./mail";
 import * as sealed from "./sealed";
 import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
 
@@ -18,6 +18,7 @@ const list = (over: Partial<MailOwed> = {}): MailOwed => ({
   items: [matter(), matter({ k: key(2), what: "Tell Dana if Saturday works", who: "Dana Ortiz", w: "person", n: "keeps_waiting", since: "2027-01-06", by: undefined, subj: undefined, u: true }), matter({ k: key(3), st: "left", on: "2027-01-07", why: "reply", f: true })],
   ...over,
 });
+const NONE = { subj_dropped: 0, what_replaced: 0, who_replaced: 0, subj_cut: 0, what_cut: 0, who_cut: 0 };
 const loose = () => JSON.parse(JSON.stringify(list()));
 const edit = (f: (d: ReturnType<typeof loose>) => void) => { const d = loose(); f(d); return mailProblem(d); };
 async function set() {
@@ -43,7 +44,7 @@ describe("the mail list", () => {
       ...["what", "who", "subj"].flatMap((f) => ["\u202E", "\u200B", "\u2066", "\u200F", "\uFEFF", "\u00AD", "\u2060"].map((c): [string, (d: ReturnType<typeof loose>) => void] => [`items[0]: ${f}:`, (d) => (d.items[0][f] = `zebra${c}form`)])),
       ["items[0]: who:", (d) => (d.items[0].who = "zebra\uFF20example.com")], ["items[0]: who:", (d) => (d.items[0].who = "zebra\uFE6Bexample")], ["items[0]: who:", (d) => (d.items[0].who = "   ")], ["items[0]: what:", (d) => (d.items[0].what = " ")],
       ["items[0]: what:", (d) => (d.items[0].what = "Pay at https://zebra.example")], ["items[0]: what:", (d) => (d.items[0].what = "See WWW.zebra.example")], ["items[0]: subj:", (d) => (d.items[0].subj = "zebra://open")], ["items[0]: subj:", (d) => (d.items[0].subj = "go to www.zebra.example")],
-      ["items[0]: by:", (d) => (d.items[0].by = "2027-01-03")], ["items[2]: st, on:", (d) => (d.items[2].on = "2027-01-03")], ["more:", (d) => (d.more = MORE_MAX + 1)],
+      ["items[2]: st, on:", (d) => (d.items[2].on = "2027-01-03")], ["more:", (d) => (d.more = MORE_MAX + 1)],
       ["items[0]: w:", (d) => (d.items[0].w = "nobody")], ["items[0]: n:", (d) => (d.items[0].n = "nothing")],
       ["items[0]: since:", (d) => (d.items[0].since = "2027-01-08")], ["items[0]: since:", (d) => (d.items[0].since = "2027-01-04T10:00:00Z")],
       ["items[0]: by:", (d) => (d.items[0].by = "Friday")], ["items[0]: subj:", (d) => (d.items[0].subj = "x".repeat(121))],
@@ -64,6 +65,93 @@ describe("the mail list", () => {
     const s = await set();
     const got = (await openMail(s.one.privateKey, s.inbox, DEV, await sealMail(s.pi.privateKey, more, s.boxes, Date.parse(MADE)))) as MailOwed;
     expect(got.items).toEqual([matter()]);
+  });
+});
+
+describe("text from outside", () => {
+  const bad = (f: "what" | "who" | "subj", v: string) => mailProblem(list({ items: [matter({ [f]: v })] }));
+  test("every line refuses what hides, reorders or draws as nothing", () => {
+    // Tag characters, variation selectors (both ranges), the combining joiner, the Hangul fillers, the annotation marks,
+    // a control, a zero-width joiner, the separators, and the older ones.
+    const hidden = ["\u{E0041}", "\u{E007F}", "\uFE0F", "\uFE00", "\u{E0100}", "\u034F", "\u115F", "\u1160", "\u3164", "\uFFA0", "\uFFF9", "\uFFFB", "\u0007", "\u200D", "\u2028", "\u2029", "\u202E", "\u2066", "\u00AD", "\u180E", "\uFEFF", "\u061C"];
+    for (const c of hidden) for (const f of ["what", "who", "subj"] as const) expect([c.codePointAt(0)?.toString(16), f, bad(f, `zebra${c}form`)?.split(":")[1]]).toEqual([c.codePointAt(0)?.toString(16), f, ` ${f}`]);
+    // Plain words in other scripts and plain emoji are text.
+    for (const ok of ["Señora Núñez", "山田太郎", "Zebra \u{1F993} form", "Dr. Smith, Jr.", "U.S. office"]) expect([ok, bad("what", ok), bad("who", ok), bad("subj", ok)]).toEqual([ok, null, null, null]);
+  });
+  test("a store's or a file's name keeps its subject, its line and its sender; an address keeps a subject and a line, and is no sender", () => {
+    for (const ok of ["Zebra.example confirmation", "form.pdf attached", "Zebra.example: your order", "Did you book with Zebra.example?", "Zebra.example #12345", "zebra.example.", "Hotel: booked", "Tel: 5550100", "Awww. thanks", "Order:123", "Re:form", "Reply to Zebra.example", "at 192.0.2.7"]) expect([ok, bad("what", ok), bad("subj", ok), bad("who", ok)]).toEqual([ok, null, null, null]);
+    const mail = "Shared with dana@zebra.example";
+    expect([bad("what", mail), bad("subj", mail), bad("who", mail)?.split(":")[1]]).toEqual([null, null, " who"]);
+  });
+  test("every line refuses each way a link or a blank can be written", () => {
+    const links = ["192.0.2.7/pay", "192.0.2.7:8080", "zebra\uFF0Eexample/pay", "zebra\u3002example/pay", "zebra\uFF61example/pay", "zebra\uFE52example/pay", "zebra.example\uFF0Fpay", "zebra.xn--p1ai/pay", "zebra.example./pay", "zebra.example\\pay",
+      "zebra.example?pay=1", "zebra.example#pay", "zebra.example:8080", "now at zebra.example?pay", "facetime:5550100", "javascript:void", "zebraapp:open", "zebra+app:/open", "tel:+15550100", "\uFF57ww.zebra.example"];
+    for (const l of links) for (const f of ["what", "who", "subj"] as const) expect([l, f, bad(f, l)?.split(":")[1]]).toEqual([l, f, ` ${f}`]);
+    for (const c of ["\u2800", "\u180B", "\u180C", "\u180D", "\u180F", "\uFFFC", "\u3000", "\uD83E", "\u17B4"]) for (const f of ["what", "who", "subj"] as const) {
+      expect([c.charCodeAt(0).toString(16), f, bad(f, c)?.split(":")[1]]).toEqual([c.charCodeAt(0).toString(16), f, ` ${f}`]);
+      if (c !== "\u3000") expect([c.charCodeAt(0).toString(16), f, bad(f, `zebra${c}form`)?.split(":")[1]]).toEqual([c.charCodeAt(0).toString(16), f, ` ${f}`]);
+    }
+  });
+  test("only text is cleaned: a missing line or name, or one that isn't text, is still refused by its field", async () => {
+    const s = await set();
+    for (const [f, v] of [["what", undefined], ["who", undefined], ["what", null], ["who", 7], ["subj", 7]] as const) {
+      const l = list({ items: [matter({ [f]: v })] });
+      expect([f, mailProblem(cleanMail(l).list)?.split(":")[1]]).toEqual([f, ` ${f}`]);
+      await expect(sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE))).rejects.toThrow(`items[0]: ${f}:`);
+    }
+  });
+  test("a break or a tab becomes one space, and a line is cut where the check counts, never through a character", () => {
+    const one = (over: Partial<Matter>) => cleanMail(list({ items: [matter(over)] })).list.items[0];
+    expect(one({ what: "Send\r\n\tthe  form\u2028back", who: "Maple\u00A0\nSchool", subj: " Trip\u000Bform\u0085for\u3000 Thursday\n" })).toMatchObject({ what: "Send the form back", who: "Maple School", subj: "Trip form for Thursday" });
+    const z = "\u{1F993}";
+    for (const [f, max] of [["what", 90], ["who", 60], ["subj", 120]] as const) {
+      expect(one({ [f]: z.repeat(max) })[f]).toBe(z.repeat(max));
+      expect(one({ [f]: ` ${"x".repeat(max - 1)}${z}${z}` })[f]).toBe("x".repeat(max - 1) + z);
+      expect(bad(f, z.repeat(max))).toBeNull();
+      expect(one({ [f]: "x".repeat(max - 1) + "\uD83E" })[f]).toBe("x".repeat(max - 1));
+    }
+  });
+  test("every line refuses what leads somewhere, and the name an at sign too", () => {
+    const links = ["see https://zebra.example", "ZEBRA://open", "mailto:zebra", "call tel:5550100", "sms:5550100", "www.zebra.example", "go to zebra.ly/x3", "pay at zebra.example/pay now"];
+    for (const l of links) expect([l, bad("what", l)?.split(":")[1], bad("subj", l)?.split(":")[1]]).toEqual([l, " what", " subj"]);
+    for (const l of ["Zebra <zebra@example.com>", "zebra\uFF20example", "https://zebra.example", "www.zebra.example", "zebra.example/pay", "mailto:zebra"]) expect([l, bad("who", l)?.split(":")[1]]).toEqual([l, " who"]);
+    // A shop's own name is a name; a time, a number and an abbreviation are not links.
+    expect(bad("who", "Zebra.example")).toBeNull();
+    for (const ok of ["Due 8:30, costs 3.50", "Reply by Jan. 8", "e.g. the blue one", "Re: form"]) expect([ok, bad("what", ok), bad("subj", ok)]).toEqual([ok, null, null]);
+  });
+  test("cleanMail makes one odd mail fit to show and the list still passes; it mends nothing else", () => {
+    const odd = list({ items: [
+      matter({ k: key(1), who: "Ze\u200Bbra\u202E School\uFE0F", subj: "Trip\u{E0041} form", what: "Send the form\u00AD back" }),
+      matter({ k: key(2), who: "zebra@example.com", subj: "Pay at https://zebra.example", what: "Open zebra.example/pay" }),
+      matter({ k: key(3), who: "W".repeat(80), subj: "S".repeat(200), what: "L".repeat(120), by: "2027-01-01" }),
+      matter({ k: key(4), who: "\u200B", subj: "\u200B", what: "\u200B" }),
+      matter({ k: key(5) }),
+    ] });
+    expect(mailProblem(odd)).toStartWith("items[0]: what:");
+    const { list: clean, cleaned } = cleanMail(odd);
+    // Counts by field, no text. Taking out what is hidden isn't counted, nor a subject that held nothing.
+    expect(cleaned).toEqual({ subj_dropped: 1, what_replaced: 2, who_replaced: 2, subj_cut: 1, what_cut: 1, who_cut: 1 });
+    expect(mailProblem(clean)).toBeNull();
+    expect(clean.items.map((m) => [m.who, m.subj, m.what])).toEqual([
+      ["Zebra School", "Trip form", "Send the form back"],
+      [WHO_UNSAID, undefined, WHAT_UNSAID],
+      ["W".repeat(60), "S".repeat(120), "L".repeat(90)],
+      [WHO_UNSAID, undefined, WHAT_UNSAID],
+      ["Maple School office", "Trip form for Thursday", "Send the signed zebra form back"],
+    ]);
+    expect(Object.hasOwn(clean.items[1], "subj")).toBe(false);
+    // A last day before the mail came is a last notice, and stays; a state's day before it is still wrong.
+    expect(clean.items[2].by).toBe("2027-01-01");
+    expect(cleanMail(list())).toEqual({ list: list(), cleaned: NONE });
+    for (const wrong of [list({ more: -1 }), list({ items: [matter({ k: "18c2f0a9b3d4e5f6" })] }), list({ items: [matter({ st: "replied", on: "2027-01-01" })] })]) expect(mailProblem(cleanMail(wrong).list)).not.toBeNull();
+    for (const junk of [null, 7, { items: 3 }, { items: [null, 4] }]) expect(() => mailProblem(cleanMail(junk as never).list)).not.toThrow();
+  });
+  test("sealing tells the sender what was cleaned, even when the list is then refused", async () => {
+    const s = await set(), said: unknown[] = [];
+    const l = list({ items: [matter({ subj: "Pay at https://zebra.example" })] });
+    await sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE), (c) => said.push(c));
+    await expect(sealMail(s.pi.privateKey, { ...l, more: -1 }, s.boxes, Date.parse(MADE), (c) => said.push(c))).rejects.toThrow("more:");
+    expect(said).toEqual([{ ...NONE, subj_dropped: 1 }, { ...NONE, subj_dropped: 1 }]);
   });
 });
 
@@ -109,16 +197,26 @@ describe("its parcel", () => {
     const sizes = new Set<number>();
     for (const l of [fit, list(), list({ items: [] }), fitMail({ ...wide, items: wide.items.slice(0, 7) })]) sizes.add((await sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE))).ct.length);
     expect(sizes.size).toBe(1);
-    await expect(sealMail(s.pi.privateKey, { ...wide, items: wide.items.slice(0, ITEMS_MAX) }, s.boxes, Date.parse(MADE))).rejects.toThrow("items: over");
+    // The road itself refuses the unfitted one, by field; sealMail fits it, so a sender can't forget to.
+    await expect(sealed.seal(MAIL, s.pi.privateKey, { ...wide, items: wide.items.slice(0, ITEMS_MAX) }, s.boxes, Date.parse(MADE))).rejects.toThrow("items: over");
+    const sent = await sealMail(s.pi.privateKey, wide, s.boxes, Date.parse(MADE));
+    expect(sizes.has(sent.ct.length)).toBe(true);
+    expect(await openMail(s.one.privateKey, s.inbox, DEV, sent)).toEqual(fit);
+    // The shape's size and the seal's are one measure: fields nobody decided on count in neither.
+    const padded = { ...fit, extra: "x".repeat(MAIL_BYTES_MAX), items: fit.items.map((m) => ({ ...m, text: "y".repeat(2000) })) };
+    expect(mailProblem(padded)).toBeNull();
+    expect(sealed.padded(MAIL, onlyKnown(padded)).length).toBe(MAIL_BYTES_MAX);
+    expect(sealed.bodyBytes(onlyKnown(fit)).length).toBeLessThanOrEqual(MAIL_BYTES_MAX);
+    expect(sealed.bodyBytes(onlyKnown({ ...fit, items: wide.items.slice(0, fit.items.length + 1) })).length).toBeGreaterThan(MAIL_BYTES_MAX);
   });
   test("the subject, the sender and the line are in no problem, no error and nothing said in the open", async () => {
     const s = await set();
     const told: string[] = [];
     const secret = (over: Partial<Matter>) => list({ items: [matter({ what: "Quagga line", who: "Quagga sender", subj: "Quagga subject", ...over })] });
-    const broken: MailOwed[] = [secret({ k: "short" }), secret({ since: "2028-01-01" }), secret({ by: "2026-01-01" }), secret({ what: "Quagga line https://quagga.example" }), secret({ subj: "Quagga\u202Esubject" }), secret({ who: "Quagga@sender" }), { ...secret({}), more: -1 }, { ...secret({}), tz: "Quagga/Zone" }];
+    const broken: MailOwed[] = [secret({ k: "short" }), secret({ since: "2028-01-01" }), secret({ w: "nobody" as never }), secret({ what: "Quagga line https://quagga.example" }), secret({ subj: "Quagga\u202Esubject" }), secret({ who: "Quagga@sender" }), { ...secret({}), more: -1 }, { ...secret({}), tz: "Quagga/Zone" }];
     for (const l of broken) {
       told.push(mailProblem(l) ?? "passed");
-      await sealMail(s.pi.privateKey, l, s.boxes, Date.parse(MADE)).then(() => told.push("sealed"), (e: Error) => told.push(e.message, e.stack ?? ""));
+      await sealed.seal(MAIL, s.pi.privateKey, l, s.boxes, Date.parse(MADE)).then(() => told.push("sealed"), (e: Error) => told.push(e.message, e.stack ?? ""));
     }
     await sealMail(s.pi.privateKey, secret({}), s.boxes, Date.parse(MADE) - 3_600_000).catch((e: Error) => told.push(e.message));
     try { sealed.padded(MAIL, { ...secret({}), items: Array.from({ length: 400 }, (_, i) => matter({ k: key(i), subj: "Quagga subject" })) }); } catch (e) { told.push((e as Error).message); }

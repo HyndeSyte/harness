@@ -1,4 +1,5 @@
 // The after-deploy check's decisions (surface/check-live.ts), against a made-up Cloudflare in memory.
+import { ROADS } from "./worker/src/calendar";
 import { describe, expect, test } from "bun:test";
 import { checkLive, coverageProblem, digestProblem, hostSettingsProblems, INERT_BODY, INGEST_LOGIN, pagesProblem, PREVIEW_PROBE, ownerPolicyProblem, refusalProblem, report, ROLLBACK, servicePolicyProblem, settingsFromEnv, type App, type Fetch, type Settings } from "./check-live";
 
@@ -91,10 +92,11 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(28);
+    // Two lines for each sealed page: its route as the owner, and anonymous.
+    expect(lines).toHaveLength(24 + 2 * Object.keys(ROADS).length);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(29);
+    expect(r.text).toHaveLength(25 + 2 * Object.keys(ROADS).length);
   });
 
   test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest, the outage count and the sealed pages' routes", async () => {

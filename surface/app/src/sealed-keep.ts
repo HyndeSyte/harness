@@ -1,15 +1,18 @@
-// How long this device keeps a sealed copy of his calendar with nothing newer, whatever the reason: a lost phone must not
-// show his days for good. By this device's clock against when home made it (`at`, sealed in with the days), so neither
-// opening the app nor its cache being saved again adds a day. src/calendar-live.ts holds a copy to it on the screen and as
+// How long this device keeps a sealed page's copy with nothing newer, whatever the reason: a lost phone must not
+// show it for good. By this device's clock against when home made it (`at`, sealed in with it), so neither
+// opening the app nor its cache being saved again adds a day. src/sealed-live.ts holds a copy to it on the screen and as
 // one comes in; src/data.ts as the app's cache is read back, before anything is drawn and whichever screen he is on.
-import type { Parcel } from "../../shared/calendar";
+import type { Sealed } from "../../shared/sealed";
 
-// Kept under this and the device's id, so one device's copy is never held against another's.
-export const CALENDAR_KEY = ["calendar"] as const;
+// Every sealed page's name in the app's cache. A page not here can't be fetched (src/sealed-live.ts takes no other), so
+// none is kept past its time by being forgotten.
+const PAGES = ["calendar"] as const;
+export type SealedKey = readonly [(typeof PAGES)[number]];
+export const isSealed = (key: readonly unknown[]) => PAGES.some((p) => p === key[0]);
 // What is kept, sealed: the newest parcel, or null when home hasn't sent one. stopped: the Worker said this isn't one
 // of the devices, so nothing it holds is shown, with or without a signal, until a parcel comes for it again.
-export interface Kept {
-  parcel: Parcel | null;
+export interface Kept<P extends string = string> {
+  parcel: Sealed<P> | null;
   stopped: boolean;
   gone?: Gone; // the last one here was past its time by this device's clock, and none it can show has come since
 }
@@ -26,7 +29,7 @@ const ageOf = (at: string) => Date.now() - Date.parse(at);
 // One from more than an hour ahead of this clock is no fresher than an old one.
 export const spent = (at: string) => !(ageOf(at) <= KEEP_MS && ageOf(at) >= -HOUR);
 export const clockWrong = (site: number) => Math.abs(Date.now() - site) > HOUR; // false when the site gave no time
-export const dropSpent = (k: Kept): Kept => (k.parcel && spent(k.parcel.at) ? { parcel: null, stopped: k.stopped, gone: { at: k.parcel.at, clock: false } } : k);
+export const dropSpent = <P extends string>(k: Kept<P>): Kept<P> => (k.parcel && spent(k.parcel.at) ? { parcel: null, stopped: k.stopped, gone: { at: k.parcel.at, clock: false } } : k);
 // Why it is gone, or null once this device's clock no longer says so. Home never makes one ahead of time (the Worker takes
 // none sealed over five minutes from its own clock), so one from the future is a slow clock here.
 export const goneWhy = ({ gone }: Kept): "old" | "clock" | null => (!gone || !spent(gone.at) ? null : gone.clock || ageOf(gone.at) < 0 ? "clock" : "old");
@@ -35,7 +38,7 @@ export const goneWhy = ({ gone }: Kept): "old" | "clock" | null => (!gone || !sp
 export function cacheWithoutSpent<C extends { clientState: { queries: { queryKey: readonly unknown[]; state: { data?: unknown } }[] } }>(cache: C): C {
   let cut = false;
   const queries = cache.clientState.queries.map((q) => {
-    const had = q.queryKey[0] === CALENDAR_KEY[0] ? (q.state.data as Kept | undefined) : undefined;
+    const had = isSealed(q.queryKey) ? (q.state.data as Kept | undefined) : undefined;
     const left = had && dropSpent(had);
     if (left === had) return q;
     cut = true;
