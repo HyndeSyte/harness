@@ -36,7 +36,8 @@ export const MOMENTS_AHEAD_MIN = 7 * 24 * 60; // how far ahead the link lists al
 export const START_MAX_MIN = 24 * 60;
 // A reminder still goes this long after its minute while its event hasn't begun: an event moved close, a site that was
 // away. One set for the start itself has no time before that, so it goes until this long after, which leaves room for
-// the site's second new try, 6 minutes on.
+// the site's second new try, 6 minutes on. One at 0 minutes before a drive is set for when
+// he leaves (due.ts): it has the 20, up to the event's start, and the phone says "Leave now."
 export const LATE_MIN = 20;
 export const START_LATE_MIN = 7;
 // The link says what is true this often, with nothing changed: a store that was emptied, or put back from an older copy,
@@ -167,8 +168,8 @@ export interface Heard extends Answer {
 export const siteNow = (h: Heard, steady: number) => Math.floor(h.now + steady - h.read);
 // The one way the link makes a list, for every try. The switch, the reminders and the number are read in one step, and
 // one list is on its way at a time, so a newer number never says something older; and `n` goes into `heard` at once, so
-// between two answers no number is used twice. Before the site has answered in this run of the link, and once it hasn't for too long, the list
-// only asks: it names no store, has no minute in it, and is always refused.
+// between two answers no number is used twice. Before the site has answered in this run of the link, and once it hasn't for
+// too long, the list only asks: it names no store, has no minute in it, and is always refused.
 // A list that was refused or not answered is never sent again: another is made, of what is true by then. After a 409,
 // at once; but if the store's number is the highest there is, only off gets through, and it is a health item until the
 // site's store is emptied. After a 400, with the hourly one, and it is a health item too. With no answer, at once, then
@@ -187,10 +188,9 @@ export function makeList(state: State, due: readonly { at: number; start: number
 // less it lets go. So an off outnumbers an on that lands after it, whatever the store's number is. The other way round an
 // old off can still undo a newer on while the store's number is ahead of its clock, and that is the choice made: it costs
 // no reminder, since the link asks half a minute after each is due (waiting), where a push after "Off" is the worse fault.
-// An off beats every on and dry of the runs before it only while those stay under its jump, and under the site's clock
-// when it asked. So they have two limits, and past either there is no number for them (null), until the site answers:
-// TRIES_MAX tries, which is what the jumps leave between them; and UNANSWERED_MIN, in which a steady clock half a
-// thousandth too fast gains under the 3 seconds that a restart takes. An off has none: it goes at every try.
+// An off beats every on and dry of earlier runs only while those stay under its jump and the site's clock. So past either
+// of two limits they have no number (null), until the site answers: TRIES_MAX tries, the room between the jumps; and
+// UNANSWERED_MIN, in which a steady clock 0.05% fast gains under the 3 seconds a restart takes. An off has none.
 export function numberFor(state: State, heard: Heard, steady: number, last: Moments | null, tries: number): number | null {
   if (state !== "off" && (tries >= TRIES_MAX || steady - heard.read >= UNANSWERED_MIN * 60_000)) return null;
   const past = last?.store === heard.store ? 1 : { off: 3000, dry: 2000, on: 1000 }[state];
@@ -208,7 +208,8 @@ export const waiting = (due: readonly { at: number; start: number }[], heard: He
 
 // The switch. The site goes on by what it has, so home says of it only what the site has said. The link keeps one word of
 // that on disk, `word`, because a change of the switch starts it anew: a State the site's store is in, whatever list of
-// this house's lands yet, or "?", not known. The order is part of the contract:
+// this house's lands yet; or not known: "?" when it may be on (the site said so, or an on was sent), "-" when nothing says it
+// ever was. The order is part of the contract:
 // - Before each list: onSend. Its word is written (toWrite) and synced to disk before the request leaves. If that fails,
 //   the list isn't sent; an off is all the same, since the word then on disk isn't "off", and a lost off is the worse
 //   fault.
@@ -216,26 +217,28 @@ export const waiting = (due: readonly { at: number; start: number }[], heard: He
 //   (isLast): it settles no word, and nothing in it is heard.
 // - At each start: onStart, of what the disk has. Nothing else of an earlier run counts.
 // LinkStep below is that order, and the link sends in no other way.
-export type Told = State | "?";
+export type Told = State | "?" | "-";
 export interface Known {
   word: Told;
   sure: boolean; // an answer in this run said it. Not kept
 }
+const mayBeOn = (word: Told) => word === "on" || word === "?";
+const unknown = (on: boolean): Known => ({ word: on ? "?" : "-", sure: false });
 // `word`: null if there is none, which is no word for off: a house may be new, or put back, over a site that is on.
-export const onStart = (word: string | null): Known => ({ word: STATES.find((s) => s === word) ?? "?", sure: false });
+export const onStart = (word: string | null): Known => ({ word: ([...STATES, "?"] as const).find((s) => s === word) ?? "-", sure: false });
 // A list of another state may be taken and its answer lost. One that only asks never is.
-export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? { word: "?", sure: false } : known);
+export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? unknown(list.state === "on" || mayBeOn(known.word)) : known);
 // Only a list that was taken settles the word: its number is over all that this house sent before, in this run or an
 // earlier one. After any other answer, a slow list of before the restart may still land.
-export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.error && a.state === list.state ? { word: a.state, sure: true } : a.state === known.word ? known : { word: "?", sure: false });
+export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.error && a.state === list.state ? { word: a.state, sure: true } : a.state === known.word ? known : unknown(a.state === "on" || mayBeOn(known.word)));
 // The word to write, or null for none. By what is on disk, not by what the link remembers: a write may have failed.
-export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === disk ? null : word);
+// None on disk says what "-" does.
+export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === (disk ?? "-") ? null : word);
 export const isLast = (a: Moments, b: Moments | null) => !!b && a.store === b.store && a.n === b.n && a.state === b.state && String(a.moments) === String(b.moments);
-// One run of the link: the order above, in one place. A try is next(), the request, and answered() with what came, one try
-// at a time. The word is read at the start. `write` throws unless it is synced.
+// One run of the link: the order above, in one place. A try is next(), the request, then answered(); one at a time.
 export interface WordDisk {
   read(): string | null; // null: there is none
-  write(word: Told): void;
+  write(word: Told): void; // throws unless it is synced
 }
 export class LinkStep {
   known: Known;
@@ -293,12 +296,14 @@ export class LinkStep {
     return true;
   }
 }
-// The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started): a health
-// item, and for off he is told himself, until an answer settles it.
+// The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started). Who hears of
+// it, until an answer settles it: Cain; for off he himself too, if it may be on there; only the log, if nothing here says
+// it ever was: a new Pi, or one that lost its word, which can't be told apart.
+export const hears = (state: State, { word }: Known): "him" | "cain" | "log" => (state !== "off" || word === "dry" ? "cain" : word === "-" ? "log" : "him");
 export const unheard = (state: State, known: Known, since: number, steady: number) => state !== known.word && steady - since >= UNHEARD_MIN * 60_000;
 // What is said of the switch wherever he sees it. Off, by itself, only once a list of this run was answered with it.
 export const switchSays = (state: State, { word, sure }: Known): string =>
-  state !== word ? `Not ${state === "off" ? "off" : "changed"} yet on your phone` : `${{ off: "Off", dry: "Dry run", on: "On" }[state]}${sure ? "" : " as far as home knows"}`;
+  state === "off" && word === "-" ? "Your site hasn't said off yet" : state !== word ? `Not ${state === "off" ? "off" : "changed"} yet on your phone` : `${{ off: "Off", dry: "Dry run", on: "On" }[state]}${sure ? "" : " as far as home knows"}`;
 export const stuck = (heard: Answer) => heard.n >= TOP;
 export const skewed = (heard: Answer, house: number) => Math.abs(house - heard.now) > SKEW_MIN * 60_000;
 

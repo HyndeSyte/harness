@@ -1,7 +1,6 @@
 // When a reminder is due for each of the days ahead: the one rule, so what the link hands the Worker and what the
 // phone words at the push never disagree. Counted from his own calendar's minutes (DayEvent.a), one an event, and
-// back from when he leaves when a drive gets him there: so 0 with a drive is when to leave. Whole minutes since 1970, as
-// moments.ts has them.
+// back from when he leaves when a drive comes before it. Whole minutes since 1970, as moments.ts has them.
 import type { DayEvent } from "./calendar";
 import { minuteOf } from "./moments";
 
@@ -12,12 +11,11 @@ export interface Due {
   leave: number | null; // when the drive to it starts, when there is one
 }
 const minute = (s: string) => minuteOf(Date.parse(s));
-// A drive gets him there when it ends this near the event's start. Else it is where the event was before it moved, and
-// its start says nothing of when he leaves.
+// A drive counts when it ends this near the event's start. Else the event moved and left it behind.
 const NEAR_MIN = 10;
 // By `at`, then start, then key. A drive has none of its own; all day, none chosen (null) or not known (left out): none.
 export function dueOf(events: readonly DayEvent[]): Due[] {
-  const drives = new Map<string, string>(); // event -> the start of the drive there: the last to start of those that get him there
+  const drives = new Map<string, string>(); // event -> the start of the drive there: it starts before the event does
   const starts = new Map(events.map((e) => [e.k, e.s]));
   for (const d of events) {
     const start = d.c === "drive" && d.o ? starts.get(d.o) : undefined;
