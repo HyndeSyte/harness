@@ -1547,17 +1547,17 @@ says to ignore, every format and control character, the line and paragraph separ
 empty braille pattern, the object mark), and what leads somewhere: `www.`, a scheme (`://`, a word, a colon and a
 letter or a slash with no space, or a known one such as `tel:` before anything), and a site or IPv4 host followed by a
 path, a query, a fragment or a port. Look-alike dots, slashes and letters are read as a browser reads them. In the
-name also an at sign, and in the judge's line also a bare site name, a file's name or an IPv4 host. A store's name, a
-file's name or an address stays in a subject, because he finds the mail by it. So one odd mail never stops the list,
-`cleanMail` turns breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its
-length, leaves out a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It
-gives back counts by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended
-but refused. `sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may
-be before the day the mail came. What is still refused is thrown with a field and a place only, for the sender to
-raise as an alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an
-error: a problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by
-the shape itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends
-a list yet.
+name also an at sign. A store's name, a file's name or an address stays in a subject and in the judge's line, because
+it is what they are about; the page shows them as plain text. So one odd mail never stops the list, `cleanMail` turns
+breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its length, leaves out
+a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It gives back counts
+by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended but refused.
+`sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may be before
+the day the mail came. What is still refused is thrown with a field and a place only, for the sender to raise as an
+alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a
+problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape
+itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list
+yet.
 
 The page is at `/owed` (`app/src/app/owed.tsx`, `src/owed.ts`), because the Worker answers `/mail` on the same host. It
 only shows: nothing on it sends a reply or changes a mail. Each matter is one line to do, its last day with what
