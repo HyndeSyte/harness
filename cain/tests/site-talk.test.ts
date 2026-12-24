@@ -34,10 +34,10 @@ async function device(): Promise<Dev> {
 }
 
 function worker(reads: string | null = "3,4,5,6,7") {
-  const w = { entries: [] as any[], acks: [] as number[], seq: 0, clock: 1_700_000_000_000 };
+  const w = { entries: [] as any[], acks: [] as number[], reads, seq: 0, clock: 1_700_000_000_000 };
   const fetch = async (url: any, init: any) => {
     const u = new URL(String(url));
-    if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), reads === null ? {} : { headers: { "x-surface-reads": reads } });
+    if (u.pathname === "/answers") return Response.json(w.entries.filter((e) => e.seq > Number(u.searchParams.get("after"))), w.reads === null ? {} : { headers: { "x-surface-reads": w.reads } });
     if (u.pathname === "/answers/ack") {
       const b = JSON.parse(init.body);
       w.acks.push(b.through);
@@ -313,7 +313,7 @@ describe("0.29.0: a device's box note", () => {
 
 describe("0.29.0: site.json's talk", () => {
   test("an App installed ahead of the site's Worker keeps version 6: the inbox key waits for a queue answer that names version 7", async () => {
-    for (const [reads, on] of [[null, false], ["3,4,5,6", false], ["3,4,5,6,7", true]] as const) {
+    for (const [reads, on] of [[null, false], ["3,4,5,6", false], ["3,4,5,6,7", true], ["3,4,5,6,7,8", true]] as const) {
       const r = rig();
       const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
       const store = new SiteStore(dir);
@@ -324,7 +324,38 @@ describe("0.29.0: site.json's talk", () => {
       await site.tick();
       await site.talkRefresh();
       expect([reads, store.live(), store.talkLive(), store.site().talk !== null, existsSync(join(dir, "talk-key"))]).toEqual([reads, true, on, on, on]);
+      // The overdue promises and what is put off wait for 8 the same way (the feed reads this file).
+      expect([reads, existsSync(join(dir, "overdue-live"))]).toEqual([reads, reads === "3,4,5,6,7,8"]);
+      // But they stop as soon as a site that reads 8 is put back to one that doesn't, and start again after; the talk stays.
+      if (!on) continue;
+      for (const now of ["3,4,5,6,7,8", "3,4,5,6,7", "3,4,5,6,7,8", null]) {
+        q.w.reads = now;
+        await site.tick();
+        expect([now, store.overdueLive(), store.talkLive()]).toEqual([now, now === "3,4,5,6,7,8", true]);
+      }
     }
+  });
+
+  // Review of 0.35.8: overdue-live moves only on a queue answer whose body passed its checks.
+  test("a malformed queue answer never moves overdue-live, whatever its header says or lacks; a good one does", async () => {
+    const r = rig();
+    const dir = mkdtempSync(join(tmpdir(), "cain-talk-"));
+    const store = new SiteStore(dir);
+    let reply: () => Response = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
+    const site = new SiteAnswers({ link: { siteTap: async () => ({ state: "refused", why: null }) as any, siteNote: async () => true, enrollCard: async () => "1" },
+      load: () => r.state(), store, now: () => r.t.now, fetch: (async () => reply()) as any,
+      tokens: () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" }), log: () => {} });
+    await site.tick();
+    const bad = (headers: Record<string, string>) => [new Response("{broken", { headers }), Response.json({ entries: "none" }, { headers }), Response.json("x", { headers })];
+    for (const res of bad({ "x-surface-reads": "3,4,5,6,7,8" })) { reply = () => res; await site.tick(); expect(store.overdueLive()).toBe(false); }
+    reply = () => Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7,8" } });
+    await site.tick();
+    expect(store.overdueLive()).toBe(true);
+    for (const res of [...bad({}), ...bad({ "x-surface-reads": "3,4,5,6,7" })]) { reply = () => res; await site.tick(); expect(store.overdueLive()).toBe(true); }
+    // A good answer with no header at all is a site that reads no version 8: it goes off.
+    reply = () => Response.json([]);
+    await site.tick();
+    expect(store.overdueLive()).toBe(false);
   });
 
   test("null until the inbox key exists (made once the Worker says it reads version 7); then sealed, and stable across writes", async () => {
