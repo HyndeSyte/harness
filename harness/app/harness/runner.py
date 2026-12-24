@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema
+from . import approvals, choices, commands, effects, policy, prompts, provenance, render, rules, schema, site_words
 from .scrub import scrub as scrubbed   # twenty-sixth round: exception text, scrubbed
 from .config import Config
 from .engines import CallOutcome, Engine, EngineError, EngineResult, call_with_retries
@@ -351,11 +351,17 @@ class Runner:
             with self.ledger.tx() as db:
                 self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
         loose_labels = None
+        # From his site (site_words.py): an event his own typed words don't name is his choice, on the one card. What
+        # he had open when he typed is never among his words, so a title someone else wrote can't name it for him.
+        unnamed = bool(run) and not decide and cc.site_of(job["id"]) is not None \
+            and not site_words.names(run[0]["title"], his, whole=run[0].get("op") == "add")
         if run:
             seen = cc.preview(job, receipt, {"changes": run})
             if seen is None:
                 return                       # asked which event, or not possible: said in words, nothing more
-            if seen.loose:
+            if unnamed and not seen.loose:
+                decide, run = run, []
+            elif seen.loose:
                 # An event like one he asked to add is already in its slot: his decision, on the one card.
                 if len(run) == 1 and not decide:
                     loose_labels = ("Add anyway", "Leave it")
@@ -387,6 +393,8 @@ class Runner:
             shown = cc.preview_quiet(card_job, sub)
             why = ("an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
+                   "what you typed on your site doesn't name this event, so it's your choice."
+                   if unnamed else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
                    "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
             self._offer(card_job, d, sub, dict(receipt, decide=True), [why], shown.lines if shown else None,

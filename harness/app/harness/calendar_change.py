@@ -1603,6 +1603,11 @@ class CalendarChange:
         self._undoing: tuple | None = None     # the undo being run: (proposal, its steps left)
         self._putting_back: tuple | None = None    # a half-done part being put back: (proposal, plan)
         self._forcing = False                  # planning an Add anyway: no already-there check
+        # A change that rests on a message from his site (site_words.py): its events are found on his own calendar
+        # only (_pool), and right before its write `site_gate(device, message)` says why it can't go now, or "".
+        self._own_only = False
+        self.site_gate: Callable[[str, str], str] | None = None
+        self.site_told: Callable[[dict, str], None] | None = None      # this App's own DM line for a site change
         self.write_timeout_s = WRITE_TIMEOUT_S
         self.write_deadline_s = WRITE_DEADLINE_S
         # Writes abandoned at their timeout that answered later: (proposal, fence, calendar, outcome),
@@ -1697,6 +1702,7 @@ class CalendarChange:
         and None. When the read itself goes wrong here, no lines: the run reads again and says
         what it finds."""
         settle = self._settle_of(job["id"])
+        self._own_only = self.site_of(job["id"]) is not None
         try:
             parts, _ = self._plan_all(params, "preview", settle=settle)
         except Unclear as why:
@@ -1727,6 +1733,7 @@ class CalendarChange:
         Twentieth round: `keys`, the keys its fixed ids are made from when they're already known (a
         retry's, from its first offer), so the preview reads the very ids the write will."""
         settle = self._settle_of(job["id"])
+        self._own_only = self.site_of(job["id"]) is not None
         try:
             parts, _ = self._plan_all(params, "preview", keys=keys, settle=settle)
         except (Refuse, ValueError, KeyError, TypeError, ical.Unreadable, ics_edit.Cant):
@@ -5674,6 +5681,16 @@ class CalendarChange:
         notes: list[str] = []
         keys = self.keys_of(pid) if keys is None else [str(k) for k in keys]
         self._forcing = bool(self.ledger.get_meta(f"calendar_change_force:{pid}"))
+        if pid != "preview":
+            row = self.ledger.db.execute("SELECT job_id FROM proposals WHERE id=?", (pid,)).fetchone()
+            site = self.site_of(row["job_id"]) if row is not None else None
+            self._own_only = site is not None
+            if site is not None and run:
+                # The moment of the change: the device his message came from must still be his, asked just now.
+                why = self.site_gate(site.get("device", ""), site.get("message", "")) if self.site_gate else \
+                    "changes from your site can't be checked here"
+                if why:
+                    raise Refuse(why)
         skip = self._skip_now(pid) if run else set()
         self._skipping = skip
         # 0.25.0: a removal of school runs by a rule takes off, at the run, only the blocks its card named: one the
@@ -5744,6 +5761,18 @@ class CalendarChange:
         words = f"{days} not changed: {self.EXCEPTION_WORDS.get(part.exception, 'it stays as it is')}."
         part.will = part.done = part.already = words
         part.steps, part.bound, part.expect, part.length, part.warns = [], [], [], (), []
+
+    def site_of(self, job_id: str) -> dict | None:
+        """The site message a request rests on (site_msg:<its message>, written before the request exists:
+        controller._handover), its own or the
+        request's it is a part or a fresh card of; None for a request from Discord."""
+        root = self.ledger.get_meta(f"job_parent:{job_id}") or job_id
+        row = self.ledger.db.execute("SELECT message_id FROM jobs WHERE id=?", (root,)).fetchone()
+        try:
+            got = json.loads((self.ledger.get_meta(f"site_msg:{row[0]}") if row is not None else None) or "null")
+        except ValueError:
+            return {}
+        return got if isinstance(got, dict) else None
 
     def keys_of(self, pid: str) -> list[str]:
         """The key each change's fixed id is made from: the proposal and place it was first offered
@@ -6102,6 +6131,10 @@ class CalendarChange:
                 self._weak_fence(db, weak)
         log.info("calendar change job %s: %s, %d of %d part(s) done, %d write(s)",
                  render.short(p["job_id"]), kind, len(done), len(results), len(undo))
+        site = self.site_of(p["job_id"])
+        if site is not None and self.site_told and (done or any(landed for _, landed, _, _ in failed)):
+            self.site_told(site, render.plain("; ".join(self.summary_of(done, past=True))) + "." if done
+                           else "A calendar change stopped partway.")
         if stale and capped:
             log.info("calendar change job %s: refused as stale again in its family; no second fresh card",
                      render.short(p["job_id"]))
@@ -6773,8 +6806,11 @@ class CalendarChange:
             unreadable += bad
         gmail, family = self._fold(found, ended)
         if named == "gmail":
-            return gmail + [f for f in family if f.copy_of], [f for f in family if not f.copy_of], \
-                unreadable, unread
+            # From his site, his own calendar only: his own Family events are never looked at as a second choice.
+            return gmail + [f for f in family if f.copy_of], \
+                [] if self._own_only else [f for f in family if not f.copy_of], unreadable, unread
+        if self._own_only:
+            raise Refuse("from your site only your own calendar can be changed")
         mine = [g for g in gmail if g.copies or g.taken or g.block]
         return family + mine, [g for g in gmail if g not in mine], unreadable, unread
 
@@ -9470,7 +9506,8 @@ class CalendarChange:
                 return "There's nothing to undo there."
         return "Undoing it now."
 
-    def undo_by_words(self, ref: str, chat_id: int | None = None) -> tuple[str, str, str | None]:
+    def undo_by_words(self, ref: str, chat_id: int | None = None, *,
+                      site_only: bool = False) -> tuple[str, str, str | None]:
         """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the last change still open to undo,
         or (`ref` a Discord message id of his) the newest one made from that message. (status, words for Cain, the
         change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
@@ -9503,6 +9540,10 @@ class CalendarChange:
                 args).fetchone()
             return ("undoing", "That undo is already under way.", None) if busy else \
                 ("nothing", "There's no change of his left to undo there, so nothing was undone.", None)
+        if site_only and self.site_of(row["job_id"]) is None:
+            # An undo asked on his site takes back only what his site may change: a change made from his site.
+            return "refused", ("His last change wasn't made from his site, so his site can't undo it. He can say "
+                               "undo in Discord. Nothing was undone."), None
         what = self._undo_words([row])
         if commands.is_paused(self.ledger):
             with self.ledger.tx() as db:

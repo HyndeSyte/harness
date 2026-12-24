@@ -194,6 +194,17 @@ class CainLink:
             return None
         return out.get("card") if isinstance(out.get("card"), int) else None
 
+    def site_proof(self, message_id: str) -> dict | None:
+        """The signed message behind the link's copy of something he typed on his site (site_words.py): what his
+        device signed, the signature, the device's key and label, the words as the link opened them, and whether
+        the device is added right now. None when that message is no such copy; LinkError when the link can't say."""
+        try:
+            return self._call("GET", f"/site-proof?m={quote(str(message_id))}")
+        except LinkError as e:
+            if e.code == 404:
+                return None
+            raise
+
     def status(self, timeout: float | None = None) -> dict | None:
         """Cain's link's own answer to /health, or None when it doesn't answer. Sent with
         the key: newer links then also say whether their Discord connection is up

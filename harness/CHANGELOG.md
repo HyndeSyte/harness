@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.10
+
+- **Nothing looks different yet.** This is the calendar's half of changing your calendar from your site. It does nothing until Cain's update after it is installed.
+- **A change typed on your site counts only when a device you added signed it.** Harness checks that itself and never takes Cain's word for it.
+- **Kept tight.** One event on your own calendar a message, within 5 minutes of your typing it, and the same message never counts twice. Family, a whole repeating series and events with guests stay in Discord. One day of a repeating event can be changed.
+- **Checked again right before the change.** The device must still be added, and your thumbs up must still be on its message in Discord. Take the thumbs up off and that device can change nothing.
+- **Harness tells you itself.** Every change made from your site gets a line in your Discord DM from Harness: which device, what it was sent, what changed. If it wasn't you, say "undo that" there.
+- **Undo is one history.** "Undo that" in Discord takes back a change made from your site. On your site it takes back only a change made from your site.
+
 ## 0.29.9
 
 - **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
