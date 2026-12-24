@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.7
+
+- The answer to a change always names the first and last day of an event over more than one day, also when it's taken off or undone. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
+- If an all-day event seems to end a day after your words, it still goes in, and Cain is told to check it. You get no question.
+- A stay whose checkout is at midnight no longer shows a day longer on Family.
+- When you move or take off an event, the answer says what else changes to match: your Gmail block, and on a move into work hours, work.
+
 ## 0.29.6
 
 - **A second fix to the same message goes through.** When you correct something Harness already did from a message, the new fix now runs, with its own receipt and its own undo. Before, the answer was "already" and nothing changed. "Undo that" afterwards undoes the fix.

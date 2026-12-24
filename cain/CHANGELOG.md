@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.14
+
+- Cain now knows an all-day event's end is the last day it shows, so a stay should no longer run a day long. If one looks long, he checks it against your message.
+
 ## 0.35.13
 
 - When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.

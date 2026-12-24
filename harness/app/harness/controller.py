@@ -4007,6 +4007,7 @@ class Controller:
                     pass
             if scope:
                 words = words + "\n" + " ".join(scope)
+            words += self.calendar_change.day_note(job_id, ids) if self.calendar_change else ""
             for h in waiting:
                 h.finish(status, words, cards=cards, buttons=tap)
             del self._handover_jobs[job_id]
