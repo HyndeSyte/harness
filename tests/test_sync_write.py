@@ -86,8 +86,9 @@ class FakeGoogleWrites:
                 return HttpResponse(410, {}, b"{}")
             e["status"], e["etag"] = "cancelled", self._etag()
             return self._maybe_lost(HttpResponse(204, {}, b""))
-        assert method == "PUT"
-        self.events[uid] = {**json.loads(body), "etag": self._etag()}
+        assert method in ("PUT", "PATCH")
+        said = _merged(e if method == "PATCH" else {}, json.loads(body))    # nested objects merge; a null clears
+        self.events[uid] = {**said, "etag": self._etag()}
         return self._maybe_lost(HttpResponse(200, {}, json.dumps(self.events[uid]).encode()))
 
     def _maybe_lost(self, answer):
@@ -103,6 +104,19 @@ class FakeGoogleWrites:
     def he_deletes(self, uid):
         self.events[uid]["status"] = "cancelled"
         self.events[uid]["etag"] = self._etag()
+
+
+def _merged(old: dict, new: dict) -> dict:
+    """Google's PATCH: each object merged into the one there, field by field; a null clears that field."""
+    out = dict(old)
+    for k, v in new.items():
+        if v is None:
+            out.pop(k, None)
+        elif isinstance(v, dict):
+            out[k] = _merged(out.get(k) if isinstance(out.get(k), dict) else {}, v)
+        else:
+            out[k] = v
+    return out
 
 
 def want(key=KEY, cal=PERSONAL, title="Busy (watching kids)", start=T, hours=1, role="kids",

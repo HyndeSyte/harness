@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.6
+
+- A note, a color or an alert you add to a block Harness keeps on your Gmail calendar stays when the block is updated.
+- Asking for an event by part of its name changes that event, not a drive block for it. A drive is picked only when you call it a drive.
+- Taking off school runs in bulk takes only real school runs, whatever another block is called.
+- A block's place, privacy and busy or free are now kept as their own details. The blocks look the same as before.
+
 ## 0.29.5
 
 - Answering an old card from your mail says what became of that date, or that a newer card for it is up. If the card had no Apply or Leave it button, it says so.

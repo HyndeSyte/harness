@@ -22,6 +22,8 @@ SCHOOL_PICK = "school_pick"
 DRIVE_THERE = "drive_there"
 DRIVE_BACK = "drive_back"
 MAYBE = "maybe"
+RUNS = (SCHOOL_DROP, SCHOOL_PICK)
+FOR_EVENT = (ATTEND, KIDS, MAYBE)      # over a Family event itself, so named for it
 ROLES = (COPY, TRIP, KIDS, ATTEND, SCHOOL_DROP, SCHOOL_PICK, DRIVE_THERE, DRIVE_BACK, MAYBE)
 
 # Classes of Family events (from the stored meaning judgments in this release).
@@ -57,6 +59,7 @@ class Src:
     ext_id: str = ""
     calendar_name: str = ""          # the name family_copy.is_gmail reads (his address, for Personal)
     attendees: tuple[str, ...] = ()
+    private: bool = False            # marked private or confidential, or found in his mail
 
     @property
     def key(self) -> str:
@@ -81,6 +84,10 @@ class Want:
     all_day: bool
     source: str = ""
     day: str = ""
+    # How it looks on Gmail. The defaults are how every block looked before these were kept.
+    location: str = ""
+    private: bool = True
+    free: bool | None = None         # shown free (a "maybe"); the planner always sets it. None: old rows
 
 
 @dataclass(frozen=True)

@@ -48,6 +48,7 @@ INPUT = "google"                            # its name among the inputs (inputs.
 DENIED = "Google says your calendar isn't shared with Harness"
 REFUSALS = ("invalid_grant", "invalid_client", "unauthorized_client")   # Google turning the key itself down
 _ID_RE = re.compile(r"hb[0-9a-f]{32}")      # Google allows a-v and 0-9 in an id it's given
+_SYNC_ID_RE = re.compile(r"hs[0-9a-f]{32}")     # a block of the one sync's (sync_write.google_id)
 _ANY_ID_RE = re.compile(r"[a-zA-Z0-9_-]{1,1024}")     # one day of a series is its id, _, a time
 _EMAIL_RE = re.compile(r"[a-z0-9-]{1,64}@[a-z0-9-]{1,64}\.iam\.gserviceaccount\.com")
 _ADDRESS_RE = re.compile(r"[^\s@/?#]{1,100}@[^\s@/?#]{1,100}")
@@ -62,13 +63,30 @@ def is_ours(uid: str) -> bool:
     return bool(_ID_RE.fullmatch(uid))
 
 
+def is_sync(uid: str) -> bool:
+    """The one sync's own id. Its blocks carry an event's name, so only this tells them from the event."""
+    return bool(_SYNC_ID_RE.fullmatch(uid.removesuffix("@google.com")))
+
+
+def sync_role(event) -> str:
+    """What a block of the one sync's is for (sync_model.ROLES), from its mark; "" for any other event."""
+    private = (event.get("extendedProperties") or {}).get("private") or {} if isinstance(event, dict) else {}
+    return str(private.get("sync_key") or "").partition("|")[0] if private.get("harness") == "onesync" else ""
+
+
 APPT = "Appt: "                            # how a timed appointment from his mail starts (mail_dates.py)
 
 
 def made_here(uid: str, summary: str = "", transparent: bool = True) -> bool:
     """Written by this add-on and not an event of his: a block, or a free note from his mail. A
-    timed appointment from his mail is written busy, and is his real appointment (Nov 11)."""
+    timed appointment from his mail is written busy, and is his real appointment (Nov 11). Never the one sync's
+    block: where that is "not his event" too, is_sync says so beside it."""
     return is_ours(uid) and not (summary.startswith(APPT) and not transparent)
+
+
+def not_his(uid: str, summary: str = "", transparent: bool = True) -> bool:
+    """Not an event of his: one made here (made_here), or the one sync's block, which carries an event's name."""
+    return made_here(uid, summary, transparent) or is_sync(uid)
 
 
 def event_id(key: str) -> str:

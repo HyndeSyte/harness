@@ -65,6 +65,7 @@ from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his o
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
 from .ledger import Ledger, iso
+from .sync_model import DRIVE_BACK, DRIVE_THERE, FOR_EVENT, RUNS
 
 log = logging.getLogger("harness.calendar_change")
 
@@ -458,6 +459,8 @@ _CLOCK = re.compile(r"(?i)(?<![\w:+-])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s*m\.
                     r"|(?<![\w:+-])(\d{1,2}):([0-5]\d)(?![\w:])|\bnoon\b")
 EXACT, HEAD, PART = 3, 2, 1            # his words are the whole name, all before its dash, or in it
 _RUN_WORDS = frozenset({"dropoff", "pickup", "drive", "busy", "run", "kids"})   # a block's own words
+_LEGS = {DRIVE_THERE: "Busy (drive there)", DRIVE_BACK: "Busy (drive back)"}   # a drive, whatever event it carries
+_LEG_NAME = re.compile(r"(?i)^\s*(?:busy \(drive (?:there|back)\)|drive (?:to|back from))\s*")   # a drive's own words
 
 
 def _norm(text: str) -> str:
@@ -477,6 +480,11 @@ def title_words(text: str) -> frozenset[str]:
     """A title's words, each in one form: an emoji or spacing doesn't matter, "school" can't
     match "homeschool", and "drop-off" is "drop off"."""
     return frozenset(_WORD.findall(_norm(text)))
+
+
+def _drives(text: str) -> int:
+    """How many times "drive" is said in it."""
+    return _WORD.findall(_norm(text)).count("drive")
 
 
 def said(asked: str) -> tuple[frozenset[str], tuple[tuple[int, int, str], ...]]:
@@ -6531,6 +6539,7 @@ class CalendarChange:
                     t = _when(e["start"]) if e.get("start") else None
                     for f in found:
                         if (f.series, f.instance) != (e["series"], e["instance"]) and t is not None \
+                                and not google_cal.sync_role(f.raw) \
                                 and _same_start(f.start, t) and any(
                                     fit(part.name, n) or fit(n, part.name) for n in (f.title, block_name(f.title))) \
                                 and not any(f is o for _, o in others):
@@ -6722,7 +6731,7 @@ class CalendarChange:
                 key = datetime.combine(when, datetime.min.time(), zone).astimezone(timezone.utc)
             place = f" at {e['location'].split(',')[0]}" if e.get("location") else ""
             series = ", repeats" if e.get("recurringEventId") else ""
-            ours = " (a block Harness made)" if google_cal._ours(e) else ""
+            ours = " (a block Harness made)" if google_cal._ours(e) or google_cal.sync_role(e) else ""
             (near if soon else named).append((key, f"{at}: {_safe(title)}{place}{series}{ours}"))
         named = sorted(named)[-CONTEXT_MAX:]
         return [line for _, line in sorted(near)[-CONTEXT_NEAR:] + named]
@@ -6864,14 +6873,21 @@ class CalendarChange:
     def _block_key(self, g: Found) -> str:
         """A block this add-on made on his Gmail calendar (family_gmail.py): its key, or ""."""
         if not google_cal._ours(g.raw):
-            return ""
+            return "ours" if google_cal.sync_role(g.raw) else ""
         row = self.ledger.db.execute("SELECT key FROM family_gmail WHERE event_id=?",
                                      (g.raw.get("id"),)).fetchone()
         return row["key"] if row is not None else "ours"
 
     def _fits(self, asked: str, f: Found) -> int:
-        """His words against the event, and against its copies: "Alex - PT" is that PT too."""
-        return max(fit(asked, t) for t in [f.title, *(c.title for c in f.copies + f.taken)])
+        """His words against the event, and against its copies: "Alex - PT" is that PT too. The sync's drive block
+        carries its event's name, so that name alone is the event; the drive is what he named as a drive."""
+        leg, drives = _LEGS.get(google_cal.sync_role(f.raw)), _drives(_CLOCK.sub(" ", asked))
+        if leg:
+            named = drives > _drives(_LEG_NAME.sub("", f.title))       # "drive" said beyond its event's own name
+            return max(fit(asked, leg), fit(asked, f.title) if named else 0)
+        # A "drive" he said more often than its name holds one is a drive's, not this event's.
+        return max(fit(asked, t) if _drives(t) >= drives else 0
+                   for t in [f.title, *(c.title for c in f.copies + f.taken)])
 
     def _at(self, f: Found, times) -> bool:
         """At a clock time he gave: 8:00 is the morning's or the evening's, unless he said."""
@@ -6905,6 +6921,10 @@ class CalendarChange:
             real = [[x for x in pool if not x[1].block] for pool in pools]
             if any(real):
                 pools = real
+        elif any(not f.block for pool in pools for _, f in pool):
+            # A block on Gmail carries its event's name: never a second one by that name. A drive stays as _fits
+            # scored it (only as a drive he named), and is weighed against a real event by how well each fits.
+            pools = [[(n, f) for n, f in pool if google_cal.sync_role(f.raw) not in FOR_EVENT] for pool in pools]
         for n, found in enumerate(pools):
             if not found:
                 continue
@@ -6940,6 +6960,9 @@ class CalendarChange:
         if f.copy_of and f.calendar == "family":
             raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's copy of a Gmail event I "
                          "can't find that day, so I left it. Change the event on Gmail, and the copy follows")
+        if google_cal.sync_role(f.raw) in FOR_EVENT and block_name(f.title) == f.title:
+            raise Refuse(f"{f.title} on {_day_words(f.first)} is Harness's block for a Family event I "
+                         "can't find that day, so I left it. Change the event on Family, and the block follows")
 
     def _part_guard(self, asked: str, days: list[date], chosen: list[Found], best: int, *,
                     op: str = "", settle: dict | None = None) -> None:
@@ -6965,6 +6988,7 @@ class CalendarChange:
         # week's "PT — Synergy" made today's "PT at Synergy" a question, again after every note).
         # Round 2: the cutoff is a removal's only; a move searches as on main.
         rivals = [f for f in around if not any(f.first <= d <= f.last for d in days)
+                  and not google_cal.sync_role(f.raw)
                   and (op != "remove" or f.last >= today)
                   and ((f.repeats and fit(asked, f.title)) or (not named and fit(asked, f.title) >= HEAD))]
         if rivals:
@@ -7497,7 +7521,9 @@ class CalendarChange:
         bound = getattr(self, "_runs_bound", None)
         picked, kept = [], 0
         for f in sorted(found, key=self._order):
-            if f.repeats or f.invited or not isinstance(f.start, datetime) or f.title not in _RUN_TITLES:
+            role = google_cal.sync_role(f.raw)     # the sync's block is a run by its mark alone, whatever its name
+            if f.repeats or f.invited or not isinstance(f.start, datetime) or (
+                    role not in RUNS if role else f.title not in _RUN_TITLES):
                 continue
             f.block = self._block_key(f)
             if not f.block:
@@ -8140,7 +8166,7 @@ class CalendarChange:
                     else self._day_of({"start": _text(f.start)}) == day):
                 exact = timed == isinstance(f.start, datetime) and (end is None or f.end is None
                                                                     or _same_start(f.end, end)) \
-                    and bool(f.repeats) == bool(rule)
+                    and bool(f.repeats) == bool(rule) and not google_cal.sync_role(f.raw)
                 if exact:
                     same = same or f
                 else:
