@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import scrub
+from . import scrub, sync_engine
 from .cain_relay import LinkError
 from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
 from .sync_store import ACTIVE, SHADOW
@@ -44,7 +44,7 @@ BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive ba
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
 # What a line can't hold: controls and line ends, a byte order mark (blank to the page), half a character.
 _BREAKS = re.compile("[\x00-\x1f\x7f\u2028\u2029\ufeff\ud800-\udfff]+")
-_LINKS = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+|\bmailto:\S+|\bwww\.\S+|(?-i:\b[a-z0-9.-]+\.[a-z]{2,6}/\S*)"
+_LINKS = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+|\bmailto:\S+|\bwww\.\S+|(?-i:\b[A-Za-z0-9.-]+\.(?:[a-z]{2,6}|[A-Z]{2,6})/\S*)"
                     r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", re.I)
 
 
@@ -89,10 +89,15 @@ def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
                 return None
             said = [(e[f].get("dateTime") or e[f]["date"], e[f].get("timeZone")) for f in ("start", "end")]
         else:
-            if raw.count("BEGIN:VEVENT") != 1 or re.search(r"^(?:RRULE|RDATE|DURATION)", raw, re.M):
+            # The event's own lines only: a time zone's rules and an alarm's length are in the same text.
+            blocks = re.findall(r"^BEGIN:VEVENT\r?\n(.*?)^END:VEVENT", re.sub(r"\r?\n[ \t]", "", raw), re.M | re.S)
+            own = re.sub(r"^BEGIN:(\w+)\r?\n.*?^END:\1\r?\n", "", blocks[0], flags=re.M | re.S) if len(blocks) == 1 else ""
+            if not own or re.search(r"^(?:RRULE|RDATE|DURATION)\b", own, re.M):
                 return None
-            lines = {n: (t, z) for n, z, t in
-                     re.findall(r"^(DTSTART|DTEND)(?:;TZID=([^;:\r\n]+))?[^:\r\n]*:([0-9TZ]+)\r?$", raw, re.M)}
+            lines = {}
+            for n, params, t in re.findall(r'^(DTSTART|DTEND)((?:;[^=;:]+=(?:"[^"]*"|[^;:\r\n]*))*):([0-9TZ]+)\r?$', own, re.M):
+                zone_said = re.search(r';TZID=(?:"([^"]*)"|([^;:]*))', params)
+                lines[n] = (t, (zone_said.group(1) or zone_said.group(2)) if zone_said else None)
             said = [lines["DTSTART"], lines.get("DTEND", lines["DTSTART"])]
         days = []
         for text, tzid in said:
@@ -137,10 +142,12 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
     def unshown(key: str, day, cal: str) -> None:
         nonlocal bad
-        if isinstance(day, date) and day >= first:
+        if not isinstance(day, date):
+            nowhere.add(cal)                 # no one day: it may be going on today
+        elif day >= first:
             put(key, day, day, UNSHOWN, NAMES[cal], cal)
         else:
-            nowhere.add(cal)                 # no one day, or it began before today and may still be going on
+            return                           # its one day is gone by
         bad += 1
 
     for cal, rid, day in lost:
@@ -183,6 +190,11 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
                 return body, bad + len(events) - keep
 
 
+def planned_only(wants: dict, live: set) -> int:
+    """How many drives and school runs are planned and not on his calendar: those aren't listed."""
+    return sum(1 for key, want in wants.items() if want.role in BLOCKS and key not in live)
+
+
 def _within(now: datetime, then: datetime | None, span: timedelta) -> bool:
     """Less than `span` since `then`. Not when the clock was set back past it: that never holds a send."""
     return then is not None and timedelta(0) <= now - then < span
@@ -208,6 +220,7 @@ class SiteDays:
         self._since: datetime | None = None      # the first of the failures still going on
         self._ill: bool | None = None            # whether its health item is open; None until looked at once
         self.me: Callable[[], set] = lambda: set()       # his own addresses, set by the caller
+        self._off = 0                            # drives and school runs planned and not listed, logged when it changes
 
     def look(self, now: datetime) -> None:
         try:
@@ -224,13 +237,16 @@ class SiteDays:
     def _look(self, now: datetime) -> None:
         sync, store = self.sync, self.sync.store
         # Here, on the sync's own thread, never the sender's: the store is the sync's.
+        meant = store.mode() in (SHADOW, ACTIVE)
+        if not meant:
+            self._since = None               # nothing is meant to go: no failure is going on
         if self._since is None and self._ill is not False:
             store.clear_health(HEALTH)
             self._ill = False
         elif self._since is not None and now - self._since >= LASTING and not self._ill:
             sync._raise_once(Issue(HEALTH, "site", "His days ahead haven't reached his site for over half an hour.", now))
             self._ill = True
-        if self._going or _within(now, self._failed_at, AGAIN) or store.mode() not in (SHADOW, ACTIVE):
+        if self._going or _within(now, self._failed_at, AGAIN) or not meant:
             return
         late = not _within(now, self._sent_at, EVERY)
         plan, sources = sync.last_plan, sync.last_sources
@@ -249,9 +265,14 @@ class SiteDays:
         lost = [(c, rid, _day_of(c, raws[c][rid].raw, zone) if rid in raws[c] else None)
                 for c, rid, _ in sorted(sync._unread_said)]
         live = {k for c in CALENDARS for k in store.owned_in(c, live_only=True)}
-        me = {str(a).strip().lower() for a in (sync.address_fn(), *self.me()) if a}
+        off = planned_only(plan.wants, live)
+        if off != self._off:
+            log.info("his days ahead: %d drives or school runs are planned and not on his calendar, so not listed", off)
+            self._off = off
+        # No day the sync didn't read: its read ends AHEAD from now, whatever DAYS says.
+        days = max(1, min(DAYS, ((now + sync_engine.AHEAD).astimezone(zone).date() - now.astimezone(zone).date()).days))
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
-                          mine=self._mine(), me=me, on=live.__contains__,
+                          mine=self._mine(), me=self._me(), on=live.__contains__, days=days,
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
         same = json.dumps({**body, "made": "", "read": [v is not None for v in body["read"].values()]})
         if same == self._sent and not late:
@@ -277,6 +298,16 @@ class SiteDays:
         except BaseException:
             self._going = False
             raise
+
+    def _me(self) -> set:
+        """His own addresses, lower-cased, without "mailto:". One that can't be read is none: the days go all the same."""
+        out = set()
+        for give in (lambda: [self.sync.address_fn()], self.me):
+            try:
+                out |= {str(a).strip().lower().removeprefix("mailto:") for a in give() if a}
+            except Exception as e:           # noqa: BLE001
+                log.debug("his days ahead: an address of his couldn't be read (%s)", type(e).__name__)
+        return out
 
     def _read(self, read: dict, nowhere: set[str]) -> dict:
         """When each calendar was last read whole. One with an event that has no day keeps the time from before it came,

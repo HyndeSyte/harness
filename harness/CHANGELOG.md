@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.7
+
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed. On Family this follows what Apple's phones show; another calendar program may show it every month.
+- **Only the plain case is read.** The event must start on that day, and the day must exist in that month every year. With anything else in its rule it stays unread, as before.
+- **Nothing comes off because of it on your Gmail calendar.** Google may show such an event in other months too. Whenever Harness reads that calendar from its feed, it counts the event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+- **On Family, blocks made for such an event in other months come off,** since Apple shows it once a year. The log says so once.
+- **Repairs to the days for your site, from its review.** A Family event that can't be read marks its own day, not the whole calendar, also when iCloud's text carries time zone rules or an alarm; one whose day is already past marks nothing. The health item for days that don't arrive is shut while Harness is paused. No day is sent that the sync didn't read. A web address in a title is cut whatever its capitals.
+
 ## 0.29.6
 
 - **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.

@@ -171,7 +171,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
-  (globalThis as { fetch?: unknown }).fetch = fetchMock;
+  // The calendar asks for its own parcel beside the talk (calendar-live.ts): none yet, and never one of these posts.
+  (globalThis as { fetch?: unknown }).fetch = async (u: string, init?: RequestInit) => (u === "/calendar" ? { ok: false, status: 404, type: "basic", redirected: false } : fetchMock(u, init));
 });
 
 describe("on a device he added, with the conversation in the snapshot", () => {
