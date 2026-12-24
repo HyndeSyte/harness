@@ -481,9 +481,9 @@ test("a removal that fails is told at once when who the parcel is for can't be r
   writeFileSync(s.store.calendarForPath, "{");
   s.w.down = 503;
   const again = s.make(), site = s.answers(again); site.refresh(); await idle(again);
-  expect(s.alarms.raised).toEqual([]);            // the note alone says nothing of a device
-  site.remove(B); await idle(again);              // the same parcel, for none, still waits its time: told all the same
-  expect(s.alarms.raised).toEqual([REMOVED]);
+  expect(s.alarms.raised).toEqual([REMOVED]);     // one may have gone while Cain was down
+  site.remove(B); await idle(again);
+  expect(s.alarms.raised).toEqual([REMOVED]);     // once
   // With days held, in the same run.
   const d = await setup();
   await d.add(A); await d.add(B); d.take(days()); await idle(d.calendar);
@@ -517,8 +517,8 @@ test("a list whose devices have no readable last use counts as unreadable: nothi
   expect(s.alarms.raised).toEqual([UNREAD, REMOVED]);
   s.w.down = 0; await s.fire(s.calendar);
   expect(s.w.held!.keys).toEqual({});
-  // It is shut out, so that part is over; the list is still to be told.
-  expect(s.alarms).toEqual({ raised: [UNREAD, REMOVED, UNREAD], cleared: 2 });
+  // It is shut out, so that part is over; the list still can't be read, which notice.sh keeps with no new message.
+  expect(s.alarms).toEqual({ raised: [UNREAD, REMOVED, UNREAD], cleared: 1 });
   // After a restart too, though the site's parcel is for nobody by now.
   s.alarms.raised.length = 0;
   const again = s.make(), site = s.answers(again); site.refresh(); s.t.now += ALARM_AFTER_MS; site.refresh(); await idle(again);
@@ -534,27 +534,33 @@ test("neither the list nor the note of who the parcel is for can be read: it goe
     s.store.saveDevices(s.store.devices().map((d: any) => { const { last_used, ...rest } = d; return rest; }));
     s.w.down = down;
     const again = s.make(), site = s.answers(again); site.refresh(); await idle(again);
-    expect(s.alarms.raised).toEqual([]);
+    expect(s.alarms.raised).toEqual(down ? [REMOVED] : []);
     expect(site.remove(B)).toBe(true); await idle(again);
     expect([Object.keys(s.w.held!.keys), s.alarms.raised]).toEqual(down ? [[A, B], [REMOVED]] : [[], []]);
   }
 });
 
-test("a note that can't be read is no removed device: a failed upload then is told by day, and no key or tokens not at all", async () => {
-  for (const why of ["503", "key"]) {
+test("a note that can't be read: in the run that sent the calendar, a failed upload is told by day; after a restart at once, since a device may have gone while Cain was down", async () => {
+  for (const why of ["503", "key"]) for (const restart of [false, true]) {
     const s = await setup();
     await s.add(A); await s.add(B);
     s.take(days()); await idle(s.calendar);
+    if (restart) s.store.saveDevices(s.store.devices().filter((d) => d.id !== B));   // gone, and Cain stopped before the site heard
     writeFileSync(s.store.calendarForPath, "{");
     if (why === "503") s.w.down = 503; else s.store.talk.key = async () => null;
-    const again = s.make(), site = s.answers(again); site.refresh(); s.take(days("2027-01-05T14:00:01Z"), again); await idle(again);
-    await s.fire(again);
-    expect(s.alarms.raised).toEqual([]);
-    s.t.now += ALARM_AFTER_MS; await s.fire(again);
-    expect(s.alarms.raised).toEqual(why === "503" ? [LATE] : []);
-    site.remove(B); await idle(again);
-    expect(s.alarms.raised).toEqual(why === "503" ? [LATE, REMOVED] : [REMOVED]);
+    const c = restart ? s.make() : s.calendar, site = s.answers(c); site.refresh(); await idle(c);
+    expect(s.alarms.raised).toEqual(restart ? [REMOVED] : []);
+    s.take(days("2027-01-05T14:00:01Z"), c); await idle(c);
+    s.t.now += ALARM_AFTER_MS; await s.fire(c);
+    expect(s.alarms.raised).toEqual(restart ? [REMOVED] : [LATE]);
+    if (!restart) { site.remove(B); await idle(c); expect(s.alarms.raised).toEqual([LATE, REMOVED]); }
   }
+  // It goes up: nothing to tell.
+  const s = await setup();
+  await s.add(A); s.take(days()); await idle(s.calendar);
+  writeFileSync(s.store.calendarForPath, "{");
+  const again = s.make(); s.answers(again).refresh(); await idle(again);
+  expect([s.w.held!.keys, s.alarms.raised]).toEqual([{}, []]);
 });
 
 test("one device with no readable last use makes the list unreadable: nothing is sealed without it, and it is told; one that lapsed meanwhile is shut out", async () => {
@@ -596,6 +602,118 @@ test("an alarm from before a restart is cleared once the site is heard to hold l
   expect([s.w.held!.at, s.alarms.cleared]).toEqual(["2027-01-05T14:00:05Z", 1]);
   site.refresh(); await idle(again);
   expect(s.alarms.cleared).toBe(1);
+});
+
+// From the second review of 0.35.22: Cain's step goes in hours or days before the site knows the calendar.
+test("a site that never took a calendar raises nothing, whatever its answers and whoever is removed; then it takes the first one", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B); await s.add("c".repeat(16));
+  // Cain 0.35.21 noted who a parcel was for before the old Worker's 404.
+  s.store.saveCalendarFor({ for: [A, B, "c".repeat(16)], n: 0, at: "" });
+  const c = s.make(), site = s.answers(c); site.refresh(); await idle(c);
+  // Removed before the first post, while the site can't be reached.
+  s.w.down = 522; site.remove("c".repeat(16)); await idle(c);
+  s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c);
+  expect(s.alarms.raised).toEqual([]);
+  s.w.down = 404; s.take(days(), c); await s.fire(c);
+  // The network drops out for longer than an alarm waits, and comes back to the same 404.
+  s.w.down = 522; await s.fire(c); s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c);
+  s.w.down = 404; await s.fire(c);
+  // An error of the site's own for a moment, long before the next look at the time.
+  s.w.down = 500; await s.fire(c); s.w.down = 404; await s.fire(c); s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c);
+  expect([s.alarms.raised, s.w.held]).toEqual([[], null]);
+  // One removed, then no key for sealed text, then a list that can't be read, then refusals.
+  site.remove(B); await idle(c);
+  const key = s.store.talk.key; s.store.talk.key = async () => null; await s.fire(c);
+  s.t.now += 2 * ALARM_AFTER_MS; await s.fire(c); s.store.talk.key = key;
+  const good = readFileSync(s.store.devicesPath, "utf8");
+  s.w.down = 404; await s.fire(c);
+  writeFileSync(s.store.devicesPath, ""); site.refresh(); s.t.now += 2 * ALARM_AFTER_MS; site.refresh(); await idle(c);
+  writeFileSync(s.store.devicesPath, good); site.refresh(); await idle(c);
+  expect([s.alarms, s.store.calendarFor()]).toEqual([{ raised: [], cleared: 0 }, { for: [], n: 0, at: "" }]);
+  // Restarted meanwhile, and the site updated: the next post is its first calendar.
+  const last = s.make(); s.answers(last).refresh(); await idle(last);
+  s.w.down = 0; s.take(days("2027-01-05T15:30:00Z"), last); await idle(last);
+  expect([Object.keys(s.w.held!.keys), s.alarms.raised]).toEqual([[A], []]);
+});
+
+test("the first calendar refused outright: no removal alarm, since none is there; told by day after 10 minutes", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.w.down = 403; s.take(days()); await idle(s.calendar);
+  s.site.remove(B); await idle(s.calendar);
+  expect([s.alarms.raised, s.store.calendarFor()]).toEqual([[], { for: [], n: 0, at: "" }]);
+  s.t.now += ALARM_AFTER_MS; await s.fire(s.calendar);
+  expect(s.alarms.raised).toEqual([LATE]);
+  // Later too: one added whose parcel was refused can open nothing.
+  const d = await setup();
+  await d.add(A); d.take(days()); await idle(d.calendar);
+  d.w.down = 403; await d.add(B); await idle(d.calendar); d.site.remove(B); await idle(d.calendar);
+  expect([d.alarms.raised, d.store.calendarFor()!.for]).toEqual([[], [A]]);
+});
+
+test("the first calendar landed unanswered, then a restart: a device removed is still told at once", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B); s.w.mute = true; s.take(days()); await idle(s.calendar);
+  s.w.mute = false; s.w.down = 503;
+  const again = s.make(), site = s.answers(again); site.refresh(); await idle(again);
+  expect(s.alarms.raised).toEqual([]);
+  site.remove(B); await idle(again);
+  expect(s.alarms.raised).toEqual([REMOVED]);
+});
+
+test("after a restart with the device list still unreadable, a parcel that goes up is no all-clear", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  s.store.saveDevices(s.store.devices().map((d: any) => { const { last_used, ...rest } = d; return rest; }));
+  s.site.refresh(); s.t.now += ALARM_AFTER_MS; s.site.refresh(); await idle(s.calendar);
+  expect(s.alarms).toEqual({ raised: [UNREAD], cleared: 1 });
+  const again = s.make(), site = s.answers(again); site.remove(B); await idle(again);
+  expect([s.w.held!.keys, s.alarms.cleared]).toEqual([{}, 1]);
+  s.store.saveDevices(s.store.devices().map((d) => ({ ...d, last_used: s.t.now })));
+  site.refresh(); s.take(days("2027-01-05T14:10:00Z"), again); await idle(again);
+  expect([Object.keys(s.w.held!.keys), s.alarms.cleared]).toEqual([[A], 2]);
+});
+
+test("the device file is read once for each word to the calendar; what it names is capped and filtered as what it seals for, readable or not", async () => {
+  const s = await setup();
+  await s.add(A);
+  const box = s.store.devices()[0].box, dev = (i: number, more = {}) => ({ id: i.toString(16).padStart(16, "0"), label: "x", device_key: "k", passkey: { id: "c", key: "k" }, count: 0, added: NOW, last_used: NOW, box, ...more });
+  const list = [dev(1, { last_used: NOW - 121 * 86_400_000 }), dev(2, { box: undefined }), ...Array.from({ length: DEVICES_MAX + 2 }, (_, i) => dev(i + 3))];
+  const told: [string[] | null, string[]][] = [];
+  const site = s.answers({ devices: (b: any, ids: string[]) => void told.push([b && Object.keys(b), ids]) } as any);
+  const path = s.store.devicesPath; let reads = 0;
+  Object.defineProperty(s.store, "devicesPath", { get: () => { reads++; return path; } });
+  for (const odd of [false, true]) {
+    writeFileSync(path, JSON.stringify(odd ? [...list, dev(99, { last_used: undefined })] : list));
+    reads = 0; (site as any).tellCalendar();
+    expect(reads).toBe(1);
+  }
+  const want = list.slice(2, 2 + DEVICES_MAX - 1).map((d) => d.id);   // dev 2 holds a place, as in boxes()
+  expect(told).toEqual([[want, want], [null, want]]);
+});
+
+test("the kept time and number move only when the site took a parcel, or said what it holds: not on a failure, not on no answer, and not over a restart", async () => {
+  const s = await setup();
+  await s.add(A);
+  s.take(days()); await idle(s.calendar);
+  const kept = () => { const { n, at } = s.store.calendarFor()!; return { n, at }; }, first = kept();
+  expect(first).toEqual({ n: s.w.held!.n, at: days().made });
+  for (const [down, made] of [[503, "05"], [403, "06"], [404, "07"], [0, "08"]] as const) {
+    s.w.down = down; s.w.mute = !down; s.t.now += 1000;
+    s.take(days(`2027-01-05T14:00:${made}Z`)); await idle(s.calendar);
+    expect(kept()).toEqual(first);
+  }
+  expect(s.w.held!.at).toBe("2027-01-05T14:00:08Z");       // it landed, and its answer was lost
+  s.w.mute = false; s.w.down = 503; s.alarms.cleared = 0;
+  const again = s.make(); s.answers(again).refresh();
+  expect(s.take(days(), again).status).toBe(200); await idle(again);   // made when the kept one was
+  expect([kept(), s.alarms.cleared]).toEqual([first, 0]);
+  s.w.down = 0; await s.fire(again);                       // its 409 names the later one: nothing older goes over it
+  expect([s.w.held!.at, s.alarms.cleared, s.take(days(), again).status]).toEqual(["2027-01-05T14:00:08Z", 1, 409]);
+  s.t.now += 1000; s.take(days("2027-01-05T14:00:09Z"), again); await idle(again);
+  expect(kept()).toEqual({ n: s.w.held!.n, at: "2027-01-05T14:00:09Z" });
 });
 
 test("the line to Cain says when he is told: at once for a removed device, else by day", async () => {

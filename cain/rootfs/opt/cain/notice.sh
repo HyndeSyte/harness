@@ -693,6 +693,8 @@ tell() {   # tell <kind> [cause] [ref]
   fi
   if load "$g" && [ "$clear" != 1 ]; then
     if [ "$kind" = "$1" ] && { [ "$cause" = "$c" ] || { [ "$1" = site-calendar ] && { let_in "$1" "$cause" || ! let_in "$1" "$c"; }; }; }; then
+      # (0.35.22) The removed device is shut out and the other cause goes on: kept as that, with no new message.
+      [ "$1" != site-calendar ] || ! let_in "$1" "$cause" || cause="$c"
       # The tamper alarm, told again (the probe does so daily while it lasts): his bot hears it again
       # once a day has passed since it last did, as Home Assistant does.
       if [ "$1" = tampered ] && [ "$discord" = 1 ] && [ $(( $(date +%s) - told )) -ge "$DAY" ]; then discord=0; fi

@@ -220,6 +220,14 @@ test("his site's calendar: held at night and over before morning, neither its st
   w.env.NOTICE_HOUR = "9"; w.run("tick");
   expect([w.lines("bot"), w.lines("ha")]).toEqual([[], []]);
 }, 60_000);
+test("his site's calendar: a removal that is over goes back to the other cause with no new message, and the next removal is told again", () => {
+  const w = world({ ha: false });
+  for (const cause of [UNREAD, REMOVED, UNREAD]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining(UNREAD), expect.stringContaining(REMOVED)]);
+  w.env.NOTICE_HOUR = "23"; w.run("tell", "site-calendar", REMOVED);
+  expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(REMOVED)]);
+}, 60_000);
 test("the answers alarm goes to Home Assistant once: tried again when missed, not after a day", () => {
   const w = world({ bot: "none" }), curl = join(w.d, "bin", "curl"), works = readFileSync(curl, "utf8");
   writeFileSync(curl, "#!/bin/bash\nexit 1\n", { mode: 0o755 });
