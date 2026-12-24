@@ -433,7 +433,7 @@ describe("the page", () => {
 
   test("the week: each day one control, a full one cut with its count, an empty one said; a day opens and comes back", () => {
     show(makeDays(now));
-    expect(screen.getAllByRole("tab").map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Today", "true"], ["Week", "false"]]);
+    expect(screen.getAllByRole("tab").map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Today", "true"], ["Week", "false"], ["5 weeks", "false"]]);
     tap("view-week");
     expect(screen.getByTestId("view-week").getAttribute("aria-selected")).toBe("true");
     expect([text("heading"), text("sub")]).toEqual(["Busy Friday", "January 5 to 11 · as of 8:56 AM"]);
@@ -488,11 +488,67 @@ describe("the page", () => {
     expect(screen.getAllByTestId(/^day-\d+$/)).toHaveLength(7);
   });
 
-  test("a desktop puts tomorrow beside today and the week's days side by side", () => {
+  test("five weeks: each day one control that says its count, a trip a band over its days; a day opens and comes back", () => {
+    const d = daysOf([ev("a", at(6, 9), at(6, 10)), ...[8, 9, 10, 11, 12].map((h) => ev(`f${h}`, at(7, h), at(7, h, 30))), ev("trip", "2027-01-09", "2027-01-12", { t: "Lake trip", c: "family" }), ev("g", at(10, 9), at(10, 10))], {
+      to: "2027-02-08", read: { me: made, family: made, work: made }, work: [[at(6, 13), at(6, 14)]],
+    });
+    show(d);
+    tap("view-five");
+    expect([text("heading"), text("sub")]).toEqual(["Eight things in five weeks", "January 5 to February 6 · as of 8:59 AM"]);
+    // The two days gone by are only dates.
+    expect(screen.getAllByTestId(/^cell-/)).toHaveLength(33);
+    expect(screen.queryByTestId("cell-2027-01-04")).toBeNull();
+    const dots = (day: string) => within(screen.getByTestId(`cell-${day}`)).queryAllByTestId("dot").length;
+    // The band is not a dot too, and more than four events are a few dots and a number.
+    expect(["2027-01-06", "2027-01-07", "2027-01-09", "2027-01-10"].map(dots)).toEqual([1, 3, 0, 1]);
+    expect(text("cell-2027-01-07")).toContain("+2");
+    expect(screen.getAllByText("Lake trip")).toHaveLength(2);
+    expect(["2027-01-05", "2027-01-06", "2027-01-10"].map((c) => label(`cell-${c}`))).toEqual([
+      "Today. Tuesday, January 5. Nothing",
+      "Wednesday, January 6. One thing. Work from 1:00 PM to 2:00 PM",
+      "Sunday, January 10. Two things. Lake trip, Day 2 of 3",
+    ]);
+    expect(text("five")).toContain("Each dot is an event. Work times aren't counted.");
+    tap("cell-2027-01-07");
+    expect(text("heading")).toBe("Thursday, January 7");
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-07"));
+  });
+
+  test("five weeks speak only for what was read: here, an old copy, away from home, and nothing at all", () => {
+    const five = (d: DaysAhead, clock = now) => {
+      cleanup();
+      show(d, {}, clock);
+      tap("view-five");
+      return text("heading");
+    };
+    const all = { me: made, family: made, work: made };
+    expect(five(daysOf([ev("a", at(6, 9), at(6, 10))]))).toBe("One thing here in five weeks");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. Nothing here");
+    expect(text("five")).toContain("Each dot is an event.");
+    expect(text("five")).not.toContain("Work times");
+    expect(five(daysOf([ev("a", at(6, 9), at(6, 10))], { read: all }), new Date(now.getTime() + 2 * 3_600_000))).toBe("Your calendar, as of 8:59 AM");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. Nothing in this copy");
+    expect(five(daysOf([], { read: all }))).toBe("Nothing on your calendar in five weeks");
+    expect(text("five-empty")).toBe("Nothing on any of these days.");
+    expect(five(daysOf([], { read: all, work: [[at(6, 13), at(6, 14)]] }))).toBe("Only work in five weeks");
+    expect(five(daysOf([], { read: { me: null, family: null, work: null } }))).toBe("Some of the five weeks may be missing");
+    // A copy that ends early: the days past it are only dates, never drawn as empty.
+    five(daysOf([ev("a", at(6, 9), at(6, 10))], { to: "2027-01-07" }));
+    expect(screen.getAllByTestId(/^cell-/).map((c) => c.getAttribute("data-testid"))).toEqual(["cell-2027-01-05", "cell-2027-01-06", "cell-2027-01-07"]);
+  });
+
+  test("a desktop puts the five weeks beside today and the week's days side by side", () => {
     mockWidth = 1400;
     show(makeDays(now));
     expect(getComputedStyle(screen.getByTestId("column")).maxWidth).toBe("1120px");
     expect(screen.getByText("Tomorrow")).toBeTruthy();
+    // A day opened from beside today goes back to today.
+    tap("cell-2027-01-08");
+    expect(text("heading")).toBe("Friday, January 8");
+    expect(label("all-week")).toBe("Today");
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-08"));
     tap("view-week");
     expect(getComputedStyle(screen.getByTestId("week")).flexDirection).toBe("row");
     expect(text("day-8")).toContain("5 more");

@@ -220,7 +220,7 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
   const theme = useTheme();
   const scale = useContext(FontScale);
   return (
-    <View testID="five">
+    <View testID="five" style={styles.five}>
       <View {...unread} style={styles.cells}>
         {rows[0].map((c) => (
           <T key={c.date} variant="caption" color={theme.muted} style={styles.cellName}>
@@ -314,6 +314,7 @@ const styles = StyleSheet.create({
   columns: { flexDirection: "row", gap: SPACE.sm, marginTop: SPACE.sm },
   column: { flex: 1, flexBasis: 0, minWidth: 0 },
   columnIn: { flex: 1, borderTopWidth: 1, paddingTop: SPACE.sm, gap: SPACE.sm },
+  five: { maxWidth: 760 },
   cells: { flexDirection: "row" },
   cellName: { flex: 1, textAlign: "center", paddingVertical: 6 },
   cellBox: { flex: 1, minWidth: 0 },

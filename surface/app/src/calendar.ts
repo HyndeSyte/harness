@@ -190,10 +190,7 @@ export function bandsOf(row: Cell[]): Band[] {
   }
   return out;
 }
-export function fiveHeading(cells: Day[]): string {
-  const n = new Set(cells.flatMap((d) => eventsOf(d).map((e) => e.k))).size;
-  return n ? `${cap(things(n))}${cells.every(sure) ? "" : " here"} in five weeks` : nothing(cells[0], "in these five weeks");
-}
+export const fiveHeading = (days: Day[]) => countHeading(days, "in five weeks", "the five weeks");
 
 // Where a day stands in something that lasts several: "Day 2 of 4".
 export const dayCount = (e: Entry, d: Day) =>
@@ -264,10 +261,13 @@ export function weekHeading(week: Day[], away: boolean): string {
   const count = (d?: Day) => (d ? eventsOf(d).filter((e) => e.his).length : 0);
   const [first, second] = [...week].sort((a, b) => count(b) - count(a));
   if (count(first) >= 5 && count(first) > count(second)) return `Busy ${first === week[0] && !away ? "today" : weekday(first.day)}`;
-  const n = new Set(week.flatMap((d) => eventsOf(d).map((e) => e.k))).size;
-  if (n) return `${cap(things(n))}${week.every(sure) ? "" : " here"} this week`;
-  const { me, family } = week[0].read;
-  return !week.some(workLine) ? nothing(week[0], "this week") : me && family ? "Only work this week" : "Some of this week may be missing";
+  return countHeading(week, "this week", "this week");
+}
+function countHeading(days: Day[], when: string, span: string): string {
+  const n = new Set(days.flatMap((d) => eventsOf(d).map((e) => e.k))).size;
+  if (n) return `${cap(things(n))}${days.every(sure) ? "" : " here"} ${when}`;
+  const { me, family, work } = days[0].read;
+  return days.some(workLine) ? (me && family ? `Only work ${when}` : `Some of ${span} may be missing`) : me || family || work ? nothing(days[0], when) : `Some of ${span} may be missing`;
 }
 // Away from home a date is home's, and says so.
 export const dayName = (day: string, away: boolean) => `${longDay(day)}${away ? ", home time" : ""}`;

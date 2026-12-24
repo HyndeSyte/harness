@@ -25,7 +25,7 @@ export default function Days() {
   const { days, reason, offline, busy } = calendar;
   const { now } = board;
   const [view, setView] = useState<View_>("today");
-  const [picked, setPicked] = useState<string | null>(null); // a day opened from the week
+  const [picked, setPicked] = useState<string | null>(null); // a day opened from the week or the five
   const [from, setFrom] = useState<string | null>(null); // the one he came back from
   const twoUp = useWindowDimensions().width >= WIDE_AT;
   // Its address can name one event (/days#event=<its k>): its sheet opens once there are days, once; the same address opens
@@ -86,7 +86,7 @@ export default function Days() {
   const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
   const section = (d: Day | null, word: string) =>
     d && (d.list.length || !live || d !== today) ? (
-      <View style={twoUp ? styles.half : null}>
+      <View>
         <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
         {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
       </View>
@@ -94,13 +94,15 @@ export default function Days() {
   const week = weekOf(days, all, day, live);
   const five = fiveWeeks(days, all, day, live);
   const held = five.flat().flatMap((c) => c.day ?? []);
-  const one = view !== "today" && picked ? dayOf(days, all, picked, live) : null;
+  const one = picked ? dayOf(days, all, picked, live) : null;
   const old = `Your calendar, ${age}`;
   const [title, when] =
     one ? [name(one.day), eventsOf(one).length ? cap(things(eventsOf(one).length)) : null]
     : view === "week" && week.length ? [live ? weekHeading(week, !!away) : old, `${daySpan(week[0].day, week[week.length - 1].day)}${away ? ", home time" : ""}`]
     : view === "five" && held.length ? [live ? fiveHeading(held) : old, `${daySpan(held[0].day, held[held.length - 1].day)}${away ? ", home time" : ""}`]
     : [today && live ? dayHeading(today, on(today, "Today"), live) : old, name(day)];
+  const none = (list: Day[]) => (list.length && !list.some((d) => d.list.length) ? <Empty testID={`${view}-empty`}>{`${emptyDay(list[0], live)} on any of these days.`}</Empty> : null);
+  const grid = () => none(held) ?? <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} work={held.some((d) => d.read.work)} onDay={setPicked} />;
   const go = (v: View_) => {
     setView(v);
     setPicked(null);
@@ -131,7 +133,7 @@ export default function Days() {
           {one ? (
             <>
               <AllWeek
-                label={view === "week" ? "All week" : "All 5 weeks"}
+                label={{ today: away ? weekday(day) : "Today", week: "All week", five: "All 5 weeks" }[view]}
                 onPress={() => {
                   setFrom(one.day);
                   setPicked(null);
@@ -139,16 +141,22 @@ export default function Days() {
               />
               {one.list.length ? <DayList day={one} now={live} next={one.day === day ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(one, `on ${name(one.day)}`)}.` : "This copy has nothing on this day."}</Empty>}
             </>
-          ) : view === "week" && week.length && !week.some((d) => d.list.length) ? (
-            <Empty testID="week-empty">{`${emptyDay(week[0], live)} on any of these days.`}</Empty>
           ) : view === "week" ? (
-            <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
+            none(week) ?? <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
           ) : view === "five" ? (
-            <FiveWeeks rows={five} today={away ? null : day} now={live} from={from} work={held.some((d) => d.read.work)} onDay={setPicked} />
+            grid()
           ) : (
             <View style={twoUp ? styles.split : null}>
-              {section(today, "Today")}
-              {section(tomorrow, "Tomorrow")}
+              <View style={twoUp ? styles.half : null}>
+                {section(today, "Today")}
+                {section(tomorrow, "Tomorrow")}
+              </View>
+              {twoUp && held.length ? (
+                <View style={styles.side}>
+                  <Section title="Five weeks" testID="sec-five" />
+                  {grid()}
+                </View>
+              ) : null}
             </View>
           )}
           {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}
@@ -165,5 +173,6 @@ const styles = StyleSheet.create({
   why: { marginTop: SPACE.lg, gap: SPACE.lg },
   split: { flexDirection: "row", gap: 40 },
   half: { flex: 1, minWidth: 0 },
+  side: { width: 380 },
   update: { alignSelf: "flex-start", justifyContent: "center", marginTop: SPACE.lg, paddingRight: SPACE.lg },
 });
