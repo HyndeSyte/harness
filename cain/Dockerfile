@@ -20,7 +20,7 @@ ARG CODEX_SHA_X86_64=9d64836106d5b374e90ee4454c7ebcde7ca7106558bd7e41a34b9f26ebd
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl git openssh-client unzip tmux nginx ripgrep jq tzdata bubblewrap \
+        ca-certificates curl git openssh-client unzip tmux nginx ripgrep jq perl tzdata bubblewrap \
     && rm -rf /var/lib/apt/lists/* \
     && case "${BUILD_ARCH}" in \
          aarch64) TT=aarch64; TS="${TTYD_SHA_AARCH64}"; CS="${CODEX_SHA_AARCH64}" ;; \
