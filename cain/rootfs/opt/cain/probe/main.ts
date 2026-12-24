@@ -1068,7 +1068,7 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // in 60 minutes, or more than 12 in 24 hours: "Cain's App keeps starting", with the counts by kind, and
 // within a day of an install the update line; down once both are back under. An install's own start isn't
 // counted, and the hour's count starts afresh there (core.ts countFrom); an alarm standing then stays up until
-// 30 quiet minutes have passed.
+// an hour has passed since the last counted start.
 export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
   const i = json<Install>(p.install);
   const boots = text(p.boots) ?? "", starts = text(p.starts) ?? "";
@@ -1141,7 +1141,7 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   } else if (exists(aflag) && !keptThroughInstall(raisedAt(aflag), i, asked, now)) {
     if (notice("clear", "asked") <= 1) rm(aflag);
   }
-  // The installs themselves: more than 8 in 60 minutes or more than 24 in 24 hours is "Cain's App keeps being reinstalled".
+  // The installs themselves: more than 8 in 60 minutes or more than 16 in 24 hours is "Cain's App keeps being reinstalled".
   const installs = parseInstalls(all);
   const iflag = flagOf(p, "installs");
   if (tooManyInstalls(installs, now)) {
@@ -1190,12 +1190,12 @@ export function selfRestart(p: Paths, now: number, kind: string, sw: Switch, sta
   return d.decision;
 }
 // The record moves only on a real change of version. start: the id of the start that made it, for recordBoot. since:
-// the starts before the first install kept this way aren't told apart, so the day's count leaves them out; 0, every
-// start counts, with no version known before.
+// an older record has none, and installs weren't marked then, so the day's count begins at that record's install; 0,
+// every start counts, with no version known before.
 export function recordInstall(p: Paths, version: string, now: number, start = ""): Install | null {
   const prev = json<Install>(p.install);
   const { install: next, fresh } = afterStart(prev, version, now);
-  const install = fresh && next ? { ...next, start, since: prev ? prev.since ?? now : 0 } : next;
+  const install = fresh && next ? { ...next, start, since: prev ? prev.since ?? prev.at : 0 } : next;
   if (install && install !== prev) writeWhole(p.install, JSON.stringify(install));
   if (fresh && install) log(`installed: Cain ${install.version} (${install.previous ? `was ${install.previous}` : "no install on record before"}); the next 24 hours are watched`);
   return install;

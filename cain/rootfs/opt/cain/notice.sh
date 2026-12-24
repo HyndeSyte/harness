@@ -34,7 +34,7 @@
 # (repeated asked restarts of the App: more than 6 in 60 minutes or more than 12 in 24 hours, each stop
 # requested), "all" (every start together, whatever its kind: more than 8 in 60 minutes or more than 12 in
 # 24 hours, with the counts by kind), "installs" (his App's version changed more than 8 times in 60 minutes or
-# more than 24 in 24 hours), "update" (the early-exit, unseen, container, asked-restart or
+# more than 16 in 24 hours), "update" (the early-exit, unseen, container, asked-restart or
 # combined-start loop within a day of a version change: what changed;
 # nothing rolls back by itself; outside that day no alarm names an update), "turn"
 # (a turn of his at work for 2 hours without a break) and "tamper" (the probe's folders aren't the App's
@@ -290,7 +290,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     start-loop) T="Cain's App keeps starting"
       M="Cain's App keeps starting: counting every start together, whatever its kind (requested restarts, restarts with no clean stop recorded, restarts of his session after an early or an error exit, and plain starts), it started more than 8 times in an hour or more than 12 times in a day${c}. Each kind is also counted on its own; this count catches a mix of them. Requested ones are named in the Supervisor's log. Nothing rolls back by itself. $DETAILS" ;;
     install-loop) T="Cain's App keeps being reinstalled"
-      M="Cain's App keeps being reinstalled: its version changed more than 8 times in an hour or more than 24 times in a day${c}, so Cain can't stay up. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
+      M="Cain's App keeps being reinstalled: its version changed more than 8 times in an hour or more than 16 times in a day${c}, so Cain can't stay up. $ASKED_WHO Nothing rolls back by itself. $DETAILS" ;;
     update-exits) T="Cain keeps exiting early since his update"
       M="Cain's session has exited early several times since the update to ${2:-his last version}. The App keeps starting it by itself, and nothing rolls back by itself. $DETAILS" ;;
     update-unseen) T="Cain's session keeps restarting since his update"

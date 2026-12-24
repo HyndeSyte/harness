@@ -1496,10 +1496,11 @@ back anything, it has no Supervisor access, and no switch.
   hours, is "Cain's App keeps starting", whose cause gives the counts by kind, for example "9 starts
   in an hour: 5 asked, 3 with no clean stop recorded, 1 plain". Within a day of an update it carries
   the update line too. The start an install makes isn't counted, here or among the asked restarts, and the
-  hour's count starts afresh there; the day's goes on. The same version starting again always counts, so a
-  loop a new version brings alarms at the same limits. An alarm standing at an install stays up until 30
-  minutes have passed with no counted start. The installs have their own window: more than 8 in 60 minutes,
-  or more than 24 in 24 hours, is "Cain's App keeps being reinstalled".
+  hour's count starts afresh there; the day's goes on. Nor is the requested restart recorded right before
+  it, the one its backup makes; a crash there counts. The same version starting again always counts, so a
+  loop a new version brings alarms at the same limits. An alarm standing at an install stays up until
+  an hour has passed with no counted start. The installs have their own window: more than 8 in 60 minutes,
+  or more than 16 in 24 hours, is "Cain's App keeps being reinstalled".
   The per-kind windows stay as they are. In short, the windows are: early exits,
   more than 3 in 30 minutes; unseen ends, more than 3 in 30 minutes, more than 6 in 60 minutes, or
   more than 8 in 24 hours; late error exits, more than 4 in 60 minutes; counted container starts, more

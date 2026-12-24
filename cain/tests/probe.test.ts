@@ -18,6 +18,7 @@ import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/fol
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
+import { countedSince } from "../rootfs/opt/cain/probe/core";
 
 const TZ = "America/New_York";
 const T = localTime(2026, 11, 20, 10, 0, TZ);          // a Friday, 10:00 in New York
@@ -1683,6 +1684,25 @@ describe("an install is not a start that counts (a false \"Cain's App keeps star
     expect(n).toBe(13);
     expect(notices).toEqual([]);
   });
+  test("thirteen installs in a day, each after its backup's restart on the old version, and the night's own restart: quiet", () => {
+    const { start, pass, notices } = world();
+    start(T - 3 * 86400, v(0));
+    start(T - 3600, v(0), true);
+    for (let i = 1; i <= 13; i++) { start(T + i * 5400 - 20, v(i - 1), true); start(T + i * 5400, v(i), true); pass(T + i * 5400 + 50); }
+    expect(notices).toEqual([]);
+  });
+  test("only the one requested restart right before an install is left out: more of them, a crash there and the App's own all count", () => {
+    const rows = (...k: string[]) => countedSince(k.map((x, i) => `${T + i} ${x}\n`).join(""), 0).split("\n").map((l) => l.replace(/^\d+ /, ""));
+    expect(rows("asked", "asked", "asked install", "boot")).toEqual(["asked", "boot"]);
+    expect(rows("boot", "update install", "update", "update install")).toEqual(["boot", "update"]);
+    expect(rows("asked self:stuck", "asked install", "asked", "boot", "asked install")).toEqual(["asked self:stuck", "asked", "boot"]);
+    const { start, count } = world();
+    start(T - 3 * 86400, v(0));
+    for (let i = 1; i <= 6; i++) { start(T + i * 7200 - 600, v(i - 1)); start(T + i * 7200 - 20, v(i - 1)); start(T + i * 7200, v(i)); }
+    expect(count("start-loop")).toBe(0);
+    start(T + 7 * 7200, v(6));
+    expect(count("start-loop")).toBe(1);                                  // 12 crashes before installs, and one more
+  });
   test("installs whose stops were asked for don't fill the requested restarts' window either", () => {
     const { start, notices } = world();
     start(T - 3 * 86400, v(0));
@@ -1700,13 +1720,15 @@ describe("an install is not a start that counts (a false \"Cain's App keeps star
     pass(T + 9 * 330 + 3600);
     expect(notices).toContainEqual(["clear", "installs"]);
   });
-  test("slower than that, the twenty-fifth install in a day alarms", () => {
-    const { start, count, notices } = world();
+  test("slower than that, the seventeenth install in a day alarms, each with its backup's restart before it", () => {
+    const { start, notices } = world();
     start(T - 3 * 86400, v(2));
-    for (let i = 1; i <= 24; i++) start(T + i * 3000, v(2 - i % 2));
-    expect(count("install-loop")).toBe(0);
-    start(T + 25 * 3000, v(1));
-    expect(notices).toContainEqual(["tell", "install-loop", "25 in 24 hours"]);
+    const flap = (i: number) => { start(T + i * 4900 - 20, v(1 + i % 2), true); start(T + i * 4900, v(2 - i % 2), true); };
+    for (let i = 1; i <= 16; i++) flap(i);
+    expect(notices).toEqual([]);
+    flap(17);
+    expect(tells(notices)).toEqual(["install-loop"]);
+    expect(notices).toContainEqual(["tell", "install-loop", "17 in 24 hours"]);
   });
   test("a loop on one version alarms at the same limits: the ninth start in an hour, the thirteenth in a day", () => {
     for (const [gap, limit] of [[390, 9], [3000, 13]] as const) {
@@ -1737,31 +1759,33 @@ describe("an install is not a start that counts (a false \"Cain's App keeps star
     start(T + 9 * 50, v(2), true);
     expect(notices).toContainEqual(["tell", "start-loop", "9 starts in an hour: 9 asked"]);
   });
-  test("an install in the middle of a loop: the alarm stays up while the loop goes on, and comes down after 30 quiet minutes", () => {
+  test("an install in the middle of a loop: the alarm stays up while the loop goes on, and comes down an hour after its last start", () => {
     const { start, pass, notices, count } = world();
     start(T - 3 * 86400, v(1));
     let t = T;
     for (let i = 1; i <= 9; i++) start(t += 390, v(1), true);
     expect([count("start-loop"), count("asked-loop")]).toEqual([1, 1]);
     start(t += 390, v(2), true);
-    for (let i = 1; i <= 2; i++) { start(t += 1500, v(2), true); pass(t + 1490); }
+    for (let i = 1; i <= 2; i++) { start(t += 2700, v(2), true); pass(t + 2690); }
     expect(notices.filter((x) => x[0] === "clear")).toEqual([]);
-    pass(t + 1799);
+    pass(t + 3599);
     expect(notices.filter((x) => x[0] === "clear")).toEqual([]);
-    pass(t + 1802);
+    pass(t + 3602);
     expect(notices.filter((x) => x[0] === "clear")).toEqual([["clear", "all"], ["clear", "asked"]]);
     expect(count("start-loop")).toBe(1);
   });
-  test("a slow loop that goes on after the install is told again at the thirteenth start of the day, not the thirteenth since", () => {
+  test("a slow loop that goes on after the install stays told until an hour has passed without a start, and comes back at the thirteenth start of the day", () => {
     const { start, pass, count, notices } = world();
     start(T - 3 * 86400, v(1));
     let t = T;
     for (let i = 1; i <= 9; i++) start(t += 390, v(1));
     start(t += 390, v(2));
-    for (let i = 1; i <= 3; i++) { pass(t + 1900); start(t += 2700, v(2)); }
+    start(t += 2700, v(2)); pass(t + 1900);
+    expect(notices).not.toContainEqual(["clear", "all"]);
+    for (let i = 1; i <= 2; i++) { pass(t + 3700); start(t += 4000, v(2)); }
     expect(count("start-loop")).toBe(1);
     expect(notices).toContainEqual(["clear", "all"]);
-    start(t += 2700, v(2));
+    start(t += 4000, v(2));
     expect(count("start-loop")).toBe(2);
   });
   test("two installs a day and a restart every 90 minutes: the day's count isn't cut at an install", () => {
@@ -1810,16 +1834,17 @@ describe("an install is not a start that counts (a false \"Cain's App keeps star
     recordStart(ahead.last(), T + 9 * 390 - 10, "unseen", ahead.n);
     expect(ahead.count("start-loop")).toBe(1);
   });
-  test("the first install that keeps count this way: the starts of the day before, not yet told apart, don't alarm; those since count", () => {
+  test("the first install that keeps count this way: the starts since the install before it still count, older ones, not told apart yet, don't", () => {
     const { start, last, notices, count } = world();
     start(T - 3 * 86400, v(1));
-    writeWhole(last().install, JSON.stringify({ id: "x", version: v(1), previous: v(0), at: T - 600 }));
-    writeWhole(last().boots, Array.from({ length: 16 }, (_, i) => `${T - 80000 + i * 4900} ${i % 3 ? "update" : "asked"}\n`).join(""));
+    writeWhole(last().install, JSON.stringify({ id: "x", version: v(1), previous: v(0), at: T - 20000 }));
+    writeWhole(last().boots, [...Array.from({ length: 14 }, (_, i) => `${T - 80000 + i * 4000} ${i % 3 ? "update" : "asked"}\n`),
+      ...Array.from({ length: 5 }, (_, i) => `${T - 19000 + i * 4000} boot\n`)].join(""));
     start(T, v(2));
-    expect(notices).toEqual([]);
-    for (let i = 1; i <= 12; i++) start(T + i * 3000, v(2));
+    expect(notices).toEqual([]);                                          // 5 since the install before
+    for (let i = 1; i <= 7; i++) start(T + i * 4000, v(2));
     expect(count("start-loop")).toBe(0);
-    start(T + 13 * 3000, v(2));
+    start(T + 8 * 4000, v(2));
     expect(count("start-loop")).toBe(1);
   });
   test("the alarm's words, its group and its clear; DOCS.md gives the same limits; the run script gives an install the start's id", () => {
@@ -1827,13 +1852,13 @@ describe("an install is not a start that counts (a false \"Cain's App keeps star
     const [t, m] = run("text", "install-loop", "9 in 60 minutes").split("\n");
     expect(t).toBe("Cain's App keeps being reinstalled");
     expect(run("dm", "install-loop", "9 in 60 minutes")).toBe("**Cain's App keeps being reinstalled**\n9 in 60 minutes.\npush\n");
-    expect(m).toContain("more than 8 times in an hour or more than 24 times in a day (9 in 60 minutes)");
+    expect(m).toContain("more than 8 times in an hour or more than 16 times in a day (9 in 60 minutes)");
     const nsh = src("rootfs/opt/cain/notice.sh");
     expect(nsh).toContain("install-loop) echo installs ;;");
     expect(nsh).toContain('|installs) groups="$1" ;;');
     expect(nsh).toMatch(/GROUPS_ALL\+="[^"]* installs"/);
     const d = src("DOCS.md").replace(/\s+/g, " ");
-    expect(d).toContain("more than 8 in 60 minutes, or more than 24 in 24 hours, is \"Cain's App keeps being reinstalled\"");
+    expect(d).toContain("more than 8 in 60 minutes, or more than 16 in 24 hours, is \"Cain's App keeps being reinstalled\"");
     expect(d).toContain("The start an install makes isn't counted");
     expect(src("rootfs/etc/services.d/cain/run")).toContain('probe/main.ts" install "$version" "${start_id:-}"');
   });

@@ -812,7 +812,7 @@ export function allStarts(bootsText: string, startsText: string): AnyStart[] {
 // hour's count starts afresh at the last install; the day's doesn't, so a slow loop across installs still adds up.
 export const INSTALL_START_S = 60;
 export interface CountFrom { hour: number; day: number }
-// Where each count starts. day: since, when the App first marked its installs (0 with no version known before).
+// Where each count starts. day: since, before which installs' starts weren't marked (0 with no version known before).
 // hour: the last install too, but only one with a version known before it (a record lost at every start can't
 // hide a loop), not ahead of the clock, and with a start of the App kept near it or since (INSTALL_START_S).
 export function countFrom(bootsText: string, i: Install | null, now: number): CountFrom {
@@ -821,14 +821,19 @@ export function countFrom(bootsText: string, i: Install | null, now: number): Co
   const newest = Math.max(0, ...startLines(bootsText, /./));
   return { hour: i.at - newest > INSTALL_START_S ? day : Math.max(day, i.at), day };
 }
-// The lines of a boots or starts file that count from then on: an install's own start isn't one.
+// The lines of a boots or starts file that count from then on. An install's own start isn't one, nor is the start
+// recorded right before it if that was a requested one: the old version back up from the backup every update makes.
+// One an install at most, and never a start after a crash or one the App asked for itself.
 export function countedSince(fileText: string, from: number): string {
-  return fileText.split("\n").filter((l) => { const f = l.trim().split(/\s+/); return Number(f[0]) >= from && !f.slice(2).includes("install"); }).join("\n");
+  const rows = fileText.split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f[0]);
+  const made = (f?: string[]) => !!f && f.slice(2).includes("install");
+  return rows.filter((f, n) => Number(f[0]) >= from && !made(f) && !(made(rows[n + 1]) && f[1] === "asked" && f.length === 2))
+    .map((f) => f.join(" ")).join("\n");
 }
 // The installs in windows of their own, so two versions that alternate can't stay silent. The busiest on record,
-// all wanted, is 5 in an hour and 13 in a day (Dec 24).
+// all wanted, is 5 in an hour and 13 in a day (Dec 24); a flap every 85 minutes is past 16.
 export const INSTALLS_MAX = 8;
-export const INSTALLS_DAY_MAX = 24;
+export const INSTALLS_DAY_MAX = 16;
 export function parseInstalls(bootsText: string): number[] {
   return startLines(bootsText.split("\n").filter((l) => l.trim().split(/\s+/).slice(2).includes("install")).join("\n"), /./);
 }
@@ -840,11 +845,10 @@ export function installsCount(at: number[], now: number): string {
   return n60 > INSTALLS_MAX ? `${n60} in 60 minutes` : `${startsIn(at, now, 0, ALL_DAY_S)} in 24 hours`;
 }
 // An alarm that stood at an install isn't taken down because the count started afresh there: it stays until
-// QUIET_S after the install and the last counted start. raised: when it was told.
-export const QUIET_S = 30 * 60;
+// its own hour has passed since the last counted start. raised: when it was told.
 export function keptThroughInstall(raised: number, i: Install | null, starts: number[], now: number): boolean {
   if (!i || !i.previous || !(i.at > raised) || i.at > now) return false;
-  return now - Math.max(i.at, ...starts.filter((t) => t <= now)) < QUIET_S;
+  return now - Math.max(...starts.filter((t) => t <= now)) < ALL_WINDOW_S;
 }
 // sinceInstall: the starts the hour counts (countFrom); all of them, when there is no install among them.
 export function tooManyAll(all: AnyStart[], now: number, sinceInstall = all): boolean {
@@ -867,7 +871,7 @@ export function pruneStarts(text: string, now: number): string {
 }
 
 // -- installs ---------------------------------------------------------------------------------------
-// start: the id of the start that made it; since: when the App first marked its installs' starts (countFrom).
+// start: the id of the start that made it; since: where the day's count begins (countFrom).
 export interface Install { id: string; version: string; previous: string | null; at: number; start?: string; since?: number }
 const VERSION = /^\d+\.\d+\.\d+$/;
 // The install record after a start that runs this version. A version that can't be read changes nothing.
