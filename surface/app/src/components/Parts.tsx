@@ -5,9 +5,8 @@ import { useContext, type ReactNode } from "react";
 import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
-import { daysAgo } from "../time";
 import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
@@ -149,16 +148,25 @@ export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: s
 }
 export function IdeaRow({ row }: { row: LaterRow }) {
   const now = useNow();
-  return <PlanRow title={row.title} age={row.asked && `You asked ${daysAgo(row.asked, now, true)}`} testID="idea" />;
+  return <PlanRow title={row.title} age={askedLine(row.asked, now)} testID="idea" />;
 }
 
 // A row that goes somewhere: a title, one line, and a chevron.
-export function LinkRow({ title, line, onPress, label, testID }: { title: string; line?: string; onPress: () => void; label: string; testID?: string }) {
+// `strong`: the one line with a deadline, a drive's.
+export function LinkRow({ title, strong, line, onPress, label, testID }: { title: string; strong?: string | null; line?: string; onPress: () => void; label: string; testID?: string }) {
   const theme = useTheme();
   return (
     <Press onPress={onPress} role="link" label={label} testID={testID} style={[styles.row, surface(theme, true)]}>
       <View style={styles.rowText}>
         <T variant="lede">{title}</T>
+        {strong ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Icon name="vehicles" size={18} color={theme.muted} />
+            <T variant="subheadStrong" style={{ flexShrink: 1 }}>
+              {strong}
+            </T>
+          </View>
+        ) : null}
         {line ? (
           <T variant="subhead" color={theme.muted}>
             {line}

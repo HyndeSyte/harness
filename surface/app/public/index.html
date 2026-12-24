@@ -42,11 +42,63 @@
       textarea::placeholder {
         opacity: 1;
       }
+      /* What he sees until the app draws: that it is opening, and after 20 seconds that it hasn't, with a way to try again.
+         No script does this, so it holds when the app's code never comes or fails to start. */
+      #opening {
+        display: none;
+        position: fixed;
+        inset: 0;
+        place-content: center;
+        text-align: center;
+        font: 17px/24px system-ui, sans-serif;
+        color: #5f646a;
+      }
+      #root:empty + #opening {
+        display: grid;
+      }
+      /* The app is there and its fonts aren't: no #app yet (src/app/_layout.tsx). */
+      #root:not(:has(#app)) + #opening {
+        display: grid;
+      }
+      #opening > * {
+        grid-area: 1 / 1;
+        margin: auto;
+        animation: gone 0s 20s forwards;
+      }
+      #opening > .late {
+        visibility: hidden;
+        animation-name: here;
+      }
+      #opening a {
+        display: block;
+        padding: 10px;
+        color: inherit;
+        font-weight: 600;
+      }
+      @keyframes gone {
+        to {
+          visibility: hidden;
+        }
+      }
+      @keyframes here {
+        to {
+          visibility: visible;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        #opening {
+          color: #b0aaa1;
+        }
+      }
     </style>
   </head>
 
   <body>
-    <noscript>Cain's app needs JavaScript.</noscript>
+    <noscript>Cain's app needs JavaScript.<style>#opening { display: none !important; }</style></noscript>
     <div id="root"></div>
+    <div id="opening" role="status">
+      <p>Opening…</p>
+      <div class="late">The page hasn't opened yet. <a href="">Open again</a></div>
+    </div>
   </body>
 </html>
