@@ -1,5 +1,8 @@
 // Alerts in the Worker and its store: which questions bring one, when, to which devices, and who may turn them on.
 // Made-up values only; the push services are stood in for.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { makeKeyPair } from "../export/lib";
 import { DEVICES, DEVICES_MAX, lifeOf, pushAddress, sendAt, STATE, TRIES_MIN } from "./src/alerts";
@@ -20,7 +23,41 @@ let PUSH_KEY = "";
 beforeAll(async () => {
   rsa = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
   certs = JSON.stringify({ keys: [{ ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey), kid: "k" }] });
-  PUSH_KEY = await new Response(Bun.spawn([process.execPath, `${import.meta.dir}/push-key.ts`], { stdout: "pipe" }).stdout).text();
+  PUSH_KEY = (await makeKey("wrangler", "| cat")).out;
+});
+
+// The key maker as a shell runs it, with or without the name, and what its output and its words were.
+async function makeKey(into: string | undefined, to: string) {
+  const { PUSH_KEY_INTO: _, ...env } = process.env;
+  const p = Bun.spawn(["sh", "-c", `"$0" "$1" ${to}`, process.execPath, `${import.meta.dir}/push-key.ts`],
+    { env: into === undefined ? env : { ...env, PUSH_KEY_INTO: into }, stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { out, err, code: await p.exited };
+}
+
+test("the sending key is made only into a pipe that says it leads to wrangler; a screen, a file or a pipe with no name gets none", async () => {
+  const REFUSED = "push-key.ts: only with PUSH_KEY_INTO=wrangler, piped into wrangler secret put PUSH_KEY; nothing made";
+  const made = await makeKey("wrangler", "| cat");
+  expect([Object.keys(JSON.parse(made.out)), made.err]).toEqual([["kty", "crv", "x", "y", "d"], ""]);
+  // The practice run: only how many characters it has.
+  expect(Number((await makeKey("wrangler", "| wc -c")).out)).toBeGreaterThan(100);
+  for (const into of [undefined, "", "yes", "WRANGLER"]) expect([into, await makeKey(into, "| cat")]).toEqual([into, { out: "", err: `${REFUSED}\n`, code: 0 }]); // cat's code
+  const dir = mkdtempSync(join(tmpdir(), "push-key-"));
+  try {
+    const file = join(dir, "key").replaceAll("\\", "/");
+    expect(await makeKey("wrangler", `> '${file}'`)).toEqual({ out: "", err: `${REFUSED}\n`, code: 1 });
+    expect(readFileSync(file, "utf8")).toBe("");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  expect(await makeKey("wrangler", "> /dev/null")).toEqual({ out: "", err: `${REFUSED}\n`, code: 1 });
+  let screen = "";
+  const p = Bun.spawn([process.execPath, `${import.meta.dir}/push-key.ts`], {
+    env: { ...process.env, PUSH_KEY_INTO: "wrangler" },
+    terminal: { cols: 200, rows: 24, data(_t, d) { screen += Buffer.from(d).toString(); } },
+  });
+  expect(await p.exited).toBe(1);
+  for (let i = 0; i < 100 && !screen.includes("nothing made"); i++) await Bun.sleep(20);
+  expect(screen).toContain("nothing made");
+  expect(screen).not.toMatch(/"(kty|crv|x|y|d)"/);
 });
 
 // One store object, its alarm, and the push services: what each address answers.

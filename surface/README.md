@@ -1165,7 +1165,9 @@ nothing wrong.
    use counts are dropped.
 3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
 4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
-   `bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
+   `PUSH_KEY_INTO=wrangler bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
+   Without that name, on a screen or into a file, it refuses and makes none. The name is for this line only: with it, a
+   shell whose output is captured would show the key.
    The alerts line reads `set up, no device on: nobody has turned them on, which is no fault`. Write down the id of the Worker version this made.
 5. **The owner**, on each device: open the site (on iPhone and iPad from the Home Screen), scroll to Alerts, tap
    Turn on, then Allow. The alerts line counts them: `set up, 3 devices on`.
