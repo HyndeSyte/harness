@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TermsUnreadable, privacyCheck } from "../rootfs/opt/cain/review/core.ts";
 import { CAPS, PRIVATE_REMOTE_DEFAULT, type PublicText, checkPublicText, destinationReadable, isPrivateRemote, pushRecords, remoteId, shown, signatureHint, tagMessage } from "../tools/public-text-check.ts";
+import REAL from "./real-signatures.json";
 import { cleanEnv, sh } from "./rig.ts";
 
 const TOOLS = resolve(import.meta.dir, "../tools");
 const TERMS = "# the owner's list, invented\nAcme Corp\nZoë\nre:zorblax\\d+\n";
+const LONG_TERMS = "Acme Corp\nZoë Zarvolinde\nre:zorblax\\d+\n";   // each too long to turn up by chance in random bytes
 const at = (what: string, text: string) => [{ what, text }];
 const check = (what: string, text: string, terms = TERMS) => checkPublicText(at(what, text), terms);
 const term = (n: number, what = "m") => `${what}: private term on line ${n} of the list`;
@@ -607,11 +609,24 @@ describe("golden: the second review of 288, each block is read on its own, a fie
       expect(Array.isArray(parts)).toBe(true);
       expect(used.work).toBeLessThan(CAPS.work / 2);
       expect(used.size).toBeLessThan(CAPS.size);
-      expect(checkPublicText(parts as PublicText[], TERMS)).toEqual([]);
+      // Only its long terms here: a new signature's random letters and digits can spell "Zoë" or look like an account number
+      // (about 1 run in 300), so the whole check is over the fixed signatures of 4b.
+      expect(checkPublicText(parts as PublicText[], LONG_TERMS).filter((f) => f.includes("private term"))).toEqual([]);
       console.log(`${name}: work ${used.work} of ${CAPS.work}, size ${used.size} of ${CAPS.size}`);
     }
     rmSync(root, { recursive: true, force: true });
   }, 600_000);
+
+  // Made once by gpg and ssh-keygen as in 4, with keys thrown away, so what is in them never changes.
+  test("4b. three fixed real signatures hold nothing private: every term and every built-in rule", () => {
+    expect(Object.keys(REAL)).toEqual(["PGP rsa4096", "PGP ed25519", "SSH ed25519"]);
+    for (const [name, body] of Object.entries(REAL)) {
+      const parts = tagMessage(body, "tag 0a1b2c3") as PublicText[];
+      expect([name, parts.some((p) => /decoded/.test(p.what)), checkPublicText(parts, TERMS)]).toEqual([name, true, []]);
+      // And it is really read: a term put in the message, before the same signature, is found.
+      expect(checkPublicText(tagMessage(`For Zoë\n${body}`, "m") as PublicText[], TERMS).join()).toContain("private term on line 3 of the list");
+    }
+  });
 
   test("5. the hint's plain text is the message with its blocks' base64 lines blanked: a term only in the base64 gets it", () => {
     const parts = tagMessage(`Rel\n${armor("SSH", "QUJD+Zarvo+QUJD")}`, "tag 0a1b2c3") as PublicText[], found = checkPublicText(parts, "Zarvo\n");
