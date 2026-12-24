@@ -388,10 +388,10 @@ const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, t
     const pem = b.toString("utf8");
     try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
   },
-  // Its own alarm (kind site-calendar, group sitecalendar), and the line that puts Cain on it, as the alarm says.
+  // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
-    link.relayLine(`His calendar on his site isn't updating: ${cause}. Your App told him you are on it. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
+    link.relayLine(`His calendar on his site isn't updating: ${cause}. Your App tells him that itself, by day. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
 const site: SiteAnswers = new SiteAnswers({ link, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
