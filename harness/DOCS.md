@@ -1926,12 +1926,25 @@ repeats or has other people on it; each drive and school run names its event. Le
 links, mail addresses, events you declined, and everything Harness made itself, known by its own records and mark,
 never by a title. The message says when each calendar was last read whole, or that it never was. An event that can't be
 read shows as "Something here couldn't be shown" on its day; one with no day to be read makes its calendar count as not
-read whole. Work times aren't in it yet. Over 64 KB, the farthest days are dropped and it says where it ends.
+read whole. Over 64 KB, the farthest days are dropped and it says where it ends.
 
 If the link doesn't take it (Cain is off, or older than this), that is one line in the log and a new try every minute.
 It is put together after the sync's own turn and sent apart from it, so it can't hold up or stop the sync. While
 Harness is paused, or after the sync handed back to the old copiers, nothing is sent and the page shows how old its
 days are.
+
+### When work is busy (0.29.7)
+
+Harness asks Google's free/busy service about the work address in your work settings (the "work:" line), for the same
+42 days, with a sign-in of its own that can only see when calendars are busy (`calendar.freebusy`). The sign-in for
+your events is not widened. The answer has a start and an end for each busy stretch and nothing else. The address goes
+to Google only: it is in no log line and not in the message to Cain.
+
+Work's times are in the message only after an answer that was whole. If Google shows Harness nothing of that calendar
+(it isn't shared with the service account), or answers with no busy time at all in 42 days, the page says work times
+aren't there, the log says which of the two it was, and Harness asks again in a day. If Google can't be reached or
+answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
+free because Google didn't answer.
 
 ## What a new version must do before it is installed (0.29.5)
 

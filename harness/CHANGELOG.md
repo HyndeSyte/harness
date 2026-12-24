@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.7
+
+- **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
+- **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
+- **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day.
+
 ## 0.29.6
 
 - **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.

@@ -43,10 +43,10 @@ def want(role, s, start, end):
     return key, Want(PERSONAL, key, role, "Busy", start, end, False, s.key)
 
 
-def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False, lost=()):
+def build(srcs, wants=(), read=None, now=NOW, mine=lambda s: False, test=lambda k: False, lost=(), work=(None, [])):
     times = {c: (read or {}).get(c) for c in (PERSONAL, FAMILY)}
     return site_days.build({s.key: s for s in srcs}, dict(wants), lambda nowhere: {c: None if c in nowhere else t for c, t in times.items()},
-                           tz=TZ, now=now, mine=mine, test=test, lost=lost)
+                           tz=TZ, now=now, mine=mine, test=test, lost=lost, work=work)
 
 
 def example():

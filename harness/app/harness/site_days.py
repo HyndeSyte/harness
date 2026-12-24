@@ -93,7 +93,7 @@ def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
 
 
 def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime, mine: Callable, test: Callable,
-          lost=(), days: int = DAYS) -> tuple[dict, int]:
+          lost=(), days: int = DAYS, work=(None, [])) -> tuple[dict, int]:
     """The message, and how many events it couldn't show. `mine(src)`: a block the App made. `test(key)`: the sync's own
     test. `lost`: (calendar, id, day or None) of each event the sync couldn't read. `read(cals)`: when each calendar was
     last read whole, given those with an event that has no day."""
@@ -149,8 +149,9 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         events = [e for a, _, e in rows if a <= last]
         held = {e["k"] for e in events}
         body = {"v": 1, "made": _moment(now), "tz": tz, "from": first.isoformat(), "to": last.isoformat(),
-                "read": {**whole, "work": None},
-                "events": [{f: v for f, v in e.items() if f != "o" or v in held} for e in events], "work": []}
+                "read": {**whole, "work": work[0]},
+                "events": [{f: v for f, v in e.items() if f != "o" or v in held} for e in events],
+                "work": [w for w in work[1] if w[0][:10] <= (last + timedelta(days=1)).isoformat()]}
         # As it is sent, every character beyond ASCII written out: never less than the size the link counts.
         if len(events) <= EVENTS_MAX and len(json.dumps(body)) <= BYTES_MAX:
             return body, bad
@@ -181,6 +182,7 @@ class SiteDays:
         self._said = False                       # a failure is logged once
         self._bad = 0                            # the count of events not shown, logged when it changes
         self._whole: dict[str, datetime | None] = {}     # when each calendar was last read with nothing lost
+        self.work = None                         # work_busy.WorkBusy, set by the caller: when work is busy
 
     def look(self, now: datetime) -> None:
         try:
@@ -215,7 +217,7 @@ class SiteDays:
         lost = [(c, rid, _day_of(c, raws[c][rid].raw, zone) if rid in raws[c] else None)
                 for c, rid, _ in sorted(sync._unread_said)]
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
-                          mine=self._mine(),
+                          mine=self._mine(), work=self.work.latest(now, sync.tz, DAYS) if self.work else (None, []),
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
         same = json.dumps({**body, "made": "", "read": [v is not None for v in body["read"].values()]})
         if same == self._sent and not late:
