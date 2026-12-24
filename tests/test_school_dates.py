@@ -24,9 +24,9 @@ OFFICE = "office@maple.example"
 TEACHER = "r.lane@maple.example"
 
 
-def item(what, day, time="", *, kind="event", school=True, sure=True, moved=False, cancelled=False, was=""):
+def item(what, day, time="", *, kind="event", school=True, sure=True, moved=False, cancelled=False, was="", settled=True):
     return {"what": what, "date": day, "kind": kind, "time": time, "rescheduled": moved, "address": "", "school": school,
-            "sure": sure, "cancelled": cancelled, "was": was}
+            "sure": sure, "cancelled": cancelled, "was": was, "settled": settled}
 
 
 def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain"):
@@ -226,14 +226,16 @@ def test_dates_one_to_a_line_all_go_on(s, text, items, kind):
     assert len(family(s)) == len(items) and [b for _, b in told(s)] == [["Undo these"]]
 
 
-@pytest.mark.parametrize("text, items, kind", [
-    (PARAGRAPH, IN_PARAGRAPH, "plain"), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html"), (NEWSLETTER, TEN, "plain"),
-    (CONCERT_TEXT, [CONCERT], "plain"), (CONCERT_TEXT[:-1], [CONCERT], "plain"),
-    (f"{rows('Hats and scarves')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain"),
-    (f"{rows('Dec 10: Winter concert, 6:30 PM')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain")])
-def test_dates_in_running_text_always_ask(s, text, items, kind):
+@pytest.mark.parametrize("text, items, kind, on_, card", [       # 0.29.9: a sentence that pins its date goes on (plain)
+    (PARAGRAPH, IN_PARAGRAPH, "plain", 2, 0), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html", 2, 0),
+    (NEWSLETTER, TEN, "plain", 1, 1),                           # "Picture day: Mon, Nov 2." alone has its weekday
+    (CONCERT_TEXT, [CONCERT], "plain", 1, 0), (CONCERT_TEXT[:-1], [CONCERT], "plain", 1, 0),
+    (f"{rows('Hats and scarves')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain", 1, 0),
+    (f"{rows('Dec 10: Winter concert, 6:30 PM')}\n\n{CONCERT_TEXT}", [CONCERT, *GONE], "plain", 0, 1)])
+def test_dates_in_running_text_ask_unless_one_sentence_pins_each(s, text, items, kind, on_, card):
     get(s, "Maple School news", text, *items, running=True, kind=kind)
-    assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
+    want = [("Apply", "Leave it")] * card + [("Undo these" if on_ > 1 else "Undo",)] * bool(on_)
+    assert len(family(s)) == on_ and {tuple(b) for _, b in told(s)} == set(want)
 
 
 LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 200
@@ -437,7 +439,7 @@ def test_a_new_senders_apply_adds_that_email_and_trusts_no_one(s):
     text = only_a_card(s)
     assert "Art show" in text and "Play" in text and f"Sent from: {new}" in text and "isn't in school_senders" in text
     assert "once its address is in the list; any other sender asks every time" in text and "straight on" not in text
-    assert tap(s, "Apply") == "Putting that on Family now."
+    assert tap(s, "Apply") == "Putting that on Family now. I'll say here how it went."
     assert family(s) == ["20261109 On: Art show", "20261110 On: Play"]
     assert not [k for k, in s.ledger.db.execute("SELECT key FROM meta WHERE key LIKE 'mail_school_sender:%'")]
     told(s)
@@ -626,7 +628,7 @@ def test_a_move_or_cancellation_changes_nothing_and_says_what_it_is(s, text, it,
 def test_apply_puts_a_moves_new_day_on_and_leaves_the_old_one(s):
     with_concert(s)
     get(s, "Winter concert news", "The winter concert has moved to December 15.", concert("2026-12-15", moved=True))
-    assert "If the old one is there, it stays until you take it off" in told(s)[0][0]
+    assert "If the old one is there, it stays until you take it off or tell Cain to." in told(s)[0][0]
     tap(s, "Apply")
     assert family(s) == [*PUT, "20261215 On: Winter concert"]
     assert told(s)[0][1] == ["Undo"]
@@ -671,8 +673,9 @@ def test_changes_in_one_email_are_one_message_for_each_kind_beside_its_new_dates
     get(s, "Maple School changes", "The play is Nov 9. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
         "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True),
         item("Hat day", "2026-11-17", moved=True), concert(cancelled=True))
-    assert family(s) == ["20261109 On: Play", *PUT]
+    assert family(s) == PUT                                         # 0.29.9: a mail with a change in it adds nothing by itself
     said = told(s)
+    assert sum("Play" in t and b == ["Apply", "Leave it"] for t, b in said) == 1
     assert len(said) == 3 and sum("Gala" in t and "Hat day" in t for t, _ in said) == 1
     assert sum("calls this off" in t for t, _ in said) == 1
 

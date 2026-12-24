@@ -1062,7 +1062,7 @@ class FamilyGmail:
             if not self._dry:
                 self._warm_near(now)
             # What each event was judged to mean, model-free here: the judgments are stored.
-            judged = self.live.wants(family.items, now, find=getattr(self.drives, "find_place", None),
+            judged = self.live.wants(family.items, now, find=getattr(self.drives, "find_where", None),
                                      school=self._school_place())
             self.dropped = set()
             self._last = None
@@ -1534,7 +1534,7 @@ class FamilyGmail:
         day_start = calendar_feed.today_bounds(now, self.tz)[0]
         horizon = now + timedelta(days=self.own_days_fn())
         me = (self._address() or "").casefold()
-        find = getattr(drives, "find_place", None)
+        find = getattr(drives, "find_where", None)
         from .meaning import shown            # meaning.py imports this module
         read_keys: set[str] = set()
         out: dict[str, Want] = {}

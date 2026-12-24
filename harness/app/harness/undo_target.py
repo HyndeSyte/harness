@@ -82,6 +82,13 @@ def _changes(ledger, rows: list, until: datetime) -> list[Change]:
             for j in db.execute("SELECT j.id, j.created_at FROM jobs j JOIN meta m ON m.key='job_change:'||j.id"
                                 " WHERE j.message_id>0").fetchall()
             if j["id"] not in tops and _root(ledger, j["id"]) not in tops]
+    # A correction that ended so: its message has a change, but none since. One still on its way makes the undo wait
+    # (controller._undo_waits).
+    last = {_root(ledger, r["job_id"]): r["created_at"] for r in reversed(rows)}
+    out += [Change(when(j["created_at"]), None, "his last correction changed nothing, or isn't done yet")
+            for j in db.execute("SELECT j.id, j.created_at FROM jobs j JOIN meta m ON m.key='job_asked:'||j.id"
+                                " WHERE j.message_id<0 AND j.state NOT IN ('received','running')").fetchall()
+            if last.get(_root(ledger, j["id"]), "") < j["created_at"]]
     out += [Change(when(d["at"]), None, f"\u201c{d['what']}\u201d went on from his mail, and only the Undo button on "
                                         "that message takes it off") for d in db.execute(
         "SELECT d.what, c.created_at AS at FROM choices c JOIN mail_dates d ON c.target IN (d.batch, d.told_batch)"
@@ -175,7 +182,7 @@ def find(cc, ref: str, asked: Asked, chat_id: int | None, ttl: timedelta):
     offer = [c.row for c in fits if c in opens] or \
         [c.row for c in opens[:3 if any(c.note == JUST_UNDONE for c in fits) else 1]]
     if offer:
-        each = " or ".join(f"{cc._undo_words([r])}, from {cc._local(r['created_at'])} (--undo {number(r)})" for r in offer)
+        each = " or ".join(f"{cc._undo_left(r)}, from {cc._local(r['created_at'])} (--undo {number(r)})" for r in offer)
         words += (f" Ask him in words whether he means {each}. On his yes, hand over that --undo with his answer's id as "
                   "--message; the number is for you, not him. If the message you just handed over already names one of "
                   "them, don't ask: hand over that --undo with the same --message.")

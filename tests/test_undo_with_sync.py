@@ -1,4 +1,4 @@
-"""0.29.6: "undo that" with the one sync on (sync_engine.py), for real: his change through Cain's handover, the sync
+"""0.29.10: "undo that" with the one sync on (sync_engine.py), for real: his change through Cain's handover, the sync
 writing the copy or block that follows it, then the undo. One fake Gmail and one fake Family calendar are shared by both.
 A write of the sync's is never a change he can mean, and what follows his change comes back with it.
 

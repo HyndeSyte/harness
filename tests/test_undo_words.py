@@ -1,4 +1,4 @@
-"""0.29.6: "undo that" reaches a change he made by tapping a card, and never one he can't have meant.
+"""0.29.10: "undo that" reaches a change he made by tapping a card, and never one he can't have meant.
 
 All names are invented."""
 import json
@@ -7,9 +7,10 @@ from datetime import date, timedelta
 
 import pytest
 
-from harness import choices
+from harness import caldav, choices
 from harness.handover import Handover
 from harness.ledger import iso
+from harness.undo_target import Asked
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_mail_card_known_events import card_out, found, m  # noqa: F401
@@ -419,3 +420,76 @@ def test_an_undo_kept_while_stopped_is_not_the_messages_answer(m):
     m.c.commands._stop("")
     mid = m.he_says("undo that")
     assert undo(m, "last", mid)["status"] == "stopped" and m.ledger.get_meta(f"undo_for:{mid}") is None
+
+
+# -- with the corrections (0.29.6) and the days (0.29.7) under it ------------------------------------------
+
+LANE = change("gmail", "add", "Lane visit", dates="", start=at(17).isoformat(), end=at(18).isoformat())
+
+
+def built(m, mid, *changes):
+    return m.handover(paired=OWNER, message=mid, change={"changes": [dict(c, every="", kind="") for c in changes]})
+
+
+def test_undo_waits_for_a_correction_of_an_older_message_and_keeps_no_answer(m):
+    first = m.he_says("PT moved to 11:30 today")
+    built(m, first, MOVE_PT)
+    later(m, minutes=1)
+    built(m, m.he_says("add the dentist 3 to 4 today"), DENTIST)
+    later(m, minutes=1)
+    job = m.ledger.db.execute("SELECT id FROM jobs WHERE message_id=?", (int(first),)).fetchone()[0]
+    fix = change("gmail", "move", "PT", start=at(10).isoformat(), end=at(11).isoformat())
+    assert m.c._change_again(job, {"changes": [dict(fix, every="", kind="")]}) is None
+    ends, mid = [], m.he_says("undo that")
+    m.c._undo_handover(type("H", (), {"undo": "last", "finish": lambda self, *a, **k: ends.append(a)})(), Asked(id=mid))
+    assert ends[0][0] == "busy" and len(dentists(m)) == 1, ends
+    for _ in range(3):
+        m.c.tick()
+    assert undo(m, "last", mid)["status"] == "undone"                         # not kept: the same message, again
+    assert m.gmail_times(PT_ID) == MOVED and len(dentists(m)) == 1
+
+
+def test_a_correction_that_changed_nothing_never_undoes_another_messages_change(m):
+    first = m.he_says("PT moved to 11:30 today")
+    built(m, first, MOVE_PT)
+    later(m, minutes=1)
+    built(m, m.he_says("add the dentist 3 to 4 today"), DENTIST)
+    later(m, minutes=1)
+    out = built(m, first, change("gmail", "move", "Swim class", start=at(10).isoformat(), end=at(11).isoformat()))
+    assert out["status"] != "executed", out
+    later(m, minutes=1)
+    out = undo(m)
+    assert out["status"] == "nothing" and "correction changed nothing" in out["said"] and len(dentists(m)) == 1, out
+
+
+def test_a_second_undo_after_a_partly_worked_one_names_only_what_it_puts_back(m):
+    built(m, m.he_says("Pine Lodge Nov 20 to 22 and Dec 8 to 10"), *[
+        change("gmail", "add", "Pine Lodge", "", a, b) for a, b in (
+            ("2026-11-20", "2026-11-22"), ("2026-12-08", "2026-12-10"))])
+    dec = next(e["id"] for e in m.gmail.events.values() if e["start"].get("date") == "2026-12-08")
+    real = m.gmail.drop
+    m.gmail.drop = lambda a, uid, etag: caldav.Outcome("denied") if uid == dec else real(a, uid, etag)
+    mid = m.he_says("undo that")
+    out = undo(m, "last", mid)
+    assert "Not fully undone. Back the way it was: Fri Nov 20" in out["said"] and "Not put back: Tue Dec 8" in out["said"]
+    again = undo(m, "last", mid)["said"]                                      # the same message once more
+    assert "Not put back: Tue Dec 8" in again and "Nothing more was undone" in again, again
+    later(m, minutes=1)
+    out = undo(m)["said"]                                                      # refused again: only Dec, and not back
+    assert "Not put back" in out or "Not undone" in out or "Not fully undone" in out, out
+    assert "Nov 20" not in out and "Taken off" not in out, out
+    m.gmail.drop = real
+    later(m, minutes=1)
+    out = undo(m)
+    assert out["status"] == "undone" and "Taken off: Pine Lodge, Tue Dec 8" in out["said"] and "Nov 20" not in out["said"]
+
+
+def test_a_repeat_after_an_undo_that_left_a_part_says_which_was_left(m):
+    built(m, m.he_says("Pine Lodge Nov 20 to 22 and Dec 8 to 10"), *[
+        change("gmail", "add", "Pine Lodge", "", a, b) for a, b in (
+            ("2026-11-20", "2026-11-22"), ("2026-12-08", "2026-12-10"))])
+    next(e for e in m.gmail.events.values() if e["start"].get("date") == "2026-12-08").update(etag='"edited"')
+    mid = m.he_says("undo that")
+    assert undo(m, "last", mid)["status"] == "undone"
+    out = undo(m, "last", mid)["said"]
+    assert "already done" in out and "Undone, except Tue Dec 8" in out and "Nothing more was undone" in out, out
