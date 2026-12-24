@@ -37,7 +37,7 @@ export function TapOffer({ offer, out, disabled, testID }: {
       </View>
       {out || busy ? (
         <T variant="footnote" color={theme.muted} role="status" aria-live="polite" accessibilityLiveRegion="polite" testID={`${testID}-state`}>
-          {out?.unsure ? "Not confirmed yet." : "Sent to your calendar."}
+          {out?.unsure ? "Not confirmed yet." : "On its way."}
         </T>
       ) : null}
       {out?.unsure ? (

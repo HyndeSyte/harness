@@ -228,7 +228,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const { t, sig } = said.tap!;
     expect([t.kind, t.id, t.answer, t.device, t.shown]).toEqual(["change", "n0nce-1", "not", d.id, await shownOf(offer.strings)]);
     expect(await verifyDeviceSig(d.raw, new TextEncoder().encode(canonical(t)), sig)).toBe(true);
-    expect(text(`${id}-state`)).toBe("Sent to your calendar.");
+    expect(text(`${id}-state`)).toBe("On its way.");
     expect(disabled(`${id}-do`)).toBe(true);                              // no second tap while this one is out
   });
 
@@ -249,7 +249,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     const taps = bodies().filter((b) => b.kind === "message");
     expect(taps.length).toBe(1);
     expect((await openMessage(inbox.privateKey, taps[0].message))!.tap!.t.answer).toBe("do");
-    expect([disabled(`${id}-do`), disabled(`${id}-not`), text(`${id}-state`)]).toEqual([true, true, "Sent to your calendar."]);
+    expect([disabled(`${id}-do`), disabled(`${id}-not`), text(`${id}-state`)]).toEqual([true, true, "On its way."]);
     // The page loaded again: the tap is kept with its message, so the buttons are still off.
     first.unmount();
     const again = live({ store: store(d), ls }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
@@ -291,7 +291,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
       const id = `talk-line-${asks.id}-offer`;
       const state = screen.queryByTestId(`${id}-state`)?.textContent ?? null;
       expect([name, disabled(`${id}-do`), disabled(`${id}-not`), state, !!screen.queryByTestId(`${id}-again`)])
-        .toEqual([name, want !== "back", want !== "back", want === "unsure" ? "Not confirmed yet." : want === "sent" ? "Sent to your calendar." : null, want === "unsure"]);
+        .toEqual([name, want !== "back", want !== "back", want === "unsure" ? "Not confirmed yet." : want === "sent" ? "On its way." : null, want === "unsure"]);
       if (want === "sent") continue;
       // The way out: Send again sends the very tap he signed, under the same message id; a button signs a new one.
       fireEvent.click(screen.getByTestId(want === "unsure" ? `${id}-again` : `${id}-not`));
