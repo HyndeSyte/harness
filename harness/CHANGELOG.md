@@ -7,6 +7,7 @@
 - **With no card only when the device signed your very words.** Your site's page signs what you typed along with the message, and Harness checks it. If the words were changed on the way, nothing happens. From a page that doesn't sign them yet, every change waits on a card for your tap.
 - **Kept tight.** One event on your own calendar a message, within 5 minutes of your typing it, and the same message never counts twice. Family, a whole repeating series and events with guests stay in Discord. One day of a repeating event can be changed.
 - **Checked again right before the change.** The device must still be added, and your thumbs up must still be on its message in Discord. Take the thumbs up off and that device can change nothing.
+- **A device you removed stays removed.** If a device is taken off your site and later shows up as added again, it can change nothing until you give a thumbs up to a new message. Harness asks at most once a day for one device.
 - **Harness tells you itself.** Every change made from your site gets a line in your Discord DM from Harness: which device, what it was sent, what changed. If it wasn't you, say "undo that" there. The line is kept with the change and sent again until Discord has it.
 - **Undo is one history.** "Undo that" in Discord takes back a change made from your site. On your site it takes back only a change made from your site.
 

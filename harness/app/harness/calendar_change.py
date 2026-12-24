@@ -5682,12 +5682,19 @@ class CalendarChange:
             if len(params.get("changes") or []) != 1:
                 raise Refuse("from your site I change one event at a time")
             if run:
-                wrote = self.ledger.get_meta(f"site_wrote:{site.get('message', '')}")
-                why = "that message from your site already made its one change" if wrote and wrote != pid else \
+                # One signed message, one write: marked here, when the write is issued, with the change it is
+                # for. The same proposal goes on only with that same change (a write picked up again); any other
+                # proposal, or other params under this one, is refused.
+                key = f"site_wrote:{site.get('message', '')}"
+                mine = json.dumps({"proposal": pid, "change": hashlib.sha256(json.dumps(
+                    params.get("changes"), sort_keys=True, default=str).encode()).hexdigest()}, sort_keys=True)
+                wrote = self.ledger.get_meta(key)
+                why = "that message from your site already made its one change" if wrote and wrote != mine else \
                     self.site_gate(site.get("device", ""), site.get("message", "")) if self.site_gate else \
                     "changes from your site can't be checked here"
                 if why:
                     raise Refuse(why)
+                self.ledger.set_meta(key, mine)
         self._own_only = site is not None
         try:
             return self._plan_every(params, pid, run=run, keys=keys, settle=settle)
@@ -6155,7 +6162,6 @@ class CalendarChange:
                 if failed:
                     what = ("Only part of a change went through" + (f": {what}" if what else "")
                             + (f" (it went through on {' and '.join(dict.fromkeys(partly))})" if partly else ""))
-                self.ledger.set_meta(f"site_wrote:{site.get('message', '')}", p["id"], db)
                 self.ledger.set_meta(f"site_tell:{p['id']}", json.dumps(
                     {"text": site_words.told_text(site, render.plain(what) + "."), "at": now}), db)
         log.info("calendar change job %s: %s, %d of %d part(s) done, %d write(s)",
@@ -9531,8 +9537,8 @@ class CalendarChange:
                 return "There's nothing to undo there."
         return "Undoing it now."
 
-    def undo_by_words(self, ref: str, chat_id: int | None = None, *,
-                      site_only: bool = False) -> tuple[str, str, str | None]:
+    def undo_by_words(self, ref: str, chat_id: int | None = None, *, site_only: bool = False,
+                      site: dict | None = None) -> tuple[str, str, str | None]:
         """0.28.0: his undo, said to Cain in words ("undo that") and handed over: the last change still open to undo,
         or (`ref` a Discord message id of his) the newest one made from that message. (status, words for Cain, the
         change's proposal id or None when nothing is undone). It runs like a tap on Undo did: undo_state 'requested',
@@ -9573,15 +9579,25 @@ class CalendarChange:
         if commands.is_paused(self.ledger):
             with self.ledger.tx() as db:
                 commands.note_stopped_undo(self.ledger, "calendar_change", row["proposal_id"], what, db)
+                self._site_undo_told(site, row["proposal_id"], what, db, held=True)
             return "stopped", STOPPED_UNDO, None
         with self.ledger.tx() as db:
             took = db.execute("UPDATE calendar_changes SET undo_state='requested', updated_at=? WHERE proposal_id=?"
                               " AND undo_state='open'", (iso(self.ledger.now()), row["proposal_id"])).rowcount
             if took:
                 self.ledger.event("calendar_change_undo_by_words", {"proposal": row["proposal_id"]}, db=db)
+                self._site_undo_told(site, row["proposal_id"], what, db)
         if not took:
             return "nothing", "There's nothing to undo there.", None
         return "undoing", f"Undoing {what}.", row["proposal_id"]
+
+    def _site_undo_told(self, site: dict | None, pid: str, what: str, db, held: bool = False) -> None:
+        """An undo asked from his site: this App's own line about it, written down with the undo itself (`site`:
+        which device and what it was sent). controller._site_tell says it once the undo has settled. `held`: kept
+        while paused, to be said as such."""
+        if site is not None:
+            self.ledger.set_meta(f"site_tell:undo:{pid}", json.dumps(
+                {"mark": site, "words": what, "at": iso(self.ledger.now()), **({"held": True} if held else {})}), db)
 
     def start_over(self, pid: str, again: bool) -> str:
         """His Try again (after the calendar refused its own safety check) or Start again from now (after

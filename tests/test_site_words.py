@@ -112,7 +112,7 @@ def test_a_browsers_own_signature_checks_out_and_a_changed_byte_doesnt():
 def test_a_signed_message_reads_and_one_changed_or_late_doesnt():
     dev, other = Device(0x1D0C5), Device(0xBAD)
     s = site_words.read(dev.proof(), NOW)
-    assert (s.device, s.key, s.text, s.label) == (dev.id, dev.key, "add the dentist", "Chrome on Windows")
+    assert (s.device, s.key, s.claimed, s.label) == (dev.id, dev.key, "add the dentist", "Chrome on Windows")
     late = dev.proof(at=NOW - timedelta(minutes=6))
     ahead = dev.proof(at=NOW + timedelta(minutes=2))
     forged = {**dev.proof(), "sig": other.sign(b"anything")}
@@ -259,3 +259,30 @@ def test_the_curve_is_the_published_one_and_odd_keys_and_signatures_are_refused(
     big = b"\x04" + p256.P.to_bytes(32, "big") + dev.raw[33:]           # x not below P
     for key in (off, big, b"\x02" + dev.raw[1:], dev.raw[1:], dev.raw + b"\x00", b""):
         assert not p256.verify(key, data, sig)
+
+
+def test_unsigned_words_are_the_links_claim_and_a_signed_about_comes_back_whole():
+    dev = Device(0x1D0C5)
+    old = dev.proof()
+    s = site_words.read(old, NOW)
+    assert (s.bound, s.text, s.about) == (False, "", None) and s.claimed == old["said"]["text"]
+    line = site_words.told_text({"device": dev.id, "label": "Chrome on Windows", "claimed": s.claimed}, "Added Dentist.")
+    assert "It was sent as" not in line and "didn't sign the words" in line
+    assert "undo that" in line and "undo that" not in site_words.told_text({"device": dev.id, "undo": True}, "Undone.")
+    salt, about = "5a" * 32, "x" * 81
+    m = {**old["message"], "said": site_words.said_digest(salt, about, "add the dentist")}
+    signed = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+    new = {**old, "message": m, "sig": dev.sign(signed), "said": {"about": about, "text": "add the dentist", "salt": salt}}
+    s = site_words.read(new, NOW)
+    assert (s.bound, s.text, s.about, s.claimed) == (True, "add the dentist", about, "")
+
+
+def test_listed_reads_his_thumbs_up_each_time(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s) and devices.listed(dev.id) and devices.listed(dev.id, dev.key)
+    d.reacted.clear()
+    assert not devices.listed(dev.id)
