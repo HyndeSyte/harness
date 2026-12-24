@@ -1,0 +1,194 @@
+"""The calendar App's own check of a message his device signed on his site (site_words.py, p256.py), and its own
+list of his devices. Nothing calls these yet. All names, keys and ids are invented.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from harness import p256, site_words
+from harness.discord_api import DiscordError
+
+NOW = datetime(2026, 11, 11, 15, 0, tzinfo=timezone.utc)
+OWNER, BOT, UP = "42", "999", site_words.THUMBS_UP
+
+
+class Device:
+    """A device's key, signing as a browser does (ECDSA P-256, SHA-256, r||s)."""
+
+    def __init__(self, secret):
+        self.d = secret
+        x, y = p256.times(secret, p256.G)
+        self.raw = b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+        self.key = base64.b64encode(self.raw).decode()
+        self.id = hashlib.sha256(self.raw).hexdigest()[:16]
+
+    def sign(self, data):
+        z, k = int.from_bytes(hashlib.sha256(data).digest(), "big"), 0x5EED
+        r = p256.times(k, p256.G)[0] % p256.N
+        s = pow(k, -1, p256.N) * (z + r * self.d) % p256.N
+        return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
+
+    def proof(self, at=NOW, text="add the dentist", label="Chrome on Windows", nonce="ab" * 16):
+        m = {"v": 1, "purpose": "heycain-message", "device": self.id, "box": "Ym94", "iv": "aXY=", "ct": "Y3Q=",
+             "at": at.isoformat().replace("+00:00", "Z"), "nonce": nonce}
+        signed = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+        return {"message": m, "sig": self.sign(signed), "key": self.key, "label": label,
+                "said": {"about": None, "text": text}, "added": True}
+
+
+class Ledger:
+    def __init__(self):
+        self.meta, self.events, self.at = {}, [], NOW
+        self.db = self
+
+    def now(self):
+        return self.at
+
+    def get_meta(self, k):
+        return self.meta.get(k)
+
+    def set_meta(self, k, v, db=None):
+        self.meta[k] = v
+
+    def event(self, kind, data, db=None):
+        self.events.append(kind)
+
+    def execute(self, sql, args=()):
+        assert sql.startswith("DELETE FROM meta WHERE key=?")
+        self.meta.pop(args[0], None)
+
+    def tx(self):
+        import contextlib
+        return contextlib.nullcontext(self)
+
+
+class Discord:
+    def __init__(self):
+        self.sent, self.reacted, self.down = [], {}, False
+
+    def bot_id(self):
+        return BOT
+
+    def send(self, channel, text, rows=None, **kw):
+        self.sent.append({"id": str(70000 + len(self.sent)), "content": text, "author": {"id": BOT},
+                          "edited_timestamp": None})
+        return self.sent[-1]
+
+    def message(self, channel, message_id):
+        if self.down:
+            raise DiscordError(0, "down")
+        msg = next(x for x in self.sent if x["id"] == str(message_id))
+        return {**msg, "reactions": [{"emoji": {"name": e}} for e in self.reacted.get(msg["id"], {})]}
+
+    def reactors(self, channel, message_id, emoji):
+        return [{"id": u} for u in self.reacted.get(str(message_id), {}).get(emoji, [])]
+
+    def thumbs_up(self, who=OWNER, emoji=UP):
+        self.reacted.setdefault(self.sent[-1]["id"], {}).setdefault(emoji, []).append(who)
+
+
+@pytest.fixture
+def rig():
+    ledger, d = Ledger(), Discord()
+    return ledger, d, site_words.Devices(ledger, d, lambda: "1", lambda: OWNER)
+
+
+def test_a_browsers_own_signature_checks_out_and_a_changed_byte_doesnt():
+    # Made with WebCrypto (ECDSA P-256, SHA-256, r||s) over these bytes, by a key made for this test.
+    key = base64.b64decode("BE8DMr6ELbX1h0UMRcThJD4J7qYOckVLsMIMAQkQB8mtr1XOFsSHIvCcyiTeZXeTA18YmIZ5rNU96eoWjtuEndk=")
+    sig = base64.b64decode("ADyDucHeRwhkATM25kK+YDaOdR29XHMMhgAJ6C7e1ij487Wah1Ea0enXe0eBvkrKVvvvr4/YMxrct5mAvy5lNA==")
+    signed = b'{"at":"2026-11-11T15:00:00.000Z","v":1}'
+    assert p256.verify(key, signed, sig)
+    assert not p256.verify(key, signed.replace(b"15:00", b"15:01"), sig)
+    assert not p256.verify(key, signed, sig[:-1] + bytes([sig[-1] ^ 1]))
+    assert not p256.verify(b"\x04" + bytes(64), signed, sig) and not p256.verify(key, signed, bytes(64))
+
+
+def test_a_signed_message_reads_and_one_changed_or_late_doesnt():
+    dev, other = Device(0x1D0C5), Device(0xBAD)
+    s = site_words.read(dev.proof(), NOW)
+    assert (s.device, s.key, s.text, s.label) == (dev.id, dev.key, "add the dentist", "Chrome on Windows")
+    late = dev.proof(at=NOW - timedelta(minutes=6))
+    ahead = dev.proof(at=NOW + timedelta(minutes=2))
+    forged = {**dev.proof(), "sig": other.sign(b"anything")}
+    borrowed = {**other.proof(), "key": dev.key}                       # another key under his device's key
+    moved = dev.proof()
+    moved["message"]["nonce"] = "cd" * 16                               # changed after it was signed
+    for bad in (late, ahead, forged, borrowed, moved, {}, None, {**dev.proof(), "said": {"text": " "}}):
+        with pytest.raises(site_words.NotHis):
+            site_words.read(bad, NOW)
+    assert site_words.read(dev.proof(at=NOW - timedelta(minutes=4)), NOW).device == dev.id
+
+
+def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    assert not devices.cleared(s) and len(d.sent) == 1
+    # The message shows the whole code of the key that signed, as the device shows it on his site.
+    assert site_words.code(dev.id) in d.sent[0]["content"] and len(site_words.code(dev.id).replace(" ", "")) == 16
+    assert "Same code here?" in d.sent[0]["content"]
+    d.thumbs_up(who=BOT)
+    d.thumbs_up(who="555", emoji=UP + "\U0001F3FD")
+    assert not devices.cleared(s) and not devices.listed(dev.id) and len(d.sent) == 1
+    d.thumbs_up(emoji=UP + "\U0001F3FD")                                # his, with a skin tone
+    assert devices.cleared(s) and devices.listed(dev.id, dev.key) and not devices.listed(dev.id, "other")
+
+
+def test_a_thumbs_up_on_an_edited_message_lists_nothing(rig):
+    ledger, d, devices = rig
+    s = site_words.read(Device(0x1D0C5).proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    d.sent[-1]["edited_timestamp"] = "2026-11-11T14:59:00+00:00"        # the bot's token can edit its own message
+    assert not devices.cleared(s)
+
+
+def test_a_key_the_link_made_shows_its_own_code_and_no_second_message_comes_so_soon(rig):
+    ledger, d, devices = rig
+    his, thief = Device(0x1D0C5), Device(0xBAD)
+    assert not devices.cleared(site_words.read(thief.proof(), NOW))
+    assert site_words.code(thief.id) in d.sent[0]["content"] and site_words.code(his.id) not in d.sent[0]["content"]
+    assert not devices.cleared(site_words.read(his.proof(), NOW)) and len(d.sent) == 1
+    d.thumbs_up()                                                       # on the thief's message
+    assert not devices.cleared(site_words.read(his.proof(), NOW))       # lists only the key it was posted for
+
+
+def test_his_thumbs_up_taken_back_takes_the_device_off_the_list(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s) and devices.stands(dev.id, dev.key)
+    d.down = True
+    with pytest.raises(DiscordError):                                   # Discord unread: nothing is decided
+        devices.stands(dev.id, dev.key)
+    d.down = False
+    assert devices.listed(dev.id)
+    d.reacted.clear()
+    assert not devices.stands(dev.id, dev.key) and not devices.listed(dev.id)
+
+
+def test_the_same_key_written_another_way_is_the_same_key_and_a_new_events_title_is_his_word_for_word(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    raw = base64.b64decode(dev.key)
+    assert len(raw) % 3 == 2                                            # so the last character has spare bits
+    other = dev.key[:-2] + chr(ord(dev.key[-2]) + 1) + "="
+    assert other != dev.key and base64.b64decode(other) == raw
+    again = site_words.read({**dev.proof(), "key": other}, NOW)
+    assert again.key == dev.key and devices.cleared(again) and devices.listed(dev.id, other)
+    # A new event's title is Cain's to write: every word of it must be his. An event there needs one.
+    assert site_words.names("Dentist", "add the dentist 3 to 4", whole=True)
+    assert not site_words.names("Dentist wire money", "add the dentist 3 to 4", whole=True)
+    assert site_words.names("Lunch with Sam", "move lunch to 1") and not site_words.names("PT", "move it to 1")
