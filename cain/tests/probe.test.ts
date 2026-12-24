@@ -16,7 +16,7 @@ import {
 } from "../rootfs/opt/cain/probe/main";
 import { aboveWhy, chainVerdicts, folderWhy } from "../rootfs/opt/cain/probe/folder";
 import { chmodSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { BrokerSession } from "../rootfs/opt/cain/discord/broker";
+import { BrokerSession, LISTEN_MS } from "../rootfs/opt/cain/discord/broker";
 import { INTENTS } from "../rootfs/opt/cain/link/core";
 
 const TZ = "America/New_York";
@@ -29,7 +29,7 @@ const MAIN = join(ROOT, "rootfs/opt/cain/probe/main.ts");
 const src = (p: string) => readFileSync(join(ROOT, p), "utf8");
 // The lines of a file that could read or keep the owner's messages: the removed round trip's names
 // (probe/seen, lostMessages, parseIds, and "reached", its mark that a message reached his session).
-// The one place "reached" may stand is a regex literal inside LIMIT_PATTERNS or LIMIT_UI, Claude Code's
+// The one place "reached" may stand is a regex literal inside LIMIT_PATTERNS, LIMIT_UI or LIMIT_HINTS, Claude Code's
 // own limit screen; every line in those lists must be a lone regex literal, and its comment is checked.
 const READ_GUARD = /reached|probe\/seen|lostMessages|parseIds/;
 function noReadCode(text: string): string[] {
@@ -43,7 +43,7 @@ function noReadCode(text: string): string[] {
       if (/probe\/seen|lostMessages|parseIds/.test(m[1]) || READ_GUARD.test(m[2] ?? "")) bad.push(line);
       continue;
     }
-    if (/^(export )?const (LIMIT_PATTERNS|LIMIT_UI)\b[^=]*= \[\s*$/.test(line)) { inList = true; continue; }
+    if (/^(export )?const (LIMIT_PATTERNS|LIMIT_UI|LIMIT_HINTS)\b[^=]*= \[\s*$/.test(line)) { inList = true; continue; }
     if (READ_GUARD.test(line)) bad.push(line);
   }
   return bad;
@@ -89,8 +89,8 @@ describe("no second Discord connection, no message text", () => {
   // Changed in 0.21.0, openly: this line refused the word "reached" anywhere in these four files. The
   // word stood for the removed round trip (a mark that a message of the owner's had reached his session,
   // DOCS.md "a message of yours seen reaching his session"), with probe/seen, lostMessages and parseIds.
-  // It still refuses all of those, "reached" anywhere, except inside the two lists of Claude Code's own
-  // limit screen in probe/core.ts (LIMIT_PATTERNS and LIMIT_UI), which may hold nothing but regex lines.
+  // It still refuses all of those, "reached" anywhere, except inside the three lists of Claude Code's own
+  // limit screen in probe/core.ts (LIMIT_PATTERNS, LIMIT_UI and LIMIT_HINTS), which may hold nothing but regex lines.
   test("the read guard still refuses a message-read mark, and allows only the limit lists", () => {
     const core = src("rootfs/opt/cain/probe/core.ts");
     expect(noReadCode(core)).toEqual([]);
@@ -743,12 +743,16 @@ describe("the broker's hourly liveness check", () => {
     });
     return { s, toClient, toServer, answered: () => answered };
   }
-  test("handed only after Claude Code's initialize, as a message of his channel", async () => {
+  test("handed only once his session listens on the channel, as a message of it", async () => {
     const t = session();
     expect(t.s.probe("0000123")).toBe(false);
     await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
     t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {} } }));
-    expect(t.s.probe("0000123")).toBe(true);
+    expect(t.s.probe("0000123", Date.now() + 3_600_000)).toBe(false);   // Claude Code would drop it unseen
+    await t.s.fromClient(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }));
+    t.s.fromServer(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [] } }));
+    expect(t.s.probe("0000123")).toBe(false);
+    expect(t.s.probe("0000123", Date.now() + LISTEN_MS + 1_000)).toBe(true);
     expect(t.toClient.at(-1).params.content).toBe(PROBE_LINE);
     expect(t.toClient.at(-1).params.meta.chat_id).toBe(PROBE_CHAT);
   });
@@ -767,7 +771,7 @@ describe("notice.sh", () => {
   const NOTICE = join(ROOT, "rootfs/opt/cain/notice.sh");
   const t = (k: string, c = "") => Bun.spawnSync(["bash", NOTICE, "text", k, c]).stdout.toString();
   test("each 0.14.0 alarm has a title and a text with no em dash, named by what it measures", () => {
-    for (const k of ["probe", "needs-signin", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
+    for (const k of ["probe", "needs-signin", "signin-ends", "usage-most", "api-down", "restarts", "self-loop", "boots", "update-exits", "update-boots"]) {
       const r = Bun.spawnSync(["bash", NOTICE, "text", k, "a cause"]);
       expect(r.exitCode).toBe(0);
       const [title, msg] = r.stdout.toString().split("\n");

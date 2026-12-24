@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.29.5
+## 0.29.6
 
 - **A second fix to the same message goes through.** When you correct something Harness already did from a message, the new fix now runs, with its own receipt and its own undo. Before, the answer was "already" and nothing changed. "Undo that" afterwards undoes the fix.
 - **Asking again changes nothing.** The same fix sent twice, or a late retry of an earlier one, answers "already" and never reverses what you corrected.
 - **A fix waits its turn.** While a card is open, a write is running or an undo is under way, the fix isn't started and Cain is asked to send it again.
 - **No doubles, and a swap goes whole or not at all.** A fix that would leave the same event on your calendar twice is turned down in words, naming any part already done or that you turned down. If one half of a swap can't be done, the other half isn't done either, and you're told.
+
+## 0.29.5
+
+- **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.
 
 ## 0.29.4
 

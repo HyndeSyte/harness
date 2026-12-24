@@ -12,7 +12,9 @@
 #     clears it at 15;
 #   - his screen has waited at a sign-in (a login menu, a code to paste) for 30 minutes on end and
 #     no sign-in alarm went out for it (the probe's, marked by notice.sh, 0.27.2): notice.sh
-#     tell signin, with the way to sign in; never a fresh start for it (outside round 24).
+#     tell signin, with the way to sign in, unless his sign-in file holds a good sign-in (0.35.11,
+#     c1/signin-facts.ts state): then stalled, saying what his screen shows; never a fresh start
+#     for it (outside round 24).
 # It comes down, with a line saying so (notice.sh clear delivered), once nothing is stuck and
 # something has gone in since, or nothing waits. Its state is root's, in $WATCH_DIR, for this
 # container. Prints nothing; always exits 0.
@@ -66,7 +68,23 @@ if [ "$at" = draft ]; then
   rc=0; own_try "$lines" "$(width)" || rc=$?
   [ "$rc" != 2 ] || odd="draft $(printf '%s' "$lines" | cksum | cut -d' ' -f1)"
 elif [ "$at" = other ] && [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ]; then
-  if printf '%s\n' "$screen" | awk 'NF' | tail -n 16 | sed 's/^[[:space:]│]*//' \
+  # (0.35.8) Claude Code's renewal notice, wrapped or not, is no sign-in: taken out first (renewal-drop.sh), and the
+  # screen read whole if that fails or takes over 2 seconds; not run on a screen with neither "expires" nor "renew".
+  # Its line ends stay, so the window is the screen's own last 16 lines that aren't blank, a line emptied of the
+  # notice included (the awk keeps a line of the filtered screen where the screen's own line isn't blank).
+  # (Round 2, 1) The two words are looked for across line ends and box borders, inside a word too, as the filter
+  # looks for the notice (grep -z: the whole screen is one record). (Round 2, 7) A filter cut off says so in the log.
+  signs="$screen"
+  wrap='([[:space:]]|│)*'
+  if grep -Ezqi -- "e${wrap}x${wrap}p${wrap}i${wrap}r${wrap}e${wrap}s|r${wrap}e${wrap}n${wrap}e${wrap}w" <<< "$screen"; then
+    drop=0; signs="$(timeout 2 "$OPT/renewal-drop.sh" <<< "$screen" 2>/dev/null && printf x)" || drop=$?
+    if [ "$drop" = 0 ]; then signs="${signs%x}"; signs="${signs%$'\n'}"
+    else
+      [ "$drop" != 124 ] || say "the renewal notice's filter (renewal-drop.sh) ran past 2 seconds: the odd-screen check reads his screen whole"
+      signs="$screen"
+    fi
+  fi
+  if awk 'NR == FNR { keep[FNR] = NF; next } keep[FNR]' <(printf '%s\n' "$screen") <(printf '%s\n' "$signs") | tail -n 16 | sed 's/^[[:space:]│]*//' \
        | grep -Eqi '^(paste code here|select login method|do you trust the files|choose the text style)|run /login|not logged in|invalid api key|token has expired|login expired'; then
     [ -f "$ALERTED" ] || odd=signin
   else
@@ -84,6 +102,17 @@ fi
 cause=""; kind=stalled
 if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then
   kind=signin; cause="for $(( (now - odd_since) / 60 )) minutes"
+  # (0.35.11) His screen's words alone never call him signed out: a /login left open looks the same. His session's own
+  # sign-in file is asked, as him, once a stretch: "ok" is no sign-out, "out" (no file there included) is one. A file that
+  # can't be read (empty, cut short, no answer) keeps the steps, and the alarm says so. In the old way (no user of his) it
+  # is never read as root: the words stand, for no other alarm tells of it there.
+  if [ -z "$(num told)" ] && [ -n "${CAIN_AS:-}" ]; then
+    case "$(timeout -k 2 10 $CAIN_AS bun "$OPT/c1/signin-facts.ts" state /data/cain/.claude 2>/dev/null)" in
+      ok) kind=stalled; cause="his screen has shown a sign-in $cause, though his sign-in file doesn't say he is signed out" ;;
+      out) ;;
+      *) cause="$cause, and his saved sign-in couldn't be read" ;;
+    esac
+  fi
 elif [ -n "$waiting" ] && { [ "$idle" -ge "$IDLE_S" ] || [ $((now - since)) -ge "$ALL_S" ]; }; then
   cause="nothing has gone in for $(( (now - since) / 60 )) minutes"
 elif [ -n "$odd_since" ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then

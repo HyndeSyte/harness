@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.35.13
+
+- When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
+- Claude's note that a sign-in renewal is due is no longer taken for a sign-out on a tall window either, however many empty rows are below it.
+- "Cain is waiting at a sign-in", with the steps to sign him in, now comes only when his saved sign-in is gone or can't be read. If his screen shows a sign-in while the saved one is still there, the message says just that, so you aren't sent to sign him in for nothing.
+- If an earlier alarm about Cain's parts is still up after they work again, or only says that nothing typed has reached him, it can no longer hide that he is frozen: you hear it within about an hour.
+- If only your phone or only his bot had the 80 percent notice about the week's Claude allowance when it runs out, the other no longer gets it late. The one exception: the allowance runs out and is back within 10 minutes.
+- The warning that his sign-in ends soon waits while the App itself holds his session.
+- When it isn't known whether "Cain is signed in again" reached you, the note about that on your phone now goes after a day.
+- A correction to the notes of 0.35.8: "Cain is signed in again" can still come twice, if his bot takes it but answers too late, or be lost, if the App stops while sending it or can't save that it is still to be said. The App log warns when it may be lost.
+
+## 0.35.12
+
+- Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
+
+## 0.35.11
+
+- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
+- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
+- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
+- A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
+- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
+
+## 0.35.9
+
+- Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
+- Until your next Turn it on, a reworded row that was held back still asks for a dry run, as before: this version can only tell words apart from the ones it saw at your approval, and an earlier install saw none.
+- New work no longer pauses your site either. A row that has never been on your site and has no line for it yet no longer counts toward the check that stops an upload when many rows are suddenly left out. Rows newly held back for a private term still count, and so does a row that was on your site and lost its line, so a broken list stops the upload.
+- When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. An older card loses its button and says it was replaced. Nothing to type at the Pi.
+- If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again. A filter run that keeps failing, or setup that never finishes, counts too.
+- The Turn it on card counts every row that stays home, with the reason for each. If the App can't read what the card waits on, your tap tells you so and the button stays, so you can tap again.
+- When an update after your approval can't let a held row up, Cain's note says why: for example the row was reworded more than 32 times, or it left your list and came back.
+- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi counts for the filter run waiting when you type it, and that run alone.
+- A card for a filter run from an earlier version names words and other reasons together, instead of saying none were held back for a word.
+
+## 0.35.8
+
+- While the App itself holds or stops Cain's session, it no longer tells you his Claude sign-in is refused or gone. Its wait starts again once he is back, and a message you already had stays until he works again.
+- "Cain is signed in again" comes once, even when the App couldn't save that it was said.
+- Claude's note that a sign-in renewal is due ("Your login expires in 3 days, run /login to renew") is no longer taken for a sign-out, however it wraps on his screen. A real sign-out error beside it still counts, and an old one scrolled out of view stays out.
+- A check mark the App left behind no longer silences the sign-in alarm once his session runs again.
+- When his bot can't take "Cain is signed in again", the App keeps trying until it does. If the App stopped while sending it, it isn't sent twice: the App log says so as a warning.
+- While his bot hasn't said he is signed in again, or may not have, the Home Assistant notification says so in plain words instead of still saying his sign-in is refused. One that may never have been said is let go after a day.
+
 ## 0.35.7
 
 - Cain tells you once when Claude really refuses his sign-in, or the sign-in is gone, and once when he works again. Text on his screen or in his output can no longer set this off or hide it.

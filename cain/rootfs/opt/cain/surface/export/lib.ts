@@ -1834,9 +1834,12 @@ export interface ExportSignedV4 extends Omit<SignedV4, "key_id"> {
   themes: ExportThemeCount[];
 }
 
+// The one error a row's own text raises when it can't be sent as written (gatePlain). buildWith leaves that row
+// out alone; any other error fails the whole export, so a fault in the code or its inputs never drops rows quietly.
+export class UnsendableText extends Error {}
 // A plain cell for the snapshot: a line of at most `max` characters in the one normal form.
 export function gatePlain(text: string, max: number): GatedText {
-  if (!isLine(text, max) || normalise(text) !== text) throw new Error("gatePlain: not a line in the normal form");
+  if (!isLine(text, max) || normalise(text) !== text) throw new UnsendableText("gatePlain: not a line in the normal form");
   return mark(text);
 }
 
@@ -1984,6 +1987,8 @@ export interface BuiltV4 {
   upPrints?: string[];
   // Cain 0.29.1, review round 2: how many of the held rows have no well-formed id (their digest is of the raw line).
   heldNoId?: number;
+  // 0.35.8 review round 1, point 4: the stable digest of each open row with no line in state/surface.md yet.
+  noLinePrints?: string[];
   // Rows counted in a theme, and items whose line is older than the row's last move.
   themed: number;
   stale: number;
@@ -2643,7 +2648,7 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
-  const heldPrints = new Set<string>(), upPrints = new Set<string>();
+  const heldPrints = new Set<string>(), upPrints = new Set<string>(), noLinePrints = new Set<string>();
   let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
   // before any theme count, every copy is skipped, with a warning naming the file and the rows' numbers.
@@ -2661,7 +2666,15 @@ function buildWith(
     }
     const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
-    const out = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+    // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone. Only
+    // UnsendableText is caught: anything else (a broken word list, bad holds or notes, a bug) fails the export.
+    let out: OutcomeV4 = { kind: "skipped", reason: "it can't be sent as written" };
+    try {
+      const o = itemOf(row, okId ? holds[row.id] : undefined, okId ? noteTimes(source, row.id) : [], okId ? byId.get(row.id.toUpperCase()) : undefined, policy, madeAt, changedAt(sighting));
+      if (o.kind !== "item" || !itemProblem(o.item)) out = o;
+    } catch (e) {
+      if (!(e instanceof UnsendableText)) throw e;
+    }
     const where = `${path}:${row.line}`;
     if (out.kind === "item" || out.kind === "theme") upPrints.add(rowIdPrint(row));
     else if (out.kind === "excluded" || out.kind === "skipped") { heldPrints.add(rowIdPrint(row)); if (!okId) heldNoId++; }
@@ -2674,7 +2687,7 @@ function buildWith(
       c.count++;
       if (out.parked) c.paused++;
       themed++;
-    } else if (out.kind === "unwritten") unwritten++;
+    } else if (out.kind === "unwritten") { unwritten++; noLinePrints.add(rowIdPrint(row)); }
     else if (out.kind === "excluded") {
       excluded++;
       if (out.term) leftOut.term++;
@@ -2757,6 +2770,7 @@ function buildWith(
     heldPrints: [...heldPrints].sort(),
     upPrints: [...upPrints].sort(),
     heldNoId,
+    noLinePrints: [...noLinePrints].sort(),
     themed,
     stale,
     seen: seen ? nextSeen : null,
