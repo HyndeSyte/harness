@@ -390,7 +390,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     stuck) CT="Cain is answering again"; CM="Cain answered the App's liveness check again: his session is back." ;;
     holds) CT="Cain's usage-guard holds are back under their limit"; CM="Cain's usage guard hold route stayed under its limit for an hour." ;;
     surfaceoff|surfacedrop|surfaceempty|surfacerot|surfacelock) CT="Your site is updating again"; CM="Cain's App uploaded a fresh snapshot to your site." ;;
-    surfacedry) CT="Your site is no longer paused"; CM="Cain's App uploaded a fresh snapshot to your site: its pause for a new filter is over." ;;
+    # True whatever the pause was for, and of one left up since before 0.35.17, when an upload didn't clear it.
+    surfacedry) CT="Your site isn't paused"; CM="Cain's App uploaded a fresh snapshot to your site, so an earlier notice that it was paused is out of date." ;;
     surfacestale) CT="Your site's record is fresh again"; CM="Cain's App read your record from GitHub again." ;;
     surfacewd) CT="Your site is up to date again"; CM="Your site is up to date again." ;;
     usage) CT="The week's Claude allowance has reset"; CM="The week's Claude allowance has reset, so the count of what Cain uses starts again." ;;

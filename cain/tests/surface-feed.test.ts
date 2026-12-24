@@ -312,8 +312,6 @@ describe("the feed's loop", () => {
     // The same pause, in the same words, is told again.
     await next({ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped");
     expect(pauses().slice(before)).toEqual([told[0], told[0]]);
-    const sh = readFileSync(join(OPT, "notice.sh"), "utf8");
-    expect(sh).toContain('surfacedry) CT="Your site is no longer paused"');
   });
   test("a jump, an empty list, or a policy change while it is prepared sends nothing", async () => {
     for (const [ctl, why] of [[{ counts: [20, 10, 2, 0, 8] }, "held: rows left out jumped"], [{ counts: [3, 3, 0, 0, 0] }, "held: the list is empty"]] as const) {
@@ -817,6 +815,10 @@ test("notice.sh: the pause for a new filter comes down with the failures, and on
   expect(state()).toContain("8de57a24930ed48a");
   expect(n("clear", "surface")).toBe(0);
   expect(state()).toBe("");
+  // Its end names no cause: it was up for a filter, a jump or rows that can't be read, or is an old one no upload cleared.
+  const said = readFileSync(join(dir, "sent"), "utf8").trim().split("\n").at(-1)!;
+  expect(said).toContain("an earlier notice that it was paused is out of date");
+  expect(said).not.toMatch(/filter|is over|no longer/);
   expect(n("tell", "surface-dryrun", words)).toBe(0);
   expect(state()).toContain("8de57a24930ed48a");
 });

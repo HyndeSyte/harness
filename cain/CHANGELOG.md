@@ -2,7 +2,7 @@
 
 ## 0.35.17
 
-- When your site is paused for a new filter, the notice now ends with the next good upload, and a line says the pause is over. If the same pause comes back later, you are told again; before, it was told to nobody.
+- When your site is paused for a new filter, the notice now ends with the next good upload, and a line says that notice is out of date. If the same pause comes back later, you are told again; before, it was told to nobody.
 - Rows on your list that Cain can't read and that have no item id are told as one line, once a day at most, and only when there is a new one: a row that only moved down the list is not said again. The line now says your site leaves them out "from its next update", which is also true while uploads are paused.
 - The App's log names the device a message from your site came from, such as "Safari on iPhone".
 - Once your site's own update is in, it also counts when Listen starts, when you tap an alert, and how a try to turn alerts on ended: a fixed word, the kind of device and the day, nothing else.
