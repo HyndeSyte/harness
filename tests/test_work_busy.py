@@ -567,6 +567,7 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     first = store(world).health(site_days.WORK_HEALTH)
     assert first.detail == site_days.WORK_SAID["refused"]
     store(world).told(site_days.WORK_HEALTH)
+    told = store(world).health(site_days.WORK_HEALTH).told_at
     g.down = True
     world.clock.advance(hours=24)
     tick(world, 20, 3)
@@ -574,4 +575,20 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     tick(world, 20, 3)
     item = store(world).health(site_days.WORK_HEALTH)
     assert not item.cleared_at and item.detail == site_days.WORK_SAID["failed"]
-    assert item.first_at == first.first_at and item.told_at          # the same item, its words changed in place
+    assert item.first_at == first.first_at                           # the same item, its words changed in place,
+    assert item.told_at and item.told_at > told                      # and he was told again, for the new reason
+    world.clock.advance(hours=3)
+    tick(world, 20, 3)
+    assert store(world).health(site_days.WORK_HEALTH).told_at == item.told_at    # once: the same reason is never told again
+    # After a restart nothing is known of work yet: the item stays as it is, neither closed nor told again.
+    world.e.site = site_days.SiteDays(world.e, lambda body: None, spawn=lambda job: job())
+    world.e.site.work = reader(g, "work: Pat.Example@WORK.example\nhours: 08:00-18:00")
+    assert world.e.site.work.going() is None
+    tick(world, 20, 3)
+    again = store(world).health(site_days.WORK_HEALTH)
+    assert not again.cleared_at and again.told_at == item.told_at and again.first_at == first.first_at and again.detail == item.detail
+    # With no work reader at all there is nothing to be ill: the item closes, and nothing breaks.
+    world.e.site.work = None
+    tick(world, 20, 3)
+    gone = store(world).health(site_days.WORK_HEALTH)
+    assert gone is None or gone.cleared_at                          # closed; forgotten once he was told it closed

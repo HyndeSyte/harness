@@ -236,10 +236,11 @@ class WorkBusy:
                 else:
                     log.warning(SAID[kind])
 
-    def going(self) -> str:
-        """The kind of answer since the last whole one, or "". An item open for one kind says the next in its place."""
+    def going(self) -> str | None:
+        """The kind of answer since the last whole one, or "". None before the first try since the start: nothing is
+        known yet. An item open for one kind says the next in its place."""
         with self._lock:
-            return self._since[0] if self._since else ""
+            return self._since[0] if self._since else "" if self._kind else None
 
     def trouble(self, now: datetime) -> str | None:
         """"failed" or "refused" once that has gone on for its time in LASTS with no whole answer between; else None."""
