@@ -13,7 +13,7 @@
 
 - Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
 - He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
-- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, and at once if a device you removed can still open the last calendar sent. Before the site can take a calendar at all, he stays quiet.
+- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, in the morning if it is night. If a device you removed can still open the last calendar sent, it comes at once, whatever the hour. Before the site can take a calendar at all, he stays quiet.
 - The alarm that answers from your site are waiting is now tried again when the first try doesn't reach you. It had been left out of the retries.
 
 ## 0.35.20

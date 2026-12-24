@@ -471,11 +471,11 @@ test("a body over the usual size is read on the calendar's route alone, its leng
   } finally { server.stop(true); }
 });
 
-test("the alarm says what is wrong and that Cain is on it, and asks nothing of him", () => {
+test("the alarm says what is wrong and what he sees meanwhile, and asks nothing of him", () => {
   const notice = join(import.meta.dir, "../rootfs/opt/cain/notice.sh");
   for (const cause of [LATE, REMOVED, UNREAD])
     expect(Bun.spawnSync(["bash", notice, "text", "site-calendar", cause]).stdout.toString())
-      .toBe(`Your site's calendar isn't updating\nThe calendar on your site isn't updating (${cause}). The App keeps trying, Cain is on it, and you hear once it works again.\n`);
+      .toBe(`Your site's calendar isn't updating\nIt still shows the days as of its last update (${cause}). The App keeps trying, and you hear once it works again.\n`);
 });
 
 test("only a signed post reaches it, before the record on disk, and only it may be larger than the rest", () => {
