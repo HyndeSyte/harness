@@ -14,4 +14,4 @@ const post = async (path: string, signed = true) => {
   await r.body?.cancel();
   return r.status;
 };
-console.log([await post("/calendar"), await post("/card"), await post("/calendar", false)].join(" "));
+console.log([await post("/calendar"), await post("/card"), await post("/calendar", false)].join(", "));

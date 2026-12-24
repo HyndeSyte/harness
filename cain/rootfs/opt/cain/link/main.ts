@@ -391,7 +391,7 @@ const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, t
   // Its own alarm (kind site-calendar, group sitecalendar), and the line that puts Cain on it, as the alarm says.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
-    link.relayLine(`The calendar on Dane's site isn't updating: ${cause}. Your App told him you are on it. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
+    link.relayLine(`His calendar on his site isn't updating: ${cause}. Your App told him you are on it. The Cain App's log says why (lines with "his calendar on his site"); log a Build item with what it says. It tries again by itself and he hears when it works.`);
   },
   clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
 const site: SiteAnswers = new SiteAnswers({ link, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,

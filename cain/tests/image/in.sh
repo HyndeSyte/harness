@@ -709,7 +709,7 @@ ship-card)
   # His days ahead (0.35.21), on the running link: taken when signed, only on their own route at that size, and
   # nowhere on disk or in the log after it, by a marked title.
   r="$(bun /t/post-days.ts "$OPT" "made-up-bot-token-for-the-image-test" MarkedZebra)"
-  [ "$r" = "200 413 403" ] || fail "the days ahead, the same size elsewhere and an unsigned post got $r, not 200 413 403"
+  [ "$r" = "200, 413, 403" ] || fail "the days ahead, the same size elsewhere and an unsigned post got $r, not 200, 413, 403"
   sleep 2   # past the link's half-second writes
   ! grep -rqs MarkedZebra $D /run /tmp /fp/link.log || fail "his days ahead reached the disk or the log: $(grep -rls MarkedZebra $D /run /tmp /fp/link.log | tr '\n' ' ')"
   kill "$link" "$stub" 2>/dev/null
