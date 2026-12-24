@@ -318,23 +318,37 @@ export const WHY: Record<Calendar["state"], string | null> = {
   noboard: "It shows here once the site has loaded.",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
+  clock: "This device's date or time is wrong, so your calendar can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself.",
   old: "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.",
+  joining: "This device was just added. Your calendar comes in a minute or two.",
   stopped: "This device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself.",
 };
 export const TOO_OLD = "Your calendar here is too old to show";
-// Added, or being looked up, while the calendar's own state still says add: never told to add it again.
+export const CLOCK_WRONG = "This device's clock is wrong";
 export const ADDED = "This device is added. Your calendar shows here once it comes.";
-export const CHECKING = "Checking whether this device is added…";
+// While the calendar's own state says add and there is no card to add it with: only what is known, and nothing that would
+// stay for good. Added only by home's signed list.
+export const noCard = (phase: Phase) => (phase === "ready" ? ADDED : WHY[phase === "off" ? "off" : "none"]!);
+// Home says there is something to do only when the page has the card to do it with.
+const addLine = (state: "add" | "removed", phase: Phase, card: boolean) =>
+  state === "removed" ? `${WHY.removed}${card ? " Add it again to see it here." : ""}`
+  : !card ? noCard(phase)
+  : `${phase === "waiting" ? "Finish adding" : "Add"} this device to see it here.`;
 export const failed = ({ reason, offline }: Pick<Calendar, "reason" | "offline">) =>
   `${offline ? FAILED.offline : reason && reason !== "signin" ? FAILED[reason] : "Your calendar hasn't come yet."} ${AGAIN}`;
 
 // The page's own title, when to leave (strong), what else is there and how old that is. Past an hour old it names nothing.
 // With no calendar here it says why; only where this browser can't have one is there no row.
-export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date, phase: Phase = "none"): { title: string; strong: string | null; line: string } | null {
+export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline">, now: Date, phase: Phase = "none", card = true): { title: string; strong: string | null; line: string } | null {
   const row = (title: string, strong: string | null, ...line: (string | false | null | undefined)[]) => ({ title, strong, line: line.filter(Boolean).join(" ") });
   const { state, days } = c;
   if (state === "off" || state === "opening") return null;
-  if (!days) return row(state === "old" ? TOO_OLD : "Your calendar", null, state === "old" && "It comes back with the next update.", state === "add" || state === "removed" ? (phase === "ready" ? ADDED : phase === "waiting" ? "Finish adding this device to see it here." : "Add this device to see it here.") : c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : state !== "old" && WHY[state]);
+  if (!days) {
+    if (state === "clock") return row(CLOCK_WRONG, null, "Set its date and time to automatic in its settings, and your calendar shows here.");
+    if (state === "add" || state === "removed") return row("Your calendar", null, addLine(state, phase, card));
+    const old = state === "old";
+    return row(old ? TOO_OLD : "Your calendar", null, old && "It comes back with the next update.", c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : !old && WHY[state]);
+  }
   const age = `${cap(asOf(days.made, now))}.`;
   const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
   const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];

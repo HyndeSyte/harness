@@ -155,6 +155,9 @@ export function Week({ week, today, now, columns, from, onDay }: { week: Day[]; 
   );
 }
 
+// Work's line breaks before its times, so no "PM" stands alone. In a narrow column or large text it may break between the two times as well.
+const kept = (line: string, narrow: boolean) => line.replace(/from .*$/, (t) => (narrow ? t.replace(/ (?!to )/g, "\u00a0") : t.replaceAll(" ", "\u00a0")));
+
 function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today: boolean; empty: string; column: boolean; focus: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
@@ -198,7 +201,7 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
         )}
         {work ? (
           <T variant="footnote" color={theme.muted}>
-            {work}
+            {kept(work, column || scale > 1.1)}
           </T>
         ) : null}
       </View>
