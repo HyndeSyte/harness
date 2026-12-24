@@ -537,7 +537,10 @@ describe("Cain 0.28.2: every Needs you row reads as a current question", () => {
     const main = readFileSync(join(import.meta.dir, "..", "rootfs", "opt", "cain", "feed", "main.ts"), "utf8");
     expect(main).toContain("writeAtomic(join(run, C.RECORDS_COPY), records, 0o640, SG)");
     expect(main).toContain('rmSync(join(run, C.RECORDS_COPY), { force: true })');
-    expect(main).toContain("pinWaiting(live.file, live.records)");
+    expect(main).toContain("pinWaiting(live.file, live.records, live.overdue)");
+    // Cain 0.35.13: the overdue promises' copy is pinned the same way, and goes with the waiting file.
+    expect(main).toContain('writeAtomic(join(run, "overdue.json"), C.overdueFile(overdue), 0o640, SG)');
+    expect(main).toMatch(/const unpinWaiting = .*for \(const f of \["waiting\.json", "overdue\.json"\]\) rmSync\(join\(run, f\), \{ force: true \}\)/);
   });
 
   test("fix round 1: root's copy is a closed projection: per open record its id, a kind from the fixed list and open, never a word", () => {

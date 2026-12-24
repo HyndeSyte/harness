@@ -92,8 +92,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # Discord, through Cain: cards go to Cain's link, which shows them when Cain says;
     # taps come back to /press. The bot token reads his DM when Cain hands a request over.
     discord_token = lambda: vault.get("discord_bot_token")          # noqa: E731
-    link = CainLink(discord_token)
-    chat = LinkChat(link, paused=lambda: commands.is_paused(ledger))
+    chat = LinkChat(CainLink(discord_token), paused=lambda: commands.is_paused(ledger))
     engines = {
         "claude": AnthropicEngine(policy.MODELS["claude"],
                                   lambda: vault.get("anthropic_api_key"), transport,
@@ -184,7 +183,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
-    sync.site = site_days.SiteDays(sync, link.calendar)
+    sync.site = site_days.SiteDays(sync, chat.link.calendar)
     # A transport of its own, with no outward record: asking Google when work is busy writes nothing anywhere.
     sync.site.work = work_busy.WorkBusy(GoogleTransport(google_cal.HOSTS), lambda: vault.get("google_service_key"),
                                         lambda: vault.get("work_mirror"))

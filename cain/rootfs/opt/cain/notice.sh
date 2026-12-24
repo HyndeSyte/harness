@@ -331,6 +331,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     surface-stale) T="Your site's record isn't fresh"
       M="Cain's App couldn't read your record from GitHub for a day${c}. Your site keeps its last snapshot with its time showing. The App keeps trying every few minutes, and this clears at the next good upload. $DETAILS" ;;
     surface-dropped) T="Your site held an upload"
+      # Cain 0.35.13: when rows that can't be read are the reason (feed/main.ts, lost), it says so.
+      [[ "${2:-}" = *"can't be read" ]] && M="$2, too many to leave off without a word, so the App held the upload. Your site keeps its last snapshot. The list is Cain's to keep, not yours to fix: the App reads it again at each change, and your site updates again by itself once enough of those rows can be read. To go on without them, turn on the dry run that follows. $DETAILS" ||
       M="Many more rows than before would be left off your site, or many new rows would reach it only through a word list${c}, so the App held the upload. Your site keeps its last snapshot. A new dry run line follows, at most one a day for new rows; the hold ends when the count is back down, or when you turn on that dry run. $DETAILS" ;;
     surface-empty) T="Your site held an empty list"
       M="Your open list would reach your site with nothing on it${c}, so the App held the upload. Your site keeps its last snapshot with its time showing, and this clears at the next good upload. $DETAILS" ;;
@@ -896,13 +898,16 @@ case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}"
   hooked) hook >/dev/null; exit ;;
   # (0.19.0) One line to his bot, as it is, once per call: the probe calls it once per line and keeps
   # which line it said (probe/keeper.ts; since 0.25.2 also the day's quiet heals, probe/main.ts runPass,
-  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery.
+  # kept until this exits 0). No group, no repeat, no Home Assistant push. Exit 0 only on delivery; 28 when it
+  # ran out of time and may have gone (alert.sh), which a caller that must not say it twice counts (probe/late.ts).
   say) l="$(printf '%s' "${2:-}" | tr '\r\n' '  ' | sed 's/ *\xe2\x80\x94 */, /g; s/add-on/App/g; s/  */ /g; s/ $//' | cut -c1-400)"
     [ -n "$l" ] || exit 2
     # (round 1, 4) It pushes unless its caller says the line is quiet: only the self-healing ones do.
     q=""; [ "${3:-}" = quiet ] && q=quiet
-    if discord_send "$l" "$q"; then echo "[cain] a line went to his bot"; exit 0; fi
-    echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2; exit 1 ;;
+    rc=0; discord_send "$l" "$q" || rc=$?
+    if [ "$rc" = 0 ]; then echo "[cain] a line went to his bot"; exit 0; fi
+    echo "[cain] a line didn't reach his bot: its caller keeps it and tries again" >&2
+    [ "$rc" = 28 ] && exit 28; exit 1 ;;
   *) echo "usage: notice.sh tell <alarm> [cause] [ref] | tells <alarm> <cause> [<alarm> <cause> ...] | clear running|switched|screen|delivered|phone|probe|restarts|self|boots|asked|all|update|unseen|turn|tampered|watchdog|selfrestart|review|decisions|holds|stuck|surface|surfacestale|surfacesetup|surfacewd | login-move | tick | probe | proven | hooked | say <line> [quiet] | text <alarm> [cause] | dm <alarm> [cause]" >&2; exit 2 ;; esac
 # One writer at a time: the start, the check and the ticks may all call it, and none goes on
 # without the lock.

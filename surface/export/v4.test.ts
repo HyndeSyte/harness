@@ -27,7 +27,8 @@ import {
   withKeyId,
   type RowSeen,
 } from "./lib";
-import { main, ROW_SEEN } from "./index";
+import { unreadOf } from "../../cain/rootfs/opt/cain/feed/core";
+import { main, reportText, ROW_SEEN } from "./index";
 import { linesCheck } from "./tools/lines-check";
 
 const FIX = join(import.meta.dir, "fixtures");
@@ -551,7 +552,7 @@ describe("version 4: the command line", () => {
   // Review of 0.35.8: a fault in processing fails the run as before, with the sanitized line the feed's alarm shows.
   test("a processing fault writes nothing and says only that the record could not be read", async () => {
     const dir = record([row("P301"), row("P302")], [line("P301"), line("P302")]);
-    writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: { taken: 5 } }));
+    writeFileSync(join(dir, "state", "holds.json"), "{");
     const outFile = join(mkdtempSync(join(tmpdir(), "surface-v4-out-")), "snapshot.json");
     const r = await capture(["--record", dir, "--private-terms", TERMS, "--config", CONFIG, "--out", outFile, "--key", join(keyDir, "surface.key"), "--made-at", NOW.toISOString()]);
     expect([r.code, r.err.split("\n").at(-1), existsSync(outFile)]).toEqual([1, "the record could not be read (state/PENDING.md, state/surface.md, state/holds.json or a note); nothing written.", false]);
@@ -740,8 +741,16 @@ describe("the times the exporter writes are ones the app reads", () => {
     for (const which of [0, 1]) for (let n = 1; n < good[which].split("|").length - 1; n++) for (const b of bad) {
       const cut = good.map((l, i) => (i === which ? l.split("|").map((c, j) => (j === n ? ` ${b} ` : c)).join("|") : l));
       let got: unknown;
-      try { got = signSnapshot(one([cut[0], other[0]], [cut[1], other[1]]).snapshot, pk, policy).items.some((i) => i.id === "P302"); } catch (e) { got = String(e); }
-      expect([which, n, b, got]).toEqual([which, n, b, true]);
+      try { const s = signSnapshot(one([cut[0], other[0]], [cut[1], other[1]]).snapshot, pk, policy); got = [s.items.some((i) => i.id === "P302"), s.items.length + s.excluded_rows + s.skipped_rows + s.unwritten_rows]; } catch (e) { got = String(e); }
+      expect([which, n, b, got]).toEqual([which, n, b, [true, 2]]);
+    }
+    // The same for a time in its notes: one that can't be read is no time, one out of range leaves the row out.
+    for (const b of [...bad, "not a date", "+200000-01-01", "2026-13-40", "__proto__"]) {
+      const dir = record([good[0], other[0]], [good[1], other[1]]);
+      mkdirSync(join(dir, "state", "notes"));
+      writeFileSync(join(dir, "state", "notes", "P301.md"), `| When | Note |\n|---|---|\n| ${b} | x |\n`);
+      const s = signSnapshot(buildSnapshot(dir, policy, NOW).snapshot, pk, policy);
+      expect([b, s.items.some((i) => i.id === "P302"), s.items.length + s.skipped_rows]).toEqual([b, true, 2]);
     }
   }, 60_000);
 
@@ -756,8 +765,19 @@ describe("the times the exporter writes are ones the app reads", () => {
       expect(() => buildSnapshot(record(rows, lines), bad, NOW)).toThrow();
     }
     const dir = record(rows, lines);
-    writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: { taken: 5 } }));
+    writeFileSync(join(dir, "state", "holds.json"), "{");
     expect(() => buildSnapshot(dir, policy, NOW)).toThrow();
+  });
+
+  // Cain 0.35.13. The feed counts the warnings and tells of each by its item id (feed/core.ts unreadOf).
+  test("an odd hold skips its own item with a warning; the feed's reader names each odd row, and no private or unwritten one", () => {
+    const rows = [row("P301"), row("P302"), row("P303", "Fence. #private"), row("P304"), row("P305", "Tidy.", "Cain", "", "soon"), row("no id"), row("P306"), row("P307", "x".repeat(MATCH_SPAN + 1))];
+    const dir = record(rows, ["P301", "P302", "P303", "P305", "P306", "P307"].map((p) => line(p)));
+    writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P302: { taken: 5 }, P306: 5, P999: { renewed: {} } }));
+    const b = buildSnapshot(dir, policy, NOW), s = signSnapshot(b.snapshot, pk, policy);
+    expect([s.items.map((i) => i.id).sort(), s.skipped_rows, s.excluded_rows, s.unwritten_rows]).toEqual([["P301", "P306"], 3, 2, 1]);
+    const named = unreadOf(reportText(b), readFileSync(join(dir, "state", "PENDING.md"), "utf8"))!.map((x) => x.name);
+    expect(named).toEqual(["P302", "P305", expect.stringMatching(/^line \d+$/), "P307"]);
   });
 
   // Dec 20. The rule when a time is missing: an item with no recorded step (no note, no hold, no change

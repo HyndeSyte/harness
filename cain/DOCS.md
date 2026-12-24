@@ -347,7 +347,9 @@ uploads and says so at once.
 **How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
 after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
 (rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
-left out (at least 5 more and at least twice as many) or many new rows pass only through the large word list
+left out (at least 5 more and at least twice as many, against the last upload; rows that can't be read are counted
+apart from private ones and ones with no line yet, against the dry run you last turned on, so they can't go missing a
+few at a time, and you and Cain, who keeps the list, are told of each once, by its item, and at most once a day if it keeps breaking) or many new rows pass only through the large word list
 or your allow list, and only then sends the very bytes it checked. A row counts as new for that only when the
 dry run you turned on and the last upload both lacked it (the App keeps a digest of each such row, never its
 text, in its own state); new rows hold the upload by the same rule as rows left out (at least 5 new, and at
@@ -1254,6 +1256,11 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
+- **Late builds and installs** (0.35.12). Cain keeps one file in `/data/jobs` for each cloud build or
+  install, until he has dealt with its end. A build's file still there after 4 hours, or an install's after
+  90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
+  one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set
+  aside as `late.json.bad`, a new one started, and Cain told. A job Cain never wrote a file for isn't seen.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
@@ -1630,6 +1637,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1682,6 +1690,15 @@ and `remove`:
   one line that it did not run last night when `state/stall-check.md` is missing, or its "Last run" is
   the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
   old. A night's other lines are told once and never repeated on a later morning.
+- A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
+  ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
+  two lines, or a line whose Written is empty. An item that goes to Done takes its line with it, so one opened
+  again owes a new line, and a whole-file put that brings back the line of an item in Done has it taken off. An item
+  that can't be found in the open list, but isn't in Done, keeps its line. The line of an
+  item opened again stays however damaged a put leaves the list, since its old row in Done isn't a new one. The outcome's
+  `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
+  else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
+  can't be read).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1778,7 +1795,9 @@ nothing is installed by this release.
   its outcome in `log/requests` and prints it. Exit 0 done, 1 refused, conflict or
   rejected, 3 still waiting. `--row <item>` prints a row's base. A session acts on a
   hold only once its take prints `done`. New notes on its items are shown first and
-  the request held back once.
+  the request held back once. The tools come from `main`, so after a merge and before the App is updated they are
+  newer than the keeper: a `line` op is sent only once the newest outcome in `log/requests` shows a keeper that takes
+  it (`knows`). Until then the request isn't sent, and says to send the rest without the line, which works on both.
 - `record-holds.ts`: prints what the session holds, new notes on those items (each
   once), its takes still waiting, and tells it once when a hold has ended. `--hook`
   for Claude Code hooks (prints only when there is something to say, never blocks),
