@@ -8,8 +8,8 @@
 // associated data, so no talk entry opens as a calendar or the other way round. What the Worker sees
 // is listed in surface/README.md (His calendar): never a title, a place or a time of his.
 import { isPlainObject } from "./canonical";
-import * as sealed from "./sealed";
-import { dayAt, dayNumber, isDay, isMoment, type Road, type Sealed } from "./sealed";
+// By name: the app's test runner can't load a whole-module import from this folder.
+import { dayAt, dayNumber, isDay, isMoment, open, padded as pad, parcelProblem as problem, seal, uploadBytes, type Road, type Sealed, type SignedParcel as Signed } from "./sealed";
 
 export { DEVICE_HEADER, isDay, isMoment, NOT_A_DEVICE, PARCEL_FIELDS, replaces } from "./sealed";
 export const CALENDAR_V = 1;
@@ -136,9 +136,9 @@ export const CALENDAR: Road<DaysAhead, typeof PURPOSE_CALENDAR> = {
   made: (d) => d.made,
 };
 export type Parcel = Sealed<typeof PURPOSE_CALENDAR>;
-export type SignedParcel = sealed.SignedParcel<typeof PURPOSE_CALENDAR>;
-export const parcelBytes = (parcel: Parcel, key_id: string) => sealed.uploadBytes(CALENDAR, parcel, key_id);
-export const parcelProblem = (p: unknown) => sealed.parcelProblem(CALENDAR, p);
-export const padded = (d: DaysAhead) => sealed.padded(CALENDAR, d);
-export const sealCalendar = (inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()) => sealed.seal(CALENDAR, inboxPriv, days, boxes, n);
-export const openCalendar = (boxPriv: CryptoKey, inbox: string, device: string, p: Parcel) => sealed.open(CALENDAR, boxPriv, inbox, device, p);
+export type SignedParcel = Signed<typeof PURPOSE_CALENDAR>;
+export const parcelBytes = (parcel: Parcel, key_id: string) => uploadBytes(CALENDAR, parcel, key_id);
+export const parcelProblem = (p: unknown) => problem(CALENDAR, p);
+export const padded = (d: DaysAhead) => pad(CALENDAR, d);
+export const sealCalendar = (inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()) => seal(CALENDAR, inboxPriv, days, boxes, n);
+export const openCalendar = (boxPriv: CryptoKey, inbox: string, device: string, p: Parcel) => open(CALENDAR, boxPriv, inbox, device, p);

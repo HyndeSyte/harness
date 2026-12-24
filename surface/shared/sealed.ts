@@ -26,6 +26,15 @@ export interface Road<B, P extends string = string> extends Names<P> {
   made(body: B): string; // when the house put the body together: a moment
 }
 
+// The sealed pages a side takes, by path. No two share a purpose, an info, a signature prefix, a path or a name, so none
+// passes as another; a path is one lower-case word.
+export function roads<R extends Names>(list: readonly R[]): Readonly<Record<string, R>> {
+  for (const f of ["purpose", "info", "signedAs", "path", "name"] as const)
+    if (new Set(list.map((r) => r[f])).size < list.length) throw new Error(`two sealed pages share a ${f}`);
+  if (list.some((r) => !/^\/[a-z]+$/.test(r.path))) throw new Error("a sealed page's path is one lower-case word");
+  return Object.fromEntries(list.map((r) => [r.path, r]));
+}
+
 export interface Sealed<P extends string = string> {
   v: 1;
   purpose: P;
@@ -108,7 +117,7 @@ export function padded<B>(road: Road<B>, body: B): Uint8Array {
 // or any later one. `n`: past every one sealed before. Throws, naming no word of his, on a body no device would take,
 // one made after `n`, or more devices than a parcel may hold: a device is never left out quietly.
 export async function seal<B, P extends string>(road: Road<B, P>, inboxPriv: CryptoKey, body: B, boxes: Record<string, string>, n = Date.now()): Promise<Sealed<P>> {
-  const wrong = road.problem(body) ?? (Date.parse(road.made(body)) > n ? "made: after it is sealed" : null);
+  const wrong = road.problem(body) ?? (!isMoment(road.made(body)) ? "made: not a moment" : Date.parse(road.made(body)) > n ? "made: after it is sealed" : null);
   if (wrong) throw new Error(wrong);
   const devices = Object.keys(boxes).sort();
   if (devices.length > KEYS_MAX) throw new Error(`more than ${KEYS_MAX} devices`);

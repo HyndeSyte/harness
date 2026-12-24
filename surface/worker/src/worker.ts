@@ -773,6 +773,12 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
   if (!methods.includes(method)) return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
   return null;
 }
+// A sealed page's path is nothing else's: the site reads it, the link uploads it, and no other route has that pair.
+export const roadRouteProblem = (path: string, routes = ROUTES) => (routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`);
+for (const path of Object.keys(ROADS)) {
+  const wrong = roadRouteProblem(path);
+  if (wrong) throw new Error(wrong);
+}
 const appHostOf = (env: Pick<Env, "APP_ORIGIN">): string => {
   try {
     return new URL((env.APP_ORIGIN ?? "").trim()).host.toLowerCase();
@@ -923,17 +929,18 @@ export type DataRoute =
   | "POST /answers"
   | "POST /devices"
   | "GET /outages"
-  | "GET /calendar"
-  | "PUT /calendar"
   | "GET /answers"
-  | "POST /answers/ack";
+  | "POST /answers/ack"
+  | { method: "GET" | "PUT"; road: Names };
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
-  // Every upload is the publisher's, so a sealed page added to ROADS can't be left open to the owner's side by an oversight here.
-  if (route.startsWith("PUT ") || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
+  // A sealed page, and only one in ROADS: the link uploads it, the owner reads it.
+  if (typeof route === "object") return ROADS[route.road.path] === route.road && (route.method === "PUT" ? isPublisher(request, who, env, nowMs) : isOwner(who, env));
+  if (route === "PUT /snapshot" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
-  return isOwner(who, env);
+  // The owner's, each by name: a route nobody listed is nobody's.
+  return ["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages"].includes(route) && isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
@@ -1157,7 +1164,7 @@ const askParcel = async (road: Names, env: Env, body?: Sealed) =>
 async function putParcel(road: Names, request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows(`PUT ${road.path}` as DataRoute, request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may upload" });
+  if (!routeAllows({ method: "PUT", road }, request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may upload" });
   const bytes = await readCapped(request, road.parcelMax);
   if (!bytes) return json(413, { error: "too large" });
   const parsed = parseJson(bytes);
@@ -1173,7 +1180,7 @@ async function putParcel(road: Names, request: Request, env: Env, deps: Deps): P
 async function getParcel(road: Names, request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
-  if (!routeAllows(`GET ${road.path}` as DataRoute, request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  if (!routeAllows({ method: "GET", road }, request, who, env, deps.now())) return json(403, { error: "not the owner" });
   const device = request.headers.get(DEVICE_HEADER);
   if (!isDeviceId(device)) return json(400, { error: `the ${DEVICE_HEADER} header must name this device` });
   const r = await askParcel(road, env);
