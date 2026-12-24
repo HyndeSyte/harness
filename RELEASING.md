@@ -357,9 +357,16 @@ above, which is off.
 - **Exempt:** a stamp commit; each path a revert puts back exactly (a commit saying
   `This reverts commit <sha>`, the path from what that commit left to what its parent had); a pull
   request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268, in either form.
+- **A stacked change lands only after its parent** (Cain 0.35.19, `parentLanded` in
+  `cain/rootfs/opt/cain/link/merge.ts`): a pull request whose description has `Stacked on: #<n>` gets no
+  Ship card, and its tap lands nothing, until GitHub says #n is merged and `main` has #n's head (the
+  head it landed as, with any merges of `main` it gained). Refused by name: a parent still open, one
+  closed without landing, the pull request naming itself, and two parents named. While GitHub doesn't
+  answer about the parent, nothing lands and the landing waits. It reads the description's line, the
+  only record there is: a stack that isn't stated is not seen.
 - **To come with the lane, as conditions of landing:** the review records the exact parent commit and
-  the size it measured (the description's line is no record); a stacked change lands only when that
-  commit is in `main`; a stamped candidate is measured again or matched to that record; and what
+  the size it measured (the description's line is no record), and a stacked change lands only when that
+  recorded commit is in `main`; a stamped candidate is measured again or matched to that record; and what
   can't be shown to the reviewers (lock, vendored and generated files) stops the landing. The Build
   hook's check of planned pieces is a later piece.
 
@@ -566,6 +573,17 @@ for 2 hours, without which Cain can't start the job.
    new version is skipped. Nothing else in Home Assistant: no options, no other Apps,
    no services. Never read Cain's App info (`ha_get_app`): it holds his GitHub token.
 5. Confirm the new version is running from the update result and the App's log.
+   **An update that fails while its image is built** (Harness 0.29.5: a version that can't start is refused there) leaves
+   the old version installed and running. Don't run it again. Check in Home Assistant that the App still runs its old
+   version, and end with one line, which Cain passes on to Dane in the same turn: `Harness <new> can't start, so it wasn't
+   installed. <old> is still running.` when the Supervisor's log says `REHEARSAL FAILED`; `Harness <new> couldn't be
+   prepared, so it wasn't installed. <old> is still running.` when it says something else or can't be read. The update's
+   own answer only says an unknown error; the reason is in the Supervisor's log (`ha_get_logs`, source `system_service`,
+   slug `supervisor`, `hours_back` 1, search `REHEARSAL FAILED`).
+   There is no way to install such a version anyway. If the rehearsal itself is wrong, the way out is a new version,
+   shipped as usual, that drops its `RUN` step from `harness/Dockerfile` and `test_the_image_runs_it` from
+   `tests/test_rehearse.py` (and the tests there that fail with it). Never press Rebuild to get around it: that removes
+   the running version's image first. If a Rebuild already failed, that new version or the last backup brings Harness back.
 6. After each watched install (none today: a Harness or Cain install has no keeper attempt to read, so skip
    this step), read the Keeper App's log through the connector until the attempt
    ends (about 15 minutes after the new version first shows, about 5 more after a rollback):

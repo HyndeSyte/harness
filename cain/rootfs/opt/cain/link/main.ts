@@ -75,7 +75,7 @@ import { appendGate, GATE_LOG, GATE_LOG_MAX } from "../gate/log";
 import { discordError, Link, Protocol, PULL, type Pull, type State } from "./core";
 import { loadDeployKey } from "./deploykey";
 import { keyStatus, makeGit, sshArgs, timeoutBin } from "./github";
-import { facts, headChecks, inMain, land, landingLog, onlyMainAt, type MergeDeps } from "./merge";
+import { facts, headChecks, inMain, land, landingLog, onlyMainAt, parentLandedAt, type MergeDeps } from "./merge";
 import { gateHeadRead, gateState, WATCH_DIR } from "./shipgate";
 import { CARDS_DELAY_MS, CARDS_FILE, CardsWriter, readTranscripts, seedReplies, stateFile, TRANSCRIPTS, writeReplayReport } from "./publish";
 import { loadShipKey } from "./shipkey";
@@ -287,6 +287,8 @@ const link = new Link({
   // 0.19.6: a review of an earlier head stands for a head that only adds main to it, read with git over the deploy key
   // (merge.ts onlyMainAt); without the key nothing could land, so no such card either.
   onlyMain: deployKey ? async (pr, reviewed, head) => { const p = pullOf(pr); return p ? onlyMainAt(github, p.repo, reviewed, head) : null; } : undefined,
+  // A parent the pull request's description names must be in main before its card goes up (merge.ts parentLanded).
+  parent: deployKey ? async (pr) => { const p = pullOf(pr); return p ? parentLandedAt(github, p.repo, p.pr) : null; } : undefined,
   landed: deployKey ? async ({ pr, head }) => { const p = pullOf(pr); return p ? inMain(github, p.repo, head) : null; } : undefined,
   facts: async (pr, head) => { const p = pullOf(pr); return p ? facts(github, p.repo, p.pr, head) : null; },
   // A Ship card reads the head's checks as the landing does (merge.ts headChecks, pcjobs-windows

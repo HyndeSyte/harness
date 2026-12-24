@@ -411,7 +411,7 @@ describe("what GitHub says", () => {
       : path.startsWith(`/repos/${REPO}/contents/harness/config.yaml?ref=`) ? cfg("0.23.0")
       : { status: 404, body: null };
     expect(await facts({ api }, REPO, 13)).toEqual({ head: H1, commits: 3, files: 6,
-      areas: ["Cain's link", "Cain's rules", "GitHub's workflows"], title: "", bumps: [{ app: "Cain", version: "0.11.0" }], merged: false });
+      areas: ["Cain's link", "Cain's rules", "GitHub's workflows"], title: "", bumps: [{ app: "Cain", version: "0.11.0" }], merged: false, parent: null });
     expect(await facts({ api: async () => ({ status: 500, body: null }) }, REPO, 13)).toBeNull();
     // The files are read for the parts they touch, 3 pages at most; the versions never come
     // from them, so a long list costs only a part not named.

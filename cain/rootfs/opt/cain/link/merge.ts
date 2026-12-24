@@ -10,6 +10,8 @@
 //     is an ancestor of it (so nothing on main is lost, and nothing is merged in);
 //   - when its review was of an earlier head (0.19.6): that this head only adds main to it, with the
 //     version step and CHANGELOG order that needs (onlyMain);
+//   - when its description names a parent ("Stacked on: #<n>"): that the parent landed, and main has its head
+//     (parentLanded, Cain 0.35.19);
 //   - right before the push: nothing is stopped, and the main it lands on is kept in the link's own
 //     landing record (landingLog), durably, before main is changed (Cain 0.20.2).
 // The push itself is a plain fast-forward, never forced: if main moved meanwhile, git
@@ -116,6 +118,7 @@ export interface Facts {
   title?: string;
   bumps?: Bump[] | null;             // what the tap installs (bumpsAt); null: it can't be told
   merged?: boolean;                  // GitHub says it's merged (its head is in main)
+  parent?: number | "many" | null;   // the parent its description names (statedParent); null: none
 }
 export interface Bump { app: string; version: string }
 const APP_CONFIGS: [string, string][] = [["Cain", "cain/config.yaml"], ["Harness", "harness/config.yaml"]];
@@ -152,6 +155,7 @@ export async function facts(d: Pick<MergeDeps, "api">, repo: string, pr: number,
     title: typeof p.title === "string" ? p.title : "",
     bumps,
     merged: p.merged === true,
+    parent: statedParent(p.body),
   };
 }
 
@@ -866,6 +870,64 @@ export async function onlyMainAt(d: MergeDeps, repo: string, reviewed: string, h
   return onlyMain(d, reviewed, h, "refs/ship/card-main", d.landings);
 }
 
+// The same for a set card's later part (Cain 0.35.19; nothing calls it yet): this head only adds `main` to its reviewed
+// head, where `main` is the commit named, the head of the part that lands before it, not GitHub's main. Both are
+// fetched by their shas into refs of their own. A fetch that fails is an error: no "yes".
+export async function onlyMainOn(d: MergeDeps, repo: string, reviewed: string, head: string, main: string): Promise<OnlyMain> {
+  const h = head.toLowerCase(), m = main.toLowerCase();
+  if (!SHA.test(h) || !SHA.test(m)) return { result: "no", why: "this head or the main named isn't a full commit sha" };
+  const r = await d.git(["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", where(d, repo),
+    `+${h}:refs/ship/set-head`, `+${m}:refs/ship/set-main`], { ssh: true, timeoutMs: 60_000 });
+  if (r.code !== 0) return { result: "error", why: `the link couldn't fetch from GitHub (${first(r.err) || `git exit ${r.code}`})` };
+  if ((await sha(d, "refs/ship/set-head")) !== h || (await sha(d, "refs/ship/set-main")) !== m) return { result: "error", why: "GitHub sent something other than these commits" };
+  return onlyMain(d, reviewed, h, "refs/ship/set-main", d.landings);
+}
+
+// The parent a description names: "Stacked on: #<n>" on a line of its own, as main's pr check reads it (check_pr.py
+// stacked_on). null: none. "many": more than one number named.
+const STACKED = /^Stacked on: #([1-9]\d{0,8})$/;
+export function statedParent(body: unknown): number | "many" | null {
+  const found = new Set<number>();
+  for (const l of String(typeof body === "string" ? body : "").split("\n")) { const m = STACKED.exec(l.trim()); if (m) found.add(Number(m[1])); }
+  return found.size > 1 ? "many" : found.size ? [...found][0] : null;
+}
+
+// A change that names a parent lands only once that parent has (Cain 0.35.19): it holds the parent's commits, and its
+// own review was only of what it adds to them. Proof, read now: GitHub says the parent pull request is merged, and the
+// main read here (mainRef, fetched by the caller) has the parent's head as GitHub gives it, which is the head it landed
+// as, with any merges of main it gained on the way. null: no parent named, or it is in main. Anything that can't be
+// read refuses and waits; nothing here lets a landing through by default.
+export async function parentLanded(d: MergeDeps, repo: string, pr: number, body: unknown, mainRef: string): Promise<Landed | null> {
+  const n = statedParent(body);
+  if (n === null) return null;
+  if (n === "many") return no("its description names more than one parent (Stacked on), so which must land first can't be told");
+  if (n === pr) return no(`its description names itself as its parent (Stacked on: #${n})`);
+  const p = await read(d, `/repos/${repo}/pulls/${n}`);
+  if (p === "missing") return no(`its description names #${n} as its parent, and GitHub has no such pull request`);
+  if (!p) return no(`GitHub didn't answer about its parent, #${n}, so whether that landed can't be told`, true);
+  const head = String(p.head?.sha ?? "").toLowerCase();
+  if (p.merged !== true && p.state !== "open") return no(`its parent, #${n}, was closed without landing, so this holds changes that were never shipped`);
+  if (!SHA.test(head)) return no(`GitHub didn't give the head of its parent, #${n}`, true);
+  const has = await ancestor(d, head, mainRef);
+  // Open with its head in main: it has just landed and GitHub hasn't marked it yet, so this waits.
+  if (p.merged !== true) return has ? no(`GitHub hasn't marked its parent, #${n}, as merged yet`, true) : no(`its parent, #${n}, isn't in main yet: it lands after that one`);
+  if (!has) return no(`GitHub says its parent, #${n}, is merged, but main doesn't have that head`);
+  return null;
+}
+
+// The same for a Ship card, before he sees a tap: main is fetched into the card's own ref first. A fetch that fails
+// waits (again), as GitHub not answering does.
+export async function parentLandedAt(d: MergeDeps, repo: string, pr: number): Promise<Landed | null> {
+  const pull = await read(d, `/repos/${repo}/pulls/${pr}`);
+  if (pull === "missing") return no("GitHub has no such pull request");
+  if (!pull) return no("GitHub didn't answer about the pull request", true);
+  if (pull.merged === true || statedParent(pull.body) === null) return null;
+  const r = await d.git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", where(d, repo), "+refs/heads/main:refs/ship/card-main"],
+    { ssh: true, timeoutMs: 60_000 });
+  if (r.code !== 0) return no(`the link couldn't fetch main from GitHub (${first(r.err) || `git exit ${r.code}`})`, true);
+  return parentLanded(d, repo, pr, pull.body, "refs/ship/card-main");
+}
+
 // The first check, in order, that keeps it from landing.
 export function failedChecks(h: HeadChecks): Landed | null {
   for (const c of judgeChecks(h.runs, h.windows)) {
@@ -901,6 +963,9 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
   if ((await sha(d, "refs/ship/pull")) !== l.head) return no("GitHub sent something other than the commit his card was for");
   if (!(await ancestor(d, "refs/ship/main", l.head)))
     return no("main moved on since its branch was made: the branch needs main merged in, then a new Ship card");
+  // A parent its description names must be in the main just fetched (Cain 0.35.19).
+  const orphan = await parentLanded(d, l.repo, l.pr, pull.body, "refs/ship/main");
+  if (orphan) return orphan;
   // A review of an earlier head (0.19.6): judged here from the refs this landing fetched itself, never
   // the card's reading, against the one main sha it read, and the push then goes only from that main.
   if (!d.landings) return no("the link has no landing record to keep, so it lands nothing");

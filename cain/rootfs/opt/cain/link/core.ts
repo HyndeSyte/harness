@@ -1013,6 +1013,7 @@ export interface Deps {
   land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
+  parent?: (pr: string) => Promise<Landed | null>;                 // null: no parent named, or it is in main (merge.ts parentLandedAt)
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
   facts?: (pr: string, head?: string) => Promise<Facts | null>;    // what GitHub says the pull request changes (its Apps' versions read at head)
   checkRuns?: (pr: string, head: string) => Promise<HeadChecks | "missing" | null>;
@@ -3205,6 +3206,13 @@ export class Link {
     const inMain = merged && this.d.landed ? await within(this.d.landed({ pr, head }).catch(() => null), wait) : null;
     if (merged && inMain === false)
       throw new Refusal("GitHub says it's merged, but main doesn't have that head (a squash or a rebase?), so a Ship tap can't install it");
+    // Cain 0.35.19: a change whose description names a parent (Stacked on) gets no card until that parent is in main,
+    // read the way the landing reads it; one that can't be read gets none either. The landing checks it again.
+    if (!merged && f?.parent != null) {
+      const held = this.d.parent ? await within(this.d.parent(pr).then((r) => ({ r })).catch(() => null), wait) : null;
+      if (!held) throw new Refusal("its description names a parent (Stacked on), and whether that parent is in main can't be read right now: show the card again in a minute");
+      if (held.r) throw new Refusal(`${held.r.why}: no Ship card for it until then${held.r.again ? "; show it again in a minute" : ""}`);
+    }
     try {
       if (!merged && runs === "missing") throw new Refusal("GitHub doesn't have that commit: show the card for its head as it is now");
       const checks = !merged && runs && runs !== "missing" && Array.isArray(runs.runs) ? judgeChecks(runs.runs, runs.windows === true) : null;
