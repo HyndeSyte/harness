@@ -241,7 +241,7 @@ export interface LinkSide {
   siteWords?: (id: string) => Promise<string | null>;
   // The calendar App's words to him, as a reply to his tap's copy, so they join his talk (core.ts siteReply).
   siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
-  // The calendar App's cards he may answer on his site with a signed tap, each by its message in his DM (core.ts siteOffers).
+  // The cards he may answer on his site with a signed tap (core.ts siteOffers).
   siteOffers?: () => { message: string; offer: Offer }[];
 }
 // A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
@@ -300,16 +300,12 @@ export class SiteAnswers {
     next.seq = old.seq + 1;
     try { this.d.store.saveSite(next); } catch (e) { this.log(`couldn't write site.json: ${String(e).slice(0, 80)}`); }
   }
-  refresh(): void { this.write(); }
+  // A card he can answer there came, or was answered or closed: his talk too, at once.
+  refresh(): void { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.write(); }
   // After a save of the link's records: one write half a second later (several saves, one write).
   soon(): void {
     if (this.soonTimer) return;
-    // A card he can answer there that came, or was answered or closed: his talk at once, not at the next poll.
-    this.soonTimer = setTimeout(() => {
-      this.soonTimer = null;
-      try { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.refresh(); }
-      catch { /* the next save tries again */ }
-    }, 500);
+    this.soonTimer = setTimeout(() => { this.soonTimer = null; try { this.refresh(); } catch { /* the next save tries again */ } }, 500);
   }
   // A device unused for 120 days isn't listed (review round 3): his site then shows it set-up again, not buttons.
   private rows(): DeviceRow[] { return this.listedDevices().map((x) => ({ id: x.id, label: x.label })); }
@@ -815,6 +811,9 @@ export class SiteAnswers {
   // have acted; it says the same of a tap it knows, so asking again never acts twice. `replied` notes that the words are out.
   private async handTap(p: Posted, key: string, since: number, replied: () => void): Promise<boolean> {
     this.failWhy = "the calendar App hasn't said what became of it";
+    // The card is answered on every device from here: its offer leaves his talk, and is back only if the tap isn't taken.
+    const t = this.d.store.state().posting?.[key]?.tap?.t, card = t ? `${t.kind}:${t.id}` : "";
+    this.answered.add(card);
     // An asking that throws is one that got no word: the entry waits and is asked again, never dropped as an error.
     let r: { status: string; him: string } | null = null;
     try { r = (await this.d.handTap?.(p.id, p.user_id)) ?? null; }
@@ -826,6 +825,7 @@ export class SiteAnswers {
     try { await this.d.link.siteReply!(said ? r!.him : TAP_UNKNOWN, p.id, key); }
     catch (e) { this.log(`couldn't say what became of his tap (${String(e).slice(0, 80)}); tried again later`); return false; }
     replied();
+    this.answered.delete(card);
     return true;
   }
 
@@ -1102,8 +1102,7 @@ export class SiteAnswers {
   }
 
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
-  // Each open card he may answer here is an entry of Cain's in his talk, with what to show and sign (its offer); once the
-  // card is answered, closed or expired the entry stays as words and the offer goes.
+  // Each open card he may answer here is an entry of Cain's with its offer; once it is answered or closed, only words.
   private offers(f: TalkFile): void {
     const open = this.openOffers();
     this.offered = canonical([...open]);
@@ -1114,14 +1113,17 @@ export class SiteAnswers {
       else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
     }
   }
-  // Checked again by the rule his page reads an offer by: one that fails would damage his whole talk, so it is left out.
   private offered: string | undefined;
+  private answered = new Set<string>();   // cards with a tap at the calendar App, or taken (handTap)
   private openOffers(): Map<string, Offer> {
-    const open = new Map<string, Offer>();
+    const open = new Map<string, Offer>(), up = new Set<string>();
     for (const o of this.d.link.siteOffers?.() ?? []) {
       const offer = offerOf(o.offer);
-      if (offer) open.set(o.message, offer); else this.log("a card's offer for his site isn't one; left out");
+      if (!offer) { this.log("a card's offer for his site isn't one; left out"); continue; }
+      up.add(`${offer.kind}:${offer.id}`);
+      if (!this.answered.has(`${offer.kind}:${offer.id}`)) open.set(o.message, offer);
     }
+    for (const k of this.answered) if (!up.has(k)) this.answered.delete(k);
     return open;
   }
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }

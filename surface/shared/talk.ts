@@ -68,19 +68,17 @@ export interface Entry {
   // his (Cain 0.30.0, review round 1): Cain's session has had it 10 minutes and no answer is threaded to it, so Cain was
   // reminded; cleared once an answer joins. Sealed only when true.
   late?: boolean;
-  offer?: Offer; // Cain's: a thing the calendar App asks him to answer there, while its card is open
+  offer?: Offer; // Cain's
 }
 
-// A thing his site shows with answers to tap (tap.ts): the App's own id and strings for it, shown as they are and signed
-// with his answer, and the label of each answer word.
+// A thing his site shows with answers to tap (tap.ts): the App's id and strings, signed as shown, and each answer's label.
 export interface Offer {
   kind: string;
   id: string;
   strings: string[];
   answers: Record<string, string>;
 }
-// The offer read out of something sealed or sent: each part checked for what it is and copied, or null. The one rule
-// for it, on the link and on his page.
+// The one rule for an offer, on the link and his page: each part checked and copied, or null.
 export function offerOf(o: unknown): Offer | null {
   if (!isPlainObject(o) || !exactly(o, ["kind", "id", "strings", "answers"])) return null;
   const { kind, id, strings, answers } = o;
@@ -301,7 +299,6 @@ export const gotOf = (e: Pick<Entry, "from" | "got">): boolean | null => (e.from
 // Whether his entry says no answer is threaded to it yet (Cain reminded): only his, only once Cain's session has it.
 export const lateOf = (e: Pick<Entry, "from" | "got" | "late">): boolean => e.from === "you" && e.got === true && e.late === true;
 // The sealed body: late only when true, so an entry that never was late seals as before.
-// offer only on Cain's, only while there is one.
 export const entryBody = (e: Entry) => ({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e), ...(lateOf(e) ? { late: true } : {}),
   ...(e.from === "cain" && e.offer ? { offer: e.offer } : {}) });
 
@@ -327,7 +324,7 @@ export interface Opened {
   nonce: string | null;
   got: boolean | null; // his: whether Cain's session has it; null for Cain's
   late?: true; // his: no answer threaded to it yet, Cain reminded (present only when so)
-  offer?: Offer; // Cain's: what he can answer here with a tap (present only while its card is open)
+  offer?: Offer;
 }
 
 // Opens one entry on a device, or null when it has no key for this device or doesn't open.
@@ -341,7 +338,6 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
     const late = isPlainObject(body) && Object.hasOwn(body, "late");
-    // Cain's entry may carry an offer: read out by its one rule and taken off, so the rest is checked as ever.
     const offered = isPlainObject(body) && Object.hasOwn(body, "offer") ? offerOf(body.offer) : undefined;
     if (offered === null || (offered && isPlainObject(body) && body.from !== "cain")) return null;
     if (offered && isPlainObject(body)) delete body.offer;

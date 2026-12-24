@@ -1817,6 +1817,28 @@ describe("a card he can answer on his site with a signed tap", () => {
     expect(t.thread()[0].offer).toEqual(good);
   });
 
+  test("a tap on it closes the card on every device at once; taken, it stays closed; not taken, it is back with why under his answer", async () => {
+    for (const [answers, back] of [[[{ status: "sending", him: "" }], false], [[null, null, { status: "refused", him: "That tap wasn't taken." }], true], [[null, { status: "error", him: "It couldn't be done." }], true]] as [any[], boolean][]) {
+      const { t, d, id } = await offered();
+      const deps = (t.site as any).d;
+      let asked = 0;
+      deps.handTap = async () => { asked++; return answers.length > 1 ? answers.shift() : answers[0]; };
+      deps.link.siteReply = (text: string, to: string, n: string) => t.r.link.siteReply(text, to, n);
+      const offer = (await t.opened(d))[0]!.offer!;
+      const tap = await signTap(d.key, d.id, { kind: offer.kind, id: offer.id, answer: "do" }, offer.strings, new Date(t.r.t.now));
+      const m = await sealMessage(d.box, d.id, t.inbox, { about: null, text: "Do it", tap }, new Date(t.r.t.now).toISOString(), nonce());
+      t.q.push({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
+      await t.site.tick();
+      await t.site.talkTick();
+      // While the App hasn't said, and once it took it: no offer on any device, though the card's buttons are still up in Discord.
+      expect([t.r.link.siteOffers().length, t.thread().find((e) => e.id === id)!.offer]).toEqual([1, undefined]);
+      for (let i = 0; i < 3; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); await t.site.talkTick(); }
+      const mine = t.thread().find((e) => e.from === "you")!;
+      expect([back, asked >= answers.length, mine.got, !!t.thread().find((e) => e.id === id)!.offer]).toEqual([back, true, true, back]);
+      if (back) expect(t.r.calls.filter((c) => c.body?.message_reference?.message_id === mine.id).map((c) => c.body.content)).toEqual([answers[0].him]);
+    }
+  });
+
   test("a kept talk file with an offer that isn't one loses that offer only: the thread still loads, with the entry as words", async () => {
     const { t, id } = await offered();
     const f = JSON.parse(readFileSync(t.store.talk.path, "utf8"));

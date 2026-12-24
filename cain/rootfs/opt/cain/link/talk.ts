@@ -92,7 +92,6 @@ export class TalkStore {
     }
     let f: any;
     try { f = JSON.parse(raw); } catch { throw new TalkDamaged("talk.json isn't JSON"); }
-    // An offer that isn't one costs that offer only, never the file: the entry stays as words.
     for (const e of Array.isArray(f?.entries) ? f.entries : []) if (e && typeof e === "object" && e.offer !== undefined && !offerOf(e.offer)) delete e.offer;
     const why = talkFileProblem(f);
     if (why) throw new TalkDamaged(`talk.json isn't a thread (${why})`);

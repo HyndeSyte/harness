@@ -113,17 +113,25 @@ export function againNonce(p: Sent, results: readonly AnswerResult[] | undefined
 // - closed: an entry this device can't open (sent before it could read the conversation);
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
 export type Line =
-  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true; offer?: Offer; tapped?: true }
+  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true; offer?: Offer; tapped?: TapOut }
   | { kind: "closed"; id: string; at: string }
   | { kind: "sent"; sent: Sent; status: Status };
 
 // opened: each thread entry's id with what this device opened (null: no key for it, or it doesn't open), in
 // thread order; an entry still being opened is left out until it is.
-// Whether a tap of his on this offer is out: sent from this device (kept with its message, so a reload knows), not
-// failed, and home hasn't said what came of it (his entry's got). While one is out, no second tap on that card.
-export function tapOut(offer: Offer, sends: readonly Sent[], opened: readonly { open: Opened | null }[]): boolean {
+// The calendar App takes a tap this long after it was signed (site_taps.py FRESH).
+export const TAP_FRESH_MS = 5 * 60_000;
+// A tap of his on this offer that is out: sent from this device (kept, so a reload knows), young enough to be taken,
+// not failed or refused, its fate not yet said by home. unsure: no answer to its post, so the same tap can go again.
+export interface TapOut { nonce: string; unsure: boolean }
+export function tapOut(offer: Offer, sends: readonly Sent[], opened: readonly { open: Opened | null }[], results: readonly AnswerResult[] | undefined, now: Date): TapOut | null {
   const told = new Set(opened.flatMap((e) => (e.open?.from === "you" && e.open.got && e.open.nonce ? [e.open.nonce] : [])));
-  return sends.some((s) => s.tap?.t.kind === offer.kind && s.tap.t.id === offer.id && s.state !== "failed" && !told.has(s.nonce));
+  for (const s of sends) {
+    if (s.tap?.t.kind !== offer.kind || s.tap.t.id !== offer.id || told.has(s.nonce) || now.getTime() - Date.parse(s.tap.t.at) >= TAP_FRESH_MS) continue;
+    const st = sentStatus(s, results, now);
+    if (!st.again || st.unknown) return { nonce: s.nonce, unsure: !!st.unknown };
+  }
+  return null;
 }
 
 export function linesOf(
@@ -145,7 +153,8 @@ export function linesOf(
     const last = out[out.length - 1];
     if (o.offer && last.kind === "entry") {
       last.offer = o.offer;
-      if (tapOut(o.offer, sends, opened)) last.tapped = true;
+      const t = tapOut(o.offer, sends, opened, results, now);
+      if (t) last.tapped = t;
     }
   }
   const waiting = sends

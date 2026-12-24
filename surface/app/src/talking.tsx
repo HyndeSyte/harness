@@ -46,7 +46,7 @@ export interface Talking {
   busy: boolean;
   lines: Line[];
   send: (about: string | null, text: string) => SendOutcome;
-  // His answer to an offer in his talk: signed here with the very strings shown, sent as a message of the answer's label.
+  // His answer to an offer: signed with the strings shown, sent as a message.
   tap: (offer: Offer, answer: string) => Promise<SendOutcome>;
   // Sends a kept message again: under the same id unless home refused it (conversation.ts againNonce).
   again: (nonce: string) => SendOutcome;
@@ -145,7 +145,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   const [opened, setOpened] = useState<Opening[]>([]);
   const openedRef = useRef(opened);
   openedRef.current = opened;
-  const signing = useRef(new Set<string>());   // the offers a tap is being signed for, taken before the first await
+  const signing = useRef(new Set<string>());   // offers being signed for
   const [watching, setWatching] = useState(0);
   // The nonces whose post is in flight: a second tap waits for them.
   const flying = useRef(new Set<string>());
@@ -314,9 +314,9 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       const d = senderRef.current;
       const label = offer.answers[answer];
       if (modeRef.current !== "ready" || !d || !label) return { ok: false, why: "unavailable" };
-      // One tap on a card at a time, whatever the buttons show: none while one is being signed, or is out (tapOut).
+      // One tap on a card at a time: none while one is being signed, or is out.
       const lock = `${offer.kind}:${offer.id}`;
-      if (flying.current.size || signing.current.has(lock) || tapOut(offer, sendsRef.current, openedRef.current)) return { ok: false, why: "busy" };
+      if (flying.current.size || signing.current.has(lock) || tapOut(offer, sendsRef.current, openedRef.current, resultsRef.current, new Date())) return { ok: false, why: "busy" };
       signing.current.add(lock);
       try {
         return send(null, label, await signTap(d.pair.privateKey, d.id, { kind: offer.kind, id: offer.id, answer }, offer.strings));

@@ -241,7 +241,7 @@ export function siteChoices(s: State, msgId: string, now: number): SiteOffer | n
   if (m.kind !== "card" || typeof m.card !== "number" || m.question === "stop") return null;
   const c = s.cards[String(m.card)];
   if (!c || c.shown !== msgId || !asksChoice(m.labels, m.role, m.roled)) return null;
-  if (c.site) return null;   // answered on his site only by his signed tap (siteOffers)
+  if (c.site) return null;   // answered there only by his signed tap
   // Review round 3: only a card from a specialist that takes presses from his site (it sent its ordinary list).
   if (!Array.isArray(c.ordinary)) return null;
   const own = (c.rows ?? []).flatMap((r: any) => r?.components ?? []).filter((b: any) => !TOGGLE_IDS(b?.custom_id));
@@ -456,7 +456,7 @@ export const PRE_EDIT_READ_MS = 1_500;   // the read of a message's flags before
 const shortPath = (path: string) => path.replace(/\/[^/]{40,}/g, "/…");
 
 export interface Card {
-  site?: Offer;   // for his site to show with answers to tap (siteOf)
+  site?: Offer;
   text: string; rows: any[]; kind: string; created: number; shown: string | null; expires?: number | null;
   due?: number | null;               // when it goes out by itself if Cain hasn't shown it (cards with buttons, from 0.7.2)
   outcome?: "expired";               // its own expiry passed before it went out: it never goes out
@@ -636,8 +636,7 @@ export function excerpt(text: string, n = 150): string {
 // carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
 // empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
 // card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
-// What the calendar App sent with a card for his site (Harness site_change.py), with the label of the card's own button
-// for each answer word (a change: the App's two button ids). Kept only if it passes the page's own rule (offerOf).
+// The calendar App's offer with a card (site_change.py), each answer labelled by the card's own button. Kept only if offerOf passes.
 const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" } };
 function siteOf(v: any, comps: any[]): Offer | undefined {
   if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
@@ -1789,7 +1788,7 @@ export class Link {
     const ordinary = ordinaryOf(c.ordinary, comps);
     s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
     const forSite = siteOf(c.site, comps);
-    if (c.site != null && !forSite) this.log("a card came with something for his site that isn't an offer; the card goes without it");
+    if (c.site != null && !forSite) this.log("a card's offer for his site isn't one; the card goes without it");
     if (forSite) s.cards[String(id)].site = forSite;
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
@@ -1848,7 +1847,7 @@ export class Link {
       : `It had gone out by itself; this only filed it${under}. ${done}` };
   }
 
-  // The cards his site may show with answers to tap, by their message in his DM: each still up with its buttons.
+  // The cards his site may show with answers to tap: each still up with its buttons.
   siteOffers(): { message: string; offer: Offer }[] {
     const s = this.d.load(), now = this.d.now();
     return Object.values(s.cards).flatMap((c) => {
