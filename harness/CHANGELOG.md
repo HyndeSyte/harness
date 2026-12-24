@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.11
+
+- **Nothing looks different yet.** This is the inside of answering an invitation from your site with Yes, Maybe or No: which invitations can be answered, how the answer is handed to the small script in your Google account, and how Harness finds out whether it went. The next version lets your site use it.
+
 ## 0.29.10
 
 - **Nothing looks different yet.** This is the calendar's half of changing your calendar from your site. It does nothing until Cain's update after it is installed.
