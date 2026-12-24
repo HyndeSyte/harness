@@ -1,6 +1,8 @@
 """The one live test of whether this App can answer an invitation by itself (invite_test.py), against a stand-in iCloud
 and Google: nothing starts without his tap, only a whole yes is a proof, and whatever happens nothing is left behind
 unsaid. All names and addresses are invented."""
+import base64
+import email.utils
 import json
 import logging
 import re
@@ -27,9 +29,10 @@ class World:
     def __init__(self, ledger, clock, **x):
         self.ledger, self.clock, self.x, self.cals, self.events, self.wrote, self.mail = ledger, clock, x, {}, {}, [], "untold"
         self.client = caldav.FamilyCalDav(self, lambda: ("id@example.net", "pass-word", ROOT + "/7/calendars/fam/"))
-        self.gc = google_cal.GoogleCalendar(SimpleNamespace(request=self.google), lambda: "key", clock)
+        self.key, self.me = "key", ME
+        self.gc = google_cal.GoogleCalendar(SimpleNamespace(request=self.google), lambda: self.key, clock)
         self.gc._access = lambda: ("token", None)
-        self.sync = SimpleNamespace(ledger=ledger, google=self.gc, address_fn=lambda: ME, tz="America/Chicago")
+        self.sync = SimpleNamespace(ledger=ledger, google=self.gc, address_fn=lambda: self.me, tz="America/Chicago")
         self.start()
 
     def start(self):
@@ -96,13 +99,15 @@ class World:
         said, status = json.loads(body), self.x.get("status", 200)
         assert headers["If-Match"] == '"1"' and url.endswith("sendUpdates=all") and said["attendeesOmitted"]
         assert [a["email"] for a in said["attendees"]] == [ME]
-        if self.x.pop("moved", None):
+        if self.x.get("moved"):
+            self.x["moved"] -= 1
             return R(412)                                                # it changed since it was read
         if status == 200:
             self.events["g1"]["attendees"][1] = said["attendees"][0]
+            self.events["g1"]["attendees"][0].update(self.x.get("host", {}))
             if self.x.get("told", True):
                 for cal in self.cals.values():
-                    cal.update({p: b.replace("NEEDS-ACTION", "TENTATIVE") for p, b in cal.items()})
+                    cal.update({p: b.replace(*self.x.get("copy", ("NEEDS-ACTION", "TENTATIVE"))) for p, b in cal.items()})
         if self.x.get("dies") == "PATCH":
             self.x["dies"] = ""
             raise KeyboardInterrupt
@@ -133,7 +138,9 @@ class World:
         return self.texts()[-1]
 
     def proof(self):
-        return self.ledger.get_meta(invites.PROOF)
+        """"yes" only for the key and the calendar that he has."""
+        kept = self.ledger.get_meta(invites.PROOF)
+        return "yes" if kept == invites.proven(self.gc, self.me) else kept
 
 
 @pytest.fixture
@@ -190,7 +197,13 @@ def test_a_whole_yes_is_the_proof_and_nothing_is_left(world, caplog):
     ({"arrives": False}, "didn't reach your Gmail calendar", None),
     ({"event": {"transparency": "opaque"}}, "in another shape", None),
     ({"event": {"creator": {}}}, "It works", "yes"),
-    ({"calls_off": False}, "It works", "yes")])
+    ({"calls_off": False}, "It works", "yes"),
+    ({"copy": ("NEEDS-ACTION", 'TENTATIVE;SENT-BY="mailto:app@example.org"')}, "not in your name", "no"),
+    ({"copy": ("NEEDS-ACTION;RSVP=TRUE:mailto:" + ME, f'TENTATIVE;CN="{ME}":mailto:other@example.com')}, "isn't told", "no"),
+    ({"copy": ("=ACCEPTED", "=TENTATIVE")}, "isn't told", "no"),         # the other guest's Maybe, not his
+    ({"copy": ("PARTSTAT=ACCEPTED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=NEEDS-ACTION",
+               "PARTSTAT=DECLINED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=TENTATIVE")}, "another guest's entry", "no"),
+    ({"host": {"responseStatus": "declined"}}, "another guest's entry", "no")])
 def test_what_each_result_says(world, x, says, proof):
     w = world(**x)
     w.mail = x.get("mail", "untold")
@@ -255,8 +268,72 @@ def test_an_invitation_that_couldnt_be_written_ends_the_test(world):
 
 
 def test_a_meeting_that_changed_in_between_is_read_again(world):
-    w = world(moved=True)
-    assert "It works" in w.run() and w.wrote.count("PATCH") == 2
+    w = world(moved=2)
+    assert "It works" in w.run() and w.wrote.count("PATCH") == 3
+
+
+def test_a_meeting_that_goes_on_changing_ends_the_test(world):
+    w = world(moved=99)
+    assert "went on changing" in w.run() and w.wrote.count("PATCH") == 3 and w.proof() is None and not w.cals
+
+
+@pytest.mark.parametrize("which", ["gmail", "icloud"])
+@pytest.mark.parametrize("when", ["before the tap", "once it was answered"])
+def test_it_runs_only_between_the_two_addresses_the_card_named(world, which, when):
+    w = world(told=False)
+    w.mail = "yes"
+
+    def other():
+        if which == "gmail":
+            w.me = "other@example.com"
+        else:
+            w.x["mine"] = ["else@icloud.com"]
+    w.t.offer(OWNER)
+    if when == "before the tap":
+        other()
+    w.tap()
+    w.turn(0, 3)
+    if when == "once it was answered":
+        assert "PATCH" in w.wrote and w.t._row()["step"] == "told"
+        other()
+    w.turn(1, 40)
+    assert "isn't the one the card named" in w.texts()[-1] and w.proof() is None
+    assert ("PUT" in w.wrote) == (when != "before the tap") and not w.cals
+
+
+def test_a_test_with_no_clear_answer_never_turns_the_buttons_on(world):
+    for before in (None, "no", "yes of another key"):
+        w = world(status=500)
+        if before:
+            w.ledger.set_meta(invites.PROOF, before)
+        assert "no clear answer" in w.run() and w.proof() == before
+
+
+def test_another_key_or_calendar_has_no_proof(world):
+    w = world()
+    w.run()
+    assert w.proof() == "yes"
+    w.key = "a new key"
+    assert w.proof() != "yes"
+    w.key, w.me = "key", "other@example.com"
+    assert w.proof() != "yes"
+
+
+def test_a_tap_is_one_write_and_starts_nothing_while_a_test_runs(world, monkeypatch):
+    w = world()
+    w.t.offer(OWNER)
+    real = w.ledger.set_meta
+
+    def breaks(key, value, db=None):
+        if key == invite_test.ROW:
+            raise RuntimeError("cut off")
+        real(key, value, db)
+    with monkeypatch.context() as m, pytest.raises(RuntimeError):
+        m.setattr(w.ledger, "set_meta", breaks)
+        w.tap()
+    assert w.ledger.get_meta("invite_test_card") and w.t._row() == {}    # the card still counts
+    w.t._put({"id": "x", "uid": "x", "chat": OWNER}, step="wait")
+    assert w.tap() == "The test before this one isn't over yet, so no other was started." and w.t._row()["id"] == "x"
 
 
 def test_a_restart_between_two_steps_goes_on(world):
@@ -331,26 +408,70 @@ def test_the_transport_writes_only_in_the_tests_own_calendar():
 
 
 class Box:
-    """The iCloud inbox: opened read-only, and only the sender line is read."""
+    """The iCloud inbox: opened read-only, nothing in it marked as read."""
 
-    def __init__(self, sender): self.sender = sender                     # noqa: E704
+    def __init__(self, *mails): self.mails = mails                       # noqa: E704
     def __call__(self, host, **k): return self                           # noqa: E704
     def __enter__(self): return self                                     # noqa: E704
     def __exit__(self, *a): pass                                         # noqa: E704
     def login(self, user, password): assert (user, password) == (HOST, "pass-word")     # noqa: E704
     def select(self, name, readonly): assert readonly                    # noqa: E704
-    def search(self, *a): assert '"Test, ignore"' in a; return "OK", [b"1" if self.sender else b""]      # noqa: E702,E704
-    def fetch(self, n, what): assert "PEEK" in what; return "OK", [(b"1", f"From: A <{self.sender}>\r\n\r\n".encode())]  # noqa: E702,E704
+
+    def search(self, *a):
+        assert '"Test, ignore"' in a
+        return "OK", [b" ".join(str(n).encode() for n in range(len(self.mails)))]
+
+    def fetch(self, n, what):
+        assert what.startswith("(BODY.PEEK[")
+        return "OK", [(b"1", self.mails[int(n)]), b")"]
 
 
-def test_the_inbox_says_who_the_answer_came_from(world, clock):
+UID = "heycain-test-0123456789ab"
+
+
+def answer(at, sender=ME, uid=UID, date=None, plain=False):
+    """The mail that says how he answered. Its calendar part names the meeting, folded and in base64 as they come."""
+    part = f"BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:{uid[:20]}\r\n {uid[20:]}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    head = f"From: A <{sender}>\r\nSubject: Tentatively Accepted: Test, ignore\r\n" + (
+        f"Date: {email.utils.format_datetime(at)}\r\n" if date is None else date)
+    if plain:
+        return (head + "\r\nA mail with the title and nothing more.\r\n").encode()
+    return (head + 'Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nMaybe\r\n--b\r\n'
+            'Content-Type: text/calendar; method=REPLY\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+            + base64.encodebytes(part.encode()).decode() + "\r\n--b--\r\n").encode()
+
+
+def test_only_the_mail_of_this_very_run_counts(world, clock):
     w = world()
     cloud = invite_test.Cloud(w.client, w)
     cloud.ready(ME)
-    assert [cloud.mailed(ME, clock(), Box(s)) for s in (ME, "calendar@example.org", HOST, "")] == ["yes", "name", "untold", "untold"]
+    asked = clock()
+    after, before = asked + timedelta(minutes=2), asked - timedelta(minutes=2)
+    true = answer(after)
+    stale = [answer(before, uid="heycain-test-ba9876543210"), answer(after, uid="heycain-test-ba9876543210"),   # an earlier run's
+             answer(after, plain=True), answer(before), answer(after, date=""), answer(after, date="Date: soon\r\n"),
+             answer(after, uid=UID + "-2"), answer(after, uid="x" + UID)]
+    for mail in stale:
+        assert cloud.mailed(ME, UID, asked, Box(mail)) == "untold"
+    assert cloud.mailed(ME, UID, asked, Box(*stale)) == cloud.mailed(ME, UID, asked, Box()) == "untold"
+    assert cloud.mailed(ME, UID, asked, Box(*stale, true)) == "yes"
+    assert cloud.mailed(ME, UID, asked, Box(*stale, answer(after, "calendar@example.org"))) == "name"
+    assert cloud.mailed(ME, UID, asked, Box(answer(after, HOST))) == "untold"
     w.x["mine"] = []
     with pytest.raises(Stop):
         cloud.ready(ME)
+
+
+def test_an_earlier_runs_late_mail_never_proves_a_second_run(world):
+    """The whole way: the first run ended untold, its answer came to the inbox later, and the second one is told nothing."""
+    w = world(told=False)
+    assert "isn't told" in w.run() and w.proof() == "no"
+    first, late = w.t._row()["uid"], w.clock()
+    box, asked = Box(answer(late, uid=first)), []
+    real = invite_test.Cloud.mailed
+    w.t.cloud.mailed = lambda gmail, uid, since: asked.append((uid, since)) or real(w.t.cloud, gmail, uid, since, box)
+    assert "isn't told" in w.run() and w.proof() == "no"
+    assert asked[0][0] != first and asked[0][1] >= late
 
 
 def test_cain_can_only_ask_for_the_card(ledger, tmp_path, clock):

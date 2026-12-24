@@ -2,7 +2,8 @@
 
 It never starts by itself. Cain asks for the card (keeper.sh fastpath invite-test), the card says what mail goes between
 which two of his own addresses, and only his Go ahead starts it, once and within 10 minutes, or not at all: a long stop, or
-records put back from a copy, never start it later. A second run needs a second card.
+records put back from a copy, never start it later. A second run needs a second card. It runs only between the two addresses
+that its own card named.
 
 From his own iCloud account it makes a calendar shared with no one, with one meeting on it: "Test, ignore", ten days
 ahead at 3:00 AM, shown as free (so it is copied nowhere), his Gmail the only guest. iCloud mails that invitation. Once
@@ -10,13 +11,17 @@ it is on his Gmail calendar this App answers Maybe, with the very write a tap on
 the answer is read back on both sides. Then the meeting and its calendar are deleted, whatever happened before.
 
 Each step is written down before it is done. A stop in the middle of one that writes ends the test and cleans up; a
-stop in between goes on where it was. Only a whole yes is a proof (invites.PROOF): then his site gets its buttons.
+stop in between goes on where it was. Only a whole yes is a proof (invites.PROOF), for the key, the calendar and the way of
+writing it was made with: his own answer changed, no other guest's did, and it reached whoever invited him, in his name.
+Then his site gets its buttons.
 The log and the ledger hold no title, name or address. While calendar work is stopped, this waits too.
 """
 from __future__ import annotations
 
 import base64
+import email
 import email.utils
+import hashlib
 import imaplib
 import json
 import logging
@@ -28,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import choices, invites, render
+from . import __version__, choices, invites, render
 from .commands import is_paused
 from .ledger import iso
 from .net import CalDavTransport, TransportError, deadline
@@ -44,9 +49,12 @@ GONE = timedelta(minutes=3)                  # for iCloud's call-off to reach Gm
 LEFT = timedelta(minutes=30)                 # still there after this: he is told what is left, and it goes on trying
 AGAIN = timedelta(minutes=10)
 CARD_S = 24 * 3600
+TRIES = 3                                    # when the meeting changed between the read and the write
 
 NOT_RUN = {
     "late": "it couldn't start within 10 minutes of your tap, so no mail was sent",
+    "other": "one of your two addresses isn't the one the card named any more",
+    "moving": "the meeting went on changing while Harness answered",
     "server": "iCloud named a server Harness doesn't use",
     "unread": "iCloud or Google couldn't be reached",
     "same": "iCloud counts your Gmail as your own address, so it would invite no one",
@@ -65,6 +73,8 @@ SAYS = {
           "buttons.",
     "untold": "It doesn't work well enough: Harness set the answer, but whoever invited you isn't told. Your site goes on "
               "showing invitations without buttons.",
+    "guests": "It doesn't work well enough: the answer changed another guest's entry too. Your site goes on showing "
+              "invitations without buttons.",
     "name": "It doesn't work well enough: the answer reached whoever invited you, but not in your name. Your site goes on "
             "showing invitations without buttons."}
 
@@ -134,12 +144,21 @@ class Cloud:
                                                             "If-None-Match": "*"}).status not in (201, 204):
             raise Stop("make")
 
-    def told(self, uid: str, gmail: str) -> bool:
-        """Whether iCloud's own copy of the meeting says that his Gmail answered Maybe."""
+    def told(self, uid: str, gmail: str) -> str:
+        """What iCloud's own copy of the meeting says: "yes" once his Gmail answered Maybe there, in its own name and with
+        the other entry as it was; "name", "guests", or "" while it shows no answer."""
         r = self.call("GET", self.at + uid + ".ics")
         text = re.sub(r"\r?\n[ \t]", "", r.body.decode("utf-8", "replace")) if r.status == 200 else ""
-        return any("PARTSTAT=TENTATIVE" in line.upper() for line in text.splitlines()
-                   if line.upper().startswith("ATTENDEE") and gmail.lower() in line.lower())
+        guests = {}
+        for line in text.lower().splitlines():
+            if line.startswith("attendee"):
+                about, _, who = line.rpartition(":mailto:")
+                guests[who.strip()] = about + ";"
+        his = guests.pop(gmail.lower(), "")
+        if "partstat=tentative;" not in his:
+            return ""
+        return "name" if "sent-by=" in his else "yes" if set(guests) <= {self.me} \
+            and all("partstat=accepted;" in g for g in guests.values()) else "guests"
 
     def clean(self) -> bool:
         """True once the test's calendar is gone. The meeting goes first, so that iCloud calls it off with the guest."""
@@ -152,16 +171,43 @@ class Cloud:
         self.call("DELETE", self.at)
         return self.find(self.at, "d:getetag") is None
 
-    def mailed(self, gmail: str, since: datetime, box=imaplib.IMAP4_SSL) -> str:
-        """Only when iCloud's copy shows no answer: did a mail about the test come to his iCloud inbox? Opened
-        read-only, searched for the test's title, and only the sender line is read: "yes", "name" or "untold"."""
+    def mailed(self, gmail: str, uid: str, asked: datetime, box=imaplib.IMAP4_SSL) -> str:
+        """Only when iCloud's copy shows no answer: did a mail about this very run come to his iCloud inbox? Opened
+        read-only and searched for the test's title. A mail counts only when it names this run's own meeting (`uid`) and
+        was sent after his tap (`asked`); an earlier run's never does. "yes", "name" or "untold"."""
+        senders = set()
         with box("imap.mail.me.com", ssl_context=ssl.create_default_context(), timeout=20) as m:
             m.login(self.me, base64.b64decode(self.client._auth()[0]["Authorization"][6:]).decode().split(":", 1)[1])
             m.select("INBOX", readonly=True)
-            found = m.search(None, "SINCE", since.strftime("%d-%b-%Y"), "SUBJECT", f'"{TITLE}"')[1][0].split()
-            heads = [m.fetch(n, "(BODY.PEEK[HEADER.FIELDS (FROM)])")[1][0][1].decode("utf-8", "replace") for n in found]
-        senders = {email.utils.parseaddr(h.strip()[5:].strip())[1].lower() for h in heads} - {self.me}
+            found = m.search(None, "SINCE", (asked - timedelta(days=1)).strftime("%d-%b-%Y"), "SUBJECT", f'"{TITLE}"')[1][0].split()
+            for n in found[-20:]:                # nothing is marked as read
+                mail = email.message_from_bytes(m.fetch(n, "(BODY.PEEK[]<0.262144>)")[1][0][1])
+                if _of(mail, uid, asked):
+                    senders.add(email.utils.parseaddr(str(mail["From"] or ""))[1].lower())
+        senders -= {self.me}
         return "untold" if not senders else "yes" if gmail.lower() in senders else "name"
+
+
+def _of(mail, uid: str, asked: datetime) -> bool:
+    """Whether a mail is about this run's own meeting, sent after his tap."""
+    try:
+        sent = email.utils.parsedate_to_datetime(str(mail["Date"]))
+        if sent.tzinfo is None or sent < asked:
+            return False
+    except (TypeError, ValueError):
+        return False
+    texts = (part.get_payload(decode=True) or b"" for part in mail.walk() if not part.is_multipart())
+    return any(re.search(rb"(?<![\w-])" + re.escape(uid.encode()) + rb"(?![\w-])", re.sub(rb"\r?\n[ \t]", b"", t)) for t in texts)
+
+
+def _pair(*addresses: str) -> str:
+    """The card's two addresses, kept without holding them."""
+    return hashlib.sha256("\n".join(a.strip().lower() for a in addresses).encode()).hexdigest()
+
+
+def _others(e: dict) -> str:
+    """Every other guest's entry on Google's copy, kept without holding it."""
+    return hashlib.sha256(json.dumps([a for a in e.get("attendees") or [] if not a.get("self")], sort_keys=True).encode()).hexdigest()
 
 
 class InviteTest:
@@ -204,6 +250,7 @@ class InviteTest:
             run = choices.mint(self.ledger, kind="invite_test", target=f"run {ident}", chat_id=chat_id, ttl_s=CARD_S, db=db)
             leave = choices.mint(self.ledger, kind="invite_test", target=f"leave {ident}", chat_id=chat_id, ttl_s=CARD_S, db=db)
             self.ledger.set_meta(ROW + "_card", ident, db)
+            self.ledger.set_meta(ROW + "_between", _pair(self.cloud.me, gmail), db)
             self.ledger.enqueue(chat_id=chat_id, kind="notice", text=render.fit(
                 "<b>Can Harness answer invitations for you? One test.</b> If it works, your site gets Yes, Maybe and No, and a "
                 "tap there emails your answer to whoever invited you.\n"
@@ -218,13 +265,20 @@ class InviteTest:
 
     def on_choice(self, target: str) -> str:
         do, _, ident = (target or "").partition(" ")
-        if ident != (self.ledger.get_meta(ROW + "_card") or ""):
-            return "That card isn't the current one, so nothing changed."
-        self.ledger.set_meta(ROW + "_card", "")
-        if do != "run":
-            return "Left. No test was run."
-        chat = self.ledger.db.execute("SELECT chat_id FROM choices WHERE kind='invite_test' AND target=?", (target,)).fetchone()[0]
-        self._put({"id": ident, "uid": f"heycain-test-{ident}", "chat": chat}, step="asked")
+        with self.ledger.tx() as db:             # the card is used up and the test asked for in one write, or neither
+            if not ident or ident != (self.ledger.get_meta(ROW + "_card") or ""):
+                return "That card isn't the current one, so nothing changed."
+            running = self._running()
+            self.ledger.set_meta(ROW + "_card", "", db)
+            if do != "run":
+                return "Left. No test was run."
+            if running:
+                return "The test before this one isn't over yet, so no other was started."
+            chat = db.execute("SELECT chat_id FROM choices WHERE kind='invite_test' AND target=?", (target,)).fetchone()[0]
+            now = self.ledger.now().isoformat()
+            self.ledger.set_meta(ROW, json.dumps({
+                "id": ident, "uid": f"heycain-test-{ident}", "chat": chat, "asked": now, "at": now, "step": "asked",
+                "between": self.ledger.get_meta(ROW + "_between")}), db)
         return "The test is running. The result comes here in up to 25 minutes."
 
     # -- the test ------------------------------------------------------------------------------------
@@ -251,8 +305,7 @@ class InviteTest:
     def _asked(self, row, now, since) -> None:
         if not timedelta(0) <= since < STEP:
             raise Stop("late")
-        gmail = self.sync.address_fn() or ""
-        self.cloud.ready(gmail)
+        gmail = self._between(row)
         if self.cloud.find(self.cloud.at, "d:getetag") is not None:
             self._put(row, wrote=True)           # only this test makes that calendar: it is cleaned up first
             raise Stop("earlier")
@@ -263,6 +316,14 @@ class InviteTest:
         except TransportError:
             raise Stop("make") from None
         self._put(row, step="wait")
+
+    def _between(self, row) -> str:
+        """His Gmail address, once both are read anew and still are the two that the card named."""
+        gmail = self.sync.address_fn() or ""
+        self.cloud.ready(gmail)
+        if _pair(self.cloud.me, gmail) != row.get("between"):
+            raise Stop("other")
+        return gmail
 
     def _make(self, row, now, since) -> None:
         raise Stop("broke")                      # stopped while it wrote: what is there isn't known, so it is cleaned up
@@ -286,7 +347,11 @@ class InviteTest:
         if e.get("summary") != TITLE or e.get("transparency") != "transparent" or (e.get("organizer") or {}).get("self") \
                 or len(guests) > 2 or invites._status(e) != "needsAction":
             raise Stop("shape")
-        row = self._put(row, step="answer", maker=bool((e.get("creator") or {}).get("email")))
+        if row.get("tries", 0) >= TRIES:
+            raise Stop("moving")
+        maker = e.get("creator") or {}
+        row = self._put(row, step="answer", others=_others(e), tries=row.get("tries", 0) + 1,
+                        maker="doesn't name" if not maker.get("email") else "names him as" if maker.get("self") else "names")
         got = self.google.answer(self.sync.address_fn(), e["id"], invites.answer_body(e, "tentative"), e.get("etag"))
         if got.kind == "changed":                # nothing was written: read again
             self._put(row, step="wait")
@@ -294,26 +359,30 @@ class InviteTest:
             self._put(row, step="sent", said_by_google=got.kind)
 
     def _sent(self, row, now, since) -> None:
-        if invites._status(self._copy(row) or {}) == "tentative":
-            self._put(row, step="told")
+        e = self._copy(row) or {}
+        if invites._status(e) == "tentative":
+            if _others(e) != row["others"]:
+                self._end(row, "guests")
+            else:
+                self._put(row, step="told")
         else:
             self._end(row, "no" if row["said_by_google"] in ("ok", "denied", "failed") else "unclear")
 
     def _told(self, row, now, since) -> None:
-        gmail = self.sync.address_fn() or ""
-        if not self.cloud.me:
-            self.cloud.ready(gmail)              # after a restart
-        if self.cloud.told(row["uid"], gmail):
-            self._end(row, "yes")
+        gmail = self._between(row)
+        said = self.cloud.told(row["uid"], gmail)
+        if said:
+            self._end(row, said)
         elif since >= STEP:
-            self._end(row, self.cloud.mailed(gmail, now - timedelta(days=1)))
+            self._end(row, self.cloud.mailed(gmail, row["uid"], datetime.fromisoformat(row["asked"])))
 
     def _end(self, row: dict, result: str) -> None:
         """The result is kept at once; he hears it when what the test made is gone."""
         if result in SAYS:
-            self.ledger.set_meta(invites.PROOF, "yes" if result == "yes" else "no")
-        log.info("the invitation test: %s%s", result, "" if "maker" not in row else
-                 ", Google names who made an invitation" if row["maker"] else ", Google doesn't name who made an invitation")
+            self.ledger.set_meta(invites.PROOF, invites.proven(self.google, self.sync.address_fn() or "") if result == "yes" else "no")
+            self.ledger.event("invite_test", {"step": "result", "result": result, "version": __version__})
+        log.info("the invitation test: %s, version %s%s", result, __version__,
+                 f", Google {row['maker']} who made an invitation" if "maker" in row else "")
         self._put(row, step="clean", result=result)
 
     def _clean(self, row, now, since) -> None:

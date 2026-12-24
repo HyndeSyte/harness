@@ -344,6 +344,13 @@ def test_an_event_changed_since_his_page_was_made_is_not_answered(site, what, wh
     assert w.g.mails == [("dinner1", "accepted")] and w.g.patches == (1 if when.startswith("before") else 2)
 
 
+def test_nothing_is_written_when_google_gives_no_version_to_hold_it_to(site):
+    w = site
+    look = w.gc.look
+    w.gc.look = lambda *a: (lambda kind, e: (kind, {**(e or {}), "etag": ""}))(*look(*a))
+    assert tap(w, "yes") == words(invites.CHANGED) and w.g.patches == 0
+
+
 def test_an_event_that_didnt_change_is_answered_once_whatever_it_holds(site):
     w = site
     w.g.put(invite("long1", "  Dinner   at https://example.com/x with  everyone " + "very " * 60, at(TOMORROW, 12), location=" Hall 2,  12 Elm Street "))
@@ -617,12 +624,12 @@ def test_the_built_app_sends_his_days_whatever_invitations_do(tmp_path, clock, m
     try:
         sync, g, sent = controller.sync, Google(), []
         sync.ledger.clock = clock
-        if option != "auto":
-            sync.ledger.set_meta(invites.PROOF, "yes")                  # the live test passed
         sync.google = google_cal.GoogleCalendar(g, lambda: KEY, clock)
         sync.google._token = (KEY, TOKEN, START + timedelta(days=400))
         sync.client = caldav.FamilyCalDav(FlakyICloud(), lambda: (APPLE_ID, APP_PASSWORD, FAMILY_URL))
         sync.address_fn = lambda: ADDRESS
+        if option != "auto":
+            sync.ledger.set_meta(invites.PROOF, invites.proven(sync.google, ADDRESS))       # the live test passed
         sync.site.send, sync.site.spawn = lambda b: sent.append(json.loads(json.dumps(b))), lambda job: job()
         assert ADDRESS in sync.invites.me() and controller.site_taps.kinds["invitation"] is sync.invites
         if option == "broken":
@@ -681,13 +688,28 @@ def test_an_error_leaves_the_buttons_out_for_one_turn_only(site, monkeypatch, ca
 
 
 def test_buttons_only_once_proven_and_not_when_off(ledger, tmp_path):
-    def allowed(option):
+    google = SimpleNamespace(key=lambda: KEY)
+
+    def allowed(option, google=google, address=ADDRESS):
         (tmp_path / "options.json").write_text(json.dumps({"invitations": option}))
-        return invites.allowed(str(tmp_path), ledger)
+        return invites.allowed(str(tmp_path), ledger, google, address)
     assert [allowed(o) for o in ("auto", "off", None)] == [False] * 3
-    ledger.set_meta(invites.PROOF, "yes")                                # the live test passed
-    assert [allowed(o) for o in ("auto", "off", None)] == [True, False, True]
+    ledger.set_meta(invites.PROOF, invites.proven(google, ADDRESS))      # the live test passed
+    assert [allowed(o) for o in ("auto", "off", None)] == [True, False, True] and allowed("auto", address=ADDRESS.upper())
+    assert not allowed("auto", SimpleNamespace(key=lambda: "another key")) and not allowed("auto", SimpleNamespace(key=lambda: ""))
+    assert not allowed("auto", address="other@example.com") and not allowed("auto", address="")
     (tmp_path / "options.json").write_text("not json")
-    assert not invites.allowed(str(tmp_path), ledger)
-    ledger.set_meta(invites.PROOF, "no")
-    assert not allowed("auto")
+    assert not invites.allowed(str(tmp_path), ledger, google, ADDRESS)
+    for other in ("no", "yes", ""):
+        ledger.set_meta(invites.PROOF, other)
+        assert not allowed("auto")
+
+
+def test_another_way_of_answering_needs_a_new_live_test(monkeypatch):
+    """What the proof stands for. When this has to change, raise WAY with it: a live test must show the new way too."""
+    me = {"email": ADDRESS, "self": True, "responseStatus": "needsAction", "comment": "x"}
+    assert (invites.WAY, invites.answer_body({"attendees": [{"email": SAM}, me]}, "accepted")) == (
+        1, {"attendees": [{**me, "responseStatus": "accepted"}], "attendeesOmitted": True})
+    old = invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS)
+    monkeypatch.setattr(invites, "WAY", 2)
+    assert invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS) != old and KEY not in old and ADDRESS not in old

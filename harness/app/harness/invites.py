@@ -16,6 +16,7 @@ Logs hold no title and no name: whoever invites him writes those.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ from .sync_model import PERSONAL, Src
 log = logging.getLogger("harness.invites")
 
 OPTION, PROOF = "invitations", "invite_alone"
+WAY = 1                                      # raise it with any change to what an answer asks of Google: a new live test then
 A_DAY = 20                                   # answers sent in a day, at most
 NOT_PEOPLE = (".gserviceaccount.com", "calendar.google.com")     # a program; a group's, a room's or a feed's calendar
 SCOPES = {"one": "This one", "all": "Every one"}
@@ -62,11 +64,18 @@ NOT_KNOWN = Word("error", "Harness stopped while it sent that answer and can't s
                           "shows your answer as it is now.")
 
 
-def allowed(data_dir: str, ledger) -> bool:
+def proven(google, address: str) -> str:
+    """What a passed live test leaves in the ledger: a yes for this very key, his calendar and the way an answer is written,
+    and for no other."""
+    return "yes " + hashlib.sha256(json.dumps([WAY, (address or "").strip().lower(), google.key()]).encode()).hexdigest()[:24]
+
+
+def allowed(data_dir: str, ledger, google, address: str) -> bool:
     """Whether his site may have the buttons: once the live test proved it, and not while the option says off."""
     try:
         with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
-            return json.load(f).get(OPTION) != "off" and ledger.get_meta(PROOF) == "yes"
+            return json.load(f).get(OPTION) != "off" and bool(address and google.key()) \
+                and ledger.get_meta(PROOF) == proven(google, address)
     except (OSError, ValueError, AttributeError):
         return False
 

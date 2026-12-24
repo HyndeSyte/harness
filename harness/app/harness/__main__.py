@@ -183,7 +183,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         option_fn=lambda: sync_engine.mode_from_options(data_dir), drives=drives, places=live.places,
         notify=lambda text: controller.sync_notice(text), build_fn=app_build)
     sync.proof = sync_proof.Proof(sync, build_fn=app_build)
-    sync.invites = invites.Invites(sync, lambda: invites.allowed(data_dir, ledger))
+    sync.invites = invites.Invites(sync, lambda: invites.allowed(data_dir, ledger, sync.google, sync.address_fn() or ""))
     sync.site = site_days.SiteDays(sync, chat.link.calendar, invites=sync.invites)
     sync.site.me = lambda: {vault.get("family_apple_id")}
     testing = invite_test.Transport(family_transport.allowed_host)

@@ -1987,9 +1987,13 @@ whoever invited you is then told. So one live test settles both, and it runs onl
 (`keeper.sh fastpath invite-test`). The card names the two addresses, both yours: your iCloud invites your Gmail to
 "Test, ignore", ten days ahead at 3:00 AM, shown as free, on a calendar made for the test. Harness answers Maybe, reads
 the answer on your Gmail calendar and on iCloud's own copy, and deletes the meeting and its calendar. If iCloud's copy
-shows nothing after 10 minutes, it looks in your iCloud inbox for that one email, read-only, and reads only who sent
-it. Only "the answer is there, and it came in your name" turns the buttons on, at once; a plain no turns them off, and
-a test that couldn't finish changes nothing. If Harness stops in the middle, it cleans up when it starts again. What it
+shows nothing after 10 minutes, it looks in your iCloud inbox for that one email. It opens only mails with the test's
+title, read-only, so nothing is marked as read, and only a mail that names this very run's meeting and was sent after your
+tap counts. The buttons come on, at once, only when all of it holds: your own answer changed, no other guest's entry did,
+and the answer reached whoever invited you, in your name. A plain no turns them off, and a test that couldn't finish
+changes nothing. A yes holds for Harness's Google key, your calendar and the way Harness writes an answer: a new key, another
+calendar or another way of writing it needs a new test, and an ordinary update doesn't. The test runs only between the two
+addresses its card named; if one of them changed since, it sends nothing. If Harness stops in the middle, it cleans up when it starts again. What it
 can't delete within half an hour it tells you, and goes on trying. The log says the result, never an address. A second
 run needs a second card; while one card waits, no other is sent. A test that couldn't start within 10 minutes of your
 tap, because calendar work was stopped or Harness was down, doesn't start any more, and tells you so.
