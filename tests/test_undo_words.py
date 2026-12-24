@@ -8,6 +8,7 @@ import pytest
 
 from harness import choices
 from harness.handover import Handover
+from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_mail_card_known_events import card_out, found, m  # noqa: F401
@@ -131,6 +132,117 @@ def test_a_date_from_his_mail_since_is_said_and_nothing_older_is_undone(m):
     out = undo(m)
     assert out["status"] == "nothing" and "Book fair" in out["said"] and "Undo button" in out["said"], out
     assert len(dentists(m)) == 1
+
+
+# -- one rule, every kind of change ------------------------------------------------------------------------------
+def by_words(m, n):
+    title = f"Errand {n}"
+    m.tells(f"add {title}", ask(change("gmail", "add", title, dates="", start=at(16 + n).isoformat(),
+                                       end=at(17 + n).isoformat())))
+
+
+def mail_date(m, n, state="live"):
+    found(m, f"Fair {n}", key=str(n) * 32)
+    with m.ledger.tx() as db:
+        db.execute("UPDATE mail_dates SET state=?, batch=?, told_batch=? WHERE key=?", (state, f"b{n}", f"b{n}", str(n) * 32))
+        choices.mint(m.ledger, kind="mail_dates_undo", target=f"b{n}", chat_id=int(OWNER), ttl_s=600, db=db)
+
+
+def sync_write(m, n, uid="hers"):
+    with m.ledger.tx() as db:
+        db.execute("INSERT INTO sync_journal(key, cal, op, ext_id, state, at, fence) VALUES(?,'family','create',?,"
+                   "'readback',?,1)", (f"copy|gmail|{uid}{n}@google.com||", f"x{n}", iso(m.ledger.now())))
+
+
+def invitation(m, n):
+    m.ledger.event("imip_done", {"method": "REQUEST"})
+
+
+KINDS = {"words": by_words, "card": lambda m, n: by_card(m, f"Visit {n}"), "mail": mail_date,
+         "school": lambda m, n: mail_date(m, n, "fam_live"), "sync": sync_write, "invitation": invitation}
+REACHED = ("words", "card")
+
+
+def undone(m):
+    return m.ledger.db.execute("SELECT COUNT(*) FROM calendar_changes WHERE undo_state='undone'").fetchone()[0]
+
+
+@pytest.mark.parametrize("second", [None, *KINDS])
+@pytest.mark.parametrize("first", KINDS)
+def test_after_the_message_named_one_change_is_undone_and_two_always_ask(m, first, second):
+    named = m.he_says("ok")
+    KINDS[first](m, 1)
+    later(m, minutes=2)
+    if second:
+        KINDS[second](m, 2)
+        later(m, minutes=2)
+    mid = m.he_says("undo that")
+    out = undo(m, named, mid)
+    alone = second is None and first in REACHED
+    assert (out["status"], undone(m)) == (("undone", 1) if alone else ("nothing", 0)), out
+    if second:                                       # "last" is the newest of every kind, or nothing
+        out = undo(m, "last", mid)
+        assert (out["status"], undone(m)) == (("undone", 1) if second in REACHED else ("nothing", 0)), out
+
+
+def test_the_syncs_own_write_for_a_change_is_part_of_it(m):
+    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+    later(m, minutes=1)
+    sync_write(m, "", PT_ID)
+    assert undo(m)["status"] == "undone" and m.gmail_times(PT_ID) == BACK
+
+
+def test_a_mail_card_never_applied_stands_for_no_change(m):
+    found(m, "Lane visit")
+    shown = m.he_says("card")
+    m.link.shown_as[shown] = card_out(m)
+    later(m, minutes=1)
+    by_card(m, "Patel visit")
+    later(m, minutes=1)
+    out = undo(m, **reply_to(shown))
+    assert out["status"] == "nothing" and "nothing went on" in out["said"] and on_family(m, "Patel visit"), out
+
+
+def test_a_receipt_is_its_own_change_or_nothing(m):
+    """One message, two changes, each with its receipt: the older receipt is the older change, and once it is undone
+    it is never the other."""
+    m.tells("add the dentist 3 to 4 today", ask(DENTIST))
+    first = m.ledger.db.execute("SELECT job_id FROM calendar_changes").fetchone()[0]
+    receipt = m.ledger.db.execute("SELECT message_id FROM outbox WHERE job_id=? AND message_id IS NOT NULL",
+                                  (first,)).fetchone()[0]
+    by_card(m, "Patel visit")
+    with m.ledger.tx() as db:                        # the second is another part of that message
+        other = db.execute("SELECT job_id FROM calendar_changes WHERE job_id<>?", (first,)).fetchone()[0]
+        m.ledger.set_meta(f"job_parent:{other}", first, db)
+    shown = m.he_says("receipt")
+    m.link.shown_as[shown] = receipt
+    later(m, minutes=1)
+    assert undo(m, **reply_to(shown))["status"] == "undone" and not dentists(m) and on_family(m, "Patel visit")
+    assert undo(m, **reply_to(shown))["status"] == "nothing" and on_family(m, "Patel visit")
+
+
+def test_a_number_is_that_change_or_nothing(m):
+    said = m.he_says("ok")
+    by_card(m, "Patel visit")                        # no message behind it
+    later(m, minutes=1)
+    out = undo(m, "1234567")                         # no such change: nothing else is tried
+    assert out["status"] == "nothing" and "no change has that number" in out["said"] and on_family(m, "Patel visit")
+    [n] = numbers(out)
+    by_words(m, 1)
+    later(m, minutes=1)
+    assert undo(m, n)["status"] == "undone" and not on_family(m, "Patel visit") and undone(m) == 1
+    for _ in range(2):                               # stale: already undone, and never the newer one
+        assert undo(m, n)["status"] == "nothing" and undone(m) == 1
+    assert undo(m, said)["status"] == "undone"       # one is left after that message
+
+
+def test_what_he_changed_by_hand_since_is_left_and_said(m):
+    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+    later(m, minutes=1)
+    m.gmail.events[PT_ID].update(etag='"by-hand"', start={"dateTime": at(18).isoformat()},
+                                 end={"dateTime": at(19).isoformat()})
+    out = undo(m)
+    assert out["status"] != "undone" and m.gmail_times(PT_ID) == ("18:00", "19:00"), out
 
 
 def test_an_apply_still_on_its_way_never_undoes_an_older_change(m):

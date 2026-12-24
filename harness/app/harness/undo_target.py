@@ -1,8 +1,9 @@
 """Which change an undo said in words means (calendar_change.undo_by_words).
 
-He says "undo that" to Cain, and Cain names a message of his, or "last". A change made by a tap on a card has no message
-behind it, so it is looked for from what he replied to, the message Cain named and the times. Unless exactly one fits,
-nothing is undone, and the words say why and what Cain can ask, each change with a number to name it by."""
+One rule, in find: an undo runs only when exactly one live change fits what he pointed at. He points with the card or
+message he replies to; Cain with a change's number, a message id, or "last". Every kind of change counts (_changes), also
+those no undo in words reaches, so a newer one is never passed over. Anything else undoes nothing: the words say why and
+offer what Cain can ask about, each with its number. Nothing here picks among several."""
 from __future__ import annotations
 
 import hashlib
@@ -11,9 +12,11 @@ from datetime import datetime, timedelta
 
 from .ledger import iso
 
-SLACK = timedelta(seconds=5)               # Discord's clock beside this one, and a tap still being carried out
+SLACK = timedelta(seconds=5)               # Discord's clock beside this one
+RIPPLE = timedelta(hours=1)                # how long after a change the sync's writes for its event still belong to it
 UNDER_WAY = ("undoing", "That undo is already under way.")
 NONE_LEFT = "There's no change of his left to undo there, so nothing was undone."
+SPENT = ("refused", "stale", "changed", "absent", "fence_refused")     # ended with nothing written, when no undo is kept
 
 
 @dataclass(frozen=True)
@@ -23,122 +26,137 @@ class Asked:
     at: datetime | None = None             # when he sent it
     ref_at: datetime | None = None         # when the message Cain names was sent
     reply_at: datetime | None = None       # when the message it replies to was sent
-    job: str = ""                          # the request behind the card or message it replies to
     card: bool = False                     # it replies to one of Harness's own cards
-    mail: bool = False                     # and that card asked about a date from his mail
+    jobs: tuple = ()                       # the requests that card, or that message of his, stands for
+    why: str = "the card he replied to changed nothing"
+
+
+@dataclass(frozen=True)
+class Change:
+    """A change of any kind. `row` is None when no undo in words reaches it, and `note` says why."""
+    at: datetime
+    row: object = None
+    note: str = ""
 
 
 def number(row) -> str:
-    """A change's number for Cain: far shorter than any Discord id, and always the same."""
+    """A change's number for Cain: at most 10 digits, so never a Discord id, and always the same."""
     return str(int(hashlib.sha256(row["proposal_id"].encode()).hexdigest()[:8], 16))
 
 
+def _root(ledger, job: str) -> str:
+    return ledger.get_meta(f"job_parent:{job}") or job
+
+
+def _changes(ledger, rows: list, until: datetime, ttl: timedelta) -> list[Change]:
+    """Every live change he may mean, newest first."""
+    db, when = ledger.db, datetime.fromisoformat
+    out = [Change(when(r["created_at"]), r, "" if r["undo_state"] != "none" else
+                  "his last change there changed nothing" if _spent(r) else
+                  "the newest change isn't done yet, or can't be undone from here")
+           for r in rows if r["undo_state"] != "undone"]
+    # A request whose change never got as far as a row (turned down, or waiting for his answer).
+    tops = {_root(ledger, r["job_id"]) for r in rows} | {r["job_id"] for r in rows}
+    out += [Change(when(j["created_at"]), None, "what he asked for last changed nothing, or isn't done yet")
+            for j in db.execute("SELECT j.id, j.created_at FROM jobs j JOIN meta m ON m.key='job_change:'||j.id"
+                                " WHERE j.message_id>0").fetchall()
+            if j["id"] not in tops and _root(ledger, j["id"]) not in tops]
+    out += [Change(when(d["at"]), None, f"\u201c{d['what']}\u201d went on from his mail, and only the Undo button on "
+                                        "that message takes it off") for d in db.execute(
+        "SELECT d.what, c.created_at AS at FROM choices c JOIN mail_dates d ON c.target IN (d.batch, d.told_batch)"
+        " WHERE c.kind='mail_dates_undo' AND d.state IN ('live','fam_live')").fetchall()]
+    out += [Change(when(e["at"]), None, "an invitation update from his mail was applied, and only its organizer can "
+                                        "take that back") for e in db.execute(
+        "SELECT at FROM events WHERE kind='imip_done'").fetchall()]
+    out += [Change(until, None, "a change he approved is still being done") for _ in db.execute(
+        "SELECT key FROM mail_dates WHERE state IN ('to_family','fam_add') UNION ALL SELECT p.id FROM proposals p"
+        " LEFT JOIN calendar_changes x ON x.proposal_id=p.id WHERE p.effect_type='calendar_change' AND"
+        " p.state IN ('approved','auto_approved') AND x.proposal_id IS NULL").fetchall()]
+    # The sync's own writes, but not those for an event one of his changes has just touched: they are that change.
+    for j in db.execute("SELECT key, at FROM sync_journal WHERE state IN ('sent','unknown','confirmed','readback')"
+                        " AND at>=?", (iso(ledger.now() - ttl),)).fetchall():
+        uid = j["key"].split("|")[2].split("@")[0] if j["key"].count("|") > 1 else ""
+        if not any(uid and uid in r["undo_json"] + (r["settle_json"] or "") and r["created_at"] <= j["at"]
+                   and when(j["at"]) <= when(r["updated_at"]) + RIPPLE for r in rows):
+            out.append(Change(when(j["at"]), None, "a copy or Busy block of Harness's own changed since, and it "
+                                                   "follows the event it is for"))
+    return sorted(out, key=lambda c: (c.at, c.row is None), reverse=True)
+
+
+def _spent(row) -> bool:
+    return row["undo_state"] == "none" and row["state"] in SPENT and row["undo_json"] in ("", "[]")
+
+
 def find(cc, ref: str, asked: Asked, chat_id: int | None, ttl: timedelta):
-    """(the change's row, "", "") when there is exactly one he can mean, or (None, status, words for Cain)."""
-    ledger = cc.ledger
+    """(the change's row, "", "") when exactly one fits, or (None, status, words for Cain)."""
+    ledger, now = cc.ledger, cc.ledger.now()
     rows = ledger.db.execute("SELECT * FROM calendar_changes ORDER BY created_at DESC, rowid DESC").fetchall()
-    live = [r for r in rows if r["undo_state"] != "undone"]
-    opens = [r for r in live if r["undo_state"] == "open"]
-    now = ledger.now()
+    until = (asked.at or now) + SLACK
+    every = _changes(ledger, rows, until, ttl)
+    opens = [c for c in every if c.row is not None and c.row["undo_state"] == "open"]
+    is_number = ref.isdigit() and len(ref) <= 10
 
-    def made(row) -> datetime:
-        return datetime.fromisoformat(row["created_at"])
+    def after_he_asked(c: Change) -> bool:       # or made from the undo message itself
+        job = ledger.job(_root(ledger, c.row["job_id"])) if c.row is not None else None
+        return c.at > until or (job is not None and str(job["message_id"]) == asked.id)
 
-    def root(job: str) -> str:
-        return ledger.get_meta(f"job_parent:{job}") or job
-
-    def message(row) -> int:               # below 0: it came by a card
-        return (ledger.job(root(row["job_id"])) or {"message_id": 0})["message_id"]
-
-    def made_by(job: str) -> list:         # Add anyway on that request's card included
-        ids, top = cc._family_ids(job), root(job)
-        return [r for r in rows if r["job_id"] in ids or root(r["job_id"]) == top]
-
-    def named(own: list):
-        got = next((r for r in own if r["undo_state"] not in ("none", "undone")), None)
-        if got is None:
-            return None, "nothing", NONE_LEFT
-        return (got, "", "") if got["undo_state"] == "open" else (None, *UNDER_WAY)
-
-    def unsure(why: str, some: list):
-        words = f"Nothing was undone: {why}."
-        if some:
-            each = " or ".join(f"{cc._undo_words([r])}, from {cc._local(r['created_at'])} (--undo {number(r)})"
-                               for r in some)
-            words += (f" Ask him in words whether he means {each}. On his yes, hand over that --undo with his answer's "
-                      "id as --message; the number is for you, not him.")
-        return None, "nothing", words
-
-    def newer(since: datetime, until: datetime) -> str:
-        """What he may mean that no undo in words reaches: a date told from his mail, or a tap still being done."""
-        told = ledger.db.execute(
-            "SELECT d.what, c.created_at FROM choices c JOIN mail_dates d ON c.target IN (d.batch, d.told_batch)"
-            " WHERE c.kind='mail_dates_undo' AND d.state IN ('live','fam_live')").fetchall()
-        what = "; ".join(dict.fromkeys(r["what"] for r in told if since <= made(r) <= until))
-        if what:
-            return f"\u201c{what}\u201d went on from his mail since, and only the Undo button on that message takes it off"
-        waits = ledger.db.execute(
-            "SELECT 1 FROM mail_dates WHERE state IN ('to_family','fam_add') UNION ALL SELECT 1 FROM proposals p WHERE"
-            " p.effect_type='calendar_change' AND p.state IN ('approved','auto_approved') AND p.created_at>? AND NOT"
-            " EXISTS (SELECT 1 FROM calendar_changes x WHERE x.proposal_id=p.id)", (iso(since),)).fetchone()
-        return "a change he approved is still being done" if waits else ""
-
-    def old(row) -> bool:
-        return now - made(row) > ttl
-
-    def by_card(since: datetime | None):
-        until = (asked.at or now) + SLACK
-        since = (since or until) - SLACK
-        got = [r for r in live if since <= made(r) <= until and message(r) < 0]
-        why = newer(since, until)
-        if why:
-            return unsure(why, [r for r in got if r in opens])
-        if len(got) == 1 and got[0]["undo_state"] != "none" and not old(got[0]):
-            return named(got)
-        if not got:
-            return unsure("no change came from that message, or from a card he tapped after it", opens[:1])
-        return unsure("more than one change came from cards after that message" if len(got) > 1 else
-                      "the change from the card after that message can't be undone from here",
-                      [r for r in got if r in opens])
-
-    if ref != "last" and not ref.isdigit():
-        return None, "nothing", NONE_LEFT
-    if len(ref) <= 10:
-        got = [r for r in rows if number(r) == ref]
-        if got:
-            return named(got)
-    if asked.job and made_by(asked.job):   # what he replied to says it better than the id Cain picked
-        return named(made_by(asked.job))
-    other = ref not in ("last", asked.id)  # the undo message's own id says no more than "last"
-    if other:
+    # What he, and Cain, pointed at by name: each a set of changes, and what to say when it is empty.
+    named: list[tuple[list, str]] = []
+    since = None
+    if is_number:
+        named.append(([r for r in rows if number(r) == ref], "no change has that number"))
+    elif ref not in ("last", asked.id):
         job = ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND (? IS NULL OR chat_id=?)",
-                                (int(ref), chat_id, chat_id)).fetchone()
-        if job is not None:
-            own = made_by(job["id"])
-            return named(own) if own else unsure("what he asked in that message changed nothing", opens[:1])
-    if asked.card and not asked.mail:
-        return unsure("the card he replied to changed nothing", opens[:1])
-    if asked.card or other:
-        return by_card(asked.reply_at if asked.card else asked.ref_at)
+                                (int(ref), chat_id, chat_id)).fetchone() if ref.isdigit() else None
+        since = asked.ref_at
+        if job is not None or since is None:
+            named.append((_of_message(cc, rows, job["id"]) if job is not None else [],
+                          "what he asked in that message changed nothing"))
+    if asked.card:                               # a receipt is that change and no other, never its message's others
+        named.append(([r for r in rows if r["job_id"] in asked.jobs], asked.why))
+    elif asked.jobs and not is_number:
+        named.append((_of_message(cc, rows, asked.jobs[0]), "what he asked in the message he replied to changed nothing"))
 
-    # "last": the newest change, unless something newer could be what he means.
-    until = min(asked.at or now, asked.reply_at or now) + SLACK
-    pick = next((r for r in live if r["undo_state"] != "none"), None)
-    if pick is not None and pick["undo_state"] != "open":
+    if named:
+        ids = set.intersection(*({r["proposal_id"] for r in own} for own, _ in named))
+        why = next((why for own, why in named if not own), "what he replied to and what was named aren't the same change")
+        if ids and all(r["undo_state"] == "undone" or _spent(r) for r in rows if r["proposal_id"] in ids):
+            return None, "nothing", NONE_LEFT
+        fits = [c for c in every if c.row is not None and c.row["proposal_id"] in ids and not _spent(c.row)]
+    elif since is not None:
+        why, fits = "no change came after that message", [c for c in every if c.at >= since - SLACK]
+    else:                                        # "last": the newest of every kind, with any that came after he asked
+        why = ""
+        end = min(until, (asked.reply_at or now) + SLACK)
+        late = [c for c in every if c.at > end or after_he_asked(c)]
+        fits = late + [c for c in every if c not in late][:1]
+        if not fits:
+            return None, "nothing", NONE_LEFT
+
+    # The one rule.
+    one = fits[0] if len(fits) == 1 else None
+    if len(fits) > 1:
+        why = "; ".join(dict.fromkeys(["more than one change fits what he said"] + [c.note for c in fits if c.note]))
+    elif one is not None and one.note:
+        why = one.note
+    elif one is not None and one.row["undo_state"] != "open":
         return None, *UNDER_WAY
-    why = newer(made(pick) if pick is not None else now - ttl, until)
-    if why:
-        return unsure(why, opens[:1])
-    if pick is None:
-        return None, "nothing", NONE_LEFT
-    before = next((i for i, r in enumerate(opens) if made(r) <= until and str(message(r)) != asked.id), len(opens))
-    if before:
-        return unsure("the newest change came after he asked, or after what he replied to", opens[:before + 1])
-    asked_since = ledger.db.execute(       # a change he asked for since, with nothing to show for it
-        "SELECT j.id FROM jobs j JOIN meta m ON m.key='job_change:'||j.id WHERE j.message_id>0 AND j.message_id<?"
-        " AND j.created_at>?", (int(asked.id or 2 ** 63 - 1), pick["created_at"])).fetchall()
-    if next(r for r in live if made(r) <= until) is not pick or any(not made_by(j["id"]) for j in asked_since):
-        return unsure("what he asked for last changed nothing, or isn't done yet", [pick])
-    if old(pick):
-        return unsure("his newest change still open is over a week old", [pick])
-    return pick, "", ""
+    elif one is not None and not is_number and after_he_asked(one):
+        why = "that change came after he asked"
+    elif one is not None and not named and now - one.at > ttl:
+        why = "his newest change still open is over a week old"
+    elif one is not None:
+        return one.row, "", ""
+    words = f"Nothing was undone: {why}."
+    offer = [c.row for c in fits if c in opens] or [c.row for c in opens[:1]]
+    if offer:
+        each = " or ".join(f"{cc._undo_words([r])}, from {cc._local(r['created_at'])} (--undo {number(r)})" for r in offer)
+        words += (f" Ask him in words whether he means {each}. On his yes, hand over that --undo with his answer's id as "
+                  "--message; the number is for you, not him.")
+    return None, "nothing", words
+
+
+def _of_message(cc, rows: list, job: str) -> list:
+    """The changes made from one message of his, Add anyway on its card included."""
+    ids, top = cc._family_ids(job), _root(cc.ledger, job)
+    return [r for r in rows if r["job_id"] in ids or _root(cc.ledger, r["job_id"]) == top]

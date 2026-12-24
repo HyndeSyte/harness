@@ -2200,6 +2200,18 @@ class MailDates:
             return None
         return self.ledger.db.execute("SELECT * FROM mail_dates WHERE key=?", (got["target"],)).fetchone()
 
+    def card_change(self, message_id: int) -> tuple[tuple | None, str]:
+        """For an undo said in reply to one of these messages: ((title, day), "") of the date its Apply put on Family
+        as a calendar change, or (None, why there is none), "" when the message isn't from here."""
+        row = self.card_row(message_id)
+        if row is not None and row["state"] in ("to_family", "family"):
+            day = date.fromisoformat(row["day"])
+            return (title(Found(row["what"], day, row["kind"], at=_at(row))), day), "the change he approved there isn't done"
+        if self.ledger.db.execute("SELECT 1 FROM choices WHERE chat_id=? AND message_id=? AND (kind='mail_dates_undo' OR"
+                                  " target LIKE ?)", (self.chat_id, message_id, school_dates.GROUP + "%")).fetchone():
+            return None, "only the Undo button on its own message takes those dates off"
+        return None, "" if row is None else "nothing went on a calendar from the card he replied to"
+
     def _offers(self, db, key: str, message_id: int, kind: str | None = None) -> bool:
         """Review round 2: whether this posted message is the date's live card (his chat, not used up, not expired),
         offering this choice when one is named. Read in the transaction that acts on it."""

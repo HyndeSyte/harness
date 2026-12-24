@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
                handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
 from .calendar_change import CalendarChange
+from .canonical import canonical_hash
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -76,6 +77,7 @@ def snowflake_time(message_id) -> datetime | None:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
 
+MAIL_FAMILY = "From his mail, for the Family calendar: {0}, {1:%a %b} {1.day}"      # a mail card's Apply, as a request
 NOTE_HEAD = "\n\n[A suggestion from Cain"        # every fence starts so (calendar_change._his_words)
 _NOTE_WORD = re.compile(r"[a-z0-9]+")
 _NOTE_SKIP = frozenset("""a an and are as at be by for from he his i in is it its me my of off on or
@@ -321,8 +323,7 @@ class Controller:
             return True
         owner = self.config.owner_user_id
         with self.ledger.tx() as db:
-            job_id = self.ledger.made_job(owner, f"From his mail, for the Family calendar: {title}, "
-                                                 f"{day:%a %b} {day.day}", kind="mail_family", db=db)
+            job_id = self.ledger.made_job(owner, MAIL_FAMILY.format(title, day), kind="mail_family", db=db)
             # 0.28.0: his Apply on the mail card was his choice: it runs at once, never a second card.
             self.ledger.set_meta(f"job_change:{job_id}", json.dumps(params), db)
         # His tap on the mail card is the go, so it runs with its receipt and Undo; mail never
@@ -3449,21 +3450,26 @@ class Controller:
         return True
 
     def _undo_asked(self, h, m: dict, msgs: list[dict], owner: int) -> Asked:
-        """When he asked for an undo, and what that message answers."""
+        """When he asked for an undo, and what that message replies to: a card (its request, or why it stands for no
+        change), a message of his own (its request), or neither."""
         card = self._discord_words(m, msgs, owner)[2]
         ref = m.get("message_reference") or {}
         to = str(ref.get("message_id") or "") if ref.get("type", 0) == 0 else ""
+        jobs, more = (), {}
         if card is not None:
             row = self.ledger.outbound(owner, card)
-            job = row["job_id"] if row is not None else ""
-        else:                                                # a message of his that he answers himself
-            row = self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND chat_id=?",
-                                         (int(to), owner)).fetchone() if to.isdigit() else None
-            job = row["id"] if row is not None else ""
-        return Asked(
-            id=str(m["id"]), at=datetime.fromisoformat(m["timestamp"]), ref_at=snowflake_time(h.undo),
-            reply_at=snowflake_time(to), job=job or "", card=card is not None,
-            mail=card is not None and self.mail_dates is not None and self.mail_dates.card_row(card) is not None)
+            jobs = (row["job_id"],) if row is not None and row["job_id"] else ()
+            if not jobs and self.mail_dates is not None:
+                words, why = self.mail_dates.card_change(card)
+                jobs = tuple(r["id"] for r in self.ledger.db.execute(
+                    "SELECT id FROM jobs WHERE kind='mail_family' AND text_hash=?",
+                    (canonical_hash(MAIL_FAMILY.format(*words)),)).fetchall()) if words else ()
+                more = {"why": why} if why else {}
+        elif to.isdigit():
+            jobs = tuple(r["id"] for r in self.ledger.db.execute("SELECT id FROM jobs WHERE message_id=? AND chat_id=?",
+                                                                 (int(to), owner)).fetchall())
+        return Asked(id=str(m["id"]), at=datetime.fromisoformat(m["timestamp"]), ref_at=snowflake_time(h.undo),
+                     reply_at=snowflake_time(to), card=card is not None, jobs=jobs, **more)
 
     def _undo_handover(self, h, asked: Asked) -> None:
         """0.28.0: "undo that", said to Cain: the last change of his still open to undo, or the newest one made from
