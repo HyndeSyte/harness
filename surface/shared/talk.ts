@@ -35,10 +35,8 @@ export interface Message {
   ct: string; // base64: AES-GCM of canonical {about, text}
   at: string; // the device clock, ISO
   nonce: string; // 16 random bytes, hex
-  said?: string; // saidDigest of the words sealed in ct, so the signature covers them; a page from before sends none
 }
 export const MESSAGE_FIELDS = ["v", "purpose", "device", "box", "iv", "ct", "at", "nonce"] as const;
-const MESSAGE_FIELDS_SAID = [...MESSAGE_FIELDS, "said"] as const;
 
 export interface BoxNote {
   v: typeof TALK_V;
@@ -53,7 +51,6 @@ export const BOX_FIELDS = ["v", "purpose", "device", "key", "at", "nonce"] as co
 export interface Said {
   about: string | null;
   text: string;
-  salt?: string; // 32 random bytes, hex, sealed beside the words: what keeps their signed digest from being guessed
 }
 
 // One thread entry as the Pi keeps it (/data/link/talk.json), never sent anywhere as is.
@@ -109,11 +106,8 @@ export const isMessageId = (v: unknown): v is string => typeof v === "string" &&
 // Sealed text: AES-GCM adds 16 bytes; a code point is at most 4 UTF-8 bytes; canonical JSON escapes add a little.
 const ctMax = (chars: number) => Math.ceil(((chars * 4 + 200) * 1.1 + 16) / 3) * 4;
 
-const isDigest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-
 export function messageProblem(m: unknown): string | null {
-  if (!isPlainObject(m) || !(exactly(m, MESSAGE_FIELDS) || exactly(m, MESSAGE_FIELDS_SAID))) return "not exactly a message's fields";
-  if ("said" in m && !isDigest(m.said)) return "said: not 64 hex digits";
+  if (!isPlainObject(m) || !exactly(m, MESSAGE_FIELDS)) return "not exactly a message's fields";
   if (m.v !== TALK_V || m.purpose !== PURPOSE_MESSAGE) return "not a version 1 message";
   if (!isDeviceId(m.device)) return "device: not a device id";
   if (!isRawKey(m.box)) return "box: not a raw P-256 key";
@@ -169,8 +163,7 @@ export function talkProblem(t: unknown): string | null {
 
 // What he typed, checked before sealing (the app) and after opening (the Pi).
 export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
-  if (!isPlainObject(s) || !(exactly(s, ["about", "text"]) || exactly(s, ["about", "text", "salt"]))) return "not exactly about and text";
-  if ("salt" in s && !isDigest(s.salt)) return "salt: not 64 hex digits";
+  if (!isPlainObject(s) || !exactly(s, ["about", "text"])) return "not exactly about and text";
   if (s.about !== null && (typeof s.about !== "string" || !s.about.trim() || Array.from(s.about).length > ABOUT_MAX || /[\r\n]/.test(s.about)))
     return "about: not an item title";
   if (typeof s.text !== "string" || !s.text.trim()) return "text: empty";
@@ -244,23 +237,7 @@ function jsonOf(bytes: Uint8Array | null): unknown {
 
 // --- the message (device to Pi) -------------------------------------------------------------------
 
-// What a device signs for its words, the one place its bytes are set (the calendar App's site_words.said_digest
-// makes the same; both are tested against tests/fixtures/site-said-vectors.json): the SHA-256, in hex, of the
-// lead, the salt's 32 bytes, one byte saying whether there is an about, then about and the text, each as UTF-8
-// behind its length in 4 bytes, most significant first. The salt is sealed with the words, so whoever carries the
-// message can't guess short words from the digest.
-export async function saidDigest(salt: string, about: string | null, text: string): Promise<string> {
-  const len = (n: number) => new Uint8Array([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
-  const a = enc.encode(about ?? ""), t = enc.encode(text);
-  const parts = [enc.encode("heycain-said v1\n"), hexBytes(salt), new Uint8Array([about === null ? 0 : 1]), len(a.length), a, len(t.length), t];
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { all.set(p, at); at += p.length; }
-  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", all)), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-// Seals what he typed for the Pi. The caller signs messageBytes(m) with the device key. With `salt` (32 random
-// bytes, hex) the words are signed too: the salt is sealed beside them and their digest goes in the message.
+// Seals what he typed for the Pi. The caller signs messageBytes(m) with the device key.
 export async function sealMessage(
   box: CryptoKeyPair,
   device: string,
@@ -268,27 +245,20 @@ export async function sealMessage(
   said: Said,
   at: string,
   nonce: string,
-  salt?: string,
 ): Promise<Message> {
   const head = { v: TALK_V, purpose: PURPOSE_MESSAGE, device, box: await rawOf(box.publicKey), at, nonce } as const;
   const key = await agreed(box.privateKey, inbox, hexBytes(nonce), INFO_MESSAGE);
-  const words = salt ? { about: said.about, text: said.text, salt } : { about: said.about, text: said.text };
-  const { iv, ct } = await sealWith(key, enc.encode(canonical(words)), messageAad(head));
-  return salt ? { ...head, iv, ct, said: await saidDigest(salt, said.about, said.text) } : { ...head, iv, ct };
+  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text })), messageAad(head));
+  return { ...head, iv, ct };
 }
 
-// Opens a message with the Pi's inbox private half: what he typed, or null when it doesn't open, isn't his
-// words' shape, or carries a digest its words don't hash to (or a salt with no digest). Call only after its
-// signature checked out.
+// Opens a message with the Pi's inbox private half: what he typed, or null when it doesn't open or isn't his
+// words' shape. Call only after its signature checked out.
 export async function openMessage(inboxPriv: CryptoKey, m: Message): Promise<Said | null> {
   try {
     const key = await agreed(inboxPriv, m.box, hexBytes(m.nonce), INFO_MESSAGE);
     const said = jsonOf(await openWith(key, m.iv, m.ct, messageAad(m)));
-    if (saidProblem(said)) return null;
-    const s = said as Said;
-    if ((m.said === undefined) !== (s.salt === undefined)) return null;
-    if (s.salt !== undefined && (await saidDigest(s.salt, s.about, s.text)) !== m.said) return null;
-    return s;
+    return saidProblem(said) ? null : (said as Said);
   } catch {
     return null;
   }

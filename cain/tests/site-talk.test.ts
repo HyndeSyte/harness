@@ -1600,6 +1600,18 @@ describe("what his device signed, kept for the specialist's own check", () => {
     const salt = "5a".repeat(32);
     const env = await t.message(d, "move the dentist to 3:30", { about: "Dentist", salt });
     expect(env.message.said).toBe(await saidDigest(salt, "Dentist", "move the dentist to 3:30"));
+    // The same bytes the calendar App checks: one file of examples for both sides.
+    const { readFileSync } = await import("node:fs");
+    const { vectors } = JSON.parse(readFileSync(new URL("../../tests/fixtures/site-said-vectors.json", import.meta.url), "utf8"));
+    expect(vectors.length).toBeGreaterThanOrEqual(5);
+    for (const v of vectors) expect(await saidDigest(v.salt, v.about, v.text)).toBe(v.digest);
+    const { openMessage, makeBoxPair: pair, rawOf: raw, sealMessage: seal } = await import("../rootfs/opt/cain/surface/shared/talk");
+    const home = await pair();
+    const sealed = await seal(d.box, d.id, await raw(home.publicKey), { about: null, text: "hello" }, new Date(0).toISOString(), "ab".repeat(16), salt);
+    expect(await openMessage(home.privateKey, sealed)).toEqual({ about: null, text: "hello", salt });
+    expect(await openMessage(home.privateKey, { ...sealed, said: env.message.said })).toBeNull();
+    const { said: _, ...bare } = sealed;
+    expect(await openMessage(home.privateKey, bare as Message)).toBeNull();
     t.q.push(env);
     await t.site.tick();
     const id = t.r.last().id;
