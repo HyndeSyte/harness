@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
+import { bytesOf, challengeOf, deviceIdOf, strongBytes, verifyDeviceSig } from "../../shared/answer";
 import type { Offer } from "../../shared/v6";
 import { PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, type Answering, type WebEnv } from "../src/answering";
@@ -169,7 +169,7 @@ describe("as drawn", () => {
   test("three minutes on with no result: Home hasn't picked this up; applied: Done", () => {
     const old = pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() });
     const { unmount } = showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
-    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM.");
+    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM. The card is still up in Discord.");
     unmount();
     set(boardOf({ answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
@@ -187,6 +187,12 @@ describe("as drawn", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
     expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
+  });
+
+  test("a row that has left with no result three minutes on: Answered here doesn't say its card is still up", () => {
+    set(boardOf({ waiting: ROWS.slice(1) }));
+    showWith(answering({ phase: "ready", pending: [pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() })] }), <Home />);
+    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Home hasn't picked this up. Sent at 1:58 PM.");
   });
 
   test("every new control is at least 44 points tall", () => {
@@ -304,7 +310,7 @@ describe("the real provider", () => {
     const env = JSON.parse(posts()[0][1].body as string);
     expect(env.kind).toBe("strong");
     expect(env.answer).toMatchObject({ card: card(2), choice: 0, label: "Ship it", device: d.id });
-    expect(await verifyDeviceSig(d.raw, bytesOf(env.answer), env.sig)).toBe(true);
+    expect(await verifyDeviceSig(d.raw, strongBytes(env.answer, env.assertion), env.sig)).toBe(true);
     expect(env.assertion.credential).toBe("Y3JlZC0x");
     const challenge = like<[CredentialRequestOptions]>(get.mock.calls[0])[0].publicKey!.challenge as Uint8Array;
     expect(Array.from(challenge)).toEqual(Array.from(await challengeOf(env.answer)));
@@ -328,7 +334,8 @@ describe("the real provider", () => {
     const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
     const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
     const verifyOnly: StoredDevice = { ...d, pair: { publicKey: d.pair.publicKey, privateKey: d.pair.publicKey } };
-    for (const [stored, posted] of [[verifyOnly, 0], [d, 1]] as const) {
+    const lines = [[verifyOnly, 0, "It didn't send. Try again, or answer in Discord."], [d, 1, "It didn't send. Reload the page, then try again, or answer in Discord."]] as const;
+    for (const [stored, posted, line] of lines) {
       fetchMock.mockClear();
       fetchMock.mockResolvedValue({ ok: false, status: 400, type: "basic", redirected: false });
       const { unmount } = live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => stored, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
@@ -336,7 +343,7 @@ describe("the real provider", () => {
       fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
       await flush();
       expect(posts().length).toBe(posted);
-      expect(text(`wait-${card(2)}-status`)).toBe("Ship it · It didn't send. Try again, or answer in Discord.");
+      expect(text(`wait-${card(2)}-status`)).toBe(`Ship it · ${line}`);
       expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
       unmount();
     }

@@ -36,7 +36,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
-  NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
+  NONCE_KEEP_MS, type QueueEntry, strongBytes, verifyAssertion, verifyDeviceSig,
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
@@ -376,10 +376,13 @@ export class SiteAnswers {
     const dev = devices.find((x) => x.id === deviceId);
     if (!dev) { this.log(`entry ${entry.seq} came from a device that isn't added; dropped`); return "done"; }
     let count: number | null = null;
-    // Every kind: the added device's own key first. A strong answer then needs his passkey over the same answer too: a
-    // passkey may be synced to a device he never added, so it never stands in for the device key. Either failing is
-    // dropped the same way (acked, nothing on his site); only this log says which.
-    if (!(await verifyDeviceSig(fromBase64(dev.device_key), bytesOf(b.kind === "batch" ? b.batch : b.answer), b.sig))) {
+    // Every kind: the added device's own key first, over that kind's own bytes: a strong answer's name it strong and hold
+    // its assertion (strongBytes), so with the passkey part taken off it fails here, before its nonce is spent. A strong
+    // answer then needs his passkey over that answer too: a passkey may be synced to a device he never added, so it never
+    // stands in for the device key. Either failing is dropped the same way (acked, nothing on his site); only this log
+    // says which.
+    const signed = b.kind === "strong" ? strongBytes(b.answer, b.assertion) : bytesOf(b.kind === "batch" ? b.batch : b.answer);
+    if (!(await verifyDeviceSig(fromBase64(dev.device_key), signed, b.sig))) {
       this.log(`entry ${entry.seq}: its device's signature doesn't verify; dropped`);
       return "done";
     }

@@ -206,7 +206,7 @@ export function AnsweredCard({ rows, results, now }: { rows: readonly Row[]; res
         Answered here
       </T>
       {list.map((p) => {
-        const s = statusOf(p, results, now);
+        const s = statusOf(p, results, now, false);
         return (
           <View key={p.nonce} style={styles.note} testID={`answered-${p.card}`}>
             <T variant="subhead" numberOfLines={2}>

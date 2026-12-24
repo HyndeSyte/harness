@@ -90,6 +90,7 @@ const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   fault: "Set-up didn't send. Try again.",
   signin: "Your sign-in ran out. Reload the page, then try again.",
   offline: "You're offline. Try again when you're back online.",
+  outdated: "Set-up didn't go through. Reload the page, then try again.",
   other: "Set-up didn't go through. Try again.",
 };
 

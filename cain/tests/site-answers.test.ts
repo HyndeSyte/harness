@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, toBase64url,
+  type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, strongBytes, toBase64url,
 } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
 import { deviceTag, ENROLL_PREFIX, FORGET_LIFE_MS, FORGET_PREFIX, KEEP_PREFIX, SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
@@ -110,7 +110,10 @@ async function setup(o: { extra?: Record<string, unknown>; facts?: boolean; noTo
   const ans = (d: Dev, card: string, choice: number, label: string, over: Partial<Answer> = {}): Answer => ({
     v: 1, purpose: "heycain-answer", card, rev: rev(card), choice, label, at: new Date(r.t.now).toISOString(), nonce: nonce(), device: d.id, ...over } as Answer);
   const plain = async (d: Dev, a: Answer) => ({ kind: "answer", answer: a, sig: await signWithDevice(d.key, bytesOf(a)) });
-  const strong = async (d: Dev, a: Answer) => ({ kind: "strong", answer: a, sig: await signWithDevice(d.key, bytesOf(a)), assertion: await assertion(d, a) });
+  const strong = async (d: Dev, a: Answer, over?: Awaited<ReturnType<typeof assertion>>) => {
+    const part = over ?? await assertion(d, a);
+    return { kind: "strong", answer: a, sig: await signWithDevice(d.key, strongBytes(a, part)), assertion: part };
+  };
   const ask = async (options = ["Yes", "Not now"]) => ((await r.link.ask({ text: "Book the plumber for Tuesday?", options, item: "none" })) as any).message as string;
   const ship = async () => ((await r.link.ship({ text: "Cain 0.8.0 ready.", item: "P41", pr: PR, head: SHA1 })) as any).message as string;
   const answers = () => store.site().answers;
@@ -528,7 +531,8 @@ describe("a strong answer is signed by the device as well", () => {
       const second = await device();
       t.pin(second);
       const a = t.ans(d, s, 0, "Ship");
-      return { ...(await t.strong(d, a)), sig: await signWithDevice(second.key, bytesOf(a)) };
+      const env = await t.strong(d, a);
+      return { ...env, sig: await signWithDevice(second.key, strongBytes(a, env.assertion)) };
     }, DROPPED);
   });
   test("parts of two answers never make one: whichever of the two it names, the other's part is dropped", async () => {
@@ -537,7 +541,14 @@ describe("a strong answer is signed by the device as well", () => {
       return [await t.strong(d, x), await t.strong(d, y)];
     };
     await refused(async (t, d, s) => { const [x, y] = await two(t, d, s); return { ...x, sig: y.sig }; }, DROPPED);
-    await refused(async (t, d, s) => { const [x, y] = await two(t, d, s); return { ...x, assertion: y.assertion }; }, "its passkey assertion was refused (another answer's challenge); dropped");
+    // An assertion swapped for another fails the device's signature, which covers the one made for this answer...
+    await refused(async (t, d, s) => { const [x, y] = await two(t, d, s); return { ...x, assertion: y.assertion }; }, DROPPED);
+    await refused(async (t, d, s) => { const x = t.ans(d, s, 0, "Ship"); await assertion(d, x); return { ...(await t.strong(d, x)), assertion: await assertion(d, x) }; }, DROPPED);
+    // ...and even signed by the device, another answer's assertion fails the passkey's own check.
+    await refused(async (t, d, s) => t.strong(d, t.ans(d, s, 0, "Ship"), await assertion(d, t.ans(d, s, 0, "Ship"))), "its passkey assertion was refused (another answer's challenge); dropped");
+  });
+  test("an ordinary answer's signature is never a strong one's", async () => {
+    await refused(async (t, d, s) => { const env = await t.strong(d, t.ans(d, s, 0, "Ship")); return { ...env, sig: await signWithDevice(d.key, bytesOf(env.answer)) }; }, DROPPED);
   });
   test("the device's signature alone isn't enough: a passkey that isn't this device's is dropped", async () => {
     await refused(async (t, d, s) => t.strong({ ...d, passkey: { ...d.passkey, priv: (await device()).passkey.priv } }, t.ans(d, s, 0, "Ship")), "its passkey assertion was refused (a signature that does not verify); dropped");
@@ -549,16 +560,23 @@ describe("a strong answer is signed by the device as well", () => {
     }, DROPPED);
     expect(t.logs.join("\n")).not.toContain("passkey");
   });
-  test("the passkey's part taken off and sent as an ordinary answer: refused, nothing lands", async () => {
+  test("the passkey's part taken off and sent first as an ordinary answer: dropped with its nonce unspent, and the real one after it counts", async () => {
     const t = await setup({ extra: { siteHoldMs: 5 } });
     const s = await t.ship(), d = await device();
     t.pin(d);
-    const { answer, sig } = await t.strong(d, t.ans(d, s, 0, "Ship"));
-    t.q.push({ kind: "answer", answer, sig });
+    const real = await t.strong(d, t.ans(d, s, 0, "Ship"));
+    t.q.push({ kind: "answer", answer: real.answer, sig: real.sig });
     await t.site.tick();
     await sleep(40);
-    expect(t.answers()[0]).toEqual({ nonce: answer.nonce, state: "refused", why: "Not applied" });
+    expect(t.logs.join("\n")).toContain(DROPPED);
+    expect(t.answers()).toEqual([]);
+    expect(t.store.state().nonces[real.answer.nonce]).toBeUndefined();
     expect(t.r.github.main).toEqual([]);
+    t.q.push(real);
+    await t.site.tick();
+    expect(t.answers()[0]).toEqual({ nonce: real.answer.nonce, state: "applied", why: null });
+    await sleep(60);
+    expect(t.r.github.main).toEqual([SHA1]);
   });
   test("a removed device's strong answer is dropped; set up again, only its new keys count", async () => {
     const t = await setup();

@@ -502,14 +502,16 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash, and once he
-  confirms, the device key signs that same answer as well. The Pi needs both, the device's signature first: a
+  confirms, the device key signs that answer and the passkey's part together, named as strong. The Pi needs both, the device's signature first: a
   passkey may be synced to a device he never added. Neither is taken without the other, and there is no older
-  shape: while the App and the site are on different sides of that change, a strong answer is dropped unapplied (at
-  once "It didn't send" when the Worker refuses it, else the lines below), and the card stays up in Discord. Each goes to
+  shape: while the App and the site are on different sides of that change, a strong answer is dropped unapplied and
+  the card stays up in Discord. A shape the Worker refuses (400, a tab left open over a site update) says at once "It
+  didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
   `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
   Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
-  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up", and after 15 the
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up" and that the
+  card is still up in Discord (not under Answered here, where the row has left), and after 15 the
   buttons come back with "No word from home on it. Check Discord before you answer again." A full
   queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
   and any other refusal each say so. The snapshot
@@ -1138,7 +1140,7 @@ holds this very device, says so when it holds another, waits while it is empty, 
 version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
 verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
 answer's own challenge and is made before the tap's handler returns, and its envelope carries the device key's
-signature over that same answer; Clear these covers only an ordinary label
+signature over that answer and the passkey's part together; Clear these covers only an ordinary label
 two or more rows share; the posts' header and every refusal's words; Sent, "Sent, waiting for home", the
 3-minute line, Done and the Pi's reason; set-up's passkey options, its signed enrollment and its code; a lost
 key offers set-up again; every new control is at least 44 points tall.
