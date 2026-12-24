@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.19
+
+- A change that was built on top of another one can no longer be shipped before that other one. Cain gets no Ship card for it until then, and if one is already up, your tap doesn't ship it and the card says why.
+
 ## 0.35.18
 
 - Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.

@@ -357,9 +357,16 @@ above, which is off.
 - **Exempt:** a stamp commit; each path a revert puts back exactly (a commit saying
   `This reverts commit <sha>`, the path from what that commit left to what its parent had); a pull
   request in today's form; and pull requests 251, 258, 259, 260, 264, 267 and 268, in either form.
+- **A stacked change lands only after its parent** (Cain 0.35.19, `parentLanded` in
+  `cain/rootfs/opt/cain/link/merge.ts`): a pull request whose description has `Stacked on: #<n>` gets no
+  Ship card, and its tap lands nothing, until GitHub says #n is merged and `main` has #n's head (the
+  head it landed as, with any merges of `main` it gained). Refused by name: a parent still open, one
+  closed without landing, the pull request naming itself, and two parents named. While GitHub doesn't
+  answer about the parent, nothing lands and the landing waits. It reads the description's line, the
+  only record there is: a stack that isn't stated is not seen.
 - **To come with the lane, as conditions of landing:** the review records the exact parent commit and
-  the size it measured (the description's line is no record); a stacked change lands only when that
-  commit is in `main`; a stamped candidate is measured again or matched to that record; and what
+  the size it measured (the description's line is no record), and a stacked change lands only when that
+  recorded commit is in `main`; a stamped candidate is measured again or matched to that record; and what
   can't be shown to the reviewers (lock, vendored and generated files) stops the landing. The Build
   hook's check of planned pieces is a later piece.
 

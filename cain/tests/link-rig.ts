@@ -46,6 +46,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
     landings: [] as { pr: string; head: string; reviewed?: string }[],
     // 0.19.6: what git's reading of a head that only adds main to its reviewed head answers (with onlyMain); null: no answer.
     onlyMain: { result: "yes" } as OnlyMain | null,
+    parent: null as { ok: false; why: string; again: boolean } | null | "down",   // the stated parent's reading (merge.ts parentLandedAt)
     answers: [] as Landed[],                       // what the next landings answer; none left: it lands
     facts: null as Facts | null,
     key: "known" as "known" | "refused" | "host key" | null,   // what GitHub says to the deploy key
@@ -193,6 +194,7 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       github.main.push(l.head);
       return { ok: true, already: false };
     },
+    parent: async () => { github.asked.push("parent"); if (github.parent === "down") throw new Error("down"); return copy(github.parent) as any; },
     landed: opts.noDeployKey ? undefined : async (ship: { pr: string; head: string }) => github.readable ? github.main.includes(ship.head) : null,
     facts: opts.facts ? (pr: string) => { github.asked.push(`facts ${pr}`); return github.factsHang ? new Promise<Facts | null>(() => {}) : Promise.resolve(github.facts); } : undefined,
     checkRuns: opts.facts ? (pr: string, head: string) => { github.asked.push(`runs ${head}`); return github.runsHang ? new Promise<null>(() => {}) : Promise.resolve(Array.isArray(github.runs)

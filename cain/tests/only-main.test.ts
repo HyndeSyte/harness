@@ -11,7 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REVIEW_EARLIER, REVIEW_READ } from "../rootfs/opt/cain/link/core";
-import { ACTIONS_APP, land, landingLog, mergeFileResult, NO_LANDING, onlyMain, onlyMainAt, PINNED, PINNED_ENV, WALK_MAX, type MergeDeps } from "../rootfs/opt/cain/link/merge";
+import { ACTIONS_APP, land, landingLog, mergeFileResult, NO_LANDING, onlyMain, onlyMainAt, onlyMainOn, PINNED, PINNED_ENV, WALK_MAX, type MergeDeps } from "../rootfs/opt/cain/link/merge";
 import { NOV11_8AM, MIN, PR, rig, SHA1, SHA2 } from "./link-rig";
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t",
@@ -191,6 +191,23 @@ describe("the landing of a head whose review was of an earlier one", () => {
     const H2 = h.commit("more");
     const m = landRig(h, H2);
     expect((await onlyMainAt(m.d, m.L.repo, h.R, H2))?.result).not.toBe("yes");
+  });
+
+  test("onlyMainOn judges against a main that is named: the head of the change that lands before it, not GitHub's main", async () => {
+    const g = repo();
+    ok(g.dir, ["checkout", "--quiet", "-b", "ahead", "main"]); g.put("ahead.txt", "x\n");
+    const N = g.commit("the change ahead");                               // not in main yet
+    const H = g.merge("ahead");
+    const l = landRig(g, H);
+    ok(g.dir, ["push", "--quiet", l.origin, `${N}:refs/heads/ahead`]);
+    expect(await onlyMainOn(l.d, l.L.repo, g.R, H, N)).toEqual({ result: "yes" });
+    expect((await onlyMainAt(l.d, l.L.repo, g.R, H)).result).not.toBe("yes");   // against the real main it holds a commit main lacks
+    expect(l.main()).toBe(g.M2);                                           // nothing pushed
+    // Named the real main instead: the head merges in something newer than it.
+    expect((await onlyMainOn(l.d, l.L.repo, g.R, H, g.M2)).result).toBe("no");
+    // A commit GitHub doesn't have, or a sha that isn't whole: never "yes".
+    expect((await onlyMainOn(l.d, l.L.repo, g.R, H, "f".repeat(40))).result).toBe("error");
+    expect(await onlyMainOn(l.d, l.L.repo, g.R, H, N.slice(0, 12))).toEqual({ result: "no", why: "this head or the main named isn't a full commit sha" });
   });
 });
 
