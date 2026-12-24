@@ -6,7 +6,7 @@
 
 ## 0.29.7
 
-- The answer to a change always names the first and last day of an event over more than one day, also when it's taken off or undone. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
+- The answer to a change names the first and last day of an event over more than one day, also when it's taken off, or undone and seen back as it was. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
 - If an all-day event seems to end a day after your words, it still goes in, and Cain is told to check it. You get no question.
 - A stay whose checkout is at midnight no longer shows a day longer on Family.
 - When you move or take off an event, the answer says what else changes to match: your Gmail block, and on a move into work hours, work.

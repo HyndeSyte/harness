@@ -830,7 +830,8 @@ def changes_summary(changes: list[dict], tz: str, now: datetime) -> list[str]:
         c = cs[0]
         days = [d for x in cs for d in _dates(str(x.get("dates", "")))] or \
             [date.fromisoformat(str(x["start"])[:10]) for x in cs if x.get("start")]
-        long = c.get("op") in ("add", "move") and c["start"][:10] < c["end"][:10]      # each names its own days
+        # Each of these names its own days.
+        long = c.get("op") in ("add", "move") and (c.get("start") or "")[:10] < (c.get("end") or "")[:10]
         if long or len(set(days)) <= 1:
             out += [clip(render.change_line(x, tz, now)) for x in (cs if long else cs[:1])]
             continue
@@ -9755,6 +9756,8 @@ class CalendarChange:
                 self.sleep(READ_BACK_PAUSE_S)
                 back = [self._undone_reads(step) for step in first.values()]
             log.info("undo of %s read back: %s", render.short(row["proposal_id"]), ",".join(back))
+            sent = {self._object_key(step) for step in steps}
+            is_back = {self._object_key(step) for step, b in zip(first.values(), back) if b == "ok"}
             owners = {(st["cal"], st.get("href") or st.get("id") or st.get("said")): g for st, g in zip(steps, groups)}
             if groups and groups[0][0] == "part" and (edited or failed or any(b != "ok" for b in back)):
                 # Round 2: a set's Undo says each date's outcome: put back, left because it was edited since, or
@@ -9765,6 +9768,8 @@ class CalendarChange:
                         unsure[owners[key]] = ("a read of the calendar afterward doesn't show it the way it was"
                                                if b == "differs" else "a read of the calendar afterward didn't answer")
                 restored = set(groups) - set(edited) - set(failed) - set(unsure)
+                if family_left:                  # a date back on Gmail only is not back the way it was
+                    restored = {g for g in restored if self._part_back(plan["parts"][g[1]], sent, is_back)}
                 left_days = self._left_days(row, [(st, g) for st, g in zip(steps, groups) if g in edited])
                 words = self._undo_report(row, restored, edited, failed, unsure, left_days)
                 with self.ledger.tx() as db:
@@ -9800,14 +9805,11 @@ class CalendarChange:
                     self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't read back", db)
                 elif family_left:
                     words = "<b>Undone on Gmail only.</b>"     # 0.26.3: an ended copy left off Family
-                undone = {self._object_key(step) for step in first.values()}
-                for part in plan.get("parts", []) if "differs" not in back else []:
-                    # Only what this change wrote: landed, or sent and found on the calendar only later (_done_after_all).
-                    wrote = any(s.get("entry") and (s["status"] == "landed" or s["status"] in ("trying", "unsure")
-                                                    and self._object_key(s["entry"]) in undone)
-                                for s in part.get("steps") or [])
-                    if wrote and (days := self._stretch(part, undone=True)) and not part.get("already"):
-                        words += f" {'Taken off' if part.get('adds') else 'Back'}: {part['name']}, {days}."
+                else:
+                    for part in plan.get("parts", []):   # each stay's days, only once it is wholly back
+                        if self._part_back(part, sent, is_back) and not part.get("already") \
+                                and (days := self._stretch(part, undone=True)):
+                            words += f" {'Taken off' if part.get('adds') else 'Back'}: {part['name']}, {days}."
                 self._say(db, self.chat_id, row["job_id"], words + self._runs_rule_words(steps)
                           + self._ended_undo_words(family_left, kept_rows) + self._rcw_words())
             return
@@ -9825,6 +9827,16 @@ class CalendarChange:
             self.ledger.set_meta(PROBLEM, "Calendar change: an undo didn't finish", db)
         self._reopen(row, f"<b>Not fully undone:</b> {_safe(WORDS.get(problem, 'the calendar refused it'))}. "
                           "Undo tries what's left again.")
+
+    def _part_back(self, part: dict, sent: set, back: set) -> bool:
+        """This Undo put back everything the part wrote, and read it back so (`back`, of the events in `sent`, its
+        steps). Wrote: landed, or sent and found on the calendar only later (_done_after_all)."""
+        try:
+            wrote = {self._object_key(s["entry"]) for s in part.get("steps") or [] if s.get("entry") and (
+                s["status"] == "landed" or s["status"] in ("trying", "unsure") and self._object_key(s["entry"]) in sent)}
+        except (KeyError, TypeError):
+            return False
+        return bool(wrote) and wrote <= back
 
     @staticmethod
     def _undo_order(pairs: list[tuple]) -> list[tuple]:
@@ -10161,6 +10173,8 @@ class CalendarChange:
         read, as the change left them."""
         parts, shown = _plan(row).get("parts", []) or [], []
         for group in {g for _, g in left}:
+            if group[0] != "part" or not isinstance(group[1], int) or group[1] >= len(parts):
+                continue
             now = [at for at in map(self._now_at, {self._object_key(s): s for s, g in left if g == group}.values()) if at]
             c = parts[group[1]].get("change") or {}
             if not now and c.get("start"):
