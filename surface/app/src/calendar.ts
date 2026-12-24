@@ -202,7 +202,7 @@ export const WHY: Record<Calendar["state"], string | null> = {
   clock: "This device's date or time is wrong, so your calendar can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself.",
   old: "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.",
   joining: "This device was just added. Your calendar comes in a minute or two.",
-  stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
+  stopped: "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself.",
 };
 export const TOO_OLD = "Your calendar here is too old to show";
 export const CLOCK_WRONG = "This device's clock is wrong";
