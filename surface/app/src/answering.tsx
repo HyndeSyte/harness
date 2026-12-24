@@ -91,6 +91,7 @@ const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   fault: "Set-up didn't send. Try again.",
   signin: "Your sign-in ran out. Reload the page, then try again.",
   offline: "You're offline. Try again when you're back online.",
+  outdated: "Set-up didn't go through. Reload the page, then try again.",
   other: "Set-up didn't go through. Try again.",
 };
 
@@ -267,22 +268,19 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
         } catch (e) {
           asked = Promise.reject(e);
         }
-        // Nothing says Sent while Face ID or Windows Hello is still asking: the line starts once it answers.
+        // Nothing says Sent while Face ID or Windows Hello is still asking: the line starts once it answers. No
+        // passkey is his cancel; a device key that can't sign says it didn't send, and nothing is posted.
+        const failed = (failure: Failure) => add([{ ...entry, state: "failed", failure }]);
         void asked
+          .catch(() => null)
+          .then((cred) => strongEnvelope(a, cred, d.pair.privateKey))
           .then(
-            (cred) => {
-              const envelope = strongEnvelope(a, cred);
-              if (!envelope) throw new Error("no passkey");
+            (envelope) => {
+              if (!envelope) return failed("cancelled");
               add([entry]);
-              return postEnvelope(ANSWERS_PATH, envelope);
+              return postEnvelope(ANSWERS_PATH, envelope).then((p) => settle([a.nonce], [a.card], p));
             },
-            () => {
-              throw new Error("cancelled");
-            },
-          )
-          .then(
-            (p) => settle([a.nonce], [a.card], p),
-            () => add([{ ...entry, state: "failed", failure: "cancelled" }]),
+            () => failed("other"),
           );
         return;
       }

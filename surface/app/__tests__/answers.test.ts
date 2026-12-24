@@ -10,6 +10,7 @@ import {
   envelopeProblem,
   fromBase64url,
   RP_ID,
+  strongBytes,
   SYSTEMS,
   verifyDeviceSig,
   type Envelope,
@@ -230,15 +231,18 @@ describe("a strong answer", () => {
     expect(o.userVerification).toBe("required");
     expect(o.rpId).toBe(RP_ID);
   });
-  test("its envelope carries the assertion in the shapes the Worker checks", () => {
+  test("its envelope carries the device's signature and the assertion, in the shapes the Worker checks", async () => {
+    const d = await device();
     const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
-    const env = strongEnvelope(a, { rawId: buf("cred-1?"), response: { authenticatorData: buf("auth"), clientDataJSON: buf('{"type":"webauthn.get"}'), signature: buf("sig") } });
+    const env = await strongEnvelope(a, { rawId: buf("cred-1?"), response: { authenticatorData: buf("auth"), clientDataJSON: buf('{"type":"webauthn.get"}'), signature: buf("sig") } }, d.pair.privateKey);
     expect(envelopeProblem(env)).toBeNull();
     if (env?.kind !== "strong") throw new Error("not strong");
+    expect(await verifyDeviceSig(d.raw, strongBytes(a, env.assertion), env.sig)).toBe(true);
+    expect(await verifyDeviceSig(d.raw, bytesOf(a), env.sig)).toBe(false);
     expect(env.assertion.credential).toBe("Y3JlZC0xPw");
     expect(new TextDecoder().decode(fromBase64(env.assertion.client_data))).toBe('{"type":"webauthn.get"}');
-    expect(strongEnvelope(a, null)).toBeNull();
-    expect(strongEnvelope(a, like<Credential>({ rawId: buf("x"), response: {} }))).toBeNull();
+    expect(await strongEnvelope(a, null, d.pair.privateKey)).toBeNull();
+    expect(await strongEnvelope(a, like<Credential>({ rawId: buf("x"), response: {} }), d.pair.privateKey)).toBeNull();
   });
 });
 
@@ -306,7 +310,11 @@ describe("posting an envelope", () => {
     expect(await postEnvelope("/answers", env, reply(429))).toEqual({ ok: false, failure: "busy" });
     expect(await postEnvelope("/devices", env, reply(409))).toEqual({ ok: false, failure: "waiting" });
     expect(await postEnvelope("/answers", env, reply(503))).toEqual({ ok: false, failure: "fault" });
-    for (const s of [400, 413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
+    // 400: the Worker doesn't take this page's shape, so a reload is what helps.
+    expect(await postEnvelope("/answers", env, reply(400))).toEqual({ ok: false, failure: "outdated" });
+    // 400 to an envelope this page's own check refuses is this page's fault, and a reload wouldn't help.
+    expect(await postEnvelope("/answers", like<Envelope>({ ...env, extra: 1 }), reply(400))).toEqual({ ok: false, failure: "other" });
+    for (const s of [413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(0, { type: "opaqueredirect" }))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(403))).toEqual({ ok: false, failure: "other" });
@@ -333,7 +341,7 @@ describe("each answer's line, from the signed snapshot only", () => {
   });
   test("after three minutes with no result: Home hasn't picked this up", () => {
     expect(statusOf(p(), [], at(2.9)).text).toBe("Sent, waiting for home since 2:02 PM");
-    expect(statusOf(p(), [], at(3)).text).toBe("Home hasn't picked this up. Sent at 2:02 PM.");
+    expect(statusOf(p(), [], at(3)).text).toBe("Home hasn't picked this up. Sent at 2:02 PM. If its card is still up in Discord, you can answer there.");
   });
   test("fifteen minutes with no result: the buttons come back, pointing to Discord", () => {
     expect(statusOf(p(), [], at(14.9))).toMatchObject({ open: false, waiting: true });
@@ -349,6 +357,7 @@ describe("each answer's line, from the signed snapshot only", () => {
     expect(statusOf(p({ state: "failed", failure: "full" }), [], at(0)).text).toMatch(/queue is full/);
     expect(statusOf(p({ state: "failed", failure: "busy" }), [], at(0)).text).toBe("Too many at once. Wait a minute, then try again.");
     expect(statusOf(p({ state: "failed", failure: "fault" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again.", open: true });
+    expect(statusOf(p({ state: "failed", failure: "outdated" }), [], at(0))).toMatchObject({ text: "It didn't send. Reload the page, then try again, or answer in Discord.", open: true });
     expect(statusOf(p({ state: "failed", failure: "other" }), [], at(0))).toMatchObject({ text: "It didn't send. Try again, or answer in Discord.", open: true });
   });
   test("a row shows the newest answer this device sent for its card", () => {

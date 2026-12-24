@@ -10,8 +10,9 @@
 //                 Never keys, and never in state.json.
 //   site-state.json  the queue's cursor, the last seq the Worker took an ack for, the nonces already seen (kept
 //                 NONCE_KEEP_MS), and the one enrollment waiting.
-// The checks, in order: the envelope's shape; the device is enrolled and not lapsed; its signature (or its passkey's
-// assertion, with the sign count stored); the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
+// The checks, in order: the envelope's shape; the device is enrolled; its signature; for a strong answer also its
+// passkey's assertion over the same answer, with the sign count stored; the device still enrolled with those keys and
+// not lapsed; the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
 // link under the card's tap key: the card open, rev, the choice and its label, a strong choice with the passkey, and
 // no Stop or Turn back on since the answer was made. Device and signature failures are logged only; every other
 // refusal goes on the answers list with a plain why, and a card still up gets one quiet line in Discord.
@@ -35,7 +36,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
-  NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
+  NONCE_KEEP_MS, type QueueEntry, strongBytes, verifyAssertion, verifyDeviceSig,
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
@@ -381,12 +382,17 @@ export class SiteAnswers {
     const dev = devices.find((x) => x.id === deviceId);
     if (!dev) { this.log(`entry ${entry.seq} came from a device that isn't added; dropped`); return "done"; }
     let count: number | null = null;
-    const raw = fromBase64(dev.device_key);
-    if (b.kind === "answer") {
-      if (!(await verifyDeviceSig(raw, bytesOf(b.answer), b.sig))) { this.log(`entry ${entry.seq}: its signature doesn't verify; dropped`); return "done"; }
-    } else if (b.kind === "batch") {
-      if (!(await verifyDeviceSig(raw, bytesOf(b.batch), b.sig))) { this.log(`entry ${entry.seq}: its signature doesn't verify; dropped`); return "done"; }
-    } else {
+    // Every kind: the added device's own key first, over that kind's own bytes: a strong answer's name it strong and hold
+    // its assertion (strongBytes), so with the passkey part taken off it fails here, before its nonce is spent. A strong
+    // answer then needs his passkey over that answer too: a passkey may be synced to a device he never added, so it never
+    // stands in for the device key. Either failing is dropped the same way (acked, nothing on his site); only this log
+    // says which.
+    const signed = b.kind === "strong" ? strongBytes(b.answer, b.assertion) : bytesOf(b.kind === "batch" ? b.batch : b.answer);
+    if (!(await verifyDeviceSig(fromBase64(dev.device_key), signed, b.sig))) {
+      this.log(`entry ${entry.seq}: its device's signature doesn't verify; dropped`);
+      return "done";
+    }
+    if (b.kind === "strong") {
       const v = await verifyAssertion(dev.passkey, b.answer, b.assertion, dev.count);
       if (!v.ok) { this.log(`entry ${entry.seq}: its passkey assertion was refused (${v.why}); dropped`); return "done"; }
       count = v.count;

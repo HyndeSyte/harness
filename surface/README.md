@@ -499,11 +499,19 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
-  Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash. Each goes to
+  Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash, and once he
+  confirms, the device key signs that answer and the passkey's part together, named as strong. The Pi needs both, the device's signature first: a
+  passkey may be synced to a device he never added. Neither is taken without the other, and there is no older
+  shape: the App updates first and the site is uploaded after it, and until then a strong answer is dropped unapplied,
+  the card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
+  a tab left open over a site update, or the minutes before the Worker follows the app) says at once "It
+  didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
   `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
   Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
-  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up". A full
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up" and, as the
+  snapshot may be older than the answer, only that if its card is still up in Discord he can answer there; after 15 the
+  buttons come back with "No word from home on it. Check Discord before you answer again." A full
   queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
   and any other refusal each say so. The snapshot
   is read every 10 seconds while an answer or a set-up waits. Sent answers are kept in localStorage, so a
@@ -1166,7 +1174,7 @@ nothing wrong.
 
 1. The change is on `main` and its checks passed.
 2. Deploy the app (Deploy by hand, below, steps 1, 2 and 4). Until the Worker follows, it says alerts aren't set up, and
-   use counts are dropped.
+   use counts are dropped, and a Ship tap on the site says it didn't send: that one is answered in Discord.
 3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
 4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
    `PUSH_KEY_INTO=wrangler bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
@@ -1350,7 +1358,8 @@ signed version 6 loads with its offers, answers, devices and pending enrollment,
 holds this very device, says so when it holds another, waits while it is empty, and ends after his No; a
 version 5 row has no offer; the user agent maps onto the fixed browser and system words; an answer and a batch
 verify under the device key and pass the Worker's shape check; a strong answer's passkey request carries the
-answer's own challenge and is made before the tap's handler returns; Clear these covers only an ordinary label
+answer's own challenge and is made before the tap's handler returns, and its envelope carries the device key's
+signature over that answer and the passkey's part together; Clear these covers only an ordinary label
 two or more rows share; the posts' header and every refusal's words; Sent, "Sent, waiting for home", the
 3-minute line, Done and the Pi's reason; set-up's passkey options, its signed enrollment and its code; a lost
 key offers set-up again; every new control is at least 44 points tall.
@@ -1707,7 +1716,7 @@ if this README names another). The Cloudflare token comes from the operator's ow
 Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
-and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
+and new builds alike, all but a strong answer of the older shape (A tap, above); an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
 needs no order (Overdue and put off, above), and alerts have their own (Alerts, above).
 
 **Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site

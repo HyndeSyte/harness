@@ -312,7 +312,8 @@ with the feed's own Access token, and checks each one before anything happens: t
 its time within 10 minutes, that it was never sent before, that the card is still open and unchanged since your
 site showed it, that the button is on it, and that no Stop or Turn back on came after you sent it (an answer's time
 is never taken as later than when it reached home, so a device clock running ahead changes nothing). Ship needs
-Face ID or Windows Hello, and so do a calendar card's choices that reach past your calendar (settings, rules,
+Face ID or Windows Hello as well as the device's own signature (your passkey alone, on a device you never added, is
+dropped), and so do a calendar card's choices that reach past your calendar (settings, rules,
 letting changes through without a card, opening a calendar without its check, and moving or restoring the
 specialist's records); its Approve, Decline and other choices don't. Then it goes the same way as your tap in
 Discord, under the same lock, so the first of the two wins; a tap in Discord that comes meanwhile waits its turn

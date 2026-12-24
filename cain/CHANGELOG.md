@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.18
+## 0.35.19
 
 - Once the site itself is updated, the line at the top of Home always says how many promises are overdue, also when something stands still or can't be checked. Before, only the row below said it then.
 - An area's page says nothing about saved ideas until Cain sends them.
@@ -9,6 +9,12 @@
 - If Cain's check of your list reports a problem in a form the App doesn't know, or the App can't read its own copy of the list, nothing goes up and you are told that updates stopped. Before, such a problem could pass without a word.
 - When your site holds an update for two reasons at once, the message names both. New rows that pass only by a word list still ask you at most once a day.
 - If you or Cain can't be told of a row that can't be read, the App tries again further and further apart, up to an hour, and logs it once.
+
+## 0.35.18
+
+- A tap on your site that needs Face ID or Windows Hello, like Ship, now proves two things: that it was you, and that it came from a device you added. Before, Face ID or Windows Hello alone was enough, and your passkey can be on other devices of yours too.
+- You tap as before. If either proof is missing or wrong, nothing happens, the card stays up in Discord, and the App log says which one failed.
+- Your site needs its own update for this too, and it follows this one. Until your site is uploaded, answer Ship cards, and any other card that asks for Face ID or Windows Hello, in Discord: such a tap on your site changes nothing, and after 3 minutes your site says home hasn't picked it up. Your other answers work as before.
 
 ## 0.35.17
 
