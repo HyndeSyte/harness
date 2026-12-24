@@ -349,7 +349,9 @@ class Runner:
         run, decide, notes = scope_guard(params["changes"], his)
         if notes:
             with self.ledger.tx() as db:
-                self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(notes), db)
+                old = json.loads(self.ledger.get_meta(f"job_scope_note:{job['id']}") or "[]") if self.ledger.get_meta(
+                    f"job_asked:{job['id']}") else []                    # a correction's own notes stay
+                self.ledger.set_meta(f"job_scope_note:{job['id']}", json.dumps(list(dict.fromkeys(old + notes))), db)
         loose_labels = None
         if run:
             seen = cc.preview(job, receipt, {"changes": run})

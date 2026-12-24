@@ -188,6 +188,25 @@ def resolutions(changes: list[dict], his: str, tz: str, sent: datetime) -> list[
     return list(dict.fromkeys(out))
 
 
+# Words that make an event longer than the days first named, and words that carry one day on to more.
+_LONGER = re.compile(r"\b(?:later|longer|exten\w+|extra|more|plus|another|add (?:a|one) (?:day|night))\b")
+_ONWARD = re.compile(r"[-\u2013,]|\b(?:and|to|thru|through|until|till|for|from|days|nights?|weekend|day after)\b")
+
+
+def day_past(c: dict, his: str, sent: date) -> date | None:
+    """The last day his words seem to give an all-day add or move that ends the day after it (the end a calendar gives).
+    Only a note for Cain rests on it, so a plain reading does: he named the day before the end, and not the end."""
+    start, last, t = _when(c.get("start", "")), _when(c.get("end", "")), his.casefold()
+    if type(start) is not date or type(last) is not date or last <= start or _LONGER.search(t):
+        return None
+    before = last - timedelta(days=1)
+
+    def named(d: date) -> bool:
+        return date_in(t, d, sent) or bool(re.search(rf"(?:[-\u2013,]|\b(?:to|and|thru|through|until))\s*(?:the\s+)?{d.day}"
+                                                     r"(?:st|nd|rd|th)?\b(?![:/])", t))
+    return before if named(before) and not named(last) and not (before == start and _ONWARD.search(t)) else None
+
+
 def time_in(words: str, at: datetime) -> bool:
     """He gave that clock time himself: 8:00, 8am, 8:30 pm, noon."""
     for m in _CLOCK.finditer(words):

@@ -205,7 +205,7 @@ def test_undo_skips_a_date_edited_since_names_it_and_never_overwrites_it(m):
     assert ids[2] not in touched                                   # never written, so never overwritten
     assert _starts(m, ids) == ["13:00", "13:00", "13:15"] and m.gmail.events[ids[2]]["location"] == "Gym"
     said = m.seen()[-1]
-    assert said.startswith("Undone, except Fri Nov 27: that date was changed on the calendar since")
+    assert said.startswith("Undone, except Fri Nov 27: it was changed on the calendar since")
 
 
 # -- 2c. a failure partway -------------------------------------------------------------------------------------
