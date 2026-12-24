@@ -153,17 +153,18 @@ def limits(change: dict) -> str:
 
 
 def code(device: str) -> str:
-    """A device's code as he reads it: its whole id (the start of its key's SHA-256, which the device works out
+    """A device's ID as he reads it (his site calls it "This device's ID"; "code" is only the 6 digits of the
+    card that adds a device): its whole id (the start of its key's SHA-256, which the device works out
     from its own key and shows on his site by itself), in fours."""
     return " ".join(device[i:i + 4] for i in range(0, len(device), 4))
 
 
 def ask_text(s: Signed) -> str:
-    # The code leads: it is the one thing here his device vouches for. The label is the link's word, said as such.
-    return (f"Code {code(s.device)}. A device asked to change your calendar from your site for the first time "
-            f"(your site says it is {s.label}). Give this a thumbs up only if this exact code is under the message "
-            "box on your screen now: it lets that device change your own calendar from your site. A different "
-            "code, or not you: leave this alone.")
+    # The ID leads: it is the one thing here his device vouches for. The label is the link's word, said as such.
+    return (f"This device's ID: {code(s.device)}. A device asked to change your calendar from your site for the "
+            f"first time (your site says it is {s.label}). Give this a thumbs up only if \"This device's ID\" under "
+            "the message box on your screen now shows exactly these characters: it lets that device change your own "
+            "calendar from your site. A different ID, or not you: leave this alone.")
 
 
 def told_text(mark: dict, what: str) -> str:
@@ -172,7 +173,7 @@ def told_text(mark: dict, what: str) -> str:
     claimed = " ".join(str(mark.get("claimed") or "").split())[:200]
     # `undo` is set by this App alone, on the line about an undo itself (controller._site_tell): there is nothing
     # left to undo then. Words the device didn't sign are never given as what he sent.
-    return (f"From your site on {mark.get('label') or 'a device'} (code {code(str(mark.get('device') or ''))}): "
+    return (f"From your site on {mark.get('label') or 'a device'} (ID {code(str(mark.get('device') or ''))}): "
             f"{what}" + (f" It was sent as: \"{said}\"." if said else
                          f" Your device didn't sign the words; they reached me as: \"{claimed}\"." if claimed else "")
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
