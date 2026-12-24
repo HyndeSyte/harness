@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.13
+## 0.35.14
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,17 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.13
+
+- When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
+- Claude's note that a sign-in renewal is due is no longer taken for a sign-out on a tall window either, however many empty rows are below it.
+- "Cain is waiting at a sign-in", with the steps to sign him in, now comes only when his saved sign-in is gone or can't be read. If his screen shows a sign-in while the saved one is still there, the message says just that, so you aren't sent to sign him in for nothing.
+- If an earlier alarm about Cain's parts is still up after they work again, or only says that nothing typed has reached him, it can no longer hide that he is frozen: you hear it within about an hour.
+- If only your phone or only his bot had the 80 percent notice about the week's Claude allowance when it runs out, the other no longer gets it late. The one exception: the allowance runs out and is back within 10 minutes.
+- The warning that his sign-in ends soon waits while the App itself holds his session.
+- When it isn't known whether "Cain is signed in again" reached you, the note about that on your phone now goes after a day.
+- A correction to the notes of 0.35.8: "Cain is signed in again" can still come twice, if his bot takes it but answers too late, or be lost, if the App stops while sending it or can't save that it is still to be said. The App log warns when it may be lost.
 
 ## 0.35.12
 
