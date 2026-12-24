@@ -901,3 +901,170 @@ def test_the_lock_for_a_message_is_dropped_after_its_correction(m):
     ends(m, "executed", mid, move("PT", 15, 16))
     ends(m, "already", mid, move("PT", 15, 16))
     assert m.c._correcting == {}
+
+
+# What counts as made already: a move that has run is checked like one still to run, and an event is judged by where
+# it stands now, his own change to it included, never only by what the request says of it.
+
+def dragged(m, title, start, end, uid=""):
+    """He moves it by hand in Google."""
+    e = next(e for e in m.gmail.events.values() if e.get("summary", "").startswith(title) and uid in e["id"])
+    e["start"]["dateTime"], e["end"]["dateTime"] = start.isoformat(), end.isoformat()
+
+
+@pytest.mark.parametrize("again", [True, False])          # with the first add said again, or without it
+def test_a_move_done_already_over_the_new_ones_time_is_refused(m, again):
+    mid = told(m, "dentist at 9", add("Dentist", 9, 10))
+    there = half("Dentist", (10, 30), (11, 30), day=11, op="move")
+    ends(m, "executed", mid, there)
+    now = written(m)
+    ends(m, "refused", mid, *([add("Dentist", 9, 10)] if again else []), there, add("Dentist", 10, 11),
+         said="add a second one")
+    assert written(m) == now
+    ends(m, "executed", mid, there, add("Dentist", 15, 16), said="Already done from that message")   # clear of it
+    assert gmail(m, "Dentist") == [("11 10", "11 11"), ("11 15", "11 16")]
+
+
+def test_a_stay_moved_already_is_not_added_over(m):
+    stay = change("gmail", "add", "Coast stay", dates="", start="2026-11-15", end="2026-11-17")
+    mid = told(m, "the coast stay is booked", stay)
+    later = {**stay, "op": "move", "dates": "2026-11-15", "start": "2026-11-18", "end": "2026-11-20"}
+    ends(m, "executed", mid, later)
+    ends(m, "refused", mid, later, {**stay, "start": "2026-11-20", "end": "2026-11-21"}, said="add a second one")
+    assert gmail(m, "Coast stay") == [("2026-11-18", "2026-11-21")]
+    ends(m, "executed", mid, later, {**stay, "start": "2026-11-21", "end": "2026-11-22"})        # the day after
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_a_series_day_moved_already_is_not_added_over(m, cal):
+    mid = told(m, "swim every Wednesday", swims(cal))
+    listed(m, "Swim", 18)
+    there = {**move("Swim", 17, 18, day=19, cal=cal), "dates": "2026-11-18"}
+    ends(m, "executed", mid, there)
+    over = {**half("Swim", (17, 30), (18, 30), day=19), "calendar": cal}
+    ends(m, "refused", mid, swims(cal), there, over, said="add a second one")
+    ends(m, "refused", mid, swims(cal), over, said="add a second one")          # the move left unsaid
+    assert on_day(m, "Swim", 19, cal) == [17]
+    ends(m, "executed", mid, swims(cal), there, add("Swim", 19, 20, day=19, cal=cal))            # clear of it
+
+
+def test_an_add_he_moved_by_hand_is_not_added_over(m):
+    mid = told(m, "dentist at 9", add("Dentist", 9, 10))
+    dragged(m, "Dentist", at(10, 30), at(11, 30))
+    now = written(m)
+    ends(m, "refused", mid, add("Dentist", 9, 10), add("Dentist", 10, 11), said="add a second one")
+    assert written(m) == now
+    ends(m, "executed", mid, add("Dentist", 9, 10), add("Dentist", 15, 16), said="moved since")     # clear of it
+
+
+def test_an_overlap_he_asks_for_himself_still_goes_through(m):
+    mid = told(m, "dentist at 9", add("Dentist", 9, 10))
+    ends(m, "executed", mid, add("Dentist", 9, 10), half("Dentist", (9, 30), (10, 30), day=11))
+    assert gmail(m, "Dentist") == [("11 09", "11 10")] * 2             # at 9:00 and at 9:30
+
+
+def test_a_series_he_changed_by_hand_is_not_added_over(m):
+    mid = told(m, "swim every Wednesday", swims())
+    listed(m, "Swim", 18, 25)
+    dragged(m, "Swim", at(19, day=18), at(20, day=18), uid="1118T")
+    ends(m, "refused", mid, swims(), add("Swim", 19, 20, day=18), said="add a second one")
+    ends(m, "executed", mid, swims(), add("Swim", 19, 20, day=25))                # that day still ends at 6
+    assert on_day(m, "Swim", 18) == [19] and on_day(m, "Swim", 25) == [17, 19]
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])      # said of either calendar: it's one event and its copy
+def test_a_move_he_changed_by_hand_since_is_never_called_done(m, cal):
+    mid = told(m, "PT is at 11", move("PT", 11, 12, cal=cal))
+    dragged(m, "PT", at(14), at(15))
+    out = ends(m, "executed", mid, move("PT", 11, 12, cal=cal), add("Vet", 17, 18),
+               said="That message moved it before, and it was moved since")
+    assert "Already done" not in out["said"], out
+    assert m.gmail_times(PT_ID) == ("14:00", "15:00") and gmail(m, "Vet") == [("11 17", "11 18")]    # his own stays
+    ends(m, "refused", mid, move("PT", 11, 12, cal=cal), add("PT", 11, 12, cal=cal))       # as before the move ran
+
+
+def test_a_moved_event_he_deleted_is_said_to_be_off_though_its_copy_is_there(m):
+    mid = told(m, "PT is at 11", move("PT", 11, 12))
+    m.gmail.events[PT_ID]["status"] = "cancelled"
+    assert family(m, "")                                    # the copy, until the sync takes it off
+    ends(m, "executed", mid, move("PT", 11, 12), add("Vet", 17, 18), said="moved it before, and it was taken off since")
+
+
+@pytest.mark.parametrize("title, added, again, start", [
+    ("Swim", "Swim", False, (17, 30)), ("Swim", "Swim", True, (17, 0)),
+    ("Swim lesson", "Swim", False, (17, 30)), ("Swim", "Swim lesson", False, (17, 30))])
+def test_a_move_onto_what_the_message_put_there_is_refused(m, title, added, again, start):
+    """The first change added it; the one he meant was a move of the event he has."""
+    put(m, "s1", title, 15, 16)
+    first = half(added, (17, 30), (18, 30))
+    mid = told(m, "swim is tomorrow at 5:30 now", first)
+    now = written(m)
+    onto = half(title, start, (start[0] + 1, start[1]), op="move")
+    ends(m, "refused", mid, *([first] if again else []), onto, said="move another one onto it")
+    assert written(m) == now
+    ends(m, "executed", mid, off(added, dates="2026-11-12"), onto)              # the added one goes, as the words say
+    assert [x for t in {title, added} for x in gmail(m, t)] == [("12 17", "12 18")]
+
+
+def test_a_move_onto_a_day_of_the_series_the_message_added_is_refused(m):
+    put(m, "s1", "Swim", 15, 16)
+    mid = told(m, "swim is Wednesdays at 5 from the 18th", swims(day=18))
+    listed(m, "Swim", 18, 25)
+    ends(m, "refused", mid, {**move("Swim", 17, 18, day=25)}, said="move another one onto it")
+    ends(m, "executed", mid, {**move("Swim", 19, 20, day=25)})                   # beside it that evening
+
+
+def test_two_of_his_moved_to_one_time_both_go(m):
+    """"Both swims go to Friday at 5": the first was moved there by the message, not added by mistake."""
+    put(m, "s1", "Swim", 15, 16)
+    put(m, "s2", "Swim", 9, 10, day=12)
+    one = move("Swim", 17, 18, day=13)
+    mid = told(m, "both swims go to Friday at 5", one)
+    ends(m, "executed", mid, one, {**one, "dates": "2026-11-12"}, said="Already done from that message")
+    assert gmail(m, "Swim") == [("13 17", "13 18")] * 2
+
+
+def test_a_move_onto_an_added_one_with_another_name_goes_through(m):
+    put(m, "b1", "Doctor - Ben", 15, 16)
+    mid = told(m, "Ava sees the doctor Friday at 3, and so does Ben now", add("Doctor - Ava", 15, 16, day=13))
+    ends(m, "executed", mid, move("Doctor", 15, 16, day=13))                    # said short: today it is only Ben's
+    assert gmail(m, "Doctor - Ava") == gmail(m, "Doctor - Ben") == [("13 15", "13 16")]
+
+
+def test_two_children_with_one_event_name_are_refused_in_words_and_go_from_a_new_message(m):
+    """The same name on both can't be told from an add made by mistake: nothing is done, and the words say how."""
+    put(m, "b1", "Checkup", 9, 10)
+    mid = told(m, "Ava's checkup is Friday at 3, and Ben's goes there too", add("Checkup", 15, 16, day=13))
+    now = written(m)
+    both = move("Checkup", 15, 16, day=13)
+    ends(m, "refused", mid, both, said="If he wants both there, that takes a new message from him")
+    assert written(m) == now
+    ends(m, "executed", m.he_says("yes, both checkups Friday at 3"), both)
+    assert gmail(m, "Checkup") == [("13 15", "13 16")] * 2
+
+
+def test_a_move_by_the_day_it_was_on_before_is_asked_not_called_a_second_one(m):
+    put(m, "s1", "Swim", 15, 16)
+    mid = told(m, "swim is tomorrow at 5", half("Swim", (17, 0), (18, 0), op="move"))
+    ends(m, "needs_clarification", mid, half("Swim", (17, 30), (18, 30), op="move"), said="can't find Swim today")
+    put(m, "s2", "Swim", 15, 16)
+    mid = told(m, "swim is today at 5:30", half("Swim", (17, 30), (18, 30), day=11))
+    ends(m, "needs_clarification", mid, move("Swim", 17, 18), said="Which one?")                 # two that day
+
+
+def test_an_add_he_moved_to_the_day_taken_off_is_never_called_the_one_asked_for(m):
+    mid = told(m, "dentist is tomorrow", add("Dentist", 9, 10, day=12))
+    dragged(m, "Dentist", at(9), at(10))
+    out = ends(m, "already", mid, off("Dentist"), add("Dentist", 9, 10, day=12), said="other half of that swap")
+    assert "the one this asks for" not in out["said"] and gmail(m, "Dentist") == [("11 09", "11 10")], out
+
+
+@pytest.mark.parametrize("title", ["Busy (family)", "Dentist"])
+def test_the_syncs_own_block_is_not_another_of_his_by_that_name(m, title):
+    """An add done first, then the whole swap: the block a Family event has on Gmail that day changes nothing."""
+    mid = told(m, "dentist is at 4 not 9, and no errand", add("Dentist", 16, 17))
+    put(m, "x1", "Errand", 13, 14)
+    put(m, "hs1", title, 10, 11)
+    m.gmail.events["hs1"]["extendedProperties"] = {"private": {"harness": "onesync", "sync_key": "attend|family|x|"}}
+    ends(m, "executed", mid, off("Dentist"), add("Dentist", 16, 17), off("Errand"), said="is the one this asks for")
+    assert ("11 16", "11 17") in gmail(m, "Dentist") and not gmail(m, "Errand")

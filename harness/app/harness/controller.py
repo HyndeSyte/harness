@@ -63,8 +63,8 @@ CLOCK_TOLERANCE_S = 5
 SNOWFLAKE_FLOOR = datetime(2020, 1, 1).timestamp()
 BUSY_JUDGING = ("busy", "Not started: another change from that message is being judged just now, so nothing of this "
                         "was done. Hand it over again once that's settled.")
-BUSY_UNDO = ("busy", "Nothing was undone: a change from that message is being judged just now. Hand the undo over "
-                     "again once that's settled.")
+BUSY_UNDO = ("busy", "Nothing was undone: a change from that message is being judged or made just now. Hand the undo "
+                     "over again once that's settled.")
 BUSY_MOVED = ("busy", "Not started: a card, a write or an undo of that message began while this was being judged, so "
                       "nothing of this change was done. Hand it over again once that's settled.")
 
