@@ -115,6 +115,6 @@ RUN find / -xdev -type f -perm /6000 -exec chmod ug-s {} + \
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.35.15" \
+    io.hass.version="0.35.16" \
     org.opencontainers.image.title="Cain" \
     org.opencontainers.image.description="Claude Code answering a private Discord bot"

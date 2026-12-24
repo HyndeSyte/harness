@@ -70,6 +70,8 @@ import type { SigninState } from "../c1/signin-facts";
 import { HEAL_PASS_S, STOP_BOUND_S } from "./core";
 import { readWeekUsed, type WeekUsed } from "../plan-usage.ts";
 import { signinAhead, type SigninKept, usageAhead, type UsageKept } from "./ahead";
+import { relay } from "../data-upkeep";
+import { lateJobs } from "./late";
 
 const env = process.env;
 // The probe's two folders, looked at before every read or write under them (guard).
@@ -124,6 +126,8 @@ export const paths = (e: Record<string, string | undefined> = env) => {
     // in /data/c1 or, when that couldn't be written, in /run/cain. While the mode file says own, either means the App
     // has stopped his session itself (the run script's hold and breach_stop end it without rewriting the mode file).
     c1Marks: [e.PROBE_C1 ?? "/data/c1", e.PROBE_C1_RUN ?? "/run/cain"],
+    // Late cloud jobs (late.ts): Cain's file of each run, who was told of it, and the lines typed to him.
+    jobs: e.JOBS_DIR ?? "/data/jobs", late: join(D, "late.json"), relay: e.RELAY_QUEUE ?? "/data/relay.queue",
     // His session's log (session.sh's stderr): its last line goes into an exit alarm, plain and short.
     sessionLog: e.PROBE_SESSION_LOG ?? "/data/session.log",
     proc: e.PROBE_PROC ?? "/proc",
@@ -1208,6 +1212,23 @@ async function pingOnce(raw: string | undefined): Promise<boolean> {
   } catch { return false; }
 }
 
+const LATE_MENDED: { at?: number } = {};
+// stopped: as the pass just before found it (heldAt), or the App's own stopped mode.
+export function checkLate(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"]): void {
+  checkFolder(p.dir);
+  lateJobs({ now, tz, dir: p.jobs, stopped: mode === "none" || json<Hourly>(p.hourly)?.heldAt !== undefined,
+    file: p.late, write: writeWhole, mended: LATE_MENDED,
+    relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
+}
+// The checks after a pass, each on its own: one that throws is logged, once until it changes or ends, and the next still runs.
+const faults = new Map<string, string>();
+export function eachCheck(notice: PassDeps["notice"], checks: [string, () => void][], say = log): void {
+  for (const [name, run] of checks) {
+    try { run(); if (faults.delete(name)) say(`${name} works again`); }
+    catch (e) { const why = String(e).slice(0, 120); if (!onTamper(e, notice) && faults.get(name) !== why) { faults.set(name, why); say(`${name} failed: ${why}`); } }
+  }
+}
+
 if (import.meta.main) {
   const p = paths();
   const url = env.PROBE_PING_URL;
@@ -1233,8 +1254,10 @@ if (import.meta.main) {
         try { tamperCleared(p, noticeCall(p), first); } catch { /* told at the next pass */ }
         first = false;
         await look(false);
-        try { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }
-        catch (e) { if (!onTamper(e, noticeCall(p))) log(`the start count failed: ${(e as Error).name}`); }
+        eachCheck(noticeCall(p), [
+          ["the start count", () => { const m = moment(noticeCall(p), tellsCall(p)); try { checkStarts(p, now(), m); checkBoots(p, now(), m); } finally { m.flush(); } }],
+          ["the late jobs check", () => checkLate(p, Date.now(), tz, mode(), noticeCall(p))],
+        ]);
         await restOf(p, () => look(true));
       }
     } else if (cmd === "pass") {
