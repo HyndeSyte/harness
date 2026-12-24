@@ -113,6 +113,8 @@ class Devices:
         return self._row(device).get("state") == "removed"
 
     def drop(self, device: str, **over) -> None:
+        if self.is_removed(device):
+            return
         now = self.ledger.now().isoformat()
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"site_device:{device}", json.dumps(
