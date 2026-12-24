@@ -1,11 +1,8 @@
 // A message of his in Discord that gets no answer. Once a minute the link reads his DM from the oldest one still open:
 // Discord's own list is the record, so one sent while Cain's session was down is on it too. No words are kept or judged.
-//   Closed by: a bot message that is a Discord reply to it; the bot's own reaction on it; keeper.sh answered --message; or
-//   the next message of Cain's after it, when that names nothing and is from the session that runs now (since). So one
-//   answer closes the several he wrote in a row just before it.
+//   Closed by a bot message that is a Discord reply to it, or by Cain's thumbs up on it, and by nothing else: what Cain says
+//   without a reply mark may be about anything. So a miss is never quiet, and an answer without the mark may alarm him.
 //   Open 10 minutes: Cain gets one line, by id. No answer 15 minutes after that: one alarm (notice.sh, unanswered).
-//   Whether something else Cain said after it was its answer can't be told from here (said): Cain gets the line, his phone
-//   no alarm, and a day later he gets one quiet line. His phone hears only of a message Cain has been silent since.
 // Messages from his site have their own watch (site.ts answerWatch).
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -13,10 +10,9 @@ import { NOTICE } from "../capfiles";
 
 export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20 * 60_000;
 const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line to Cain is cut at 1000 characters (main.ts)
-// link: a card or notice the link posted; app: a line of the App's (alert.sh).
-export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean;
-  own?: boolean; maybe?: boolean }                     // own: a card Cain asked for, or his line not on record; maybe: a reaction, his or the plugin's
-export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean; told?: boolean; held?: boolean; late?: boolean; said?: boolean }
+// bot: a message of Cain's or the link's; app: a line the link has no record of (alert.sh). mine: Cain's thumbs up is on it.
+export interface Seen { id: string; at: number; who: "his" | "bot" | "app"; ref?: string; mine?: boolean; drill?: boolean }
+export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean; told?: boolean; held?: boolean; late?: boolean }
 export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; ending?: string; blind?: number;
   aged?: number; lost?: number }                       // let go after a day: one the alarm named, one it didn't (the first's time)
 // told: an alarm that he can't be reached stands: it waits for its end. The others end at the message's age here, and give
@@ -33,36 +29,18 @@ const idAt = (ms: number) => String((BigInt(ms) - 1420070400000n) << 22n);
 
 const least = (a: number | undefined, b: number | undefined) => (a === undefined ? b : b === undefined ? a : Math.min(a, b));
 
-// What Cain said after a message of his that doesn't name it.
-function since(id: string, list: Seen[], from: number): "closed" | "said" | "" {
-  let said = false, run = true, card = false;
-  for (const c of list) {
-    if (!older(id, c.id)) continue;
-    if (c.who === "his") { if (card) run = false; continue; }                  // a card of Cain's parts two messages of his
-    // The link's own cards and notices, and the App's lines (never a reply), say nothing and part nothing.
-    if (c.who !== "cain" && !c.own && !(c.who === "app" && c.ref)) continue;
-    said = true;
-    if (c.who !== "cain" && !c.ref) { card = true; continue; }
-    if (run && c.who === "cain" && !c.ref && c.at >= from) return "closed";
-    run = false;
-  }
-  return said ? "said" : "";
-}
 // The list after one good look: new messages of his added, answered and deleted ones off.
-export function settle(f: OwedFile, seen: Seen[], o: { now: number; since: number; closed?: (id: string) => boolean }): OwedFile {
+export function settle(f: OwedFile, seen: Seen[], now: number): OwedFile {
   const list = [...seen].sort((a, b) => (older(a.id, b.id) ? -1 : 1)), open: Record<string, Open> = {};
   let { aged, lost } = f;
   for (const m of list) {
     const r = f.open[m.id] ?? (m.who === "his" && older(f.from, m.id) ? { at: m.at, ...(m.drill ? { drill: true } : {}) } : undefined);
-    if (!r || m.mine || o.closed?.(m.id) || list.some((c) => c.who !== "his" && c.id !== m.id && c.ref === m.id)) continue;
-    const say = r.drill ? "" : since(m.id, list, o.since);                     // the alarm test ends with a reply to it alone
-    if (say === "closed") continue;
-    if (r.nudged !== undefined && o.now - r.nudged >= DROP_MS) { if (r.told) aged = least(aged, r.at); else lost = least(lost, r.at); continue; }
-    const { said: _, ...rest } = r;
-    open[m.id] = say || m.maybe ? { ...rest, said: true } : rest;
+    if (!r || m.mine || list.some((c) => c.who !== "his" && c.id !== m.id && c.ref === m.id)) continue;
+    if (r.nudged !== undefined && now - r.nudged >= DROP_MS) { if (r.told) aged = least(aged, r.at); else lost = least(lost, r.at); continue; }
+    open[m.id] = r;
   }
   const newest = list.at(-1)?.id ?? f.from;
-  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: o.now, open, ...(aged !== undefined ? { aged } : {}), ...(lost !== undefined ? { lost } : {}), ...(f.ending ? { ending: f.ending } : {}) };
+  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: now, open, ...(aged !== undefined ? { aged } : {}), ...(lost !== undefined ? { lost } : {}), ...(f.ending ? { ending: f.ending } : {}) };
 }
 // What is due now. Ages count to the last good look, so nothing is told on an old one (stale: the last look failed).
 export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; up: Up; stale?: boolean }): { f: OwedFile; nudge: string[]; due: Open[]; raise?: "due" | "blind"; clear?: boolean } {
@@ -75,20 +53,19 @@ export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; 
   }
   out.nudge = Object.keys(open).filter((id) => !o.stale && open[id].nudged === undefined && f.looked - open[id].at >= NUDGE_MS).slice(0, LINE_IDS);
   for (const r of rows) if (o.hold && r.nudged !== undefined && o.now - r.at < HOLD_MS[o.hold]) { r.nudged = o.now; r.held = true; delete r.late; } else delete r.held;
-  out.due = rows.filter((r) => !o.stale && !r.said && r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS);
+  out.due = rows.filter((r) => !o.stale && r.nudged !== undefined && f.looked - r.nudged >= AFTER_NUDGE_MS);
   for (const id of out.nudge) open[id].nudged = o.now;
   if (out.due.length) {
-    const told = rows.filter((r) => r.told);
-    if (o.up === "due" && (!told.length || told.some((r) => !r.said))) return out;
-    // Cain has spoken since the ones the standing alarm is about: this one is news, and they end with a quiet line.
-    for (const r of told) if (r.said) delete r.told;
+    if (o.up === "due" && out.due.every((r) => r.told)) return out;
+    // One alarm for all Cain was handed by now, so several in a row make one. A later one is news, and is told anew.
+    out.due = rows.filter((r) => r.nudged !== undefined && !r.held);
     return { ...out, raise: "due" };
   }
   if (o.now - Math.max(f.looked, Math.min(o.start, f.blind ?? o.start)) >= BLIND_MS) return o.up ? out : { ...out, raise: "blind" };
-  return o.up && !rows.some((r) => f.looked - r.at >= NUDGE_MS && (!r.said || r.told)) ? { ...out, clear: true } : out;
+  return o.up && !rows.some((r) => f.looked - r.at >= NUDGE_MS) ? { ...out, clear: true } : out;
 }
 
-// reactions: whether a thumbs up would close it (thumbCounts), so it is never asked for in vain.
+// reactions: whether a thumbs up would close it (thumbs), so it is never asked for in vain.
 export function nudgeLine(ids: string[], open: Record<string, Open>, reactions: boolean): string {
   const real = ids.filter((id) => !open[id]?.drill), test = ids.filter((id) => open[id]?.drill);
   return [real.length ? `No answer of yours is on ${real.length > 1 ? "these messages" : "this message"} of his in Discord: ${real.join(", ")}. Read ${real.length > 1 ? "each" : "it"} there, `
@@ -99,7 +76,7 @@ export function nudgeLine(ids: string[], open: Record<string, Open>, reactions: 
 }
 const when = (at: number, now: number, tz?: string) =>
   new Date(at).toLocaleString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz, ...(now - at > 12 * 3600_000 ? { weekday: "long" } : {}) }).replace(/\u202f/g, " ");
-export const lostLine = (at: number, now: number, tz?: string) => `Cain's App saw no clear answer to your message from ${when(at, now, tz)}, and has stopped waiting for one.`;
+export const lostLine = (at: number, now: number, tz?: string) => `Cain's App saw no answer to your message from ${when(at, now, tz)}, and has stopped waiting for one.`;
 export function dueCause(due: Open[], now: number, tz?: string): string {
   const real = due.filter((r) => !r.drill).map((r) => r.at);
   if (!real.length) return "this is a test of the alarm for a message without an answer, and there is nothing for you to do";
@@ -125,29 +102,26 @@ export function holdNow(p: { notices: string; stuck: string; hourly: string }, n
   if (h?.busy && Math.abs(now - at) < 11 * 60_000) return "working";
   return up(LOOP) ? "loop" : "";
 }
-// When the session that runs now connected (discord/broker-main.ts); none runs: nothing counts as having reached it.
-export const sinceNow = (state: string): number => { const m = /^connected (\d+)$/.exec(read(state).trim()); return m ? Number(m[1]) * 1000 : Infinity; };
-// The reaction the plugin puts on every message by itself (ackReaction), "" for none: any other of the bot's is Cain's.
-// null: that can't be read, or isn't a plain emoji.
-export function pluginReaction(access: string): string | null {
+// Whose the bot's thumbs up is: the plugin's, if it puts one on every message by itself (ackReaction); unknown, if that
+// can't be read or isn't a plain emoji. Only when it is surely Cain's does it count.
+export type Thumbs = "Cain's" | "the plugin's" | "unknown";
+export function thumbs(access: string): Thumbs {
   const a = json(access), k = a && typeof a === "object" && !Array.isArray(a) ? a.ackReaction ?? "" : null;
-  return typeof k === "string" && !/[ -~]/.test(k) ? k.replace(/\ufe0f/g, "") : null;
+  return typeof k !== "string" || /[ -~]/.test(k) ? "unknown" : k.startsWith("👍") ? "the plugin's" : "Cain's";
 }
-export const thumbCounts = (plugin: string | null) => plugin !== null && plugin !== "👍";
 
 export const noticeExit = async (...args: string[]): Promise<number> =>
   Bun.spawn(["timeout", "-k", "2", "40", NOTICE, ...args], { stdout: "inherit", stderr: "inherit" }).exited;
 export interface OwedDeps {
-  look: (after: string, plugin: string | null) => Promise<{ seen: Seen[]; cut?: boolean }>;   // his DM after an id (core.ts dmAfter)
-  reactions: () => string | null;                      // pluginReaction
-  closed: (id: string) => boolean;                     // keeper.sh answered named it
+  look: (after: string, thumbs: boolean) => Promise<{ seen: Seen[]; cut?: boolean }>;   // his DM after an id (core.ts dmAfter)
+  thumbs: () => Thumbs;
   notice: (...args: string[]) => Promise<number>;      // notice.sh, its exit
   relay: (text: string) => void; save: (body: string) => void; now: () => number; mono?: () => number; log: (line: string) => void; tz?: string;
-  paths: { file: string; drill: string; notices: string; stuck: string; hourly: string; session: string };
+  paths: { file: string; drill: string; notices: string; stuck: string; hourly: string };
 }
 export class Owed {
   private f: OwedFile; private start: number; private failing = false; private tried = ""; private again = 0;
-  private clock: number; private kept = ""; private looking?: Promise<void>; private sayAfter = 0;
+  private clock: number; private kept = ""; private looking?: Promise<void>; private sayAfter = 0; private thumbs: Thumbs = "Cain's";
   constructor(private d: OwedDeps) {
     this.start = d.now(); this.clock = this.start - this.mono();
     const fresh: OwedFile = { v: 1, from: idAt(this.start), looked: this.start, open: {} };
@@ -187,7 +161,11 @@ export class Owed {
   private async lookNow(): Promise<void> {
     const { d } = this, ids = Object.keys(this.f.open).sort((a, b) => (older(a, b) ? -1 : 1));
     let seen: Seen[], cut: boolean | undefined;
-    try { ({ seen, cut } = await d.look(ids.length ? String(BigInt(ids[0]) - 1n) : this.f.from, d.reactions())); }
+    const thumbs = d.thumbs();
+    if (thumbs !== this.thumbs) d.log(thumbs === "Cain's" ? "a thumbs up of the bot's counts as Cain's answer again"
+      : `no reaction counts as Cain's answer: ${thumbs === "unknown" ? "whether the Discord plugin reacts by itself (ackReaction) can't be read" : "the Discord plugin puts a thumbs up on every message by itself (ackReaction)"}`);
+    this.thumbs = thumbs;
+    try { ({ seen, cut } = await d.look(ids.length ? String(BigInt(ids[0]) - 1n) : this.f.from, thumbs === "Cain's")); }
     catch (e) {
       if (!this.failing) d.log(`can't read his DM for messages without an answer: ${String(e).slice(0, 80)}; tried again each minute`);
       this.failing = true; this.f.blind ??= d.now(); this.keep(); return;
@@ -197,7 +175,7 @@ export class Owed {
     if (this.jumped()) return;
     this.drill(seen);
     const was = this.f;
-    this.f = settle(was, seen, { now: d.now(), since: sinceNow(d.paths.session), closed: d.closed });
+    this.f = settle(was, seen, d.now());
     for (const m of seen) if (m.who === "his" && !was.open[m.id] && older(was.from, m.id)) d.log(`his message ${m.id} ${this.f.open[m.id] ? "waits for an answer" : "is answered"}`);
     if (cut) {
       d.log("over 1000 messages in his DM since the last look: only the newest 100 were looked at, not the older ones");
@@ -225,7 +203,7 @@ export class Owed {
     // Nothing is said of a message on a look a minute old: he may have been answered since.
     if (!fresh && (j.nudge.length || j.raise === "due")) { await this.look(); return this.judge(true); }
     if (j.nudge.length) {
-      d.relay(nudgeLine(j.nudge, j.f.open, thumbCounts(d.reactions())));           // a throw leaves them for the next minute (every logs it)
+      d.relay(nudgeLine(j.nudge, j.f.open, d.thumbs() === "Cain's"));           // a throw leaves them for the next minute (every logs it)
       d.log(`handed to Cain again, no answer after 10 minutes: ${j.nudge.join(", ")}`);
     }
     if (JSON.stringify(j.f) !== JSON.stringify(this.f)) { this.f = j.f; this.keep(); }
@@ -241,26 +219,23 @@ export class Owed {
       else { this.f.ending = end; if (end === "unansweredold") this.f.aged = least(this.f.aged, aged); }
       this.keep();
     }
-    // One let go that no alarm named: one quiet line, never his phone's alarm, since Cain may have answered it.
+    // One let go that no alarm named: one quiet line.
     if (this.f.lost !== undefined && now >= this.sayAfter) {
       const at = this.f.lost;
       delete this.f.lost;
       if (await d.notice("say", lostLine(at, now, d.tz), "quiet")) { this.f.lost = least(this.f.lost, at); this.sayAfter = now + RETRY_MS; }
       this.keep();
     }
-    // Which messages the alarm is about, once each, also one that joins while it stands: notice.sh's own line doesn't say.
-    const name = (what: string) => {
-      for (const [id, r] of Object.entries(this.f.open)) if (j.due.includes(j.f.open[id]) && !r.told) {
-        r.told = true;
-        d.log(`alarm ${what} at ${new Date(now).toISOString()}: no answer to ${r.drill ? "the alarm test's line" : "his message"} ${id} of ${new Date(r.at).toISOString()}`);
-      }
-      this.keep();
-    };
-    if (!j.raise) { if (!this.failing) this.tried = ""; name("still up"); return; }
+    if (!j.raise) { if (!this.failing) this.tried = ""; return; }
     if (this.tried === j.raise && now < this.again) return;
     const rc = await d.notice("tell", "unanswered", j.raise === "due" ? dueCause(j.due, now, d.tz) : BLIND);
     // 75, its lock busy: nothing went, again in a minute. Any other failure may have gone out.
     this.tried = j.raise; this.again = now + (rc === 75 ? 0 : RETRY_MS);
-    if (rc <= 1) name("raised");
+    // Which messages the alarm is about, once each: notice.sh's own line doesn't say.
+    if (rc <= 1) for (const [id, r] of Object.entries(this.f.open)) if (j.due.includes(j.f.open[id]) && !r.told) {
+      r.told = true;
+      d.log(`alarm raised at ${new Date(now).toISOString()}: no answer to ${r.drill ? "the alarm test's line" : "his message"} ${id} of ${new Date(r.at).toISOString()}`);
+    }
+    this.keep();
   }
 }

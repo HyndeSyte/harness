@@ -4,21 +4,21 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dueCause, holdNow, judge, LOOP, lostLine, nudgeLine, Owed, type OwedFile, pluginReaction, type Seen, settle, sinceNow, standing, thumbCounts, TOLD } from "../rootfs/opt/cain/link/owed";
+import { dueCause, holdNow, judge, LOOP, lostLine, nudgeLine, Owed, type OwedFile, type Seen, settle, standing, thumbs, type Thumbs, TOLD } from "../rootfs/opt/cain/link/owed";
 import { BOT, DM, HOUR, MIN, rig } from "./link-rig";
 
 const T0 = 1_700_000_000_000;                         // a made-up day
 const id = (min: number, n = 0) => String(((BigInt(T0 + min * MIN) - 1420070400000n) << 22n) + BigInt(n));
 const his = (m: number, x: Partial<Seen> = {}): Seen => ({ id: id(m), at: T0 + m * MIN, who: "his", ...x });
-const cain = (m: number, x: Partial<Seen> = {}): Seen => ({ id: id(m), at: T0 + m * MIN, who: "cain", ...x });
+const cain = (m: number, x: Partial<Seen> = {}): Seen => ({ id: id(m), at: T0 + m * MIN, who: "bot", ...x });
 // The minutes as they pass: a look (unless the chat can't be read), then the judge.
 // line: to Cain; due, blind: his phone; quiet: the line a day later about one no alarm named.
-const run = (msgs: Seen[], until: number, o: { since?: number; hold?: (m: number) => "" | "told" | "healing" | "loop" | "working"; blind?: (m: number) => boolean; closed?: (id: string, m: number) => boolean } = {}) => {
+const run = (msgs: Seen[], until: number, o: { hold?: (m: number) => "" | "told" | "healing" | "loop" | "working"; blind?: (m: number) => boolean } = {}) => {
   let f: OwedFile = { v: 1, from: id(-1), looked: T0, open: {} }, up: "" | "due" | "blind" = "";
   const ev: string[] = [];
   for (let m = 0; m <= until; m++) {
     const now = T0 + m * MIN;
-    if (!o.blind?.(m)) f = settle(f, msgs.filter((x) => x.at <= now), { now, since: T0 + (o.since ?? -1) * MIN, closed: (x) => !!o.closed?.(x, m) });
+    if (!o.blind?.(m)) f = settle(f, msgs.filter((x) => x.at <= now), now);
     const j = judge(f, { now, start: T0, hold: o.hold?.(m) ?? "", up });
     f = j.f;
     if (j.nudge.length) ev.push(`line${j.nudge.length}@${m}`);
@@ -32,101 +32,47 @@ const run = (msgs: Seen[], until: number, o: { since?: number; hold?: (m: number
 const LOUD = ["line1@10", "due@25"];
 
 describe("what closes a message of his, and nothing else does", () => {
-  test("a reply of Cain's to it, a reaction of the bot's, answered, or a later reply that names nothing", () => {
+  test("a reply of Cain's to it, a card as a reply to it, or his thumbs up", () => {
     expect(run([his(0)], 60)).toEqual(LOUD);
     expect(run([his(0), cain(5, { ref: id(0) })], 60)).toEqual([]);
-    expect(run([his(0), cain(5, { who: "link", ref: id(0) })], 60)).toEqual([]);      // a card or an ask, as a reply to it
+    expect(run([his(0), cain(5, { who: "app", ref: id(0) })], 60)).toEqual([]);       // not in the link's record yet
     expect(run([his(0, { mine: true })], 60)).toEqual([]);
-    expect(run([his(0)], 60, { closed: (x, m) => x === id(0) && m >= 5 })).toEqual([]);
-    expect(run([his(0), cain(5)], 60)).toEqual([]);
   });
-  test("the App's own notice, a card the link sent by itself and an earlier reply close nothing", () => {
+  test("a line that doesn't name it leaves it open: before the line to Cain, after it, just before the alarm, or many", () => {
+    for (const m of [-0.5, 1, 5, 11, 24]) expect([m, run([his(0), cain(m)], 60)]).toEqual([m, LOUD]);
+    expect(run([his(0), ...Array.from({ length: 20 }, (_, i) => cain(i + 1))], 60)).toEqual(LOUD);
     expect(run([his(0), cain(5, { who: "app" })], 60)).toEqual(LOUD);
-    expect(run([his(0), cain(5, { who: "link" })], 60)).toEqual(LOUD);
-    expect(run([cain(-0.5), his(0)], 60)).toEqual(LOUD);
+    // Nor does it end the alarm.
+    expect(run([his(0), cain(30), cain(40, { ref: id(0) })], 60)).toEqual([...LOUD, "clear@40"]);
   });
-  test("a reply that names one closes that one only; three in a row, all closed by one that names none", () => {
-    expect(run([his(0), his(1), cain(5, { ref: id(1) })], 60)).toEqual(["line1@10"]);
-    expect(run([his(0), his(1), his(2), cain(5)], 60)).toEqual([]);
-    expect(run([his(0), his(1), his(2)], 60)).toEqual(["line1@10", "line1@11", "line1@12", "due@25"]);   // one alarm for all
-  });
-  test("an answer that names nothing closes his newest messages in a row, never an older one", () => {
-    // Several short ones, then one answer: none is left, also with a line of the App's among them.
-    expect(run([his(0), his(1), his(1, { id: id(1, 1) }), his(4), cain(6)], 90)).toEqual([]);
-    expect(run([his(0), cain(1, { who: "app" }), his(2), cain(4)], 90)).toEqual([]);
-    // However slow it is, and however long the row was.
-    expect(run([his(0), his(9), cain(11)], 90)).toEqual(["line1@10"]);
-    expect(run([his(0), his(40), cain(41)], 90)).toEqual([...LOUD, "clear@41"]);
-    // One from before Cain last said or showed something stays open, and Cain has it by id.
-    expect(run([his(0), his(3), cain(4, { ref: id(3) }), cain(5)], 60)).toEqual(["line1@10"]);
-    expect(run([his(0), cain(1, { who: "link", own: true }), his(2), cain(4)], 60)).toEqual(["line1@10"]);
-  });
-  test("a card, then an answer that names nothing: closed, whoever's card it was", () => {
-    for (const own of [true, false]) expect(run([his(0), cain(3, { who: "link", own }), cain(4)], 60)).toEqual([]);
-    // The link's own card or confirmation parts nothing.
-    expect(run([his(0), cain(1, { who: "link" }), his(2), cain(4)], 60)).toEqual([]);
-    expect(run([his(0), cain(1, { who: "link", ref: id(-9) }), cain(4)], 60)).toEqual([]);
-  });
-  test("an answer counts by its own time: from the session that runs now, also to a message sent while he was down", () => {
-    expect(run([his(0), cain(5)], 60, { since: 3 })).toEqual([]);
-    expect(run([his(0), cain(5)], 60, { since: 6 })).toEqual(["line1@10"]);
-    expect(run([his(0), cain(5, { ref: id(0) })], 60, { since: 6 })).toEqual([]);
+  test("a reply that names one closes that one only; three in a row make one alarm", () => {
+    expect(run([his(0), his(1), cain(5, { ref: id(1) })], 60)).toEqual(LOUD);
+    expect(run([his(0), his(1), his(2)], 60)).toEqual(["line1@10", "line1@11", "line1@12", "due@25"]);
+    expect(run([his(0), his(1), his(2), ...[0, 1, 2].map((m) => cain(12 + m, { ref: id(m) }))], 60)).toEqual(["line1@10", "line1@11", "line1@12"]);
   });
   test("one he took back is off the list", () => {
-    const f = settle({ v: 1, from: id(-1), looked: T0, open: {} }, [his(0), his(1)], { now: T0, since: 0 });
-    expect(Object.keys(settle(f, [his(1)], { now: T0 + MIN, since: 0 }).open)).toEqual([id(1)]);
+    const f = settle({ v: 1, from: id(-1), looked: T0, open: {} }, [his(0), his(1)], T0);
+    expect(Object.keys(settle(f, [his(1)], T0 + MIN).open)).toEqual([id(1)]);
   });
-});
-
-// Every way to answer him, and every way to miss him, that the link can meet (discord-owed-proof.md has the table).
-describe("his phone never says an answered message has no answer", () => {
-  const phone = (ev: string[]) => ev.filter((x) => /^(due|blind)/.test(x));
-  const cases: [string, Seen[], Parameters<typeof run>[2]?][] = [
-    ["a reply to it, late", [his(0), cain(24, { ref: id(0) })]],
-    ["an answer that names nothing, late", [his(0), cain(24)]],
-    ["the last of three in a row, named", [his(0), his(1), his(2), cain(12, { ref: id(2) })]],
-    ["two answers, only the second bare", [his(0), his(1), cain(5, { ref: id(1) }), cain(6)]],
-    ["a question of Cain's on a card", [his(0), cain(5, { who: "link", own: true })]],
-    ["a card, then his next message and its answer", [his(0), cain(1, { who: "link", own: true }), his(2), cain(4)]],
-    ["bare, just before a restart of Cain's", [his(0), cain(5)], { since: 6 }],
-    ["bare, the running session not known", [his(0), cain(5)], { since: Infinity }],
-    ["his reply not yet in the link's record, naming another", [his(0), his(1), cain(5, { who: "app", ref: id(1) })]],
-    ["bare, not in the link's record", [his(0), cain(5, { who: "app", own: true })]],
-    ["a reaction that may be the plugin's", [his(0, { maybe: true })]],
-    ["answered while the chat couldn't be read", [his(0), cain(20)], { blind: (m) => m >= 11 && m < 28 }],
-    ["answered during a long job", [his(0), cain(90)], { hold: (m) => (m < 90 ? "working" : "") }],
-  ];
-  for (const [what, msgs, o] of cases) test(what, () => { expect(phone(run(msgs, 300, o))).toEqual([]); });
-  test("what can't be told is told to Cain once, and to him in one quiet line a day later", () => {
-    expect(run([his(0), his(1), cain(5, { ref: id(1) })], 1600)).toEqual(["line1@10", "quiet@1450"]);
-    expect(lostLine(Date.UTC(2026, 0, 13, 20, 12), Date.UTC(2026, 0, 14, 20, 30), "America/New_York")).toBe("Cain's App saw no clear answer to your message from Tuesday 3:12 PM, and has stopped waiting for one.");
-  });
-  test("said after the alarm, it ends nothing and starts nothing; and it never keeps up an alarm about the chat", () => {
-    expect(run([his(0), his(30), cain(35, { ref: id(30) })], 1600)).toEqual([...LOUD, "old@1450"]);
-    expect(run([his(0), his(1), cain(5, { ref: id(1) })], 120, { blind: (m) => m >= 12 && m < 50 })).toEqual(["line1@10", "blind@31", "clear@50"]);
-  });
-  test("an alarm left standing for one he may have been answered on doesn't hide the next real one", () => {
-    expect(run([his(0), his(30), cain(35, { ref: id(30) }), his(100)], 1600)).toEqual([...LOUD, "line1@110", "due@125", "quiet@1450", "old@1550"]);
-    expect(run([his(0), his(30), cain(35, { ref: id(30) }), his(100), cain(130, { ref: id(100) })], 200)).toEqual([...LOUD, "line1@110", "due@125", "clear@130"]);
-  });
-  test("the alarm test isn't ended by other talk of Cain's, only by a reply to its line", () => {
+  test("the alarm test ends with a reply to its line, not with other talk", () => {
     const t = his(0, { drill: true });
-    expect(run([t, cain(3), cain(8, { who: "link", own: true })], 60)).toEqual(LOUD);
-    expect(run([t, cain(30, { ref: id(0) })], 60)).toEqual([...LOUD, "clear@30"]);
+    expect(run([t, cain(3), cain(30, { ref: id(0) })], 60)).toEqual([...LOUD, "clear@30"]);
   });
 });
 
 describe("when it speaks", () => {
   test("an answer at 12 minutes: one line, no alarm; at 30: one alarm, then its end", () => {
-    expect(run([his(0), cain(12)], 90)).toEqual(["line1@10"]);
-    expect(run([his(0), cain(30)], 90)).toEqual([...LOUD, "clear@30"]);
+    expect(run([his(0), cain(12, { ref: id(0) })], 90)).toEqual(["line1@10"]);
+    expect(run([his(0), cain(30, { ref: id(0) })], 90)).toEqual([...LOUD, "clear@30"]);
   });
   test("a line to Cain names at most 12; the rest go the next minute", () => {
     expect(run(Array.from({ length: 14 }, (_, i) => his(0, { id: id(0, i) })), 20)).toEqual(["line12@10", "line2@11"]);
   });
-  test("one alarm for the whole stretch, and the next stretch gets its own", () => {
-    expect(run([his(0), his(40), cain(60)], 200)).toEqual([...LOUD, "line1@50", "clear@60"]);
-    expect(run([his(0), cain(30), his(100)], 130)).toEqual([...LOUD, "clear@30", "line1@110", "due@125"]);
+  test("one alarm for all Cain was handed by then; a later one is told anew, also while the alarm stands", () => {
+    expect(run([his(0), his(40), cain(60, { ref: id(0) }), cain(61, { ref: id(40) })], 200)).toEqual([...LOUD, "line1@50", "clear@61"]);
+    expect(run([his(0), his(40), cain(45, { ref: id(0) })], 200)).toEqual([...LOUD, "clear@45", "line1@50", "due@65"]);
+    expect(run([his(0), his(40)], 200)).toEqual([...LOUD, "line1@50", "due@65"]);
+    expect(run([his(0), cain(30, { ref: id(0) }), his(100)], 130)).toEqual([...LOUD, "clear@30", "line1@110", "due@125"]);
   });
   test("a day after he was handed it the App stops waiting, and says that, never that he answered", () => {
     expect(run([his(0)], 1500)).toEqual([...LOUD, "old@1450"]);
@@ -149,7 +95,7 @@ describe("when it speaks", () => {
     expect(run([his(0)], 90, { hold: () => "healing" })).toEqual(["line1@10", "due@44"]);
   });
   test("a job of his longer than 25 minutes sets nothing off; one that never ends does, once the message is 2 hours old", () => {
-    expect(run([his(0), cain(61)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10"]);
+    expect(run([his(0), cain(61, { ref: id(0) })], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10"]);
     expect(run([his(0)], 200, { hold: (m) => (m < 60 ? "working" : "") })).toEqual(["line1@10", "due@74"]);
     expect(run([his(0)], 200, { hold: () => "working" })).toEqual(["line1@10", "due@134"]);
     // It stands already when a job starts: said once.
@@ -209,14 +155,12 @@ describe("what the App keeps on disk", () => {
     expect(hourly({ busy: s - 3000, grew: s - 60 }, 12)).toBe("");     // the probe has stopped
     writeFileSync(p.hourly, "{ damaged"); expect(holdNow(p, now)).toBe("");
   });
-  test("the session's connection, and whether a reaction is Cain's: what can't be read never counts for an answer", () => {
-    const d = dir(), p = join(d, "f");
-    expect([sinceNow(p), pluginReaction(p)]).toEqual([Infinity, null]);
-    writeFileSync(p, "connected 1700000000\n"); expect(sinceNow(p)).toBe(T0);
-    for (const t of ["down 1700000000\n", "server-down 1700000000\n", "connected\n"]) { writeFileSync(p, t); expect(sinceNow(p)).toBe(Infinity); }
-    for (const [t, k, thumb] of [["{}", "", true], ['{"ackReaction":""}', "", true], ['{"ackReaction":"👀"}', "👀", true], ['{"ackReaction":"👍"}', "👍", false],
-      ['{"ackReaction":"<:a:1>"}', null, false], ['{"ackReaction":true}', null, false], ["[]", null, false], ["{ damaged", null, false]] as const) {
-      writeFileSync(p, t); expect([t, pluginReaction(p), thumbCounts(pluginReaction(p))]).toEqual([t, k, thumb]);
+  test("whose the bot's thumbs up is: the plugin's, or not known, never counts for an answer", () => {
+    const p = join(dir(), "f");
+    expect(thumbs(p)).toBe("unknown");
+    for (const [t, whose] of [["{}", "Cain's"], ['{"ackReaction":""}', "Cain's"], ['{"ackReaction":"👀"}', "Cain's"], ['{"ackReaction":"👍"}', "the plugin's"], ['{"ackReaction":"👍🏽"}', "the plugin's"],
+      ['{"ackReaction":"<:a:1>"}', "unknown"], ['{"ackReaction":true}', "unknown"], ["[]", "unknown"], ["{ damaged", "unknown"]] as const) {
+      writeFileSync(p, t); expect([t, thumbs(p)]).toEqual([t, whose]);
     }
   });
 });
@@ -227,6 +171,7 @@ test("the words: plain, no ids to him, the right day, and each kind of line", ()
   expect(dueCause([{ at: at + MIN }, { at }], at + 25 * HOUR, tz)).toBe("Cain hasn't answered 2 of your messages, the first from Tuesday 3:12 PM, and handing it to him again didn't help");
   expect(dueCause([{ at: at - HOUR, drill: true }, { at }], at + 25 * MIN, tz)).toContain("your message from 3:12 PM");
   expect(dueCause([{ at, drill: true }], at, tz)).toStartWith("this is a test");
+  expect(lostLine(at, at + 25 * HOUR, tz)).toBe("Cain's App saw no answer to your message from Tuesday 3:12 PM, and has stopped waiting for one.");
   const many = Array.from({ length: 12 }, (_, i) => id(i)), open = Object.fromEntries(many.map((x) => [x, { at }]));
   const line = nudgeLine(many, open, true);
   expect(line.length).toBeLessThan(1000);                                              // main.ts cuts a line there
@@ -239,14 +184,13 @@ test("the words: plain, no ids to him, the right day, and each kind of line", ()
 });
 
 // The watch itself over the fake Discord, its files real, notice.sh a stand-in that keeps the group's state.
-function watch(o: { rc?: () => number; r?: ReturnType<typeof rig>; reactions?: () => string | null } = {}) {
+function watch(o: { rc?: () => number; r?: ReturnType<typeof rig>; thumbs?: () => Thumbs } = {}) {
   const r = o.r ?? rig(), dir = mkdtempSync(join(tmpdir(), "owed-")), notices = join(dir, "n");
   mkdirSync(notices);
-  const paths = { file: join(dir, "owed.json"), drill: join(dir, "owed-drill"), notices, stuck: join(dir, "stuck.json"), hourly: join(dir, "hourly.json"), session: join(dir, "discord.state") };
-  writeFileSync(paths.session, `connected ${Math.floor(r.t.now / 1000) - 60}\n`);
+  const paths = { file: join(dir, "owed.json"), drill: join(dir, "owed-drill"), notices, stuck: join(dir, "stuck.json"), hourly: join(dir, "hourly.json") };
   const told: string[][] = [], logs: string[] = [], skew = { ms: 0 };
   const deps = {
-    look: (after: string, plugin: string | null) => r.link.dmAfter(after, plugin), reactions: () => (o.reactions ? o.reactions() : ""), mono: () => r.t.now - skew.ms, closed: (x: string) => r.link.named(x),
+    look: (after: string, thumbs: boolean) => r.link.dmAfter(after, thumbs), thumbs: () => o.thumbs?.() ?? "Cain's", mono: () => r.t.now - skew.ms,
     notice: async (...a: string[]) => {
       told.push(a);
       const rc = o.rc?.() ?? 0;
@@ -277,24 +221,16 @@ describe("the watch over his DM", () => {
     // The control: his words were there to be read.
     expect(JSON.stringify(w.r.posted)).toContain("zanzibar");
   });
-  test("Cain's reply that names nothing closes it, by its id in the link's record; the App's line doesn't", async () => {
-    const w = watch(); w.r.his("hello");
-    const line = { id: w.r.snowflake(), content: "**A notice**", components: [], author: { id: BOT } };
-    w.r.posted[line.id] = line;
-    await w.pass(3);
-    expect(Object.keys(w.kept().open).length).toBe(1);
-    await w.r.link.reply({ text: "Hello back." });
-    await w.pass(40);
-    expect([w.kept().open, lines(w), w.told]).toEqual([{}, [], []]);
-  });
-  test("a bot line that isn't on record is Cain's unless the App marked it as its own", async () => {
-    for (const [flags, phone] of [[0, 0], [4, 1], [4100, 1]] as const) {
-      const w = watch(); w.r.his("hello");
-      const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "Hi.", flags, components: [], author: { id: BOT } };
-      await w.pass(40); expect([flags, w.told.length, lines(w).length]).toEqual([flags, phone, 1]);
-    }
-    // The App's own sender does mark it, loud or quiet.
-    expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/alert.sh"), "utf8")).toMatch(/^flags=4; \[ "\$\{2:-\}" = quiet \] && flags=4100$/m);
+  test("a line of Cain's about something else never quiets it: after the line to him, after a restart, on record or not", async () => {
+    const w = watch(), m = w.r.his("hello"); await w.pass(12);
+    await w.r.link.reply({ text: "The plumber wrote back." }); await w.pass(2);
+    w.restart(); await w.r.link.reply({ text: "I'm back." });
+    await w.r.link.ask({ text: "Tuesday or Friday?", options: ["Tuesday", "Friday"], item: "none" });
+    const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "**A notice**", components: [], author: { id: BOT } };
+    await w.pass(16);
+    expect([lines(w).length, w.told.map((t) => t[0])]).toEqual([1, ["tell"]]);
+    await w.r.link.reply({ text: "Hello back.", replyTo: m.id }); await w.pass(2);
+    expect([w.kept().open, w.told.at(-1)]).toEqual([{}, ["clear", "unanswered"]]);
   });
   test("a copy of a message from his site is skipped, and so is a pin of his", async () => {
     let copy = "";
@@ -305,36 +241,33 @@ describe("the watch over his DM", () => {
     await w.pass(40);
     expect([w.kept().open, w.told]).toEqual([{}, []]);
   });
-  test("answered --message closes it, also when his tap had closed the question; one that is refused doesn't", async () => {
-    const w = watch(), early = w.r.his("before it");
+  test("answered --message closes nothing here: a wrong id never quiets one", async () => {
+    const w = watch();
     await w.r.link.ask({ text: "Want me to draft it?", options: ["Draft it"], item: "P900", question: "Q1" });
-    const m = w.r.his("the second one");
-    await w.pass(2);
-    await expect(w.r.link.answered({ item: "P900", question: "Q1", message: early.id })).rejects.toThrow("came before");
-    expect([w.r.link.named(early.id), w.r.link.named(m.id)]).toEqual([false, false]);
+    const m = w.r.his("something else"); await w.pass(2);
     expect((await w.r.link.answered({ item: "P900", question: "Q1", message: m.id })).status).toBe("closed");
-    const again = w.r.his("yes, that one");
-    expect((await w.r.link.answered({ item: "P900", question: "Q1", message: again.id })).status).toBe("none open");
-    expect([w.r.link.named(m.id), w.r.link.named(again.id)]).toEqual([true, true]);
-    await w.pass(40);
-    expect(Object.keys(w.kept().open)).toEqual([early.id]);
+    await w.pass(1); expect(Object.keys(w.kept().open)).toEqual([m.id]);
   });
-  test("the bot's own reaction closes it, someone else's doesn't", async () => {
-    const w = watch(), a: any = w.r.his("a"), b: any = w.r.his("b");
-    a.reactions = [{ me: true, emoji: { name: "👍" } }]; b.reactions = [{ me: false, emoji: { name: "👍" } }];
+  test("Cain's thumbs up closes it; another reaction or someone else's doesn't", async () => {
+    const w = watch(), a: any = w.r.his("a"), b: any = w.r.his("b"), c: any = w.r.his("c"), up = (me: boolean, name: string) => [{ me, emoji: { name } }];
+    a.reactions = up(true, "👍🏽"); b.reactions = up(false, "👍"); c.reactions = up(true, "👀");
     await w.pass(2);
-    expect(Object.keys(w.kept().open)).toEqual([b.id]);
-    // Not the one the plugin puts on by itself; when that can't be read, it may be.
-    const seen = async (plugin: string | null) => (await w.r.link.dmAfter(String(BigInt(a.id) - 1n), plugin)).seen.filter((x) => x.id === a.id).map((x) => [x.mine, x.maybe])[0];
-    expect([await seen("👍"), await seen("👀"), await seen(null)]).toEqual([[undefined, undefined], [true, undefined], [undefined, true]]);
+    expect(Object.keys(w.kept().open).sort()).toEqual([b.id, c.id].sort());
   });
-  test("a card Cain asked for is told from one the link sent by itself, and his phone stays quiet after it", async () => {
-    const w = watch(), m = w.r.his("can you book the plumber");
-    await w.r.link.ask({ text: "Tuesday or Friday?", options: ["Tuesday", "Friday"], item: "none" });
-    const notice = w.r.snowflake(); w.r.posted[notice] = { id: notice, content: "", flags: 4100, components: [], author: { id: BOT } };
-    const seen = async () => (await w.r.link.dmAfter(m.id, "")).seen.map((x) => [x.who, x.own]).sort();
-    expect(await seen()).toEqual([["app", undefined], ["link", true]]);
-    await w.pass(60); expect([w.told, lines(w).length]).toEqual([[], 1]);
+  test("whose the thumbs up is can't be read: none counts, his message and the alarm test alarm, and the log says it once", async () => {
+    for (const drill of [false, true]) {
+      let whose: Thumbs = "unknown";
+      const w = watch({ thumbs: () => whose }); let m: any;
+      if (drill) {
+        writeFileSync(w.paths.drill, ""); utimesSync(w.paths.drill, w.r.t.now / 1000, w.r.t.now / 1000);
+        const x = w.r.snowflake(); m = w.r.posted[x] = { id: x, content: "Alarm test, nothing for you to do", author: { id: BOT } };
+      } else m = w.r.his("hello");
+      m.reactions = [{ me: true, emoji: { name: "👍" } }];
+      await w.pass(40);
+      expect([drill, w.told.map((x) => x[0]), w.logs.filter((l) => l.includes("no reaction counts") && l.includes("can't be read")).length]).toEqual([drill, ["tell"], 1]);
+      whose = "Cain's"; await w.pass(1);
+      expect([w.kept().open, w.logs.some((l) => l.includes("counts as Cain's answer again"))]).toEqual([{}, true]);
+    }
   });
   test("more than one page is read whole, oldest first", async () => {
     const w = watch(), first = w.r.his("first");
@@ -360,13 +293,13 @@ describe("the watch over his DM", () => {
     await v.pass(5); expect(v.told.map((x) => [x[0], x[2]])).toEqual([["say", "quiet"]]);
   });
   test("the line to Cain and the check agree: a thumbs up is asked for only where it closes the message", async () => {
-    let plugin = "👍";
-    const w = watch({ reactions: () => plugin }), m: any = w.r.his("thanks");
+    let whose: Thumbs = "the plugin's";
+    const w = watch({ thumbs: () => whose }), m: any = w.r.his("thanks");
     await w.pass(10);
     expect(lines(w)[0]).toContain("a thumbs up doesn't count");
     m.reactions = [{ me: true, emoji: { name: "👍" } }];
     await w.pass(2); expect(Object.keys(w.kept().open)).toEqual([m.id]);
-    plugin = ""; await w.pass(1); expect(w.kept().open).toEqual({});
+    whose = "Cain's"; await w.pass(1); expect(w.kept().open).toEqual({});
     w.r.his("thanks again"); await w.pass(10);
     expect(lines(w)[1]).toContain("put your thumbs up on it");
   });
@@ -418,7 +351,6 @@ describe("the watch over his DM", () => {
   test("messages sent while the App was down are found once it is back", async () => {
     const w = watch(); await w.pass(1);
     w.r.later(5 * HOUR); w.r.his("while down"); w.r.later(HOUR);
-    writeFileSync(w.paths.session, `connected ${Math.floor(w.r.t.now / 1000)}\n`);
     w.restart(); await w.pass(1);
     expect(lines(w).length).toBe(1);
     expect(w.told).toEqual([]);
@@ -495,18 +427,17 @@ describe("the watch over his DM", () => {
   });
   test("the quiet line a day later goes once; one that didn't get through is tried again in an hour", async () => {
     let rc = 1;
-    const w = watch({ rc: () => rc }); w.r.his("one"); const b = w.r.his("two");
-    await w.r.link.reply({ text: "Hi.", replyTo: b.id });
-    await w.pass(24 * 60 + 12);
-    expect(w.told.map((x) => x[0])).toEqual(["say"]);
+    const w = watch({ rc: () => rc }); await w.pass(1);
+    (w.owed as any).f.lost = w.r.t.now - 24 * HOUR;                                     // let go, and no alarm had named it
+    await w.pass(20); expect(w.told.map((x) => [x[0], x[2]])).toEqual([["say", "quiet"]]);
     w.restart(); rc = 0; await w.pass(3); expect(w.told.length).toBe(2);
-    await w.pass(90); expect([w.told.length, w.kept().lost, lines(w).length]).toEqual([2, undefined, 1]);
-  }, 30_000);
+    await w.pass(90); expect([w.told.length, w.kept().lost]).toEqual([2, undefined]);
+  });
   test("an answer in the last minute before the line or the alarm stops it: neither goes on an old look", async () => {
     for (const min of [9, 24]) {
       // Seen without an answer at that minute; answered before the judge, which comes ahead of the next look.
-      const w = watch(); w.r.his("hello"); await w.pass(min); w.r.later(MIN); await w.owed.look();
-      await w.r.link.reply({ text: "Hi." });
+      const w = watch(), m = w.r.his("hello"); await w.pass(min); w.r.later(MIN); await w.owed.look();
+      await w.r.link.reply({ text: "Hi.", replyTo: m.id });
       w.r.later(MIN); await w.owed.judge();
       expect([min, w.told, lines(w).length]).toEqual([min, [], min === 9 ? 0 : 1]);
       // Nor when that look fails: it can't tell then.
@@ -579,10 +510,10 @@ describe("the watch over his DM", () => {
     rc = 0; w.restart(); await w.pass(90);
     expect(raised(w).length).toBe(2);                                                    // nor again after a restart
     expect(w.logs.join("\n")).not.toMatch(/zanzibar|marmalade|quince|saffron/);
-    // One that comes due while the alarm stands is named too, once.
-    const n = w.r.his("nutmeg"); await w.pass(60);
-    expect(w.logs.filter((l) => l.startsWith("alarm still up at ") && l.includes(`his message ${n.id} of `)).length).toBe(1);
-    expect(raised(w).length).toBe(2);
+    // One that comes due while the alarm stands is told, and named, once.
+    const before = w.told.length, n = w.r.his("nutmeg"); await w.pass(60);
+    expect(w.told.slice(before).map((x) => x[2])).toEqual([expect.stringContaining("3 of your messages")]);
+    expect([raised(w).length, raised(w)[2].includes(`his message ${n.id} of `)]).toEqual([3, true]);
     // The chat unread raises the same alarm, about no message.
     const v = watch(); await v.pass(1); v.r.failing.add(`GET /channels/${DM}/messages`); await v.pass(30);
     expect([v.told.length, raised(v)]).toEqual([1, []]);

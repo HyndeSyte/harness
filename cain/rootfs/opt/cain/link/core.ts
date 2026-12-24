@@ -572,7 +572,6 @@ export interface State {
   // moving Stop can sit. From the PostToolUse hook, and seeded from his transcripts.
   sent?: Record<string, SentRec>;
   seeded?: number;                   // when his transcripts were last read for them
-  closed?: Record<string, number>;   // messages of his named to answered, and when (owed.ts)
   stopAt?: string;                   // the message holding the moving Stop
   repostedAt?: number;               // while stopped: when Turn back on was last re-posted
   hisAt?: number;                    // the newest message of his the link heard of (a reply of Cain's answered it)
@@ -1949,9 +1948,9 @@ export class Link {
     throw new Error("his DM goes back further than the link looks");
   }
 
-  // For owed.ts: his DM after an id, by ids and marks only, never words. plugin: owed.ts pluginReaction.
+  // For owed.ts: his DM after an id, by ids and marks only, never words. thumbs: whether the bot's thumbs up is Cain's.
   // More than ten pages: the newest alone (cut), so one long gap never stops the watch.
-  async dmAfter(after: string, plugin: string | null): Promise<{ seen: import("./owed").Seen[]; cut?: boolean }> {
+  async dmAfter(after: string, thumbs: boolean): Promise<{ seen: import("./owed").Seen[]; cut?: boolean }> {
     const { owner, dm, bot } = await this.identity(), out: import("./owed").Seen[] = [];
     for (let page = 0; ; page++) {
       const cut = page === 2 * HISTORY_PAGES;
@@ -1965,18 +1964,13 @@ export class Link {
         if (BigInt(id) > BigInt(after)) after = id;
         // 0 is a message, 19 a reply; anything else (a pin, a call) asks for nothing.
         if ((by === owner ? ![0, 19].includes(m.type ?? 0) : by !== bot) || this.siteSaid(id)) continue;
-        const card = s.messages[id], own = (Array.isArray(m.reactions) ? m.reactions : []).filter((x: any) => x?.me === true);
-        out.push({ id, at: snowflakeTime(id), who: by === owner ? "his" : s.sent?.[id] ? "cain" : card ? "link" : "app",
-          // The App's own lines (alert.sh) hide link previews; one that doesn't is Cain's, not in the link's record yet.
-          ...((card ? ["ask", "ship", "card"].includes(String(card.kind)) && !card.byItself : by === bot && !s.sent?.[id] && !(Number(m.flags) & SUPPRESS_EMBEDS)) ? { own: true } : {}),
+        out.push({ id, at: snowflakeTime(id), who: by === owner ? "his" : s.sent?.[id] || s.messages[id] ? "bot" : "app",
           ...(m.message_reference?.message_id ? { ref: String(m.message_reference.message_id) } : {}),
-          ...(!own.length ? {} : plugin === null ? { maybe: true }
-            : own.some((x: any) => String(x.emoji?.name ?? "").replace(/\ufe0f/g, "") !== plugin) ? { mine: true } : {}) });
+          ...(thumbs && Array.isArray(m.reactions) && m.reactions.some((x: any) => x?.me === true && String(x.emoji?.name ?? "").startsWith("👍")) ? { mine: true } : {}) });
       }
       if (cut || batch.length < 100) return { seen: out, ...(cut ? { cut } : {}) };
     }
   }
-  named(id: string): boolean { return !!this.d.load().closed?.[id]; }
 
   // Cain showed a card that had already gone out by itself: it takes his item and
   // question, so his replies to it find what it's about, and a newer card from the
@@ -3324,11 +3318,8 @@ export class Link {
       }
       const before = (s.held ?? []).length;
       if (meta.item !== "none") s.held = (s.held ?? []).filter((h) => !sameAsk(h, meta));
-      const dropped = before - (s.held ?? []).length;
-      // Taken, also with no question open any more (his tap or an earlier call closed it): Cain has this message (owed.ts).
-      s.closed = { ...Object.fromEntries(Object.entries(s.closed ?? {}).filter(([, at]) => at > now - REMEMBER_MS)), [msgId]: now };
       this.d.save(s);
-      return { out, dropped };
+      return { out, dropped: before - (s.held ?? []).length };
     });
     await this.stripAll(ids.out);
     await this.releaseHeld();

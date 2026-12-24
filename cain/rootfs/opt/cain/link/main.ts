@@ -97,7 +97,7 @@ import { gatewayHealthy, writeGatewayMark } from "./health-gate";
 import { KEEPER_URL, keeperCall, probeHash } from "../probe/keeper";
 import { check, CHECK_MS, every, fileStore as watchFileStore, healthBody, hmacKey, NOTICE_TIMEOUT_MS, PeerWatch, probeHarness } from "./watch";
 import { PAUSE_EARLY_MS, PAUSE_EXIT_MS, PAUSE_STOP_MS, pauseFile } from "./pause";
-import { noticeExit, Owed, pluginReaction, thumbCounts } from "./owed";
+import { noticeExit, Owed, thumbs } from "./owed";
 
 // The bot token and the plugin's allowlist, root's since C1 (the run script points these at
 // their old places only for the old way of starting, before the first cutover).
@@ -385,12 +385,11 @@ siteWrite = () => site.soon();
 site.start();
 
 // A message of his in Discord without an answer (owed.ts). Judged on a timer of its own, so a look that hangs is told too.
-const owed = new Owed({ look: (after, plugin) => link.dmAfter(after, plugin), reactions: () => pluginReaction(ACCESS), closed: (id) => link.named(id), notice: noticeExit,
+const owed = new Owed({ look: (after, thumbs) => link.dmAfter(after, thumbs), thumbs: () => thumbs(ACCESS), notice: noticeExit,
   relay: (text) => link.relayLine(text), save: (body) => writeSynced(`${DIR}/owed.json`, body), now: Date.now,
   log: (line) => console.log(`[cain] link: ${line}`), tz: process.env.CHECKIN_TZ ?? "America/New_York",
-  paths: { file: `${DIR}/owed.json`, drill: `${DIR}/owed-drill`, notices: "/data/c1/notice.d", stuck: "/data/probe/stuck.json", hourly: "/data/probe/hourly.json", session: "/run/cain/discord.state" } });
+  paths: { file: `${DIR}/owed.json`, drill: `${DIR}/owed-drill`, notices: "/data/c1/notice.d", stuck: "/data/probe/stuck.json", hourly: "/data/probe/hourly.json" } });
 for (const pass of [() => owed.look(), () => owed.judge()]) every(SWEEP_MS, pass, (line) => console.log(`[cain] link: ${line}`));
-if (!thumbCounts(pluginReaction(ACCESS))) console.log("[cain] link: the Discord plugin may put a thumbs up on every message by itself (ackReaction), so one doesn't count as Cain's answer");
 void noticeExit("hooked").then((rc) => { if (rc === 1) console.log("[cain] link: notice_hook isn't set: the alarm for a message without an answer reaches him in Discord only"); }, () => {});
 
 // Keeper 0.1.5: the last confirmed enrollment of the keeper's Ship key the link saw (ship-pass.ts enrollmentCheck).
