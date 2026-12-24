@@ -1516,6 +1516,31 @@ finds it as written. If three reads don't find one, or half an hour passes witho
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
 names it. An entry that moves is told again, and *Undo these* on either message takes it off.
 
+**What leaves the Pi.** An email that may carry a date goes to the model only when its own words, or
+its subject, give a day still to come. The Pi looks for that itself, first. A date counts: a day with a month, or a
+weekday with its number ("Monday the 9th"), within 180 days when it has no year. So does a day said in words, counted from
+the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle which day
+("Monday", "next Thursday", "on Wednesdays", "in two days", "the 9th"), they count as a day to come. Any other
+email stays here, like a teacher's note about reading.
+
+An email about the children at school that does give such a day is also kept here when it has a private word: absent,
+behind, struggling, test scores, an evaluation, upset, ill and the like. You get one line with the subject, the days it
+gives, and that nothing from it went on a calendar. You get one line too for a school email that gives no day to come but says
+something is off or moved, or is about today or a week ("next week"), or whose only date to come is in what's taken out below, like an older email
+quoted in a reply. Any email from a sender in
+`school_senders` counts as school mail, and is looked at whatever its subject.
+
+What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
+addresses, links, attachments, the signature, a disclaimer and an older email quoted below are taken out first, and so is any
+sentence with a video call's link, number or passcode. If the only day is in such a sentence, you get one line instead. A
+name inside the email's own sentences is not taken out.
+
+With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
+it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
+
+An email Gmail won't give, or that the model doesn't answer on, is tried three times, then passed over, and you get
+one line about it. A dropped connection doesn't count as a try.
+
 **The kids' dates go on Family, never your Gmail.** A date from the kids' school, a teacher, a
 coach or the kids' doctor gets its own card naming the Family calendar, with *Add to Family* and
 *Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
@@ -1590,7 +1615,8 @@ tells you it's on (with *Undo*) or that it never saw it there, only once Family 
 can't be read it keeps trying, and after a day of that it says Family couldn't be read, with *Undo*. At night
 that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
-there", with an *Undo* to try again. An email too long to read whole always asks.
+there", with an *Undo* to try again. An email too long to read whole always asks. So does one with anything
+struck through, another email attached, or a cut-off part (a quote, a signature) that has a day or a sentence in it.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

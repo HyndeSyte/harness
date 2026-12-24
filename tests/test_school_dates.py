@@ -260,7 +260,7 @@ def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind,
     ("a fundraiser", "School fundraiser", "Cookie dough orders are due Nov 6.",
      [item("Cookie dough orders", "2026-11-06", kind="deadline", school=False)], "sales@dough.example", {}, None),
     ("a bus notice", "School bus notice", "Bus 12 runs 10 minutes late every day next week.", [], OFFICE, {}, []),
-    ("a reply chain", "RE: Field trip", "Works for us! On Tue, Oct 20, Maple School wrote: The trip is Nov 9.",
+    ("a reply chain", "RE: Field trip", "See you Nov 9! On Tue, Oct 20, Maple School wrote: The trip is Nov 9.",
      [item("Field trip", "2026-11-09")], TEACHER, {}, None),
     ("a reply by its header", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09")], TEACHER,
      {"extra": "In-Reply-To: <a@b.example>\r\n"}, None),
@@ -282,7 +282,7 @@ def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind,
     ("a day gone by", "Field trip", "The trip was Oct 9.", [item("Field trip", "2026-10-09")], OFFICE, {}, []),
     ("a date the model isn't sure of", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09", sure=False)],
      OFFICE, {}, None),
-    ("a day the email never writes", "Field trip", "The trip is a week from Monday.", [item("Field trip", "2026-11-02")],
+    ("a day the email never writes", "Field trip", "The trip is a week from Monday. Hat day is Nov 20.", [item("Field trip", "2026-11-02")],
      OFFICE, {}, None),
     ("something every week", "Library", "Library is every Monday from Nov 9.", [item("Library books", "2026-11-09")],
      OFFICE, {}, None),
@@ -296,7 +296,8 @@ def test_made_up_mails(s, name, subject, text, items, frm, kw, lands):
         only_a_card(s)
         return
     assert family(s) == lands
-    assert [b for _, b in told(s)] == ([["Undo"]] if lands else [])
+    only_a_line = [[]] if "next week" in text else []       # about a week, with no day: he's told, with no button
+    assert [b for _, b in told(s)] == ([["Undo"]] if lands else only_a_line)
 
 
 N = "2026-11-09"                                            # a Monday
@@ -605,11 +606,11 @@ def concert(day="2026-12-10", time="", **kw):
      "Tue Dec 15: On: Winter concert\n"),
     ("The winter concert has moved from Thurs., Dec. 10 to Dec. 15.", concert("2026-12-15", moved=True, was="2026-12-10"),
      "Tue Dec 15: On: Winter concert (it was Thu Dec 10)\n"),
-    ("The winter concert is put off a week.", concert("2026-12-17", moved=True, sure=False), "Thu Dec 17: On: Winter concert\n"),
+    ("The winter concert is put off a week. Hat day is Nov 20.", concert("2026-12-17", moved=True, sure=False), "Thu Dec 17: On: Winter concert\n"),
     ("The rehearsal is now December 14.", item("Winter concert rehearsal", "2026-12-14", moved=True), "Mon Dec 14: "),
     ("The winter concert on December 10 is cancelled.", concert(cancelled=True), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert on December 10 at 7:30 PM is cancelled.", concert(time="19:30", cancelled=True), "at 7:30 PM: On: W"),
-    ("The winter concert is cancelled.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
+    ("The winter concert is cancelled. Hat day is Nov 20.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
      item("Winter concert rehearsal", "2026-12-10", cancelled=True), "Winter concert rehearsal\n")])
 @pytest.mark.parametrize("kw", [{}, {"frm": TEACHER}, {"frm": "x@other.example"}, {"proven": False}])
@@ -911,7 +912,8 @@ def test_4_one_his_tap_approved_still_goes_on_with_the_option_off(s):
 @pytest.mark.parametrize("landed", [True, False])
 def test_5_a_day_that_passes_during_retries_is_told_in_the_morning_and_never_written_late(s, landed):
     back = failing(s, "GET", "PUT", after=landed) if landed else failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Oct 1: Acorn hunt\nHat day is today, Oct 21\nOct 2: Cider stand\nNov 9: Play", item("Hat day", "2026-10-21"),
+        *GONE)
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     back()
@@ -1066,7 +1068,8 @@ def test_r2_4_an_old_row_with_no_time_and_two_slots_asks(s):
 
 def test_r2_5_a_past_day_whose_read_fails_is_kept_and_retried_then_told_with_undo(s):
     back = failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Oct 1: Acorn hunt\nHat day is today, Oct 21\nOct 2: Cider stand\nNov 9: Play", item("Hat day", "2026-10-21"),
+        *GONE)
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     tick(s, minutes=2)
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []

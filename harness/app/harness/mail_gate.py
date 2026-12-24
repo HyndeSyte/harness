@@ -1,0 +1,232 @@
+"""What of an email may leave the Pi for a model. Read here first, by code.
+
+Nothing of an email goes unless its subject or its own words give a day still to come (ahead): as a date, or in words that
+count from the day it was sent, like "tomorrow". Words that may mean a day gone by, like "on Monday", count too. A list of
+private words can't be complete, so it's only the second lock. What goes is the subject and the email's own words (own):
+never who sent it, an address, a link, an attachment, a signature, a disclaimer, an older email quoted below, or a sentence
+with a video call's link or passcode.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta
+
+from . import school_dates as dates
+
+AHEAD = timedelta(days=366)
+_MAYBE = timedelta(days=31)           # how long a day that can't be told stays one that may be to come
+_DAYS = "mon tue wed thu fri sat sun".split()
+
+_FORWARD = re.compile(r"(?i)^\s*fwd?\s*:")
+_FORWARDED = re.compile(r"(?i)^\W*(?:begin )?forwarded message\b")
+# Where an HTML email marks its signature, or the older one it quotes.
+_HTML_END = re.compile(r"(?i)<\w+[^>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
+                       r"id=[\"']?signature|type=[\"']?cite)")
+_STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
+_HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
+_END = re.compile(r"(?i)^(?:--|[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
+_PHONE = re.compile(r"(?i)^(?:sent (?:from|via) (?:my|the)|get outlook for)\b")
+_DISCLAIMER = re.compile(
+    r"(?i)\bconfidentiality (?:notice|statement)|\bintended recipient|\b(?:received|sent) (?:to you )?(?:this .{0,40})?in error|"
+    r"\bthis (?:e-?mail|message|communication|transmission)\b.{0,80}\b(?:confidential|privileged|intended (?:only|solely))")
+_CLOSING = re.compile(r"(?i)^(?:(?:very |many |with |all )?(?:my |our |the )?(?:warm(?:ly|est)?|sincerely|best|kind|"
+                      r"thanks|thank you|regards|respectfully|gratefully|gratitude|cheers|love|yours)\b[\w ]{0,20})[,.!]?$")
+_CLOSED = 8                           # lines at most in what's signed after a closing word
+_SAID = re.compile(r"(?:[^\s.!?]+ ){3,}[^\s.!?]+[.!?]+(?:\s|$)")     # a sentence, not a name or a title
+# A video call's link, number or passcode.
+_CALL = re.compile(r"(?i)\b(?:https?://|www\.)?[\w.-]*\b(?:zoom\.(?:us|com)|zoomgov\.com|meet\.google\.com|meet\.jit\.si|"
+                   r"teams\.(?:microsoft|live)\.com|webex\.com|gotomeet\w*\.\w+|whereby\.com|bluejeans\.com)\b|"
+                   r"\bpass ?(?:code|word)s?\b|\baccess code|\b(?:meeting|webinar|conference) (?:id|code|number)\b|"
+                   r"\bzoom (?:id|code)\b|\b(?:one[- ]tap mobile|join by (?:phone|sip)|dial[- ]in)\b|\bpin\b.{0,12}\d{4}|"
+                   r"\b\d{3}[ -]\d{4}[ -]\d{4}\b|,,\d{5,}")
+_LABEL = re.compile(r"(?i)(?::|\b(?:is|code|id|number|pass ?word))\W*$")
+_FULL = 60                            # a line this long, with no stop, goes on in the next
+_LINK = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+_ADDRESS = re.compile(r"\S+@\S+")
+
+# Mail about the children at school, by its sender, subject or words.
+_SCHOOL = re.compile(r"(?i)\b(?:schools?|teachers?|classrooms?|homeroom|principal|students?|pupils?|learners?|homework|"
+                     r"kindergarten|preschool|daycare|report cards?|parents?|families|your (?:child|children|son|daughter|kids?)|"
+                     r"\d(?:st|nd|rd|th) grade|grade \d)\b")
+_PRIVATE = re.compile(
+    r"(?i)\b(?:iep|504|absen\w+|(?<!your )attendance(?! days?\b)|tard(?:y|ies|iness)|truan\w+|"
+    r"behind(?![- ](?:the|us|our|every|this|these|all)\b)|failing|failed|missing|struggl\w+|(?:test|low|his|her|their) scores?|"
+    r"grades(?! ?[k\d])|report card|accommodations?|"
+    r"tutor(?:ing|ed)|concern(?:s|ed)?|worr(?:y|ied|ies)|upset|cr(?:ied|ying)|fight(?:s|ing)?|fought|"
+    r"bull(?:y|ied|ies|ying)|conduct|behaviou?rs?|behaviou?ral|disciplin\w*|evaluat\w+|"
+    r"(?:his|her|their|\w+'s) (?:\w+ )?assessments?|assessment (?:results?|scores?)|"
+    r"special education|suspen\w+|expel\w*|expulsion|detention|incidents?|counsel(?:or|ors|ing)?|custody|divorce\w*|overdue|"
+    r"confidential|private(?:ly)?)\b")
+_HEALTH = re.compile(r"(?i)\b(?:nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
+                     r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
+                     r"disabilit\w+|neuro\w+|autis\w+)\b")
+# Something off or moved, in a school mail that gives no day: he's told, since no model reads it.
+_OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
+                  r"(?:won't|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
+                  r"(?:moved|pushed|switched|changed) (?:back |up )?(?:to|until))\b")
+# A day in words. A short weekday only with its capital: "sat" and "sun" are words too.
+_SPOKEN = re.compile(
+    r"(?i)\b(?:(?P<after>day after tomorrow)|(?P<tomorrow>tomorrow)|(?P<tonight>tonight|this (?:afternoon|evening))|"
+    r"(?P<today>today|this morning)|(?P<open>in (?:\d|a|one|two|three|four|five|six) days?|"
+    r"(?:on|by|until|till?|before|after|through) the \d{1,2}(?:st|nd|rd|th)(?! (?:grade|floor)))|"
+    r"(?P<which>(?:this|last|past|previous) (?:coming |past )?)?(?P<weekday>(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+    r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? (?:the )?\d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
+# Words on when that give no day at all. "This week's newsletter" and "have a great weekend" say nothing on when.
+_VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"
+                    r"\bin (?:a|one|two|three|four|a few|\d) weeks?\b")
+# An appointment's own mail names a doctor by nature.
+_CLINIC = re.compile(r"(?i)\b(?:pa?ediatric\w*|clinic|dent(?:al|ist\w*)|orthodont\w*|doctors?|dr|medical|health|hospital)\b")
+
+
+def _undotted(text: str) -> str:
+    """On one line, without the dots of "6 p.m. on Dec. 10"."""
+    return dates._undotted(" ".join(text.split()))
+
+
+def later(text: str, sent: datetime) -> bool:
+    """Whether the text gives a time of day after it was sent, or one that may be."""
+    return any(at == "?" or at > f"{sent:%H:%M}" for at in dates._times(_undotted(text)))
+
+
+def spoken(text: str, sent: datetime) -> list[tuple[date, bool]]:
+    """The days the text says in words, but not those gone by: the first day each can be, and whether it can only be that
+    one. "This Monday" and "tomorrow" can; "Monday", "next Monday", "Mondays" and "in two days" may be another."""
+    out, first = [], sent.date()
+    for m in _SPOKEN.finditer(" ".join(text.split())):
+        which = (m["which"] or "").lower()
+        if m["today"] and not later(text, sent) or re.search("last|past|previous", which):
+            continue
+        days = 0 if m["today"] or m["tonight"] else 2 if m["after"] else 1
+        if m["weekday"]:
+            days = (_DAYS.index(m["weekday"].lower()[:3]) - first.weekday() - 1) % 7 + 1
+        out.append((first + timedelta(days=days), not (m["open"] or m["many"] or m["weekday"] and not which)))
+    return out
+
+
+def coming(text: str, today: date) -> list[date]:
+    """The days after today that the text writes as dates."""
+    text, out = _undotted(text), set()
+    for m in dates._DATE.finditer(text):
+        word, year = m[2] or m[5], m[8] or m[9]
+        month = dates._MONTHS.index(word.lower()[:3]) + 1 if word else int(m[6])
+        for y in [2000 + int(year)] if year else [today.year, today.year + 1]:
+            try:
+                day = date(y, month, int(m[3] or m[4] or m[7]))
+            except ValueError:
+                continue
+            if word != "may" and day - today <= (AHEAD if year else dates.FAR):
+                out.add(day)
+    for m in re.finditer(r"(?<![\w-])20\d\d-\d\d-\d\d(?![\w-])", text):
+        try:
+            out.add(date.fromisoformat(m[0]))
+        except ValueError:
+            pass
+    for m in re.finditer(rf"(?i)\b({dates._WEEKDAY}),? (?:the )?(\d{{1,2}})(?:st|nd|rd|th)\b", text):
+        out |= {d for n in range(1, 63) if (d := today + timedelta(days=n)).day == int(m[2])
+                and d.weekday() == _DAYS.index(m[1].lower()[:3])}
+    return sorted(d for d in out if today < d <= today + AHEAD)
+
+
+def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
+    """The days still to come that the text gives, as dates or in words, where they can only be that day; and whether
+    it gives any day that may be to come. A day that is today counts when it was sent before, or with a time to come."""
+    first = sent.date()
+    days = {d for d in coming(text, first - timedelta(days=1)) if d > first or later(text, sent)}
+    said = spoken(text, sent)
+    days = sorted(d for d in days | {day for day, sure in said if sure} if d >= today)
+    return days, bool(days) or any(day + _MAYBE >= today for day, sure in said if not sure)
+
+
+def undated(subject: str, text: str, sent: datetime) -> str:
+    """For an email about the children at school that gives no day to come: "off" when it says something is off or moved,
+    "vague" when it's about today or a week. Today may be a date in a sentence; alone, it's the day of a newsletter."""
+    words, first = f"{subject}\n{text}", sent.date()
+    if _OFF.search(words.replace("\u2019", "'")):
+        return "off"
+    return "vague" * (bool(_VAGUE.search(words)) or any(
+        first in coming(line, first - timedelta(days=1)) and bool(_SAID.search(f"{line}.")) for line in text.splitlines()))
+
+
+def about_school(sender: str, subject: str, text: str) -> bool:
+    return bool(_SCHOOL.search(re.sub(r"[._@-]", " ", sender) + f"\n{subject}\n{text}"))
+
+
+def private(sender: str, subject: str, text: str) -> bool:
+    """Whether an email about the children at school has a private word."""
+    words = f"{subject}\n{text}".replace("\u2019", "'")
+    return bool(_PRIVATE.search(words) or _HEALTH.search(words) and not _CLINIC.search(f"{sender} {subject}"))
+
+
+def marked(html: str) -> str:
+    """An HTML email with a line where its signature or a quoted email starts, for `own` to cut at."""
+    return _HTML_END.sub(lambda m: "<br>-- <br>" + m[0], html)
+
+
+def apart(msg) -> bool:
+    """Whether anything in it is struck through, or another email is attached: neither shows in its words."""
+    return any(p.get_content_type() == "message/rfc822" or
+               p.get_content_maintype() == "text" and bool(_STRUCK.search(p.get_payload(decode=True) or b""))
+               for p in msg.walk())
+
+
+def bare(text: str) -> str:
+    """Without its links and addresses."""
+    return _ADDRESS.sub("(address)", _LINK.sub("(link)", text))
+
+
+def _uncalled(lines: list[str]) -> tuple[list[str], str]:
+    """The lines without each sentence that has a video call's link, number or passcode in it, also when it runs on to
+    the next line, or that line has what a label names ("Passcode:"); and those sentences."""
+    out, held, i, named = [], [], 0, False
+    while i < len(lines):
+        part, i = [lines[i]], i + 1
+        while i < len(lines) and lines[i] and len(part[-1]) >= _FULL and part[-1][-1] not in ".!?":
+            part, i = part + [lines[i]], i + 1
+        said = re.split(r"(?<=[.!?])\s+", " ".join(part))
+        took = [x for n, x in enumerate(said) if _CALL.search(x) or named and not n]
+        if part == [""] or not took:
+            out += part
+            continue
+        named = bool(_CALL.search(said[-1]) and _LABEL.search(said[-1]))
+        held += took
+        if len(took) < len(said):
+            out.append(" ".join(x for x in said if x not in took))
+    return out, " ".join(held)
+
+
+def title(subject: str) -> str:
+    """A subject as it may be sent."""
+    return bare(" ".join(_uncalled([subject])[0]))
+
+
+def own(text: str, subject: str = "") -> tuple[str, bool, str]:
+    """The email's own words, on their lines; whether what was cut off says something, a sentence or a day; and the
+    sentences on a video call, which stay here."""
+    out, cut = [], []
+    lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
+    passed_on, skip = bool(_FORWARD.match(subject)), False
+    for i, line in enumerate(lines):
+        passed_on = passed_on or bool(_FORWARDED.match(line.strip("- ")))
+        skip = bool(line) and (skip or bool(_DISCLAIMER.search(line)))      # to the end of its paragraph
+        ends = _END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
+            _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2)
+        if ends and not passed_on:
+            cut += lines[i:]
+            break
+        if line.startswith(">") and not passed_on:
+            cut.append(line)
+        elif not (skip or _PHONE.match(line) or passed_on and (ends or _HEADER.match(line))):
+            out.append(line)
+    for i in range(len(out) - 1, 0, -1):
+        signed = [x for x in out[i:] if x]
+        if len(signed) > _CLOSED + 1:
+            break
+        if _CLOSING.match(out[i]) and not _says(signed):
+            del out[i:]
+    out, call = _uncalled(out)
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), _says(cut) or _says([call]), call
+
+
+def _says(lines: list[str]) -> bool:
+    text = _undotted(" ".join(lines))
+    return bool(dates._DATE.search(text) or _SAID.search(text))

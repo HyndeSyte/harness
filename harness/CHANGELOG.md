@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.16
+
+- **Less of your mail leaves the Pi.** An email goes to a model only when it gives a day still to come, as a date or in words like "tomorrow" or "Monday". Only its subject, the day it was sent and its own words go. Who sent it, addresses, links, attachments, signatures, quoted emails and a video call's link or passcode don't. Before, who sent it, the subject and the first 5,000 characters went, unchecked.
+- **Every email from a sender in `school_senders` is looked at,** whatever its subject. Before, one with a subject like "Hats" was passed over without a word.
+- **With `mail_dates` off, no email is read for dates and none is sent.** Before, off only stopped the writing.
+- **School mail with something private in it stays on the Pi,** such as an absence or an evaluation. If it has a day in it, you get one line with the subject and the day.
+- **A school email that gives no day to come, but says something is off or moved, is about today or next week, or only quotes an older email with a date,** isn't sent either. You get one line about it.
+- **One email that can't be read no longer holds up the mail after it.** After three tries it's passed over, and you're told once.
+
 ## 0.29.11
 
 - **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.

@@ -4,7 +4,7 @@
 # It also listens on 8100 for Family calendar pushes from Home Assistant, on
 # the internal add-on network only (no host port is mapped; see family.py).
 name: Harness
-version: "0.29.11"
+version: "0.29.16"
 slug: harness
 description: >-
   The calendar specialist behind Cain on Discord, with Claude and GPT as engines. A small
@@ -34,7 +34,7 @@ timeout: 30
 # The Family events that mean a school day, with ";" between several, for
 # drop-off and pickup blocks (family_gmail.py). Empty leaves that off.
 # Changing events he asks for on Family and Gmail, with no tap (calendar_change.py).
-# Writing dates from his mail onto his Gmail calendar (mail_dates.py). Off: found, not written.
+# Writing dates from his mail onto his Gmail calendar (mail_dates.py). Off: none is read for dates.
 # Judging what each email asks of him, in shadow (mail_judge.py): scored on the status page, changes no mail.
 # On, it sends each new email's sender, day and first 600 characters to the model: not its subject, never more.
 # Judging what Family events mean for him, in shadow (meaning.py): scored in the log, writes no calendar.

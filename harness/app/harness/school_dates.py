@@ -24,6 +24,12 @@ log = logging.getLogger(__name__)
 MAX_ITEMS, MAIL_CAP, DAY_CAP = 15, 10, 15      # read from an email, added from it, added in a day
 FAR = timedelta(days=180)             # for a date with no year
 TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
+UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days"}]: see _unread
+_WHY = {"private": "Not read, as it has something private about school in it", "failed": "I couldn't read this email",
+        "call": "Its day is in a sentence with a video call's link or passcode, which I don't send to be read",
+        "off": "This school email says something is off or moved, but not which day",
+        "vague": "This school email is about today or a week, but gives no day to come",
+        "below": "Only the signature or an older email quoted in this one gives a day"}
 GROUP = "school:"                     # + a hash: one email from one sender
 NEW = ("fam_new", "fam_moved", "fam_cancel")
 DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
@@ -289,15 +295,32 @@ class SchoolDates:
 
     def run(self, *, on: bool) -> None:
         """Not `on` (stopped, or mail dates off): only his Undo."""
-        on = on and self.md.family_on() and self.md.chat_id is not None
         self.local = self.ledger.now().astimezone(ZoneInfo(self.md.tz))
         self.today = self.local.date().isoformat()
+        if on and self.md.chat_id is not None:
+            self._unread()
+        on = on and self.md.family_on() and self.md.chat_id is not None
         if on:
             self._plan()
         for row in self._rows(_WORKING):
             if on or row["state"] == "fam_undo":
                 self._work(row)
         self._tell()
+
+    def lists(self, m) -> bool:
+        return self._trusted(mail_dates.sender_of(m.sender))
+
+    def _unread(self) -> None:
+        """Emails no model read that he should know of (mail_dates._collect keeps them in UNREAD): each said once."""
+        kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
+        if not kept or self.local.hour >= 22 or self.local.hour < 7:
+            return
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(UNREAD, "", db)
+            for u in kept:
+                self._say(f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}\n"
+                          + (f"It writes {', '.join(map(_day, u['days']))}. " if u["days"] else "")
+                          + "Nothing from it went on a calendar.", db)
 
     def _names(self, text: str) -> frozenset[str]:
         """The words that say which thing, and any number (Grade 2 isn't Grade 3)."""

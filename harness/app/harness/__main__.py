@@ -226,10 +226,10 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
         controller.runner.words_match = controller.words_match
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
-    # in (whatever the feeds say today), and the sorting of Family events only when its judgments
+    # in and mail_dates is on, and the sorting of Family events only when its judgments
     # decide his blocks (meaning_live), since in shadow it costs him nothing.
     controller.inputs = inputs.Watch(ledger, seen, tz=base.timezone, active={
-        inputs.MAIL: lambda: bool(controller.mail_dates.password()),
+        inputs.MAIL: controller.mail_dates.reading,
         inputs.FAMILY: client.configured,
         inputs.GOOGLE: google.configured,
         inputs.MEANING: lambda: meaning_live.live_on(data_dir),

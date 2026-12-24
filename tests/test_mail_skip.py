@@ -8,7 +8,7 @@ from fakes import SyncExecutor
 from test_family_add import on, rig  # noqa: F401
 from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
-from test_mail_dates import RETURN, Box, Engine, msg, read
+from test_mail_dates import RETURN, Box, Engine, find_only, msg, read
 
 AMAZON = "Amazon.com <auto-confirm@amazon.com>"
 SAVE = "Last day to manage your Subscribe & Save delivery"
@@ -86,8 +86,8 @@ def test_a_file_that_cant_be_read_keeps_the_built_in_kinds(tmp_path):
 
 def test_the_digest_never_mentions_skipped_mail(g, tmp_path):
     rig_skip(g, tmp_path, [msg(1, SAVE, sender=AMAZON), msg(2, RETURN_SUBJECT, sender=AMAZON)],
-             {SAVE: SAVE_DAY, RETURN_SUBJECT: RETURN}, writes=False)
-    read(g)
+             {SAVE: SAVE_DAY, RETURN_SUBJECT: RETURN})
+    find_only(g)
     line = g.md.digest_line()
     assert "Amazon return: PC parts" in line                    # what went through is said
     assert "Subscribe" not in line and "Save" not in line and "manage" not in line.casefold()
