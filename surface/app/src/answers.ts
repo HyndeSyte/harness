@@ -11,6 +11,7 @@ import {
   BROWSERS,
   bytesOf,
   CLOCK_SKEW_MS,
+  envelopeProblem,
   NONCE_KEEP_MS,
   PURPOSE_ANSWER,
   PURPOSE_ANSWERS,
@@ -157,8 +158,8 @@ export function batchGroups(rows: Row[]): Group[] {
 
 // Why a post didn't go: the queue is full (507), too many at once (429), another device already waits for
 // his OK (409, set-up only), the Worker's store had a fault (503), the sign-in ran out, no network, he
-// cancelled Face ID or Windows Hello, the Worker doesn't take this page's shape (400: a tab left open over an update
-// of the site, so a reload is what helps), or any other refusal (403, 413, 415 and the rest).
+// cancelled Face ID or Windows Hello, the Worker doesn't take this page's shape (400 to an
+// envelope this page's own check passes: a tab left open over an update of the site, so a reload is what helps), or any other refusal (403, 413, 415 and the rest).
 export type Failure = "full" | "busy" | "waiting" | "fault" | "signin" | "offline" | "cancelled" | "outdated" | "other";
 export type Posted = { ok: true } | { ok: false; failure: Failure };
 
@@ -187,7 +188,7 @@ export async function postEnvelope(path: string, env: Envelope, fetchImpl: Fetch
   if (res.status === 429) return { ok: false, failure: "busy" };
   if (res.status === 409) return { ok: false, failure: "waiting" };
   if (res.status === 503) return { ok: false, failure: "fault" };
-  if (res.status === 400) return { ok: false, failure: "outdated" };
+  if (res.status === 400 && envelopeProblem(env) === null) return { ok: false, failure: "outdated" };
   return res.status === 202 ? { ok: true } : { ok: false, failure: "other" };
 }
 
@@ -265,8 +266,8 @@ const FAILED: Record<Failure, string> = {
 // One answer's line, from the signed snapshot's results only: Done when applied, the Pi's own plain words
 // when refused or expired. Until then: Sent at once, then "Sent, waiting for home" with the time, then
 // after three minutes that home hasn't picked it up, and after fifteen the buttons again, pointing to Discord.
-// up: the snapshot still shows its row, so the card is still up in Discord; a row that has left never says so.
-export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date, up = true): Status {
+// The snapshot may be older than the answer, so no line says the card is still up, only what to do if it is.
+export function statusOf(p: Pending, results: readonly AnswerResult[] | undefined, now: Date): Status {
   const r = results?.find((x) => x.nonce === p.nonce);
   if (r?.state === "applied") return { text: "Done", done: true, open: false, waiting: false };
   if (r) return { text: r.why ?? (r.state === "expired" ? "It ran out of time." : "It wasn't taken."), done: false, open: true, waiting: false };
@@ -274,7 +275,7 @@ export function statusOf(p: Pending, results: readonly AnswerResult[] | undefine
   if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= GIVE_BACK_MS) return { text: "No word from home on it. Check Discord before you answer again.", done: false, open: true, waiting: false };
-  if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.${up ? " The card is still up in Discord." : ""}`, done: false, open: false, waiting: true };
+  if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}. If its card is still up in Discord, you can answer there.`, done: false, open: false, waiting: true };
   return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
 }
 

@@ -169,7 +169,7 @@ describe("as drawn", () => {
   test("three minutes on with no result: Home hasn't picked this up; applied: Done", () => {
     const old = pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() });
     const { unmount } = showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
-    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM. The card is still up in Discord.");
+    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM. If its card is still up in Discord, you can answer there.");
     unmount();
     set(boardOf({ answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
@@ -189,10 +189,10 @@ describe("as drawn", () => {
     expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
   });
 
-  test("a row that has left with no result three minutes on: Answered here doesn't say its card is still up", () => {
+  test("a row that has left with no result three minutes on: Answered here says what to do only if its card is still up", () => {
     set(boardOf({ waiting: ROWS.slice(1) }));
     showWith(answering({ phase: "ready", pending: [pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() })] }), <Home />);
-    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Home hasn't picked this up. Sent at 1:58 PM.");
+    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Home hasn't picked this up. Sent at 1:58 PM. If its card is still up in Discord, you can answer there.");
   });
 
   test("every new control is at least 44 points tall", () => {

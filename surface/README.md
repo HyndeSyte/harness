@@ -504,14 +504,15 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash, and once he
   confirms, the device key signs that answer and the passkey's part together, named as strong. The Pi needs both, the device's signature first: a
   passkey may be synced to a device he never added. Neither is taken without the other, and there is no older
-  shape: while the App and the site are on different sides of that change, a strong answer is dropped unapplied and
-  the card stays up in Discord. A shape the Worker refuses (400, a tab left open over a site update) says at once "It
+  shape: the App updates first and the site is uploaded after it, and until then a strong answer is dropped unapplied,
+  the card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
+  a tab left open over a site update) says at once "It
   didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
   `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
   Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
-  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up" and that the
-  card is still up in Discord (not under Answered here, where the row has left), and after 15 the
+  signed snapshot lists the answer; after 3 minutes with nothing it says "Home hasn't picked this up" and, as the
+  snapshot may be older than the answer, only that if its card is still up in Discord he can answer there; after 15 the
   buttons come back with "No word from home on it. Check Discord before you answer again." A full
   queue (507), too many at once (429), a store fault (503), a device already waiting for his OK (409, set-up)
   and any other refusal each say so. The snapshot

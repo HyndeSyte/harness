@@ -312,6 +312,8 @@ describe("posting an envelope", () => {
     expect(await postEnvelope("/answers", env, reply(503))).toEqual({ ok: false, failure: "fault" });
     // 400: the Worker doesn't take this page's shape, so a reload is what helps.
     expect(await postEnvelope("/answers", env, reply(400))).toEqual({ ok: false, failure: "outdated" });
+    // 400 to an envelope this page's own check refuses is this page's fault, and a reload wouldn't help.
+    expect(await postEnvelope("/answers", like<Envelope>({ ...env, extra: 1 }), reply(400))).toEqual({ ok: false, failure: "other" });
     for (const s of [413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(0, { type: "opaqueredirect" }))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
@@ -339,9 +341,7 @@ describe("each answer's line, from the signed snapshot only", () => {
   });
   test("after three minutes with no result: Home hasn't picked this up", () => {
     expect(statusOf(p(), [], at(2.9)).text).toBe("Sent, waiting for home since 2:02 PM");
-    expect(statusOf(p(), [], at(3)).text).toBe("Home hasn't picked this up. Sent at 2:02 PM. The card is still up in Discord.");
-    // Its row has left the snapshot: nothing says the card is still up.
-    expect(statusOf(p(), [], at(3), false).text).toBe("Home hasn't picked this up. Sent at 2:02 PM.");
+    expect(statusOf(p(), [], at(3)).text).toBe("Home hasn't picked this up. Sent at 2:02 PM. If its card is still up in Discord, you can answer there.");
   });
   test("fifteen minutes with no result: the buttons come back, pointing to Discord", () => {
     expect(statusOf(p(), [], at(14.9))).toMatchObject({ open: false, waiting: true });
