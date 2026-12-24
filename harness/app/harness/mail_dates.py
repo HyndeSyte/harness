@@ -306,7 +306,7 @@ date is in the email, work it out; if it can't be worked out, leave it out. Most
 none: then items is empty.
 
 school: judged from the whole email, never single words. True only when the children's own school or teacher wrote it \
-(you aren't told who) and the date is the school's or class's own; false for a coach, team, club, \
+and the date is the school's or class's own; false for a coach, team, club, \
 camp, doctor or seller, another school, his own studies or work, something passed on, or any doubt. sure: true only \
 when the email itself gives this one day and any time you list: nothing guessed, worked out or repeating. cancelled: \
 true only when it calls off a school date (then list it, by its plain name, on that day). was: the day a rescheduled \
@@ -344,7 +344,7 @@ def _quoted(text: str) -> str:
 
 def user_content(m: "Message", today: date) -> str:
     return (f"Today is {today:%A, %B} {today.day}, {today.year}. In the email, \"tomorrow\" or a weekday counts from "
-            f"the day it was sent.\n\n{GUARD}\n\n<email>\n"
+            f"the day it was sent. You aren't told who sent it.\n\n{GUARD}\n\n<email>\n"
             f"Subject: {_quoted(mail_gate.title(m.subject))}\nSent: {m.sent:%A, %Y-%m-%d}\n\n{_quoted(m.own)}\n</email>")
 
 
@@ -359,7 +359,6 @@ class Message:
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
-    call: str = ""                        # its sentences on a video call, never sent
     cut: bool = False                     # more to it than `own` shows, so its dates ask
 
 
@@ -565,7 +564,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
             continue
         out.append(Found(what, day, it["kind"], moved, at,
                          street(str(it.get("address") or "")) if it["kind"] == "appointment" else "",
-                         school, direct, off, change, school_dates.written(" ".join(m.own.split()), was) if change and was != str(day) else "",
+                         school, direct, off, change, school_dates.written(m.text, was) if change and was != str(day) else "",
                          bool(m and m.proven and m.proven == sender_of(m.sender))))
     first = [f for f in out if f.direct or f.change][:school_dates.MAX_ITEMS]
     return first + [f for f in out if not (f.direct or f.change)][:MAX_ITEMS]
@@ -618,8 +617,10 @@ def text_of(raw: bytes, own: bool = False, lines: bool = False) -> str:
     return body if own or lines else _SPACE.sub(" ", body).strip()[:MAX_TEXT]
 
 
-class Unreadable(OSError):
-    """Gmail answered, but wouldn't give this one email. A dropped connection is any other OSError."""
+def _mailbox_down(e: Exception) -> bool:
+    """Whether an error is the mailbox's. Any other is one email's and must not hold up the ones after it, as when Gmail
+    answers but won't give this one (Mailbox's own "fetch")."""
+    return isinstance(e, (OSError, imaplib.IMAP4.error, EOFError)) and str(e) != "fetch"
 
 
 # -- reading mail ---------------------------------------------------------------------
@@ -702,11 +703,11 @@ class Mailbox:
     def text_for(self, m: Message) -> str:
         typ, data = self.imap.uid("FETCH", str(m.uid), f"(BODY.PEEK[]<0.{MAX_BYTES}>)")
         if typ != "OK":
-            raise Unreadable("fetch")
+            raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, lines=True)
-        m.own, says, m.call = mail_gate.own(text_of(raw, own=True), m.subject)
-        m.cut = len(raw) >= MAX_BYTES or says or mail_gate.apart(email.message_from_bytes(raw))
+        m.own, says = mail_gate.own(text_of(raw, own=True), m.subject)
+        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
         m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
         return text_of(raw)
 
@@ -1097,8 +1098,7 @@ class MailDates:
         r = Read("", 0, [], [], [], 0, asked=wanted)
         try:
             for m in box.find(list(wanted), today - timedelta(days=AGAIN_DAYS)):
-                m.text = box.text_for(m)
-                given, why, _ = self._days(m, today)
+                given, why, _ = self._gate(box.text_for, m, today)
                 if not given or why:
                     continue
                 out = self._call(engine, user_content(m, today), r)
@@ -1148,19 +1148,18 @@ class MailDates:
                     if r.sent_to_engine >= MAX_TO_ENGINE:
                         r.more = True
                         break
-                    given, why, days, out = False, "", [], None
-                    try:
-                        text_of(m)
-                        given, why, days = self._days(m, today)
-                    except Unreadable:                 # this message's trouble, not the mailbox's
-                        why = "failed"
+                    found, (given, why, days) = [], self._gate(text_of, m, today)
                     if given and not why:
                         out = self._call(engine, user_content(m, today), r)
                         r.sent_to_engine += 1
                         if out.result is None and out.error is not None and out.error.kind == "fatal":
                             r.error = "engine"         # a key or billing problem: no message's fault
                             break
-                        why = "" if out.result is not None and out.result.status == "ok" else "failed"
+                        try:
+                            why = "" if out.result is not None and out.result.status == "ok" else "failed"
+                            found = [] if why else parse_items(out.result.output, today, m)
+                        except Exception:              # this message's trouble, not the mailbox's
+                            why = "failed"
                     if why == "failed":
                         tries = (stuck_tries if m.uid == stuck_uid else 0) + 1
                         if tries < MAX_TRIES:
@@ -1169,9 +1168,8 @@ class MailDates:
                         r.passed.append(m.subject[:60])
                     if why:
                         r.unread.append({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
-                                         "days": [d.isoformat() for d in days]})
-                    elif out is not None:
-                        r.found += [(m.message_id, m, f) for f in parse_items(out.result.output, today, m)]
+                                         "days": [d.isoformat() for d in days], "soon": mail_gate.soon(m.own)})
+                    r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
             else:
                 r.more = len(messages) >= MAX_HEADERS
@@ -1195,19 +1193,31 @@ class MailDates:
             r.spend.append(out.result)
         return out
 
+    def _gate(self, fetch, m: Message, today: date) -> tuple[bool, str, list[date]]:
+        """_days, once the email is fetched. Whatever goes wrong in it is this email's trouble: "failed"."""
+        try:
+            fetch(m)
+            return self._days(m, today)
+        except Exception as e:
+            if _mailbox_down(e):
+                raise
+            log.warning("an email couldn't be read: %s", type(e).__name__)
+            return False, "failed", []
+
     def _days(self, m: Message, today: date) -> tuple[bool, str, list[date]]:
         """Whether this email gives a day to come; why it stays here all the same, or with none, when he should know
         (school_dates._WHY); and the days code can tell. Days in words count from the day it was sent, by his clock."""
         m.sent, title = m.sent.astimezone(ZoneInfo(self.tz)), mail_gate.title(m.subject)
         school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, m.own)
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
-        if given:
-            return True, "private" * (school and mail_gate.private(m.sender, m.subject, m.own)), days
-        days, given = mail_gate.ahead(f"{m.subject}\n{m.call}", m.sent, today)
-        if given or not school:
-            return False, "call" * given, days
-        why, days = mail_gate.undated(title, m.own, m.sent), mail_gate.coming(m.lines, today)
-        return False, why or "below" * bool(days), [] if why else days
+        if given:                              # and stays all the same: mail_gate.py
+            words, children = f"{m.subject}\n{m.own}", self.school.children()
+            why = "private" if school and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
+            return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
+        if school and mail_gate.undated(title, m.own, m.sent):
+            return False, "undated", []
+        days = mail_gate.coming(m.lines, today)
+        return False, "below" * bool(days or school and mail_gate.spoken(m.lines, m.sent)), days
 
     def _invites_in(self, box, m: Message, r: Read) -> None:
         """0.28.0: in the worker, an email's invitation updates (imip.py), read only when it carries a calendar part.
@@ -1222,9 +1232,9 @@ class MailDates:
             frm, mid, authenticated = imip.sender(raw)
             got = imip.invites(raw, self.tz)
             odd = imip.unreadable(raw)
-        except (OSError, imaplib.IMAP4.error, EOFError):
-            raise
         except Exception as e:
+            if _mailbox_down(e):
+                raise
             log.info("an invitation in his mail couldn't be read: %s", type(e).__name__)
             return
         key = imip.seen_key(mid or m.message_id, raw)

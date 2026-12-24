@@ -15,7 +15,6 @@ from test_family_copy import GMAIL, TZ
 from test_family_gmail import g  # noqa: F401
 
 SENT = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
-SOON = "Office closed December 24, 2026."       # a day still to come, or no model reads the email (mail_gate.py)
 
 
 class Box:
@@ -44,7 +43,7 @@ class Box:
 
     def text_for(self, m):
         self.texts_read.append(m.uid)
-        m.own = f"{m.text}\n{SOON}"
+        m.own = m.lines = m.text
         return m.text
 
     def close(self):
@@ -68,7 +67,7 @@ class Engine:
         return EngineResult("ok", {"items": items}, "claude", "m", 100, 20, 0.01)
 
 
-def msg(uid, subject, text="", sender="Shop <orders@shop.example>"):
+def msg(uid, subject, text="Please answer by December 24, 2026.", sender="Shop <orders@shop.example>"):
     return Message(uid, f"<{uid}@mail.example>", sender, subject, SENT, text)
 
 
@@ -1113,8 +1112,9 @@ def test_a_date_from_school_mail_never_lands_on_gmail_and_its_card_names_family(
 
 def test_when_only_the_sender_says_school_it_is_family_or_nothing_never_gmail(g):
     """Second review round: an unclear school-type sender gets Family and Skip only."""
-    rig_mail(g, [msg(1, "Bake sale", sender="Riverside School <news@riverside-school.example>")],
+    rig_mail(g, [msg(1, "Bake sale", "Hello families!\nThe sale is Nov 20.", "Riverside School <news@riverside-school.example>")],
              {"Bake sale": [{"what": "Bake sale", "date": "2026-11-20", "kind": "event"}]})
+    g.md.school.children = lambda: ["Wren"]
     g.md.to_family = lambda *a: True
     read(g)
     g.md.run(paused=False)

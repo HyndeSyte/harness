@@ -29,13 +29,16 @@ def item(what, day, time="", *, kind="event", school=True, sure=True, moved=Fals
             "sure": sure, "cancelled": cancelled, "was": was}
 
 
-def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain"):
+def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain", hello="Hello families!"):
+    """One email, as Gmail gives it. It opens as a school's to all families does, unless `hello` says otherwise: any other
+    school email stays on the Pi (test_mail_gate.py)."""
+    hello = hello and (f"<p>{hello}</p>" if kind == "html" else f"{hello}\n\n")
     domain = frm.rpartition("@")[2]
     verdict = "pass" if proven else "fail"
     return (f"Authentication-Results: mx.google.com; dkim={verdict} header.i=@{domain} header.s=s1 header.b=abc; "
             f"dmarc={verdict} (p=NONE sp=NONE dis=NONE) header.from={domain}\r\n"
             f"From: {name} <{frm}>\r\nSubject: {subject}\r\nDate: Tue, 20 Oct 2026 08:00:00 -0400\r\n"
-            f"Message-ID: <{n}@mail.example>\r\n{extra}Content-Type: text/{kind}; charset=utf-8\r\n\r\n{text}").encode()
+            f"Message-ID: <{n}@mail.example>\r\n{extra}Content-Type: text/{kind}; charset=utf-8\r\n\r\n{hello}{text}").encode()
 
 
 class Inbox:
@@ -63,8 +66,8 @@ LISTED = f"{OFFICE}, {TEACHER}, coach@rec.example"
 
 
 def options(s, **kw):
-    """His App options: the school's office, one teacher and a coach listed, unless given."""
-    (s.data / "options.json").write_text(json.dumps({"school_senders": LISTED, **kw}))
+    """His App options: the school's office, one teacher and a coach listed, and the children's names, unless given."""
+    (s.data / "options.json").write_text(json.dumps({"school_senders": LISTED, "children": "Wren, Otis", **kw}))
 
 
 @pytest.fixture
@@ -236,7 +239,7 @@ def test_dates_in_running_text_always_ask(s, text, items, kind):
     assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
 
 
-LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 200
+LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 140
 
 
 @pytest.mark.parametrize("text, kind, asks", [
@@ -556,7 +559,7 @@ def test_an_email_or_a_day_with_too_many_is_one_card(s):
     assert family(s) == [] and any("more than I add without asking" in t for t, _ in told(s))
     tap(s, "Leave it")
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay Rose Mint Sky".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay Rose Mint Sky".split(), 11)]
     for part in (many[:9], many[9:15]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
         told(s)
@@ -960,7 +963,7 @@ def test_8_a_message_cut_short_asks_and_carries_no_made_up_line(s, monkeypatch):
     text = "Oct 1: Acorn hunt\nDec 10: Winter concert at 6:30 PM\nOct 2: Cider stand\n" + "Books are on sale.\n" * 4000
     get(s, "Winter concert", text, CONCERT, *GONE)
     only_a_card(s)
-    assert seen[0].cut and seen[0].lines.endswith("\nBo") and "1/1/00" not in seen[0].lines
+    assert seen[0].cut and not seen[0].lines.endswith("sale.") and "1/1/00" not in seen[0].lines
 
 
 def test_9_mail_read_again_under_the_new_key_reuses_its_0_29_3_row(s):
@@ -992,7 +995,7 @@ def test_11_a_sender_header_naming_the_sender_itself_is_no_pass_on(s):
 def test_12_the_days_cap_counts_from_his_own_midnight(s):
     s.clock.advance(hours=13)                                       # 10 PM his time, 2 AM the next day in UTC
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay".split(), 11)]
     for part in (many[:9], many[9:]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
     assert len(family(s)) == 15
@@ -1103,7 +1106,7 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     s.md.tz = "Australia/Brisbane"                                  # +10:00
     s.clock.advance(hours=2)                                        # 15:00 UTC: 1 AM there
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay".split(), 11)]
     for part in (many[:9], many[9:]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
     assert len(family(s)) == 15

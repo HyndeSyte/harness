@@ -1,10 +1,10 @@
 """What of an email may leave the Pi for a model. Read here first, by code.
 
-Nothing of an email goes unless its subject or its own words give a day still to come (ahead): as a date, or in words that
-count from the day it was sent, like "tomorrow". Words that may mean a day gone by, like "on Monday", count too. A list of
-private words can't be complete, so it's only the second lock. What goes is the subject and the email's own words (own):
-never who sent it, an address, a link, an attachment, a signature, a disclaimer, an older email quoted below, or a sentence
-with a video call's link or passcode.
+School mail (about_school, or from a sender he lists) stays, unless its own words open with a greeting to a group (many).
+What names one of the children stays all the same, and so does school mail with a private word: that list can't be complete,
+so it's only the second lock. Nothing goes unless its subject or its own words give a day that may be to come (ahead).
+What goes is the subject and the email's own words (own): never who sent it, an address, a link, an attachment, a
+signature, a disclaimer, an older email quoted below, or a sentence with a video call's link or passcode.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from . import school_dates as dates
 
 AHEAD = timedelta(days=366)
+_GONE = timedelta(days=60)            # a date with no year that was this lately is not next year's
 _MAYBE = timedelta(days=31)           # how long a day that can't be told stays one that may be to come
 _DAYS = "mon tue wed thu fri sat sun".split()
 
@@ -25,7 +26,6 @@ _HTML_END = re.compile(r"(?i)<\w+[^>]*(?:gmail_(?:quote|signature)|yahoo_quoted|
 _STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
 _HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
 _END = re.compile(r"(?i)^(?:--|[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
-_PHONE = re.compile(r"(?i)^(?:sent (?:from|via) (?:my|the)|get outlook for)\b")
 _DISCLAIMER = re.compile(
     r"(?i)\bconfidentiality (?:notice|statement)|\bintended recipient|\b(?:received|sent) (?:to you )?(?:this .{0,40})?in error|"
     r"\bthis (?:e-?mail|message|communication|transmission)\b.{0,80}\b(?:confidential|privileged|intended (?:only|solely))")
@@ -48,34 +48,32 @@ _ADDRESS = re.compile(r"\S+@\S+")
 _SCHOOL = re.compile(r"(?i)\b(?:schools?|teachers?|classrooms?|homeroom|principal|students?|pupils?|learners?|homework|"
                      r"kindergarten|preschool|daycare|report cards?|parents?|families|your (?:child|children|son|daughter|kids?)|"
                      r"\d(?:st|nd|rd|th) grade|grade \d)\b")
+# A greeting, and one to a group: "Dear Grade 2 families", "Hello all", never "Dear Rae's parents".
+_GREETS = re.compile(r"(?i)^\W*(?:hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening))\b")
+_MANY = re.compile(_GREETS.pattern + r",? (?:to )?(?:(?:all|everyone|everybody|folks)|(?:[\w&-]+ ){0,5}(?:families|parents|"
+                   r"guardians|friends|learners|students))(?: of (?:grade|room|class) \w+)?\s*(?:[,!.:\u2013\u2014-]|$)")
 _PRIVATE = re.compile(
-    r"(?i)\b(?:iep|504|absen\w+|(?<!your )attendance(?! days?\b)|tard(?:y|ies|iness)|truan\w+|"
-    r"behind(?![- ](?:the|us|our|every|this|these|all)\b)|failing|failed|missing|struggl\w+|(?:test|low|his|her|their) scores?|"
-    r"grades(?! ?[k\d])|report card|accommodations?|"
-    r"tutor(?:ing|ed)|concern(?:s|ed)?|worr(?:y|ied|ies)|upset|cr(?:ied|ying)|fight(?:s|ing)?|fought|"
-    r"bull(?:y|ied|ies|ying)|conduct|behaviou?rs?|behaviou?ral|disciplin\w*|evaluat\w+|"
-    r"(?:his|her|their|\w+'s) (?:\w+ )?assessments?|assessment (?:results?|scores?)|"
-    r"special education|suspen\w+|expel\w*|expulsion|detention|incidents?|counsel(?:or|ors|ing)?|custody|divorce\w*|overdue|"
-    r"confidential|private(?:ly)?)\b")
+    r"(?i)\b(?:iep|504|absen\w+|tard(?:y|ies)|truan\w+|failing|struggl\w+|(?:his|her|test) scores?|report card|accommodations?|"
+    r"tutor(?:ing|ed)|concern(?:s|ed)|worr(?:y|ied)|upset|cr(?:ied|ying)|fight\w*|bull(?:y|ied|ies|ying)|conduct|behaviou?r\w*|"
+    r"disciplin\w*|evaluat\w+|special education|suspen\w+|expel\w*|expulsion|detention|incidents?|counsel(?:or|ors|ing)|"
+    r"custody|divorce\w*|overdue|confidential|private(?:ly)?)\b")
 _HEALTH = re.compile(r"(?i)\b(?:nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
                      r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
                      r"disabilit\w+|neuro\w+|autis\w+)\b")
-# Something off or moved, in a school mail that gives no day: he's told, since no model reads it.
 _OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
-                  r"(?:won't|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
+                  r"(?:won['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
                   r"(?:moved|pushed|switched|changed) (?:back |up )?(?:to|until))\b")
 # A day in words. A short weekday only with its capital: "sat" and "sun" are words too.
 _SPOKEN = re.compile(
     r"(?i)\b(?:(?P<after>day after tomorrow)|(?P<tomorrow>tomorrow)|(?P<tonight>tonight|this (?:afternoon|evening))|"
-    r"(?P<today>today|this morning)|(?P<open>in (?:\d|a|one|two|three|four|five|six) days?|"
+    r"(?P<today>today|this morning)|(?P<open>(?:with)?in (?:the next )?(?:\d{1,3}|a|one|two|three|four|five|six|ten|thirty) (?:days?|weeks?)|"
+    r"20\d\d-\d\d-\d\d|\d{1,2}[.-]\d{1,2}[.-](?:20)?\d\d|"
     r"(?:on|by|until|till?|before|after|through) the \d{1,2}(?:st|nd|rd|th)(?! (?:grade|floor)))|"
     r"(?P<which>(?:this|last|past|previous) (?:coming |past )?)?(?P<weekday>(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
-    r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? (?:the )?\d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
-# Words on when that give no day at all. "This week's newsletter" and "have a great weekend" say nothing on when.
-_VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"
-                    r"\bin (?:a|one|two|three|four|a few|\d) weeks?\b")
-# An appointment's own mail names a doctor by nature.
-_CLINIC = re.compile(r"(?i)\b(?:pa?ediatric\w*|clinic|dent(?:al|ist\w*)|orthodont\w*|doctors?|dr|medical|health|hospital)\b")
+    r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? \d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
+# Words on when that give no day at all: he's told, since no model reads it, and so when something is off or moved (_OFF).
+# "This week's newsletter" and "have a great weekend" say nothing on when.
+_VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)")
 
 
 def _undotted(text: str) -> str:
@@ -114,16 +112,8 @@ def coming(text: str, today: date) -> list[date]:
                 day = date(y, month, int(m[3] or m[4] or m[7]))
             except ValueError:
                 continue
-            if word != "may" and day - today <= (AHEAD if year else dates.FAR):
+            if word != "may" and (year or day - today <= AHEAD - _GONE):
                 out.add(day)
-    for m in re.finditer(r"(?<![\w-])20\d\d-\d\d-\d\d(?![\w-])", text):
-        try:
-            out.add(date.fromisoformat(m[0]))
-        except ValueError:
-            pass
-    for m in re.finditer(rf"(?i)\b({dates._WEEKDAY}),? (?:the )?(\d{{1,2}})(?:st|nd|rd|th)\b", text):
-        out |= {d for n in range(1, 63) if (d := today + timedelta(days=n)).day == int(m[2])
-                and d.weekday() == _DAYS.index(m[1].lower()[:3])}
     return sorted(d for d in out if today < d <= today + AHEAD)
 
 
@@ -137,24 +127,36 @@ def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
     return days, bool(days) or any(day + _MAYBE >= today for day, sure in said if not sure)
 
 
-def undated(subject: str, text: str, sent: datetime) -> str:
-    """For an email about the children at school that gives no day to come: "off" when it says something is off or moved,
-    "vague" when it's about today or a week. Today may be a date in a sentence; alone, it's the day of a newsletter."""
+def undated(subject: str, text: str, sent: datetime) -> bool:
+    """Whether an email that gives no day to come says something is off or moved, or is about today or a week. Today may
+    be a date in a sentence; alone, it's the day of a newsletter."""
     words, first = f"{subject}\n{text}", sent.date()
-    if _OFF.search(words.replace("\u2019", "'")):
-        return "off"
-    return "vague" * (bool(_VAGUE.search(words)) or any(
-        first in coming(line, first - timedelta(days=1)) and bool(_SAID.search(f"{line}.")) for line in text.splitlines()))
+    return bool(_OFF.search(words) or _VAGUE.search(words)) or any(
+        first in coming(line, first - timedelta(days=1)) and _SAID.search(f"{line}.") for line in text.splitlines())
 
 
 def about_school(sender: str, subject: str, text: str) -> bool:
     return bool(_SCHOOL.search(re.sub(r"[._@-]", " ", sender) + f"\n{subject}\n{text}"))
 
 
-def private(sender: str, subject: str, text: str) -> bool:
+def soon(text: str) -> bool:
+    """Whether an email is about today or tomorrow, or says something is off or moved: he's told at once."""
+    return bool(_OFF.search(text) or re.search(r"(?i)\b(?:today|tonight|tomorrow|this (?:morning|afternoon|evening))\b", text))
+
+
+def many(text: str) -> bool:
+    """Whether an email was written to many: the first greeting in its first five lines is to a group."""
+    hi = next((x for x in [x for x in text.splitlines() if x.strip()][:5] if _GREETS.match(x)), "")
+    return bool(_MANY.match(hi))
+
+
+def names(text: str, children) -> bool:
+    return any(re.search(rf"(?i)\b{re.escape(child)}\b", text) for child in children)
+
+
+def private(text: str) -> bool:
     """Whether an email about the children at school has a private word."""
-    words = f"{subject}\n{text}".replace("\u2019", "'")
-    return bool(_PRIVATE.search(words) or _HEALTH.search(words) and not _CLINIC.search(f"{sender} {subject}"))
+    return bool(_PRIVATE.search(text) or _HEALTH.search(text))
 
 
 def marked(html: str) -> str:
@@ -199,9 +201,8 @@ def title(subject: str) -> str:
     return bare(" ".join(_uncalled([subject])[0]))
 
 
-def own(text: str, subject: str = "") -> tuple[str, bool, str]:
-    """The email's own words, on their lines; whether what was cut off says something, a sentence or a day; and the
-    sentences on a video call, which stay here."""
+def own(text: str, subject: str = "") -> tuple[str, bool]:
+    """The email's own words, on their lines; and whether what was cut off says something, a sentence or a day."""
     out, cut = [], []
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -215,7 +216,7 @@ def own(text: str, subject: str = "") -> tuple[str, bool, str]:
             break
         if line.startswith(">") and not passed_on:
             cut.append(line)
-        elif not (skip or _PHONE.match(line) or passed_on and (ends or _HEADER.match(line))):
+        elif not (skip or passed_on and (ends or _HEADER.match(line))):
             out.append(line)
     for i in range(len(out) - 1, 0, -1):
         signed = [x for x in out[i:] if x]
@@ -224,7 +225,7 @@ def own(text: str, subject: str = "") -> tuple[str, bool, str]:
         if _CLOSING.match(out[i]) and not _says(signed):
             del out[i:]
     out, call = _uncalled(out)
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), _says(cut) or _says([call]), call
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), _says(cut) or _says([call])
 
 
 def _says(lines: list[str]) -> bool:

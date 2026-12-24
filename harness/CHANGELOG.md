@@ -2,11 +2,13 @@
 
 ## 0.29.16
 
-- **Less of your mail leaves the Pi.** An email goes to a model only when it gives a day still to come, as a date or in words like "tomorrow" or "Monday". Only its subject, the day it was sent and its own words go. Who sent it, addresses, links, attachments, signatures, quoted emails and a video call's link or passcode don't. Before, who sent it, the subject and the first 5,000 characters went, unchecked.
+- **Less of your mail leaves the Pi.** An email goes to a model only when it gives a day that may be still to come, as a date or in words like "tomorrow" or "Monday". Only its subject, the day it was sent and its own words go. Who sent it, addresses, links, attachments, signatures, quoted emails and a video call's link or passcode don't. Before, who sent it, the subject and the first 5,000 characters went, unchecked.
+- **School mail stays on the Pi unless it was plainly written to many,** which means it opens with a greeting to a group, like "Dear families". One to a single family stays, whatever it says.
+- **An email that names one of your children stays on the Pi too,** whoever sent it, and so does school mail with a private word like "absent" or "nurse". The first names come from a new option, `children`. While it's empty, no school mail leaves, and you get one line a week that says so.
+- **An email that stays and has a day in it isn't dropped.** You get its subject, its sender and the day. One message a day holds them all, unless it's about today or tomorrow.
+- **A school date with anything conditional by it always asks first,** like "if the hall is free", "tentative" or "rain date". Code decides that, not the model.
 - **Every email from a sender in `school_senders` is looked at,** whatever its subject. Before, one with a subject like "Hats" was passed over without a word.
 - **With `mail_dates` off, no email is read for dates and none is sent.** Before, off only stopped the writing.
-- **School mail with something private in it stays on the Pi,** such as an absence or an evaluation. If it has a day in it, you get one line with the subject and the day.
-- **A school email that gives no day to come, but says something is off or moved, is about today or next week, or only quotes an older email with a date,** isn't sent either. You get one line about it.
 - **One email that can't be read no longer holds up the mail after it.** After three tries it's passed over, and you're told once.
 
 ## 0.29.11

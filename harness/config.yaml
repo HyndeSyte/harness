@@ -62,6 +62,7 @@ options:
   mail_dates: false
   school_dates: true
   school_senders: ""
+  children: ""
   mail_judge: false
   meaning_shadow: false
   meaning_live: false
@@ -81,6 +82,7 @@ schema:
   mail_dates: bool?
   school_dates: bool?
   school_senders: str?
+  children: str?
   mail_judge: bool?
   meaning_shadow: bool?
   meaning_live: bool?

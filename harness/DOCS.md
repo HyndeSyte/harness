@@ -1517,23 +1517,33 @@ the message says it was written but not confirmed, still with *Undo these*, and 
 names it. An entry that moves is told again, and *Undo these* on either message takes it off.
 
 **What leaves the Pi.** An email that may carry a date goes to the model only when its own words, or
-its subject, give a day still to come. The Pi looks for that itself, first. A date counts: a day with a month, or a
-weekday with its number ("Monday the 9th"), within 180 days when it has no year. So does a day said in words, counted from
-the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle which day
-("Monday", "next Thursday", "on Wednesdays", "in two days", "the 9th"), they count as a day to come. Any other
-email stays here, like a teacher's note about reading.
+its subject, give a day that may be still to come. The Pi looks for that itself, first. A day with a month counts. With no
+year it counts up to ten months ahead, since one from the last two months is more likely gone by. So does a day said in words,
+counted from the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle
+which day ("Monday", "next Thursday", "on Wednesdays", "within 30 days", "the 9th"), they count as a day to come.
 
-An email about the children at school that does give such a day is also kept here when it has a private word: absent,
-behind, struggling, test scores, an evaluation, upset, ill and the like. You get one line with the subject, the days it
-gives, and that nothing from it went on a calendar. You get one line too for a school email that gives no day to come but says
-something is off or moved, or is about today or a week ("next week"), or whose only date to come is in what's taken out below, like an older email
-quoted in a reply. Any email from a sender in
-`school_senders` counts as school mail, and is looked at whatever its subject.
+An email about the children at school has to pass three more checks, and stays here if it fails one:
+
+- **It was written to many.** The first greeting in its first five lines is to a group: "Dear families", "Hello everyone",
+  "Hi Grade 2 parents". "Hi" and a name, or no greeting at all, stays. A mailing list's marks in an email don't count, since a
+  note about one child's absence can carry them too.
+- **It names none of your children.** List their first names in the `children` option. This check covers all other mail too.
+  While the option is empty, no school email leaves the Pi. The option is never shown in a message, on the status page or in the log.
+  A line about an email does give its own subject, with a name if one is in it.
+- **It has no private word,** like absent, struggling, an evaluation, upset, ill or nurse. Such a list can't be complete, so
+  it's only the second lock.
+
+Any email from a sender in `school_senders` counts as school mail, and is looked at whatever its subject.
+
+**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it gives,
+and nothing from it goes on a calendar. So does a school email that gives no day to come but says something is off or moved, or
+is about today or a week, and any email whose only day is in a part that's taken out below. One about today or tomorrow, or
+with something off, is said at once. The rest come in one message a day. While `children` is empty, one line a week
+stands for all school mail with a day in it.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
 addresses, links, attachments, the signature, a disclaimer and an older email quoted below are taken out first, and so is any
-sentence with a video call's link, number or passcode. If the only day is in such a sentence, you get one line instead. A
-name inside the email's own sentences is not taken out.
+sentence with a video call's link, number or passcode. Any other name inside the email's own sentences is not taken out.
 
 With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
 it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
@@ -1594,6 +1604,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   never passed over: both go on from one email, and from two emails a card asks.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
+- Nothing conditional stands by the date: a word like "if", "may", "tentative", "to be confirmed", "weather" or "rain date" in
+  its own line, in a sentence that names the event or goes on about it, in a heading, or in a sentence on all the dates.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
