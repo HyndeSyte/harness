@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.22 and Harness 0.29.5 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.22 and Harness 0.29.6 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -35,7 +35,7 @@ Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the l
 names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
-title can reach them wasn't proved: `__main__.py:247`, `__main__.py:301`, `__main__.py:401`,
+title can reach them wasn't proved: `__main__.py:249`, `__main__.py:303`, `__main__.py:403`,
 `controller.py:319`, `controller.py:712`, `controller.py:3158`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1135`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
@@ -113,7 +113,7 @@ drives those paths with invented names and titles and fails if any reaches the l
 
 Its log is stdout through one handler (`__main__.py:53-59`) at INFO, passed through a secret scrubber
 (`scrub.py:308-314`, `net.py:68-79`) that does not remove titles, places or names (see the open
-findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`), with no general pruning.
+findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`), with no general pruning. Since Harness 0.29.6 it also hands Cain's link the next 42 days of his Gmail and Family calendars (titles, times, places, the drives that name them) every 15 minutes, on the Pi's own App network (`site_days.py`); it keeps no copy and logs only counts, and Cain holds them in memory only.
 
 | Data | Where | For how long, and what removes it | Why |
 |---|---|---|---|
