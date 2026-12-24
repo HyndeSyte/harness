@@ -10,11 +10,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from harness import caldav, family_copy, ical, provenance
-from harness.calendar_change import CalendarChange, Found, changes_summary
+from harness.calendar_change import ENDED_COPY_NOT_BACK, CalendarChange, Found, changes_summary
 from harness.handover import Handover
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
-from test_plain_commands import MOVE_PT, NOW, NY, PT_ID, TZ, Morning, at, change, plain_prompt  # noqa: F401
+from test_family_copy_ended import over, state
+from test_plain_commands import (MOVE_PT, NOW, NY, PT_ID, TZ, Morning, at, change, copier,  # noqa: F401
+                                 plain_prompt)
 from test_sync_engine import TOMORROW, activate, classify, fam_ics, w  # noqa: F401
 from test_sync_engine import TZ as SYNC_TZ, at as sync_at
 
@@ -395,3 +397,75 @@ def test_a_family_event_names_the_gmail_block_the_sync_made_for_it(w, monkeypatc
 def test_what_did_not_go_through_and_what_is_only_offered_name_nothing_that_follows(m):
     (part,), _ = m.cc._plan(MOVE_PT, "k:0")
     assert part.done.endswith("(Gmail and Family; work follows)") and part.will.endswith("(Gmail and Family)")
+
+
+# -- an undo names the days only of what it put back, and read back so ---------------------------------
+
+def pt_and_a_stay_taken_off(m, title):
+    """PT, over today, goes with Harness's own Family copy, and so does a stay; then the copy's record moves on, so
+    Undo leaves that copy off."""
+    m.gmail.events["stay"] = {**m.gmail.events[PT_ID], "id": "stay", "iCalUID": "stay@google.com", "summary": title,
+                              "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-23"}}
+    over(m)
+    out = says(m, f"PT today and {title} Nov 20 to 22 are off", change("gmail", "remove", "PT"),
+               change("gmail", "remove", title, "2026-11-20,2026-11-21,2026-11-22"))
+    assert m.gmail.events["stay"]["status"] == "cancelled" and state(m) == "asked_off", out
+    copier(m)._let_go({})
+    return m.gmail.events["stay"]
+
+
+def test_an_undo_on_gmail_only_names_no_days(m):
+    stay_ = pt_and_a_stay_taken_off(m, "Pine Lodge")
+    out = undo(m)
+    assert out == "Undone on Gmail only. " + ENDED_COPY_NOT_BACK, out
+    assert stay_["status"] == m.gmail.events[PT_ID]["status"] == "confirmed"
+
+
+def test_a_date_back_on_gmail_only_is_never_said_to_be_back(m):
+    stay_ = pt_and_a_stay_taken_off(m, "PT")
+    stay_.update(status="confirmed", start={"date": "2026-11-21"}, etag='"edited"')      # he put it on again since
+    out = undo(m)
+    assert out.startswith("Not fully undone. No date is back the way it was. Not confirmed back: Fri Nov 20 through "
+                          "Sun Nov 22: ") and "Nov 11" not in out and out.endswith(ENDED_COPY_NOT_BACK), out
+
+
+@pytest.mark.parametrize("cal", ["gmail", "family"])
+def test_an_undo_whose_read_back_has_no_answer_names_no_days(m, cal):
+    stay(m, "2027-01-16")
+    real = m.cc._undone_reads
+    m.cc._undone_reads = lambda step: "unread" if step["cal"] == cal else real(step)
+    out = undo(m)
+    assert out.startswith("Undone, not confirmed: I put ") and out.endswith("didn't answer."), out
+
+
+def test_an_undo_tried_again_names_only_what_that_try_put_back(m):
+    says(m, "Pine Lodge Jan 10 to 16 and Mar 8 to 12", *[change("gmail", "add", "Pine Lodge", "", a, b) for a, b in (
+        ("2027-01-10", "2027-01-16"), ("2027-03-08", "2027-03-12"))])
+    jan, mar = (next(e for e in m.gmail.events.values() if (e.get("start") or {}).get("date") == d)
+                for d in ("2027-01-10", "2027-03-08"))
+    real = m.gmail.drop
+    m.gmail.drop = lambda a, uid, etag: caldav.Outcome("denied") if uid == mar["id"] else real(a, uid, etag)
+    first = undo(m)
+    assert first.startswith(f"Not fully undone. Back the way it was: {DAYS}. Not put back: Mon Mar 8"), first
+    m.gmail.drop = real
+    jan.update(status="confirmed", location="Cabin 4", etag='"edited"')                       # he put it on again since
+    out = undo(m)
+    assert out == ("Undone. It's back the way it was. Taken off: Pine Lodge, Mon Mar 8, 2027 through Fri Mar 12, "
+                   "2027."), out
+    assert jan["status"] == "confirmed" and mar["status"] == "cancelled"
+
+
+def test_a_day_note_that_fails_never_costs_the_answer(m, monkeypatch, caplog):
+    def fail(*a):
+        raise RuntimeError("Pine Lodge")
+    monkeypatch.setattr(provenance, "day_past", fail)
+    out = says(m, "Pine Lodge Jan 10 to 16", change("gmail", "add", "Pine Lodge", "", "2027-01-10", "2027-01-17"))
+    assert out["status"] == "executed" and out["said"] == "Done. Added Pine Lodge, Jan 10 to Jan 17 (Gmail)", out
+    assert [r.getMessage() for r in caplog.records if "day note" in r.getMessage()][0].endswith(": RuntimeError")
+    assert len([r for r in caplog.records if "day note" in r.getMessage()]) == 1
+
+
+def test_a_change_or_a_plan_without_its_fields_never_stops_the_words(m):
+    c = {"op": "add", "title": "Pine Lodge", "calendar": "gmail", "dates": "2027-01-10,2027-01-12"}
+    assert "Pine Lodge" in " ".join(changes_summary([c], TZ, NOW))
+    assert m.cc._left_days({"settle_json": "{}"}, [({}, ("part", 3)), ({}, ("whole", ""))]) == "one event"
