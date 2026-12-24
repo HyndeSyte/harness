@@ -1,6 +1,7 @@
 // This device's copy of a sealed page (shared/sealed.ts): the parcel fetched from the page's address on the Worker, kept
 // sealed in the app's own cache (as his talk is, src/data.ts), and opened in memory only, with this device's box key.
-// His calendar (src/calendar-live.ts) is the first page that is one call of it, so a fix here is a fix to every one.
+// His calendar (src/calendar-live.ts) and the mail he owes (src/owed-live.ts) are each one call of it, so a fix here is
+// a fix to both.
 // src/answering.tsx runs them beside talking, with the same keys and board.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";

@@ -31,6 +31,7 @@ import {
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
 import { TalkingContext, useTalkingLive } from "./talking";
@@ -331,11 +332,15 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const code = device && enrollment === "yours" ? device.code : null;
   const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
-  const calendar = useCalendarLive({ device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now });
+  const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
+  const calendar = useCalendarLive(sealed);
+  const owed = useOwedLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
-        <CalendarContext.Provider value={calendar}>{children}</CalendarContext.Provider>
+        <CalendarContext.Provider value={calendar}>
+          <OwedContext.Provider value={owed}>{children}</OwedContext.Provider>
+        </CalendarContext.Provider>
       </TalkingContext.Provider>
     </AnsweringContext.Provider>
   );
