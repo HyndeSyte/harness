@@ -1080,6 +1080,11 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
   A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id.
+- A copy home made more than 3 days ago by the device's own clock (`KEEP_MS`) isn't drawn and is taken out of the app's cache,
+  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. Opening the app adds nothing to that, and
+  one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
+  is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
+  back defeats the limit.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
 - "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.

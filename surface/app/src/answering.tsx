@@ -332,7 +332,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     }
     return { get: read, raise };
   }, [env, device?.id]);
-  const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox });
+  const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox, now });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>

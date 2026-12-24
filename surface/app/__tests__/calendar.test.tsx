@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider, dehydrate } from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
+import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, homeRow, leaveLine, mark, missing, nextOf, plusDays, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -581,7 +583,7 @@ describe("this device's copy", () => {
       const d = makeDays(today);
       return { ...d, made: momentOf(today.getTime() - minutes * 60_000), events: d.events.map((e) => ({ ...e, t: title })) };
     };
-    return { box, inbox: await rawOf(pi.publicKey), seal: (title: string, n: number, minutes = 1, id = ID) => sealCalendar(pi.privateKey, days(title, minutes), { [id]: raw }, today.getTime() + n) };
+    return { box, inbox: await rawOf(pi.publicKey), sealed: (d: DaysAhead) => sealCalendar(pi.privateKey, d, { [ID]: raw }, Date.parse(d.made)), seal: (title: string, n: number, minutes = 1, id = ID) => sealCalendar(pi.privateKey, days(title, minutes), { [id]: raw }, today.getTime() + n) };
   }
   const shows = (t: string) => screen.queryAllByText(t).length > 0 || !!document.body.textContent?.includes(t);
 
@@ -710,6 +712,87 @@ describe("this device's copy", () => {
     x.answer.now = await x.s.seal("Zebra run", 9);
     tap("update");
     await waitFor(() => expect([shows("Zebra walk"), shows("Zebra run"), x.asked.length]).toEqual([false, true, asked + 1]), { timeout: 10_000 });
+  });
+
+  describe("a copy over three days old by this device's clock", () => {
+    const HOUR = 3_600_000;
+    const GONE = "Your calendar here is too old to show";
+    const WHY_OLD = "This copy isn't from the last 3 days, so it was taken off this device. Your calendar comes back by itself with the next update.";
+    // The app opened at a moment, on what its own storage held when it was last closed; then closed.
+    async function world() {
+      await AsyncStorage.clear();
+      const s = await sealer();
+      // On every one of the days a copy could still be up.
+      const from = (hours: number) => {
+        const at = new Date(today.getTime() + hours * HOUR);
+        const d = makeDays(at);
+        return s.sealed({ ...d, made: momentOf(at.getTime()), events: [{ k: "long", t: "Zebra walk", s: d.from, e: plusDays(d.from, 10), c: "me" }] });
+      };
+      const parcel = await from(0);
+      const disk = async () => (await AsyncStorage.getItem("cain-app-cache")) ?? "";
+      const m = new Map([["cain-answers-enrolled", ID]]);
+      const ls = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as Storage;
+      const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
+      const none = async () => null;
+      const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
+      const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
+      const open = async (hours: number, answer: unknown, el = <Days />) => {
+        cleanup();
+        const at = new Date(today.getTime() + hours * HOUR);
+        setBoard(at, board);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+        client.setQueryData(BOARD_KEY, board);
+        globalThis.fetch = jest.fn(async (url: string) => {
+          const a = answer as { status?: number } | null;
+          if (url !== "/calendar" || !a) throw new TypeError("Failed to fetch");
+          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a };
+        }) as never;
+        render(<PersistQueryClientProvider client={client} persistOptions={persistOptions}><AnsweringProvider env={env}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
+        await flush();
+        await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
+        // Past the second the app waits between saves.
+        await act(async () => void (await new Promise((r) => setTimeout(r, 1_400))));
+        client.unmount();
+        return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
+      };
+      return { from, parcel, open, ls };
+    }
+    const [OFFLINE, LAPSED, SILENT] = [null, { status: 401 }, { status: 404 }];
+
+    test.each([["with no signal", OFFLINE, null], ["with the sign-in run out", LAPSED, "Your sign-in ran out."], ["with home silent", SILENT, null]])("%s: there at 2 days 23 hours, off the screen and out of storage at 3 days 1", async (_, answer, note) => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(71, answer)).toEqual({ shown: true, kept: true });
+      expect(await w.open(73, answer)).toEqual({ shown: false, kept: false });
+      expect([text("heading"), text("why"), screen.queryByTestId("notice-text")?.textContent ?? null]).toEqual([GONE, WHY_OLD, note]);
+      await w.open(74, answer, <Home />);
+      expect(text("calendar-row")).toBe(`Your calendar${WHY_OLD}${note ? ` ${note}` : ""}`);
+      // The lowest number stays, so an older one is never taken; the next real one shows as usual.
+      expect(w.ls.getItem(`cain-calendar-floor:${ID}`)).toBe(String(w.parcel.n));
+    }, 60_000);
+
+    test("opened every day it still goes on the third, the same one again brings nothing back, and a new one does", async () => {
+      const w = await world();
+      for (const h of [0, 24, 48, 71]) expect(await w.open(h, h ? OFFLINE : w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(73, OFFLINE)).toEqual({ shown: false, kept: false });
+      expect(await w.open(74, w.parcel)).toEqual({ shown: false, kept: false });
+      expect(text("why")).toBe(WHY_OLD);
+      expect(await w.open(75, await w.from(75))).toEqual({ shown: true, kept: true });
+    }, 60_000);
+
+    test("one from the future by this clock isn't fresh either", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(-30, OFFLINE)).toEqual({ shown: false, kept: false });
+    }, 60_000);
+
+    test("one left on the screen goes when its time comes", async () => {
+      const x = await start((s) => s.seal("Zebra walk", 5));
+      setBoard(new Date(today.getTime() + 73 * HOUR));
+      await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: "feedfeedfeedfeed", label: "Tablet" }] }));
+      await flush();
+      expect([shows("Zebra walk"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
+    }, 60_000);
   });
 
   test("told it isn't a device with nothing held, it is never told it is added", async () => {
