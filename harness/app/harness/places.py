@@ -15,7 +15,7 @@ changes (handover.py /places), as with what Family events mean.
     matching the location's words (case, spacing and punctuation don't count; the whole
     location must be the book's name, so "Pat" never matches "Pat's house"): his word wins
     over the map, and covers typos, nicknames and private places; else the map, by the
-    location's name near home (drive.find_place); else nothing. Only the location is read,
+    location's name near home, or a town with its state (drive.find_where); else nothing. Only the location is read,
     never the title: a title names what happens ("Skating"), and its words would match far
     more than the place. A place he skipped stops at the book: it isn't looked up either.
   * A presence event he goes to, with a location the map said it doesn't know (not one it
@@ -143,8 +143,8 @@ class PlaceBook:
 
     def resolve(self, location: str, find=None) -> tuple[str, bool]:
         """Where an event is, for its block and its drive, and whether to ask him: a street
-        address in its location, else the book, else `find` (drive.Drives.find_place: the
-        map, by name near home), else nothing. Ask only when the map said it isn't there,
+        address in its location, else the book, else `find` (drive.Drives.find_where: the
+        map, by name near home, or a town), else nothing. Ask only when the map said it isn't there,
         not when it couldn't be reached (the next read tries again)."""
         self.later = False
         if not (location or "").strip():

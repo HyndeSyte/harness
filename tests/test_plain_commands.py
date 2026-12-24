@@ -277,10 +277,10 @@ def test_this_morning_replayed_does_it_with_one_receipt_and_undo_puts_it_all_bac
     assert m.block_state("drop") == "cancelled" and m.block_state("pick") == "confirmed"
     assert "SUMMARY:School Day" in m.icloud.events[FAMILY_PATH + "school-1111.ics"][1]
     receipt = m.seen()[-1]
-    assert receipt.splitlines() == ["Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); "
+    assert receipt.splitlines() == ["Done. Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows); "
                                     "Took off today's 8:00 drop-off"]
     assert "Approve" not in m.labels() and m.labels().count("Undo") == 1
-    assert out["said"] == "Done. Moved PT to 11:30 to 12:30 today (Gmail and Family); Took off today's 8:00 drop-off"
+    assert out["said"] == "Done. Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows); Took off today's 8:00 drop-off"
     nothing_he_shouldnt_see(m, first, out)
     # Harness's own records follow: the copy at its new time, the drop-off as his answer.
     assert m.row("family_copies", m.copy_key)["start"] == at(11, 30).isoformat()
@@ -434,7 +434,7 @@ def test_a_part_that_fails_is_named_and_the_rest_still_goes(m):
     receipt = m.seen()[-1]
     assert m.gmail_times(PT_ID) == ("11:30", "12:30") and m.block_state("drop") == "confirmed"
     assert receipt.startswith("Only part of that went through.")
-    assert "Moved PT to 11:30 to 12:30 today (Gmail and Family)" in receipt
+    assert "Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows)" in receipt
     assert ("Not done: Take off today's 8:00 drop-off, because Google says this calendar isn't shared "
             "for changes.") in receipt
     assert "Nothing changed" not in receipt and "Undo" in m.labels()
@@ -515,7 +515,7 @@ def test_no_done_until_the_calendar_reads_back_the_change(m):
     assert m.copy_times() == ("12:00", "13:00")               # its copy waits for that read too
     later(m)
     receipt = m.seen()[-1]
-    assert receipt.startswith("Done.") and "Moved PT to 11:30 to 12:30 today (Gmail and Family)" in receipt
+    assert receipt.startswith("Done.") and "Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows)" in receipt
     assert m.copy_times() == ("11:30", "12:30")               # the rest of it, finished by itself
 
 
@@ -727,7 +727,7 @@ def test_a_lost_answer_is_never_called_nothing_changed(m):
     later(m)
     receipt = m.seen()[-1]
     assert receipt.startswith("Only part of that went through.") and "Nothing changed" not in receipt
-    assert "Moved PT to 11:30 to 12:30 today (Gmail and Family)" in receipt
+    assert "Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows)" in receipt
 
 
 def test_a_misread_at_the_run_is_said_not_a_stopped_tick(m, monkeypatch):
@@ -880,7 +880,7 @@ def test_a_write_the_read_back_cant_confirm_is_said_as_what_he_asked(m):
     m.gmail.change, m.gmail.down = real, False
     later(m)
     receipt = m.seen()[-1]
-    assert receipt.startswith("Done.") and "Moved PT to 11:30 to 12:30 today (Gmail and Family)" in receipt
+    assert receipt.startswith("Done.") and "Moved PT to 11:30 to 12:30 today (Gmail and Family; work follows)" in receipt
     assert "Gmail: PT" not in receipt and "on Nov 11 moved" not in receipt and "Check" not in receipt
 
 

@@ -1,4 +1,4 @@
-"""0.29.13: a school's own mail that moves or calls off a date on Family gets one card, and one tap does it.
+"""0.29.9: a school's own mail that moves or calls off a date on Family gets one card, and one tap does it.
 On test_school_dates.py's rig, with calendar_change.py really writing and undoing (Cain in front, as shipped)."""
 import json
 

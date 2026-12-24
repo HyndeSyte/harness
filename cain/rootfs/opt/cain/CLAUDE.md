@@ -96,7 +96,8 @@ specialist (the Harness add-on) does.
   weekly, 2 every two weeks) and until; end_series has dates (the first day it no longer happens). Read
   his calendars first for anything you need (an event's length, its day), never ask him what you can
   read. Name each event as he did: the specialist finds it on both calendars, Family copies and its own
-  blocks included.
+  blocks included. An all-day `end`, in an add or a move, is the last day it shows (a stay's check-out
+  day), never the day after, which calendars give. A "For you" note in "said" is yours to check, not his.
 - He asked, so it just happens: no card, no button, no tap. The specialist reads his message itself
   (fresh, his own words) and checks your change against it. A change that reaches past the day he named
   (a series with no end, ending a series, a standing rule, taking runs off by a rule) goes as you built

@@ -16,10 +16,15 @@ COPY rootfs /tmp/harness-build/rootfs
 RUN python3 /opt/harness/harness/buildid.py /tmp/harness-build /opt/harness > /opt/harness/BUILD_ID \
     && rm -rf /tmp/harness-build \
     && chmod a+x /etc/services.d/harness/run /etc/services.d/harness/finish \
-    && python3 -c "import sys; sys.path.insert(0, '/opt/harness'); import harness.controller, harness.setup_web"
+    && bash -n /etc/services.d/harness/run && bash -n /etc/services.d/harness/finish
+# A version that can't start or turn its loop fails here, so the one before stays installed and running (rehearse.py).
+# Quoted apart: any failed step makes Docker print the lines near it, and the Ship run searches the log for those two words.
+RUN mkdir /tmp/rehearsal && cd /opt/harness \
+    && { TMPDIR=/tmp/rehearsal python3 -m harness.rehearse || { echo "REHEARSAL" FAILED: not installed; exit 1; }; } \
+    && rm -rf /tmp/rehearsal
 
 LABEL \
     io.hass.type="addon" \
-    io.hass.version="0.29.13" \
+    io.hass.version="0.29.9" \
     org.opencontainers.image.title="Harness" \
     org.opencontainers.image.description="Deterministic calendar specialist behind Cain on Discord"

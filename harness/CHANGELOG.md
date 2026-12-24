@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.13
+## 0.29.9
 
 - **When your kids' school moves or cancels a date that's on Family, one tap does it.** A card shows the event as Family has it, both days for a move, and the school's own words. One *Undo* puts it back. Nothing changes without your tap.
 - **It's offered only when it can mean just one event, put there from that sender's mail.** A cancellation also has to stand alone in the email, with no other date, heading or condition. Otherwise you get the message as before.
@@ -9,6 +9,28 @@
 - **Fixed: a list line marked cancelled could go on Family as a live event.** A line such as "Jan 5: Winter concert 6:00 PM - CANCELLED", or one under a heading like "The following events are cancelled:", went on by itself when the reading missed the word. Now, when anything in a school email or its subject says a date is cancelled, postponed, moved, corrected or not settled, every date in that email asks first. So does an email with anything struck through.
 - **If someone changed the event since, the card says so.** If that happens after the card, your tap leaves it alone.
 - **Mail from a school on your `school_senders` list is always read**, and a cancelled date is no longer dropped when the email isn't clearly from the school.
+
+## 0.29.8
+
+- **A plain town is no longer asked about.** When an event's place is only a town and its state, like "Maple Hollow, VA", Harness finds the town on the map and works out the drive to it, instead of asking you where it is. If the state has two towns of that name, or the map doesn't know it, you're still asked. A place in a town, like "Mill House, Maple Hollow, VA", goes as before.
+
+## 0.29.7
+
+- The answer to a change always names the first and last day of an event over more than one day, also when it's taken off or undone. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
+- If an all-day event seems to end a day after your words, it still goes in, and Cain is told to check it. You get no question.
+- A stay whose checkout is at midnight no longer shows a day longer on Family.
+- When you move or take off an event, the answer says what else changes to match: your Gmail block, and on a move into work hours, work.
+
+## 0.29.6
+
+- **A second fix to the same message goes through.** When you correct something Harness already did from a message, the new fix now runs, with its own receipt and its own undo. Before, the answer was "already" and nothing changed. "Undo that" afterwards undoes the fix.
+- **Asking again changes nothing.** The same fix sent twice, or a late retry of an earlier one, answers "already" and never reverses what you corrected.
+- **A fix waits its turn.** While a card is open, a write is running or an undo is under way, the fix isn't started and Cain is asked to send it again.
+- **No doubles, and a swap goes whole or not at all.** A fix that would leave the same event on your calendar twice is turned down in words, naming any part already done or that you turned down. If one half of a swap can't be done, the other half isn't done either, and you're told.
+
+## 0.29.5
+
+- **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.
 
 ## 0.29.4
 

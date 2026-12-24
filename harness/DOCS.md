@@ -1549,7 +1549,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
   or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
   line of a paragraph included; the subject line doesn't count). A date in a sentence goes by the sentence rule
-  below (0.29.13), and asks when the list has it too. A line that reads on asks: one ending in a comma, "and", "the" or a word like "in", or with
+  below (0.29.9), and asks when the list has it too. A line that reads on asks: one ending in a comma, "and", "the" or a word like "in", or with
   a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
   "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
   however long it is. A dated line is running text too when the line before it has no date and reads on into it
@@ -1560,7 +1560,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
   days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
   "now", "every Monday", and a date with no year more than 180 days off.
-- From 0.29.13 no date in an email goes on by itself when anything in that email, its subject included, is a sign
+- From 0.29.9 no date in an email goes on by itself when anything in that email, its subject included, is a sign
   that a date is off, moved, corrected or not settled, whatever the reading says and whichever event it is about.
   Every date in it gets its card. The signs: cancel, postpone, reschedule, replace, revise, suspend, delay,
   tentative, provisional (any ending); moved, changed, a date, day, time or plan changing, switched, pushed,
@@ -1576,7 +1576,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   children's own. A date it doesn't mark so asks, and so does one the words above catch.
 - An email with any words struck through (HTML `<s>`, `<strike>`, `<del>`, or "line-through" anywhere in its styles)
   adds nothing by itself: the strike is lost when the email is read as text.
-- Or (0.29.13) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
+- Or (0.29.9) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
   with the weekday written beside it and right for that date ("Thursday, December 10"; a date with no weekday
   asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
   writes, with AM or PM or as "2 to 3pm" (when the event has no time, the sentence has none); and it has no
@@ -1958,6 +1958,18 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## What a new version must do before it is installed (0.29.5)
+
+The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
+keys in a temporary folder, the network shut, the clock and time zone always the same. It must start, turn its loop five
+times, move its records over, report `ok` and stop, with no error line in its log. One that doesn't, or isn't done in 5
+minutes, fails the build, and Home Assistant's Supervisor log says `REHEARSAL FAILED` and why. An update builds before
+it stops the old version, so that one keeps running. *Rebuild* doesn't: it removes the installed version's image first,
+so a build that fails there leaves Harness off. RELEASING.md, step 5 of the install, has what to do then.
+
+Not caught: a version that runs and does the wrong thing, a fault that only your own records or a real answer from
+Google, iCloud or mail bring out, and anything outside the program (`run` is only read for errors, not run).
+
 ## Backups
 
 Backups include `/data` (the ledger, the keys, the app-specific password, the calendar
@@ -1979,7 +1991,7 @@ backup was taken is gone.
   host in the Family calendar address you entered, and, for those blocks,
   oauth2.googleapis.com and www.googleapis.com. With the school's address entered, drive times
   also use nominatim.openstreetmap.org and router.project-osrm.org, by GET, and they get street
-  addresses and map points only: never a title, name or time.
+  addresses, the words of an event's place and map points only: never a title or a time.
 - Act for anyone but the bot's owner, on his own fresh words in his DM with the bot. Messages
   from anyone else are never acted on and their text is never stored.
 - Keep messages that carry rights-protected document markers. (Screening by work

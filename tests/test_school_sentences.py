@@ -1,4 +1,4 @@
-"""0.29.13: a school date written in a plain sentence goes on Family with no tap, when that one sentence pins it; and one
+"""0.29.9: a school date written in a plain sentence goes on Family with no tap, when that one sentence pins it; and one
 called off, put off or not settled never does, whatever the reading says. On test_school_dates.py's rig; all mail is
 made up. Today is Wed Oct 21, 2026."""
 import json
@@ -198,7 +198,7 @@ ROW, IN_HTML = "Dec 10: Winter Concert 6:30 PM", [item("Play", "2026-11-02"), it
     ("", f"<span style='color:red; text-decoration: line-through'>{ROW}</span>", 0),
     ("", f'{ROW} <span STYLE="text-decoration:line-through">Nov 30: Art show</span>', 0)])
 def test_a_mail_with_anything_struck_through_adds_nothing_without_a_tap(s, head, row, on_):
-    """The tags are dropped before the mail is read, so a struck date reads as a live one. Fails before 0.29.13's last fix."""
+    """The tags are dropped before the mail is read, so a struck date reads as a live one. Fails before 0.29.9's last fix."""
     get(s, "Maple School news", HTML % (head, row), *IN_HTML, CONCERT, kind="html")
     assert len(family(s)) == on_ and {tuple(b) for _, b in told(s)} == {("Undo these",) if on_ else ("Apply", "Leave it")}
 

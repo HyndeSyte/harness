@@ -289,7 +289,7 @@ def _on(m, day: str) -> bool:
     return _is(m, day) and (not m[1] or m[1].lower()[:3] == f"{day:%a}".lower())
 
 
-# 0.29.13: any sign in a mail of a date off, moved, corrected or open. The net under the reading: wide on purpose.
+# 0.29.9: any sign in a mail of a date off, moved, corrected or open. The net under the reading: wide on purpose.
 _DOUBT = re.compile(
     r"(?i)(?:\b(?:not|never|cannot)|n['\u2019]t) (?:be |yet )?(?:tak\w+ place|happen|held|go(?:ing)? ahead|going|meet|run|confirmed|on\b|"
     r"this year)|\b(?:update:|(?:canc|postpon|reschedul|replac|revis|suspend|tentative|provisional)\w*|(?:moved?|moving|changed|"
@@ -657,7 +657,7 @@ class SchoolDates:
                 "same": moved and day == new and row["at"] in (None, "", at)}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
-        """0.29.13: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
+        """0.29.9: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
         with its receipt and Undo. The rest, to be said."""
         family = self._family() if self.change and any(r["shown"].get("says") for r in rows) else []
         left, done, now = [], set(), self.ledger.now()

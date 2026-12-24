@@ -205,7 +205,7 @@ def _first_day(when, tz: ZoneInfo) -> date:
 
 def _last_day(occ: ical.Occurrence, tz: ZoneInfo) -> date:
     if isinstance(occ.end, datetime):
-        return occ.end.astimezone(tz).date()
+        return (occ.end - timedelta(microseconds=1)).astimezone(tz).date()     # midnight is the day before's
     return occ.end - timedelta(days=1)
 
 

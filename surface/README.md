@@ -549,6 +549,35 @@ without one of those devices' box keys, so no word filter runs on it.
 - **Deploying.** The site first, then the Worker, from `main`: an older site can't read version 7. The App may go before or
   after: its link makes the inbox key, and so the feed sends version 7, only once the Worker's `x-surface-reads` names 7.
 
+### Overdue and put off (version 8)
+
+Version 8 (`shared/v8.ts`) is version 7 plus two signed fields, each null when it can't be told.
+
+- **`overdue`**: the record's own count of promises past their date, with the item each is on (one of this
+  snapshot's, or null) and how many days late. The App's feed reads it from the record keeper's status
+  (`feed/core.ts`, `lateOf`) and hands it on in the waiting file's `overdue`: item and days only, null when no
+  promise was ever recorded, when an item is not
+  a code, when the keeper marked it stale, when it is over an hour old or when it is dated more than five minutes
+  ahead. "Ever recorded" is the keeper's lifetime marker (`commitments.next` past 1), so clearing every promise still
+  counts zero late.
+- **`later`**: what is put off, titles only, with the rows that have no title yet and the ones held back counted.
+- **The contract for the version 8 exporter** (the change after Cain 0.35.8, which signs version 8; this one only
+  prepares it):
+  - `overdue` travels to the exporter as `{count, list}` (`shared/v8.ts` `Overdue`), or null, on its own path: a
+    file of its own named on the command line, written by root beside the waiting file for the same run, not only
+    as a field inside the waiting file. Today's feed hands only the list, inside the waiting file, and the version 7
+    exporter reads past it; that field is groundwork, not the contract.
+  - `count` equals `list.length`, and a list that doesn't add up, or an unreadable file, signs `overdue: null`, never
+    an empty list.
+  - Each entry's `item` is mapped before signing: kept only when that code is an item in the snapshot being signed,
+    otherwise `null`. `days` goes as given. No other field of an entry is read or signed.
+  - The feed's rules stay as `feed/core.ts` `lateOf` states them (null with no promise ever recorded, stale, from
+    the future past `LATE_SKEW` or older than `LATE_MAX_AGE`), and `overdue-live` still gates it.
+- **Deploying.** In any order: the feed hands `overdue` on only while the Worker's `x-surface-reads` names 8 at the
+  link's last poll (`overdue-live`), and **this Worker never does**, since no app reads version 8 yet. The exporter
+  doesn't make it yet either: it reads past `overdue`, and the snapshot stays version 7. At one record revision versions
+  7 and 8 stand side by side in the Worker's order, so either can be put back to version 7 and still upload.
+
 ### Privacy: it fails closed
 
 - **Version 4: the plain cells skip the rewrite and the topic gate, never a gate on what the text says**
