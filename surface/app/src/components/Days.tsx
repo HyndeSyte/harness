@@ -26,7 +26,7 @@ function Row({ e, day, next, now }: { e: Entry; day: Day; next: Entry | null; no
   const theme = useTheme();
   const scale = useContext(FontScale);
   const [at, to] = times(e, day);
-  const [on, leave, both] = [mark(e, day, next, now), leaveLine(e, now), clash(e, day)];
+  const [on, leave, both] = [mark(e, day, next, now), leaveLine(e, now, day), clash(e, day)];
   const said = spoken(e, day, next, now);
   const up = e === next;
   // With large text the time stands over the title, so neither is squeezed.

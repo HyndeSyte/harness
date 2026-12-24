@@ -26,8 +26,7 @@ export interface Entry {
   place: string | null;
 }
 
-// What a clock on the wall at home shows then, as if it were UTC. A parcel in a zone this browser doesn't know never
-// opens (daysProblem), so there is always a clock.
+// What a clock on the wall at home shows then, as if it were UTC. A parcel in a zone this browser doesn't know never opens.
 const clocks = new Map<string, Intl.DateTimeFormat>();
 function wall(ms: number, tz: string): number {
   let f = clocks.get(tz);
@@ -124,8 +123,10 @@ export function times(e: Entry, d: Day): [string, string | null] {
   return [a, `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
 }
 // When to leave, still true once it has passed, gone once the event has begun. An old copy (no `now`) says what was planned.
-export const leaveLine = (e: Entry, now: Date | null): string | null =>
-  e.leave === null || (now && e.from <= now.getTime()) ? null : !now ? `Planned to leave by ${full(e.leave)}` : e.leave <= now.getTime() ? `Time to leave was ${full(e.leave)}` : `Leave by ${full(e.leave)}`;
+export function leaveLine(e: Entry, now: Date | null, d?: Day): string | null {
+  if (e.leave === null || (now && e.from <= now.getTime())) return null;
+  return `${!now ? "Planned to leave by" : e.leave <= now.getTime() ? "Time to leave was" : "Leave by"} ${full(e.leave)}${d && e.leave < d.from ? " the day before" : ""}`;
+}
 // Two things he can't both be at, said on the later one. Only among what is his to be at: the family's own often overlap.
 export function clash(e: Entry, d: Day): string | null {
   if (!e.his || whole(e, d)) return null;
@@ -139,7 +140,7 @@ export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) =>
   now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN) ? "Next" : "Next here";
 // A line as a screen reader says it, in one go.
 export function spoken(e: Entry, d: Day, next: Entry | null, now: Date | null): string {
-  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now), clash(e, d), e.place];
+  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now, d), clash(e, d), e.place];
   return [mark(e, d, next, now), ...lines].filter(Boolean).join(". ");
 }
 

@@ -141,6 +141,7 @@ describe("a parcel as days", () => {
     const d = daysOf([ev("f", at(6, 0, 30), at(6, 3), { t: "Flight" }), ev("there", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "f" })]);
     const [today, tomorrow] = ["2027-01-05", "2027-01-06"].map((x) => dayOf(d, entries(d), x, now)!);
     expect([dayHeading(today, "today", new Date(2027, 0, 5, 21, 5)), times(today.list[0], today), times(tomorrow.list[0], tomorrow)]).toEqual(["Flight at 12:30 AM", ["12:30 AM", "the next day"], ["12:30 AM", "to 3:00"]]);
+    expect([today, tomorrow].map((x) => leaveLine(x.list[0], now, x))).toEqual(["Leave by 11:15 PM", "Leave by 11:15 PM the day before"]);
   });
 
   test("next is what he is due at: time to leave, then what is on, then what starts; never the family's own, never hidden by work", () => {
