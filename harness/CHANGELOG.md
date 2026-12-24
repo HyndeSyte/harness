@@ -9,8 +9,8 @@
 
 - **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
 - **This will be looser than before:** once that test says yes, a tap on your site has Harness email your answer to whoever invited you. The new `invitations` setting, on `off`, stops all of it.
-- **One tap is one answer.** A tap counts for one event only, just as your site showed it, and nobody ever gets a second email for it. While one answer is on its way, another to the same invitation isn't taken.
-- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 5 minutes, or once your calendar can be read again.
+- **One tap is one answer.** A tap counts for one event only, just as your site showed it. If its title, time, place or sender changed since, no answer goes out and you hear that it changed. Nobody ever gets a second email for it. While one answer is on its way, another to the same invitation isn't taken.
+- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 5 minutes, or after an hour when your calendar can't be read. Then you can answer again.
 - **A repeating invitation asks "This one" or "Every one".** Only what you chose is answered.
 - **Some can't be answered from your site:** an invitation that a program put on your calendar, or one from a group's or a room's calendar.
 - **Harness tells you itself.** Every answer made from your site gets a line in your Discord DM from Harness: which device, which invitation, what you answered.

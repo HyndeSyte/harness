@@ -22,12 +22,14 @@ import os
 import re
 from datetime import datetime, timedelta
 from typing import Callable
+from zoneinfo import ZoneInfo
 
+from . import ical
 from .commands import is_paused
 from .discord_api import escape
 from .google_cal import _when
 from .site_days import PLACE_MAX, TITLE_MAX, _line, _name, _span        # an event is called here what his page calls it
-from .site_taps import Offer, Tap, Word
+from .site_taps import Offer, Tap, Word, digest
 from .sync_model import PERSONAL, Src
 
 log = logging.getLogger("harness.invites")
@@ -40,7 +42,7 @@ ANSWERS = {"yes": "accepted", "maybe": "tentative", "no": "declined"}
 SAID = {"ACCEPTED": "yes", "TENTATIVE": "maybe", "DECLINED": "no"}
 SETTLE = timedelta(minutes=5)                # past this one that can't be seen on the event isn't confirmed
 SOON = timedelta(minutes=2)                  # "sending" until then, "checking" after
-LATE = timedelta(hours=1)                    # how long one not confirmed is still read
+LATE = timedelta(hours=1)                    # how long one not confirmed, or never read, is still read
 KEEP = timedelta(days=1)                     # how long the page still shows how an answer went
 EVERY = timedelta(seconds=15)                # how often an answer on its way is looked at
 TRIES = 3                                    # when the event changed between the read and the write
@@ -89,19 +91,40 @@ def _status(event: dict) -> str:
     return next((str(a.get("responseStatus") or "") for a in event.get("attendees") or [] if a.get("self")), "")
 
 
+def _mail(event: dict, who: str) -> str:
+    return str((event.get(who) or {}).get("email") or "").strip().lower()
+
+
 def _guest(event: dict, mine=frozenset()) -> bool:
     """An event another person invited him to: the only kind that is answered. Never one that this App's own Google
     account, or any other program's, put on his calendar: whoever has its key could make an invitation from anyone. Nor
-    one from a calendar that is no person, from Gmail's own events, or from an address of his (`mine`)."""
-    maker, host = (str((event.get(who) or {}).get("email") or "").strip().lower() for who in ("creator", "organizer"))
+    one from a calendar that is no person, from Gmail's own events, or made or sent by an address of his (`mine`)."""
+    maker, host = _mail(event, "creator"), _mail(event, "organizer")
     return event.get("status") != "cancelled" and not (event.get("organizer") or {}).get("self") and bool(_status(event)) \
-        and bool(maker and host) and not (maker.endswith(NOT_PEOPLE) or host.endswith(NOT_PEOPLE)) and host not in mine \
+        and bool(maker and host) and not (maker.endswith(NOT_PEOPLE) or host.endswith(NOT_PEOPLE)) and not {maker, host} & mine \
         and event.get("eventType", "default") == "default" and not event.get("privateCopy")
 
 
 def _who(event: dict) -> str:
     """Who invited him, by the name on it and never an address, or ""."""
     return _line(str((event.get("organizer") or {}).get("displayName") or ""), 80)
+
+
+def _seen(e: dict) -> tuple[str, ...]:
+    """What his page shows of the event Google has now, as the sync (sync_read.py) and the days (site_days.py) make it."""
+    title = " ".join(str(e.get("summary") or "").split())[:ical.MAX_SUMMARY]
+    return (_line(title, TITLE_MAX) or "(no title)", *_span(_when(e["start"]), _when(e["end"])),
+            _line(str(e.get("location") or "").strip(), PLACE_MAX), _who(e))
+
+
+def _like(day: dict, series: dict) -> bool:
+    """Whether a day is as its series has it: the same title, place, sender, time of day and length."""
+    def of(e: dict) -> tuple:
+        start, end = _when(e["start"]), _when(e["end"])
+        at = start.astimezone(ZoneInfo(series["start"].get("timeZone") or "UTC")).time() if isinstance(start, datetime) else None
+        title, _, _, place, who = _seen(e)
+        return title, place, who, _mail(e, "organizer"), at, end - start
+    return of(day) == of(series)
 
 
 class Invites:
@@ -112,7 +135,11 @@ class Invites:
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
         self.on = on
         self._looked: datetime | None = None
-        self.me: Callable[[], set] = lambda: set()       # his own addresses, lower-cased; set by the caller
+        self.me: Callable[[], set] = lambda: set()       # his other addresses; set by the caller
+
+    def _mine(self) -> set:
+        """Every address of his, the one of this calendar too."""
+        return {a for a in (str(x or "").strip().lower().removeprefix("mailto:") for x in (self.sync.address_fn(), *self.me())) if a}
 
     # -- what his page is told -------------------------------------------------------------------
     def _rows(self) -> dict[str, dict]:
@@ -154,7 +181,7 @@ class Invites:
         tapped."""
         if not self.on():
             return lambda src: None
-        raws, rows, now, mine = self.sync.store.source(PERSONAL), self._rows(), self.ledger.now(), self.me()
+        raws, rows, now, mine = self.sync.store.source(PERSONAL), self._rows(), self.ledger.now(), self._mine()
 
         def of(src: Src) -> dict | None:
             got = self._open(src, raws, mine)
@@ -194,7 +221,7 @@ class Invites:
         k, _, scope = id.rpartition("-")
         if scope not in SCOPES or not self.on():
             return None
-        raws, mine = self.sync.store.source(PERSONAL), self.me()
+        raws, mine = self.sync.store.source(PERSONAL), self._mine()
         for src in (self.sync.last_sources or self.sync.plan_now(self.ledger.now())[1]).values():
             got = self._open(src, raws, mine) if _name(src.key) == k else None
             if got is not None:
@@ -213,7 +240,7 @@ class Invites:
         got, now = self._event(tap.id), self.ledger.now()
         if got is None:
             return CHANGED
-        base, day, scope, src, _ = got
+        base, day, scope, src, e = got
         was = self._row(base)
         sent = db.execute("SELECT count(*) FROM meta WHERE key>='site_tap:' AND key<'site_tap;' AND value>? AND value LIKE "
                           "'%\"kind\": \"invitation\"%' AND (value LIKE '%\"word\": \"sending\"%' OR value LIKE "
@@ -225,7 +252,7 @@ class Invites:
         self.ledger.set_meta(f"invite:{base}", json.dumps(
             {"id": tap.nonce, "k": _name(src.key), "scope": scope, "answer": tap.answer, "tapped": tap.at.isoformat(),
              "state": "out", "at": now.isoformat(), "event": base if scope == "all" else day, "base": base,
-             "day": day, "s": _span(src.start, src.end)[0],
+             "day": day, "whole": bool(e.get("recurrence")), "from": _name(_mail(e, "organizer")),
              "was": was and {k: v for k, v in was.items() if k != "was"}}), db)
         return (f"your {tap.answer.title()} to \"{escape(_line(src.title, 80) or '(no title)')}\""
                 + (", every one," if scope == "all" else "")
@@ -235,7 +262,7 @@ class Invites:
         row = next((r for r in self._rows().values() if r["id"] == tap.nonce), None)
         if row is None:
             return NOT_WRITTEN
-        said, row = self._mark(row["base"], row["day"], row["s"], row, stands)
+        said, row = self._mark(tap.shown, row, stands)
         if said != GOING and row["state"] == "out":                      # nothing was written: as it was before this tap
             was = row["was"]
             self._swap(row["base"], row, None if said == ALREADY and was and was["state"] in ("failed", "unsure") else was)
@@ -251,21 +278,31 @@ class Invites:
             return None                          # it changed this moment: looked at again
         return NOT_WRITTEN
 
-    def _mark(self, base: str, day: str, s: str, row: dict, stands: Callable[[], str]) -> tuple[Word, dict]:
+    def _as_shown(self, row: dict, shown: str, day: dict, e: dict) -> bool:
+        """Whether both events, read just now, still are what he signed (`shown`): `day` the one his page had, `e` what the
+        answer goes on, the same one or its series."""
+        mine, every = self._mine(), row["scope"] == "all"
+        try:
+            return _guest(day, mine) and _guest(e, mine) and bool(e.get("recurrence")) == every \
+                and digest(strings(*_seen(day), row["scope"], row["whole"])) == shown and _name(_mail(e, "organizer")) == row["from"] \
+                and (not every or day.get("recurringEventId") == row["base"] and _like(day, e))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False                         # it can't be read, so nobody knows that it is
+
+    def _mark(self, shown: str, row: dict, stands: Callable[[], str]) -> tuple[Word, dict]:
         """What came of the claimed tap, and its row as it stands then."""
-        address, mine = self.sync.address_fn() or "", self.me()
+        address, base = self.sync.address_fn() or "", row["base"]
         for _ in range(TRIES):
-            # The day his page showed, then what the answer goes on: read now.
-            kind, e = self.google.look(address, day)
-            if kind == "ok" and _guest(e, mine) and self._starts(e) == s and row["scope"] == "all":
-                if e.get("recurringEventId") != base:
-                    return CHANGED, row
-                kind, e = self.google.look(address, base)
-            elif kind == "ok" and self._starts(e) != s:
-                return CHANGED, row
-            if kind == "unknown":
+            # What the answer goes on is read first, then the day his page showed. The write asks for the first one's very
+            # version (its etag), so a change made at any moment since that read stops it, and all is read again.
+            kind, e = self.google.look(address, base if row["scope"] == "all" else row["day"])
+            kinds, day = {kind}, e
+            if kind == "ok" and row["scope"] == "all":
+                kind, day = self.google.look(address, row["day"])
+                kinds.add(kind)
+            if "unknown" in kinds:
                 return NOT_WRITTEN, row
-            if kind != "ok" or not _guest(e, mine) or bool(e.get("recurrence")) != (row["scope"] == "all"):
+            if kinds != {"ok"} or not e.get("etag") or not self._as_shown(row, shown, day, e):
                 return CHANGED, row
             if _status(e) == ANSWERS[row["answer"]]:
                 return ALREADY, row
@@ -288,14 +325,6 @@ class Invites:
                 break
         return NOT_WRITTEN, row
 
-    @staticmethod
-    def _starts(e: dict) -> str:
-        try:
-            start = _when(e["start"])
-            return _span(start, start)[0]
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return ""
-
     # -- how it went --------------------------------------------------------------------------------
     def look(self, now: datetime) -> None:
         """Each turn of the sync. Never raises."""
@@ -303,20 +332,26 @@ class Invites:
             return
         self._looked = now
         try:
-            for base, row in self._rows().items():
+            rows = self._rows()
+        except Exception as e:                   # noqa: BLE001: the sync goes on whatever happens here
+            log.warning("his answers to invitations couldn't be read (%s); tried again", type(e).__name__)
+            return
+        for base, row in rows.items():
+            try:
                 age = now - datetime.fromisoformat(row["at"])
                 if row["state"] == "out" or row["state"] == "unsure" and age < LATE:
                     self._settle(base, row, now)
                 elif age > KEEP:
                     self._swap(base, row, None)
-        except Exception as e:                   # noqa: BLE001: the sync goes on whatever happens here
-            log.warning("how an answer to an invitation went couldn't be read (%s); tried again", type(e).__name__)
+            except Exception as e:               # noqa: BLE001: nor does one stop the others
+                log.warning("how an answer to an invitation went couldn't be read (%s); tried again", type(e).__name__)
 
     def _settle(self, base: str, row: dict, now: datetime) -> None:
         def ends(state: str, **why) -> None:
             if state != row["state"]:
                 self._swap(base, row, {**row, "state": state, **why})
-        late = now - datetime.fromisoformat(row["at"]) >= SETTLE
+        age = now - datetime.fromisoformat(row["at"])
+        late = age >= SETTLE
         if not row.get("wrote"):
             if late:
                 ends("failed", why="calendar")   # the App stopped after the claim: nothing was written, so nothing went
@@ -327,4 +362,6 @@ class Invites:
         elif kind == "ok" and _status(e) == ANSWERS[row["answer"]]:
             ends("sent")
         elif kind == "ok" and late:
-            ends("unsure")                       # it may have gone before another answer; not read says nothing at all
+            ends("unsure")                       # it may have gone before another answer
+        elif kind == "unknown" and age >= LATE:
+            ends("unsure")                       # not read for an hour: he can answer again
