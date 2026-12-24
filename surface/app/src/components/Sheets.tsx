@@ -6,7 +6,7 @@ import { forwardRef, useContext, useEffect, useState } from "react";
 import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
-import { aged, directions, entries, eventDrive, eventWhen, isStreet, late, opens } from "../calendar";
+import { aged, directions, entries, eventAway, eventDrive, eventWhen, isStreet, late, opens, over } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
@@ -49,28 +49,37 @@ function Fact({ label, children, note }: { label: string; children: string; note
   );
 }
 
-// One event, only as the newest copy has it, so nothing here outlasts days the page has hidden. It only shows: Cain takes no
-// calendar change from the site, so it offers none.
-export function EventSheet({ event }: { event: { k: string; title?: string } }) {
+// The map gets the place he taps for and nothing else: on the web, not even the address of this site.
+const openMaps = async (place: string) => (Platform.OS === "web" ? void window.open(directions(place), "_blank", "noopener,noreferrer") : void (await Linking.openURL(directions(place))));
+
+// One event, only as the newest copy has it, so nothing here outlasts days the page has hidden (the sheet goes with them). It
+// only shows: Cain takes no calendar change from the site, so it offers none.
+export function EventSheet({ k }: { k: string }) {
   const theme = useTheme();
   const { days } = useCalendar();
   const now = useNow();
-  const e = days && entries(days).find((x) => x.k === event.k);
-  const old = !!days && late(days, now);
+  const [shut, setShut] = useState(false);
+  if (!days) return null;
+  const e = entries(days).find((x) => x.k === k);
+  const old = late(days, now);
+  const [away, done] = [e && eventAway(e, days, now), !!e && !old && over(e, now)];
   const drive = e && eventDrive(e, old ? null : now);
   return (
     <View testID="event-sheet">
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
-        {days ? (e?.title ?? event.title ?? "This event isn't here") : "Your calendar isn't here right now"}
+        {e?.title ?? "This event isn't here"}
       </T>
-      {days ? (
-        <T variant="subhead" color={theme.muted} testID="event-when" {...(e ? null : { role: "status" as const })}>
-          {e ? eventWhen(e) : "This isn't in the newest update of your calendar."}
+      <T variant="subhead" color={theme.muted} testID="event-when" {...(e ? null : { role: "status" as const })}>
+        {e ? eventWhen(e) : "It isn't in the newest update of your calendar."}
+      </T>
+      {away ? (
+        <T variant="subhead" color={theme.muted} testID="event-away">
+          {away}
         </T>
       ) : null}
-      {e && old ? (
+      {e && (old || done) ? (
         <T variant="subhead" testID="event-age">
-          {aged(days, now)}
+          {old ? aged(days, now) : "This is over."}
         </T>
       ) : null}
       {e ? (
@@ -80,12 +89,18 @@ export function EventSheet({ event }: { event: { k: string; title?: string } }) 
           {e.trip || !opens(e) ? null : <Fact label="Calendar">{e.family ? "Family" : "Yours"}</Fact>}
         </View>
       ) : null}
-      {e && isStreet(e.place) ? (
-        <Press role="link" onPress={() => void Linking.openURL(directions(e.place!))} label={`Directions to ${e.place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
+      {/* The place in an old copy may have changed, so it gets no button. */}
+      {e && !old && isStreet(e.place) ? (
+        <Press role="link" onPress={() => void openMaps(e.place!).then(() => setShut(false), () => setShut(true))} label={`Directions to ${e.place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
           <T variant="bodyStrong" color={theme.app}>
             Directions
           </T>
         </Press>
+      ) : null}
+      {shut ? (
+        <T variant="subhead" role="status" testID="maps-shut">
+          Maps didn't open.
+        </T>
       ) : null}
     </View>
   );

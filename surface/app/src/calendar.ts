@@ -65,7 +65,7 @@ export function entries(days: DaysAhead): Entry[] {
   const trips = new Set(days.events.filter((e) => e.o && e.c === "drive" && !allDay(e)));
   const line = (e: DayEvent) =>
     out.set(e.k, {
-      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, plusDays(e.e, -1)] : null, family: e.c === "family", work: false, his: e.c === "family" ? !!e.h : !e.f,
+      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e) ? [e.s, e.e > e.s ? plusDays(e.e, -1) : e.s] : null, family: e.c === "family", work: false, his: e.c === "family" ? !!e.h : !e.f,
       leave: null, place: e.p ?? null, trip: e.c === "drive" || e.c === "school",
     });
   for (const e of days.events) if (!trips.has(e)) line(e);
@@ -79,12 +79,12 @@ export function entries(days: DaysAhead): Entry[] {
     }
   }
   // A school run holds the drive there, the bell and the drive home. The bell is the start or the end of the school day it
-  // is for, whichever falls in it: that is its time, and its start is when to leave.
+  // is for, whichever falls in it: that is its time, and its start is when to leave, or a drive to it that starts earlier.
   for (const r of days.events) {
     const [run, school] = [out.get(r.k), out.get(r.o ?? "")];
     if (r.c !== "school" || !run || !school || school.allDay || run.allDay) continue;
     const bells = [school.from, school.to].filter((t) => t >= run.from && t <= run.to);
-    if (bells.length === 1 && bells[0] > run.from) [run.leave, run.from] = [run.from, bells[0]];
+    if (bells.length === 1 && bells[0] > run.from) [run.leave, run.from] = [Math.min(run.leave ?? run.from, run.from), bells[0]];
   }
   let last: Entry | null = null;
   for (const [s, e] of days.work) {
@@ -243,15 +243,28 @@ export function eventWhen(e: Entry): string {
   return a !== z ? `${a}, ${full(e.from)} to ${z}, ${full(e.to)}` : `${a}, ${full(e.from)}${e.from === e.to ? "" : ` to ${full(e.to)}`}`;
 }
 
-// One event's own address: the page with its sheet open. What follows the # never leaves the device.
-export const eventPath = (k: string) => `/days#event=${k}`;
+// Away from home the page lists an event under home's day, and its sheet gives this device's date: said, with home's day
+// when that is another one.
+export function eventAway(e: Entry, days: DaysAhead, now: Date): string | null {
+  if (e.allDay) return null;
+  const home = nameOf(wall(e.from, days.tz));
+  if (home !== dayHere(e.from)) return `This is this device's time. At home it starts on ${longDay(home)}.`;
+  return awayLine(days, now) && "This is this device's time.";
+}
+
+// The event an address names: /days#event=<its k>. What follows the # never leaves the device.
 export const eventAt = (hash: unknown) => (typeof hash === "string" && /^#?event=([\w-]{1,64})$/.exec(hash)?.[1]) || null;
 // Work is only a time, and what couldn't be shown is only that: neither opens.
 export const opens = (e: Entry) => !e.work && e.title !== UNSHOWN;
 // When to leave for it, on its own sheet: dated when that isn't the day it starts.
 export const eventDrive = (e: Entry, now: Date | null) => leaveLine(e, now, { day: dayHere(e.from) });
-// A place a map can find: a house number and a street. A room, a link or a town alone gets no button.
-export const isStreet = (p: string | null): p is string => !!p && !p.includes("://") && /(^|,\s*|\s-\s)\d+[A-Za-z]?\s+[A-Za-z0-9.' ]*[A-Za-z]{2}/.test(p);
+// A place a map can find: a house number, then a name that ends as a street's does (with its side or unit), or a state and
+// ZIP after it. A room, "2 PM pickup", a link or a town alone gets no button.
+const NUMBER = String.raw`(?:^|,\s*|\s-\s)\d+[A-Za-z]?\s+(?![ap]\.?m\b)`;
+const STREETS = "street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|way|court|ct|place|pl|terrace|ter|circle|cir|parkway|pkwy|trail|trl|square|sq|pike|loop|crescent|close|broadway";
+const STREET = new RegExp(String.raw`${NUMBER}(?:(?:[\w.'-]+\s+)+(?:${STREETS})|broadway|(?:[\w.]+\s+)*(?:route|rte|highway|hwy)\s+\d+)\.?(?:\s+(?:[NSEW]{1,2}|north|south|east|west))?(?:\s+(?:#|apt|suite|ste|unit)\.?\s*\S+)?\s*(?:,|$)`, "i");
+const ZIPPED = new RegExp(String.raw`${NUMBER}[^,]+,.*\b[A-Z]{2}\s+\d{5}\b`);
+export const isStreet = (p: string | null): p is string => !!p && !p.includes("://") && (STREET.test(p) || ZIPPED.test(p));
 export const directions = (place: string) => `https://maps.apple.com/?daddr=${encodeURIComponent(place)}`;
 
 // --- Home's row -------------------------------------------------------------------------------------------

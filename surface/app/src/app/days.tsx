@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { Platform, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useAnswering } from "../answering";
 import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, emptyDay, entries, eventsOf, eventAt, failed, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, weekday, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
@@ -28,14 +28,28 @@ export default function Days() {
   const [picked, setPicked] = useState<string | null>(null); // a day opened from the week
   const [from, setFrom] = useState<string | null>(null); // the one he came back from
   const twoUp = useWindowDimensions().width >= WIDE_AT;
-  // Its address can name one event (eventPath): its sheet opens once there are days, once; the same address opens it again.
+  // Its address can name one event (/days#event=<its k>): its sheet opens once there are days, once; the same address opens
+  // it again. On the web the page's own # is read, and taken off once it is handled. The one handled is remembered while it
+  // is still there, so a closed sheet never comes back by itself.
   const router = useRouter();
-  const wanted = eventAt(useLocalSearchParams<{ "#"?: string }>()["#"]);
+  const param = useLocalSearchParams<{ "#"?: string }>()["#"];
+  const [, look] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+  const wanted = eventAt(Platform.OS === "web" ? window.location.hash : param);
+  const handled = useRef<string | null>(null);
   const here = !!days;
   useEffect(() => {
-    if (!wanted || !here) return;
+    if (!wanted) handled.current = null;
+    if (!wanted || !here || handled.current === wanted) return;
+    handled.current = wanted;
     openEvent({ k: wanted });
+    if (Platform.OS === "web") window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     router.setParams({ "#": undefined });
+    look();
   }, [wanted, here, openEvent, router]);
   const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
   const state = { ...board, refresh, refreshing: board.refreshing || busy };

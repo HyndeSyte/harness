@@ -1078,13 +1078,15 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
-- The week counts events, never work: a day's work is one quiet line. On a desktop tomorrow sits beside today and the
-  week's days side by side.
+- The week counts events, never work: a day's work is one quiet line. A day is "Busy" by what is his to be at. A week with
+  nothing in it is one line, and it says plainly that there is nothing only when every calendar was read whole and lately.
+  On a desktop tomorrow sits beside today and the week's days side by side.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
-  It follows the newest copy: an event gone from it says so and offers no directions, one from an old copy says how old, and
-  with the days hidden the sheet shows none. Work and what couldn't be shown open nothing.
-- One event's address is `/days#event=<its k>` (`eventPath`): the page opens with that event's sheet up. What follows the `#`
-  never leaves the device.
+  It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
+  old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is
+  given the place alone, never this site's address.
+- One event's address is `/days#event=<its k>`: the page opens with that event's sheet up, once, and takes the `#` off. What
+  follows it never leaves the device.
 - A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
   (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
