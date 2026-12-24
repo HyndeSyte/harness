@@ -24,6 +24,7 @@ import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { countCrypto, settle } from "./fixtures/settle";
 
 // A stand-in browser object (a passkey, a credentials container) read as the type the code takes.
 const like = <T,>(v: unknown): T => v as T;
@@ -224,7 +225,7 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   set(board);
   // A tap is stamped with the real clock, so the screens' minute clock is the real one here too.
   mockState = { ...mockState, now: new Date() };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   client.setQueryData(BOARD_KEY, board);
   const full: WebEnv = {
     credentials: like<CredentialsContainer>({ create: jest.fn(), get: jest.fn(), preventSilentAccess: jest.fn(), store: jest.fn() }),
@@ -241,9 +242,12 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, e
   );
   return { ...utils, env: full, client };
 }
-const flush = () => act(async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-});
+// An answer is signed before it is posted: a test looks only once that is done, so its post is its own.
+let last: QueryClient;
+const flush = () => settle(last);
+beforeAll(countCrypto);
+// Far above any wait in here, as in calendar.test.tsx.
+jest.setTimeout(60_000);
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
@@ -322,15 +326,37 @@ describe("the real provider", () => {
     expect(posts().length).toBe(0);
   });
 
+  test("an answer whose post got no answer back isn't said to have failed, whatever the browser says of a signal; with nothing sent it says so", async () => {
+    const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const d = await storedDevice();
+    live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+    await flush();
+    const sent = () => posts().filter(([u]) => u === "/answers").length;
+    try {
+      // The read that asks the site first fails: nothing went.
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · You're offline, so it didn't send.", 0, true]);
+      // It gets through, home takes the answer, and only the word back is lost.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(1)}-status`), sent(), !!screen.queryByTestId(`wait-${card(1)}-choices`)]).toEqual(["Yes · Not confirmed yet. Checking with home.", 1, false]);
+    } finally {
+      line.mockRestore();
+    }
+  });
+
   test("a full queue (507) and too many (429) say so", async () => {
     const d = await storedDevice();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · The answer queue is full, so it didn't send. Try again in a while.");
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-1`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Not needed · Too many at once. Wait a minute, then try again.");
@@ -436,7 +462,7 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
     fireEvent.click(screen.getByTestId("answer-setup-go"));
