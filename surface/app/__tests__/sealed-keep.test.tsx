@@ -20,7 +20,7 @@ jest.setTimeout(60_000);
 const { ROADS } = jest.requireActual<{ ROADS: Readonly<Record<string, Names>> }>("../../worker/src/calendar");
 const MAIL_KEY: SealedKey<typeof MAIL.purpose> = [PAGES[MAIL.purpose]];
 const HOUR = 3_600_000;
-const [ID, OTHER] = ["0123456789abcdef", "feedfeedfeedfeed"];
+const [ID, OTHER] = ["a".repeat(16), "b".repeat(16)];
 const today = Date.now();
 const clock = Date.now;
 const real = globalThis.fetch;
