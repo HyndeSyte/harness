@@ -52,7 +52,7 @@ describe("what his bot says for an alarm (Cain 0.27.2)", () => {
   });
   test("what needs him, or means he can't answer, still pushes", () => {
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts", "self-loop", "update-exits", "update-unseen", "update-boots",
-      "needs-signin", "signin", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
+      "needs-signin", "signin", "signin-ends", "usage-most", "surface-stopped", "self-off", "frozen", "usage-limit", "breach", "exited", "session", "surface-off", "surface-dryrun", "surface-rotation", "tampered", "review-files", "review-decisions", "surface-stale", "heals-unsaid", "surface-ready"])
       expect([k, dm(k).mode]).toEqual([k, "push"]);
   });
   test("the site's dry run: counts in plain words and the filter's id, no command", () => {
@@ -288,7 +288,7 @@ describe("review round 1, fix 1: the restart counts that can mean Cain keeps cra
     const quiet = src.match(/^QUIET_KINDS=" (.*) "$/m)![1].split(" ");
     for (const k of ["restarts", "unseen-loop", "start-loop", "boots", "update-starts"]) expect([k, quiet.includes(k)]).toEqual([k, false]);
     expect(quiet.filter((k) => RESTARTS.includes(k)).sort()).toEqual(["asked-loop", "update-asked"]);
-    for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock", "surface-stopped"])
+    for (const k of ["restart", "switch-restart", "self-restart", "fresh-lock", "turn-long", "review-holds", "surface-dropped", "surface-empty", "surface-lock"])
       expect([k, quiet.includes(k)]).toEqual([k, true]);
   });
   test("a moment of asked-loop, update-asked, start-loop and update-starts goes as one message without the silent flag", () => {

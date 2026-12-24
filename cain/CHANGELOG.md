@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.10
+## 0.35.11
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.9
 
