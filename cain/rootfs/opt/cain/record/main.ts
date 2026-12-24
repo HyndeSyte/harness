@@ -14,8 +14,8 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
   openSync, fstatSync, closeSync, constants as fsc } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene, hygieneReport, clean, expired, idleMs, holdsText, parseHolds, HOLDS_PATH, HOLD_IDLE_MS,
-  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
-  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
+  COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy, owedLines, owedOf, asksUp, KEEPER_KNOWS, NO_LINES, stillOld,
+  type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Owed, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
@@ -267,7 +267,7 @@ function relay(cfg: Config, text: string) {
 function logOutcome(cfg: Config, o: Outcome) {
   const p = join(cfg.dir, "log", "requests", `${o.at.slice(0, 7)}.jsonl`);
   mkdirSync(dirname(p), { recursive: true });
-  appendFileSync(p, JSON.stringify(o) + "\n");
+  appendFileSync(p, JSON.stringify({ ...o, knows: KEEPER_KNOWS }) + "\n");
 }
 
 // The link's own records, read only and the way the surface feed reads them (feed/core.ts linkRead: the
@@ -318,9 +318,14 @@ export function overdueNow(dir: string, now: Date, tz: string, seen?: StoreSeen 
   return s ? overdue(s, now, tz, areasOf(surfaceText(dir))) : { error: storeWhy(text, seen), at: now.toISOString() };
 }
 // state/surface.md in the keeper's copy, for each item's area (Dry dock or his life): null when there is none.
-function surfaceText(dir: string): string | null {
-  const f = join(dir, SURFACE_FILE);
+function surfaceText(dir: string, path = SURFACE_FILE): string | null {
+  const f = join(dir, path);
   try { return existsSync(f) && lstatSync(f).isFile() ? readFileSync(f, "utf8") : null; } catch { return null; }
+}
+// Every open item still without its line, or with an old one, for the check-in.
+function owedNow(dir: string, old?: State["old"]): Owed {
+  const ids = owedLines(surfaceText(dir, PENDING_PATH), surfaceText(dir), old);
+  return ids ? owedOf(ids) : { ...owedOf([]), why: NO_LINES };
 }
 // What the keeper saw of the store, never less than before.
 function seenOf(text: string | null, was?: StoreSeen): StoreSeen | undefined {
@@ -343,11 +348,13 @@ type Waiting = { req: Request; since: string; local: boolean };
 // stallIds: the stall check's request ids the keeper applied under their own id, with when, kept for
 // STALL_KEEP_MS whatever happens to the request log in the record (anyone who can push may trim it), so a
 // marked file sent again with its own id inside its mark's window is still an id already used.
-type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus;
+type State = { holds: Holds; waiting: Waiting[]; alive?: string; downtime: Downtime; pushed?: string; overdue?: OverdueStatus; owed?: Owed; old?: Record<string, string>; asks?: Record<string, string>;
   commitments?: StoreSeen; stallIds?: Record<string, string> };
 // A mark is good up to 10 minutes before its id's time and MARK_WINDOW_MS after it: an hour more is plenty.
 export const STALL_KEEP_MS = MARK_WINDOW_MS + 60 * 60_000;
 
+// A refusal can hold a whole op to send: cut later than other words, as a line to Cain is.
+const REASON_MAX = 2400;
 const stateFile = (cfg: Config) => cfg.holds ?? join(dirname(cfg.queue), "record-holds.json");
 
 // A rewrite keeps the file's owner, group and mode. C1's lock.sh sets the holds copy root:cain
@@ -380,6 +387,8 @@ function revive(j: any): State | null {
     for (const [id, at] of Object.entries(j.stallIds)) if (STALL_ID.test(id) && typeof at === "string" && !Number.isNaN(Date.parse(at))) stallIds[id] = at;
   return { holds, waiting, alive: typeof j.alive === "string" ? j.alive : undefined, downtime,
     ...(Object.keys(stallIds).length ? { stallIds } : {}),
+    ...(j.asks ? { asks: j.asks } : {}),
+    ...(j.old && typeof j.old === "object" ? { old: Object.fromEntries(Object.entries(j.old).filter(([, w]) => typeof w === "string")) as Record<string, string> } : {}),
     ...(typeof j.pushed === "string" && /^[0-9a-f]{40}$/.test(j.pushed) ? { pushed: j.pushed } : {}),
     ...(seen && Number.isSafeInteger(seen.next) && Number.isSafeInteger(seen.count) && seen.next >= 1 && seen.count >= 0
       ? { commitments: { next: seen.next, count: seen.count } } : {}) };
@@ -563,18 +572,20 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           return { ...base, state: "rejected", reason: clean(`couldn't write: ${(e as Error).message}`) };
         }
         if (p.holdsChanged) st.holds = p.holds;
-        told.set(base.id, lentLines({ ...base, state: "done" }, p.lent));
+        st.asks = { ...st.asks, ...p.asks };
+        st.old = { ...st.old, ...p.old };
+        told.set(base.id, [...lentLines({ ...base, state: "done" }, p.lent), ...(p.note ? [`Request ${base.id}, from ${base.from}, is done, but ${p.note}.`] : [])]);
         // The store's seen marker is not raised here: only once this round's commit is on GitHub (finish,
         // or the .next record a later start honours only when its commit landed), so a round undone after
         // planning never makes the real store look shrunken.
-        return { ...base, state: "done" };
+        return { ...base, state: "done", ...(p.note ? { reason: p.note } : {}), ...(p.owed ? { owed: p.owed } : {}) };
       };
       // keyed: an inbox request with the stall check's good mark. A take that waits is planned again unkeyed.
       const decide = (req: Request, local: boolean, base: Omit<Outcome, "state">, keyed = false): Outcome => {
         const p = plan(req, t, ctx(new Date(base.at), keyed));
         if (p.state === "ok") return apply(p, base);
         if (p.state === "waiting") st.waiting.push({ req, since: base.at, local });
-        return { ...base, state: p.state, reason: clean(p.reason) };
+        return { ...base, state: p.state, reason: clean(p.reason, REASON_MAX) };
       };
       // Takes waiting behind one of Cain's jobs, planned again now; in the order they came.
       const settle = () => {
@@ -587,7 +598,7 @@ export function cycle(cfg: Config): { applied: number; ok: boolean } {
           const base = outcomeOf(w.req, at);
           const o: Outcome = p.state === "ok" ? apply(p, base)
             : p.state === "waiting" ? { ...base, state: "refused", reason: clean(`waited a day: ${p.reason}`) }
-            : { ...base, state: p.state, reason: clean(p.reason) };
+            : { ...base, state: p.state, reason: clean(p.reason, REASON_MAX) };
           logOutcome(cfg, o);
           o.commit = commit(message(o));
           settled.push({ o, req: w.req, local: w.local });
@@ -694,6 +705,10 @@ function markStale(cfg: Config, why: string) {
 // stopped before writing its status file gets that file from the log.
 function finish(cfg: Config, st: State, items: Pending[], outcomes: (Outcome | null)[], book: Map<string, Outcome>) {
   st.overdue = overdueNow(cfg.dir, cfg.now?.() ?? new Date(), cfg.tz, st.commitments);
+  st.old = stillOld(surfaceText(cfg.dir), st.old ?? {}, (cfg.now?.() ?? new Date()).getTime());
+  st.owed = owedNow(cfg.dir, st.old);
+  // The asks a row of his filed since may answer, for the check-in too.
+  st.asks = asksUp(surfaceText(cfg.dir, PENDING_PATH), surfaceText(cfg.dir), st.asks ?? {});
   st.commitments = seenOf(storeText(cfg.dir), st.commitments);
   writeAtomic(stateFile(cfg), JSON.stringify(st));
   mkdirSync(cfg.outcomes, { recursive: true });

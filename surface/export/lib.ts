@@ -948,6 +948,8 @@ export interface Hold {
   for?: string;
   branches?: string[];
   job?: string;
+  // When this holder first took it: a change to the row. A renewal by the same holder isn't one, so
+  // `renewed` counts in nothing here (last_moved, a line's freshness, lines-check).
   taken?: string;
   renewed?: string;
 }
@@ -1458,7 +1460,7 @@ export function threadOf(
   const since = toTime(row.since, ctx.madeAt);
   if (since === null) return { kind: "skipped", reason: "no valid Since time" };
   const at = (t: string | undefined) => toTime(t, ctx.madeAt);
-  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed)].filter(
+  const times = [since, ...notes.map(at), at(hold?.taken)].filter(
     (t): t is number => t !== null,
   );
   // Classified first (who and state read the names), then every text through the one pipeline.
@@ -1865,10 +1867,12 @@ export interface SeenRow {
 }
 export type RowSeen = Record<string, SeenRow>;
 const valueDigest = (v: string | null) => createHash("sha256").update((v ?? "").trim(), "utf8").digest("hex");
-// This row as seen at `now`: the last sighting when Who and Waits for are unchanged, else a new one.
-export function seeRow(prev: SeenRow | undefined, row: OpenRow, now: number): SeenRow {
+// This row as seen at `now`: the last sighting when Who and Waits for are unchanged, else a new one; or the commits'
+// answer (rowEdits; null: no edit).
+export function seeRow(prev: SeenRow | undefined, row: OpenRow, now: number, edit?: number | null): SeenRow {
   const who = valueDigest(row.who);
   const waits = valueDigest(row.waits);
+  if (edit !== undefined) return { who, waits, seen: new Date(edit ?? now).toISOString(), changed: edit !== null };
   if (prev && prev.who === who && prev.waits === waits) return prev;
   return { who, waits, seen: new Date(now).toISOString(), changed: !!prev };
 }
@@ -1896,12 +1900,51 @@ export function parseRowSeen(text: string | undefined): RowSeen {
 }
 export const rowSeenText = (seen: RowSeen) => JSON.stringify({ rows: seen }, null, 2) + "\n";
 
+// A line's Written; 0 for none, or one over 5 minutes ahead.
+export const writtenAt = (s: string | undefined, now: number): number => {
+  const t = toTime(s, now) ?? 0;
+  return t > now + 5 * 60_000 ? 0 : t;
+};
+
+// When each row's text last changed, by the record's own commits, newest first (the rule: surface/README.md). Only
+// times leave here. Null, with a note: git can't say.
+export function rowEdits(record: string, commit: string, lines: SurfaceLine[], now: number): Map<string, number> | null {
+  try {
+    if (gitOut(record, ["rev-parse", "--show-prefix", "--is-shallow-repository"]) !== "false") throw 0;
+    const written = new Map(lines.map((l) => [l.id.toUpperCase(), writtenAt(l.written, now)]));
+    const since = Math.min(now - LATER_AFTER_MS, ...[...written.values()].filter(Boolean));
+    const log = gitRaw(record, ["log", "--first-parent", "-p", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+      `--since=${new Date(since).toISOString()}`, "--format=%x00%ct", commit, "--", "state/PENDING.md", SURFACE_FILE], 120_000).toString("utf8");
+    const at = Object.keys(lines[0]?.cells ?? {}).indexOf("written");
+    const edits = new Map<string, [number, boolean]>(), anew = new Set<string>();
+    for (const step of log.split("\0").slice(1)) {
+      const sides = () => ({ "-": new Map<string, string>(), "+": new Map<string, string>() }), rows = sides(), stamps = sides(), t = parseInt(step) * 1000;
+      let plain = false;
+      for (const l of step.split("\n")) {
+        if (l.startsWith("diff --git ")) plain = l.endsWith(SURFACE_FILE);
+        if (!/^[-+]\s*\|/.test(l)) continue;
+        const cells = splitRow(l.slice(1)), id = cells[0].toUpperCase();
+        if (ID_RE.test(id)) (plain ? stamps : rows)[l[0] as "-" | "+"].set(id, plain ? cells[at] ?? "" : cells.join("\n"));
+      }
+      for (const [id, w] of stamps["+"]) if (writtenAt(w, t) > writtenAt(stamps["-"].get(id), t)) anew.add(id);
+      for (const [id, text] of rows["+"]) if (!edits.has(id) && (rows["-"].get(id) ?? text) !== text) edits.set(id, [t, anew.has(id)]);
+    }
+    return new Map([...edits].map(([id, [t, fresh]]) => {
+      const w = written.get(id);
+      return [id, !w ? t : fresh ? Math.min(t, w) : Math.min(now, Math.max(t, w + 1))];
+    }));
+  } catch (e) {
+    console.error(`note: the record's commits can't be read (${(e as { code?: string }).code ?? "cut off"}); the exporter's last look stands in`);
+    return null;
+  }
+}
+
 // One open row and its line (undefined: none; "twice": more than one line has its Id) to what the
 // snapshot carries of it. In order: a malformed id or Since is skipped; the private marker on the open
 // row leaves it out; no line is unwritten (a count, never shown); the private marker on the line (as
 // written and in its normal form, any cell: linePrivate) leaves it out; a line that can't be read is
-// skipped; the row's last move is the newest of Since, the notes, the hold and `changed` (when its Who or
-// Waits for last changed, by the exporter's state: seeRow; not after made_at); Move is the line's, or
+// skipped; the row's last move is the newest of Since, the notes, when its holder took it and `changed` (when the row
+// last changed: rowEdits, or for its Who or Waits for seeRow; not after made_at); Move is the line's, or
 // "you" when the line is stale and the open row waits on the owner
 // (stateOf); the assistant's own work (Area dock, Asked empty, a Theme) is a theme count, unless its
 // Move is "you" (the line's or forced): then it is an item, so he sees what he is asked; anything else is an item once it passes the gates above.
@@ -1924,12 +1967,12 @@ export function itemOf(
   const problem = lineProblem(line, madeAt);
   if (problem) return { kind: "skipped", reason: `its line in ${SURFACE_FILE} (row ${line.line}): ${problem}` };
   const at = (t: string | undefined) => toTime(t, madeAt);
-  const times = [since, ...notes.map(at), at(hold?.taken), at(hold?.renewed), changed !== null && changed <= madeAt ? changed : null].filter(
+  const times = [since, ...notes.map(at), at(hold?.taken), changed !== null && changed <= madeAt ? changed : null].filter(
     (t): t is number => t !== null,
   );
   const lastMoved = Math.max(...times);
-  const written = line.written ? at(line.written) : null;
-  const fresh = written !== null && written >= lastMoved;
+  const written = writtenAt(line.written, madeAt);
+  const fresh = written >= lastMoved;
   // Dec 3 ("TWENTY things needs me"): a fresh line's Move is the judged answer. The open row's Who or
   // Waits naming the owner is only a word match ("Dane, only if he wants"), so it forces "you" only
   // once the line is stale, when the row may have moved onto him since it was written.
@@ -2648,6 +2691,7 @@ function buildWith(
   let stale = 0;
   const leftOut = { term: 0, word: 0 };
   const nextSeen: RowSeen = {};
+  const edits = revision && rowEdits(record, revision.commit, lines, madeAt);
   const heldPrints = new Set<string>(), upPrints = new Set<string>(), noLinePrints = new Set<string>();
   let heldNoId = 0;
   // An id on more than one open row (in any case) can't be joined to one line: before the join and
@@ -2664,7 +2708,7 @@ function buildWith(
       warnings.push(`${path}:${row.line}: row skipped, its id is on more than one open row (rows ${copies.join(", ")})`);
       continue;
     }
-    const sighting = okId && seen ? seeRow(seen[row.id.toUpperCase()], row, madeAt) : undefined;
+    const sighting = okId && (seen || edits) ? seeRow(seen?.[row.id.toUpperCase()], row, madeAt, edits ? edits.get(row.id.toUpperCase()) ?? null : undefined) : undefined;
     if (sighting) nextSeen[row.id.toUpperCase()] = sighting;
     // Signing refuses the whole snapshot over one row it can't take, so that row is left out here, alone. Only
     // UnsendableText is caught: anything else (a broken word list, bad holds or notes, a bug) fails the export.

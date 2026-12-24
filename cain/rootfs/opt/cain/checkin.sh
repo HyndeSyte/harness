@@ -491,6 +491,17 @@ else
   elif [ "$fresh" = fresh ]; then allclear=" Overdue promises: none${was}. ${freeze% }"
   else lead="${lead}Overdue promises: 0${was}. ${freeze}"; fi
 fi
+# The open items still without a line on his site, from the same status (record/main.ts owedNow): named until written.
+owed=$(jq -r '.owed | objects | if .why then "unread" elif ((.count | numbers) // 0) > 0
+         then "\(.count) (\([.items[]? | tostring | gsub("[^A-Za-z0-9._-]"; "")] | .[:20] | join(", ")))" else empty end' "$holds" 2>/dev/null)
+case "$owed" in
+  "") ;;
+  unread) lead="${lead}The lines for his site can't be read as one table (state/surface.md), so no new item reaches it: repair that file. " ;;
+  *) lead="${lead}Open items with no line on his site, or an old one: ${owed}. Write each with a line op (Your record); a line needs no hold, so those others hold too. " ;;
+esac
+# The asks still up on an item that has a later decisions row by him (record/core.ts asksUp), each with its line's Written.
+asks=$(jq -r '.asks | objects | to_entries | map("\(.key) (written \(.value))" | gsub("[^A-Za-z0-9._:() -]"; "")) | select(length > 0) | .[:20] | join(", ")' "$holds" 2>/dev/null)
+[ -z "$asks" ] || lead="${lead}These asks are still up and may be answered: a decisions row was filed on the item since: ${asks}. Read the row before you ask him again. If it settles that ask, send its line op with \"written\" as given and Move cain; if not, the line op with \"set\": {}, and the ask stands. "
 # Next to them, the notes others left on Cain's items (every item no one else holds),
 # only those after the newest one a check-in already listed, so none comes twice. The
 # keeper's notes lead each row with its item:  P41 | <when> | <from> | <the note> |

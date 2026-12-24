@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.35.16
+
+- When an item's words change and its line on your site doesn't, Cain is asked to write that line again, at each check-in until he does.
+- When the whole file of lines is sent at once, a new or changed line that names an item number, a file, a pull request or a commit is refused too, with the line and the word. Lines already there don't hold anything up.
+- An item's line on your site no longer reads as out of date, or the item as just moved, only because whoever has it said they still do. Someone new taking it still counts.
+- When an item and its line are changed together, the line no longer reads as out of date. Your site goes by which change came last in the record, not by the time it looked.
+- Any change to an item's words now counts as the item moving, and marks its line out of date until the line is written again.
+
+## 0.35.15
+
+- When you've said something about an item that still asks you, Cain is told at each check-in that you may have answered it, until he settles it or lets it stand.
+- Something still under Needs you leaves only when Cain names that exact question. An answer to an older one no longer can take a newer one off.
+
+## 0.35.14
+
+- Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
+- A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
+
+## 0.35.13
+
+- When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
+- Claude's note that a sign-in renewal is due is no longer taken for a sign-out on a tall window either, however many empty rows are below it.
+- "Cain is waiting at a sign-in", with the steps to sign him in, now comes only when his saved sign-in is gone or can't be read. If his screen shows a sign-in while the saved one is still there, the message says just that, so you aren't sent to sign him in for nothing.
+- If an earlier alarm about Cain's parts is still up after they work again, or only says that nothing typed has reached him, it can no longer hide that he is frozen: you hear it within about an hour.
+- If only your phone or only his bot had the 80 percent notice about the week's Claude allowance when it runs out, the other no longer gets it late. The one exception: the allowance runs out and is back within 10 minutes.
+- The warning that his sign-in ends soon waits while the App itself holds his session.
+- When it isn't known whether "Cain is signed in again" reached you, the note about that on your phone now goes after a day.
+- A correction to the notes of 0.35.8: "Cain is signed in again" can still come twice, if his bot takes it but answers too late, or be lost, if the App stops while sending it or can't save that it is still to be said. The App log warns when it may be lost.
+
 ## 0.35.12
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
