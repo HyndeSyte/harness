@@ -38,12 +38,10 @@ const NO_TOKENS = "the site's tokens aren't set up", NO_KEY = "the site doesn't 
 const NOT_YET = [NO_TOKENS, NO_KEY, NO_ROUTE];
 const NO_ANSWER = "no answer";                     // nothing heard from the site: it may have taken it
 const NEVER = "the site couldn't be reached";      // the send never left: it took nothing
-// The failures of a send that say no byte of it went: no address for the name, or nothing took the connection. Any
-// other (a timeout, a connection that ended) may have come after the site had it whole.
+// No byte of it went: no address for the name, or nothing took the connection. Any other failure may have come after.
 const NEVER_LEFT = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "FailedToOpenSocket"]);
 const neverLeft = (e: unknown) => NEVER_LEFT.has(String((e as { code?: unknown } | null)?.code ?? ""));
-// Nobody answered for the site (one() says so too when only what stands in front of it did): the network's, which says
-// nothing of a site not yet heard to take a calendar.
+// The network's: it says nothing of a site not yet heard to take a calendar.
 const isOutage = (why: string) => why === NO_ANSWER || why === NEVER;
 const AGAIN = "again";                             // one()'s word that the next try goes at once, no failure
 
@@ -177,9 +175,8 @@ export class SiteCalendar {
     this.why = why;
     // A site that holds none: its "not yet" ends what was late, and no answer (the network) says nothing of it. One that
     // may hold one is late like any other, but for its word that it takes no calendar.
-    // An outage says nothing of a site that holds none, nor of one that only may hold one and was never heard to take a
-    // calendar. While its last answer was that it takes none, nothing it never took is late. An error of the site's own
-    // is a fault, told by day, whatever it holds.
+    // An outage says nothing of a site that holds none, nor of one that may and was never heard to take a calendar;
+    // nor is anything late while its last answer was that it takes none. An error of its own is told by day.
     const outage = isOutage(why);
     const quiet = !!kept && ((kept.none ? outage || NOT_YET.includes(why) : why === NO_ROUTE && !kept.n) || (!kept.n && (this.gone || (!this.takes && outage))));
     if (!quiet) this.late ??= this.d.now();
@@ -249,8 +246,7 @@ export class SiteCalendar {
     if (noted) this.d.store.saveCalendarFor({ ...before, for: [...new Set([...before.for, ...ids])], ...(!before.n && this.takes ? { maybe: true } : {}) });
     const body: SignedParcel = { parcel, key_id: signer.key_id, sig: signer.sign(parcelBytes(parcel, signer.key_id)) };
     let status: number, said: Record<string, unknown> = {};
-    // It may have got there: noted as maybe there at once, whatever the site was heard to say before, for those it was
-    // sealed for and, where one was held or may be, those too. Not while the site's last word was that it takes none.
+    // It may have got there: noted as maybe there at once, but not while the site's last word was that it takes none.
     const mayBe = () => {
       if (!before || before.n || before.maybe || !ids.length || this.gone) return;
       try { this.d.store.saveCalendarFor({ for: [...new Set([...(held ? before.for : []), ...ids])], n: 0, at: before.at, maybe: true }); } catch { /* the next send notes it */ }
@@ -265,8 +261,7 @@ export class SiteCalendar {
       if (noted) try { this.d.store.saveCalendarFor(before!); } catch { /* more noted than need be */ }
       return NEVER;
     }
-    // Only the calendar's own route answers so, in the Worker's own shape: taken, older than the one held, or a field
-    // refused. The same status from anything in front of the site says nothing of it.
+    // Only the calendar's own route answers so, in the Worker's own shape; the same status from in front of it doesn't.
     const words = typeof said.error === "string", took = status === 200 && Number.isSafeInteger(said.stored);
     if (took || ((status === 409 || status === 400) && words)) this.takes = true;
     if (status === 404) this.gone = true; else if (status < 500 || words) this.gone = false;
