@@ -4,7 +4,6 @@ The link's word is never enough:
 
 - a device gets on that list only by his thumbs up on a message this App posted in his DM and reads back
   from Discord itself: the bot's, never edited, the exact words, his account among the thumbs up;
-- a signed message whose one-time id already came as another copy is refused (once);
 - the link can only take a device away.
 """
 from __future__ import annotations
@@ -17,9 +16,8 @@ from datetime import datetime, timedelta
 
 from .discord_api import DiscordError
 
-SEEN_KEEP = timedelta(days=2)
 ASK_AGAIN = timedelta(minutes=10)      # a new thumbs-up message at most this often
-ASK_REMOVED = timedelta(days=1)        # for a device the link called removed: asked again at most this often
+ASK_REMOVED = timedelta(days=1)        # for a device removed, or whose thumbs up he took off: from then, and between
 THUMBS_UP = "\U0001F44D"
 
 
@@ -62,10 +60,10 @@ def code(device: str) -> str:
 
 def ask_text(s: Signed) -> str:
     # The ID leads: it is the one thing here his device vouches for. The label is the link's word, said as such.
-    return (f"This device's ID: {code(s.device)}. A device asked to change your calendar from your site for the "
-            f"first time (your site says it is {s.label}). Give this a thumbs up only if \"This device's ID\" under "
-            "the message box on your screen now shows exactly these characters: it lets that device change your own "
-            "calendar from your site. A different ID, or not you: leave this alone.")
+    return (f"This device's ID: {code(s.device)}. A device wants its taps on your site to count as yours (your site "
+            f"says it is {s.label}). Give this a thumbs up only if \"This device's ID\" under the message box on your "
+            "screen now shows exactly these characters: it lets what is tapped on that device act for you, on your own "
+            "calendar too. A different ID, or not you: leave this alone.")
 
 
 def told_text(mark: dict, what: str) -> str:
@@ -77,19 +75,13 @@ def told_text(mark: dict, what: str) -> str:
             + ("" if mark.get("undo") else " If that wasn't you, say \"undo that\" here."))
 
 
-REMOVED = ("Not done: that device was removed from his site, so it needs his thumbs up again on a new message in "
-           "his Discord DM. That message comes at most once a day for one device. Nothing changed.")
-WAITING = ("Not done: that device isn't cleared to change his calendar from his site. A message in his Discord DM "
-           "asks him for a thumbs up, once for each device; after it, what he asks from that device goes through. "
-           "Nothing changed.")
-
-
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked}. "removed": the link said the device isn't added at his site. The row stays, so
+    words, "at": when it was asked, "gone": when it was removed or his thumbs up was found taken off, until it is listed
+    again}. Taken off, it is "asked" once more: his thumbs up back on that message counts. "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
-    NEW message, asked at most once every ASK_REMOVED for that device."""
+    NEW message. A device with "gone" is asked no sooner than ASK_REMOVED after it, and at most that often."""
 
     def __init__(self, ledger, api, dm, owner):
         self.ledger, self.api, self.dm, self.owner = ledger, api, dm, owner
@@ -111,16 +103,12 @@ class Devices:
         row = self._row(device)
         if row.get("state") in ("asked", "listed"):
             with self.ledger.tx() as db:
-                self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "state": "removed"}), db)
+                self.ledger.set_meta(f"site_device:{device}", json.dumps(
+                    {**row, "state": "removed", "gone": self.ledger.now().isoformat()}), db)
                 self.ledger.event("site_device_removed", {"device": device}, db=db)
 
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"
-
-    def drop(self, device: str) -> None:
-        with self.ledger.tx() as db:
-            db.execute("DELETE FROM meta WHERE key=?", (f"site_device:{device}",))
-            self.ledger.event("site_device_dropped", {"device": device}, db=db)
 
     def stands(self, device: str, key: str | None) -> bool:
         """Right before a write: listed, and his thumbs up still on the message that listed it, read just now.
@@ -129,7 +117,10 @@ class Devices:
         if not self._held(device, key):
             return False
         if not self._thumbed(row):
-            self.drop(device)
+            now = self.ledger.now().isoformat()
+            with self.ledger.tx() as db:
+                self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "state": "asked", "gone": now}), db)
+                self.ledger.event("site_device_dropped", {"device": device}, db=db)
             return False
         return True
 
@@ -154,30 +145,19 @@ class Devices:
 
     def cleared(self, s: Signed) -> bool:
         """Whether this device may change his calendar. One not listed is asked for his thumbs up (one message
-        at most every ASK_AGAIN). Raises the API's error when Discord can't be read: nothing is decided."""
-        row = self._row(s.device)
-        if row.get("state") == "listed":
-            # Listed: his thumbs up is read again each time (taken off, it is off the list and asked anew). A row
-            # another key holds is never written over.
+        at most every ASK_AGAIN, or ASK_REMOVED once it has "gone"). Raises the API's error when Discord can't be read: nothing is decided."""
+        row, now = self._row(s.device), self.ledger.now()
+        if row.get("state") == "listed" or "gone" in row:
+            # A row another key holds is never written over. Listed: his thumbs up is read again each time.
             if row.get("key") != s.key:
                 return False
-            if self.stands(s.device, s.key):
-                return True
-            row = {}
-        now = self.ledger.now()
-        if row.get("state") == "removed":
-            # Removed at his site and said to be back: his old thumbs up no longer counts. A new message, with a
-            # new id, at most once every ASK_REMOVED for this device; and never for another key under its id.
-            try:
-                fresh = now - datetime.fromisoformat(row["at"]) >= ASK_REMOVED
-            except (KeyError, TypeError, ValueError):
-                fresh = True
-            if row.get("key") != s.key or not fresh:
-                return False
+            if row["state"] == "listed":
+                return self.stands(s.device, s.key)
         if row.get("key") == s.key and row.get("state") == "asked":
             if self._thumbed(row):
+                listed = {k: v for k, v in row.items() if k != "gone"}
                 with self.ledger.tx() as db:
-                    self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**row, "state": "listed"}), db)
+                    self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**listed, "state": "listed"}), db)
                     self.ledger.set_meta(f"site_known:{s.device}", s.key, db)
                     self.ledger.event("site_device_listed", {"device": s.device}, db=db)
                 return True
@@ -185,13 +165,15 @@ class Devices:
         # all devices this App has never listed, together: nothing can fill his DM with them, and keys a stolen
         # link makes up can't use up the turn of a device he gave his thumbs up before. (A device's very first ask
         # shares the turn with made-up ones and can be delayed by them, never replaced.)
-        def recent(at) -> bool:
+        def recent(at, wait=ASK_AGAIN) -> bool:
             try:
-                return now - datetime.fromisoformat(at) < ASK_AGAIN
+                return now - datetime.fromisoformat(at) < wait
             except (TypeError, ValueError):
                 return False
         known = self.ledger.get_meta(f"site_known:{s.device}") == s.key
-        if (row.get("key") == s.key and row.get("state") == "asked" and recent(row.get("at"))) \
+        gone = {"gone": now.isoformat()} if "gone" in row else {}
+        if (gone and recent(row["gone"], ASK_REMOVED)) \
+                or (row.get("key") == s.key and row.get("state") == "asked" and recent(row.get("at"))) \
                 or (not known and recent(self.ledger.get_meta("site_device_asked"))):
             return False
         text = ask_text(s)
@@ -200,21 +182,7 @@ class Devices:
             if not known:
                 self.ledger.set_meta("site_device_asked", now.isoformat(), db)
             self.ledger.set_meta(f"site_device:{s.device}", json.dumps(
-                {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat()}), db)
+                {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat(),
+                 **gone}), db)
             self.ledger.event("site_device_asked", {"device": s.device}, db=db)
         return False
-
-
-def once(ledger, s: Signed, message: str) -> bool:
-    """One signed message is one copy: its device and one-time id are written down with the copy it came as. False
-    when it already came as another copy. Marks older than SEEN_KEEP go (a message is refused long before that)."""
-    key = f"site_seen:{s.device}:{s.nonce}"
-    now = ledger.now()
-    with ledger.tx() as db:
-        had = ledger.get_meta(key)
-        if had is not None:
-            return had.split(" ", 1)[-1] == message
-        db.execute("DELETE FROM meta WHERE key LIKE 'site_seen:%' AND value < ?", ((now - SEEN_KEEP).isoformat(),))
-        ledger.set_meta(key, f"{now.isoformat()} {message}", db)
-    return True
-

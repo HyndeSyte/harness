@@ -1,0 +1,282 @@
+"""One signed tap on his site (site_taps.py), from the link's copy to a kind that acts on it, through the controller. The
+kind, Cain's link, Discord and his device are fakes; the examples are signed by a real browser's code (surface/shared/
+tap.test.ts reads the same file). All names, keys and ids are invented."""
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from harness import site_taps, site_words
+from harness.cain_relay import LinkError
+from harness.discord_api import DiscordError
+from harness.ledger import LedgerBusy
+from harness.site_taps import Offer, Word
+from fake_caldav import no_network  # noqa: F401  (autouse)
+from test_discord_keeper import BOT, OWNER
+from test_plain_commands import Morning, at, change
+from test_site_words import Device, Discord
+
+pytestmark = pytest.mark.cain_builds
+FIXTURES = Path(__file__).parent / "fixtures"
+DENTIST = change("gmail", "add", "Dentist", dates="", start=at(15).isoformat(), end=at(16).isoformat())
+STRINGS = ("Team dinner", "2026-11-12T00:00:00Z", "Sam", "one")
+
+
+class Dinner:
+    """A kind: one thing to answer. `end` is how acting goes: a word, or an exception."""
+
+    def __init__(self):
+        self.strings, self.claims, self.acts, self.end, self.known, self.at_once = STRINGS, [], 0, Word("sending", "On its way."), None, None
+
+    def find(self, id):
+        return Offer(self.strings, frozenset({"yes", "no"})) if id == "dinner" else None
+
+    def claim(self, tap, db):
+        self.claims.append(tap)
+        return self.at_once or "your Yes to Team dinner is on its way."
+
+    def act(self, tap, stands):
+        why = stands()
+        if why:
+            return Word("refused", why)
+        self.acts += 1
+        if isinstance(self.end, Exception):
+            raise self.end
+        return self.end
+
+    def found(self, tap):
+        return self.known
+
+
+class Road:
+    def __init__(self, m):
+        self.m, self.d, self.dev, self.kind, self.proofs, self.down, self.n = m, Discord(), Device(0x1D0C5), Dinner(), {}, 0, 0
+        for name in ("send", "message", "reactors", "bot_id"):
+            setattr(m.d, name, getattr(self.d, name))
+        m.link.site_proof = self.proof_of
+        m.c.site_taps.kinds["dinner"] = self.kind
+        self.reads = 0
+
+    def proof_of(self, copy):
+        self.reads += 1
+        if self.down:
+            raise LinkError(0, "ConnectionRefusedError")
+        return self.proofs.get(copy)
+
+    def copy(self, proof):
+        """The link posts its copy of what came from his site."""
+        self.n += 1
+        c = str(80000 + self.n)
+        self.m.d.hist.insert(0, {"id": c, "content": "From your site: Yes", "timestamp": self.m.clock().isoformat(), "author": {"id": BOT}})
+        self.proofs[c] = proof
+        return c
+
+    def tap(self, *, dev=None, ago=5, strings=STRINGS, added=True, **over):
+        dev = dev or self.dev
+        at = (self.m.clock() - timedelta(seconds=ago)).astimezone(timezone.utc)
+        t = {"v": 1, "purpose": "heycain-tap", "device": dev.id, "at": at.strftime("%Y-%m-%dT%H:%M:%S.") + "000Z",
+             "nonce": f"{self.n + 1:032x}", "kind": "dinner", "id": "dinner", "answer": "yes",
+             "shown": site_taps.digest(strings), **over}
+        return {"tap": t, "sig": dev.sign(json.dumps(t, sort_keys=True, separators=(",", ":")).encode()), "key": dev.key,
+                "label": "Chrome on Windows", "added": added}
+
+    def hands(self, proof=None, copy=None, **kw):
+        self.last = copy or self.copy(proof or self.tap(**kw))
+        return self.m.handover(paired=OWNER, message=self.last)
+
+    def turn(self, seconds=60):
+        self.m.clock.advance(seconds=seconds)
+        self.m.days_done()
+        self.m.c.tick()
+
+    def asked(self):
+        return [x["content"] for x in self.d.sent if x["content"].startswith("This device's ID")]
+
+    def told(self):
+        return [x["content"] for x in self.d.sent if x["content"].startswith("From your site on")]
+
+
+@pytest.fixture
+def road(ledger, tmp_path, clock):
+    return Road(Morning(ledger, tmp_path, clock))
+
+
+@pytest.fixture
+def r(road):
+    """His device has his thumbs up."""
+    assert road.hands()["him"] == site_taps.NOT_CLEARED and len(road.asked()) == 1
+    road.d.thumbs_up(OWNER)
+    return road
+
+
+def test_the_shared_examples_read_and_the_words_are_the_shared_list():
+    x = json.loads((FIXTURES / "site-taps.json").read_text(encoding="utf-8"))
+    now = datetime(2026, 11, 11, 15, 1, tzinfo=timezone.utc)
+    for e in x["taps"]:
+        # Code units, as the page holds them: pairs joined, half of one left as it is.
+        s = [b"".join(u.to_bytes(2, "little") for u in units).decode("utf-16-le", "surrogatepass") for units in e["strings"]]
+        assert site_taps.digest(s) == e["tap"]["shown"]
+        got = site_taps.read({**e, "key": x["key"]}, now)
+        assert (got.kind, got.id, got.answer, got.device) == tuple(e["tap"][k] for k in ("kind", "id", "answer", "device"))
+        with pytest.raises(site_words.NotHis):
+            site_taps.read({**e, "key": x["key"], "tap": {**e["tap"], "answer": "maybe"}}, now)
+    words = json.loads((FIXTURES / "site-tap-words.json").read_text(encoding="utf-8"))
+    assert {k: list(v) for k, v in site_taps.SETTLED.items()} == words and set(site_taps.SAID) <= set(words["took"])
+
+
+def test_one_tap_acts_once_and_every_copy_of_it_gets_the_same_word(r):
+    first = r.tap()
+    out = r.hands(first)
+    assert (out["status"], out["him"], r.kind.acts) == ("sending", "On its way.", 1)
+    r.kind.strings = ("Something else",)                                # the thing moved on: the tap was still taken
+    assert r.hands(copy=r.last)["status"] == r.hands(first)["status"] == "sending" and r.kind.acts == len(r.kind.claims) == 1
+    r.turn()
+    r.turn()
+    assert len(r.told()) == 1 and "your Yes to Team dinner is on its way." in r.told()[0] and "undo that" not in r.told()[0]
+    r.turn(6 * 60)
+    assert r.hands(copy="80002")["status"] == "sending"                 # long after its 5 minutes, by its copy
+
+
+@pytest.mark.parametrize("over", [{"strings": ("Another title", *STRINGS[1:])}, {"answer": "maybe"}, {"id": "lunch"}, {"kind": "supper"}])
+def test_what_he_wasnt_shown_or_offered_is_nothing_and_asks_him_nothing(road, over):
+    out = road.hands(**over)
+    assert (out["status"], out["him"]) == ("nothing", site_taps.NO_THING)
+    assert road.d.sent == [] and road.kind.claims == []                 # not even for a device never seen
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda p: p["tap"].update(answer="no"), lambda p: p["tap"].update(v=True), lambda p: p["tap"].pop("shown"),
+    lambda p: p["tap"].update(extra=1), lambda p: p.update(key=Device(0xBAD).key), lambda p: p.update(sig="AAAA"),
+    lambda p: p.update(tap=None), lambda p: p.update(sig=None)])
+def test_a_tap_changed_on_the_way_isnt_his(r, spoil):
+    p = r.tap()
+    spoil(p)
+    assert r.hands(p)["him"] == site_taps.NOT_HIS and r.kind.claims == []
+
+
+@pytest.mark.parametrize("ago, taken", [(299, True), (301, False), (-59, True), (-62, False)])
+def test_a_tap_counts_for_five_minutes(r, ago, taken):
+    assert (r.hands(ago=ago)["status"] == "sending") is taken
+
+
+def test_a_message_signed_by_his_device_is_no_tap(r):
+    assert r.hands(r.tap(purpose="heycain-message"))["him"] == site_taps.NOT_HIS
+    out = r.hands({"message": {}, "sig": "", "key": r.dev.key, "added": True})     # a copy of typed words
+    assert out["status"] == "nothing" and "him" not in out and r.kind.claims == []
+
+
+def test_with_no_kind_or_with_a_change_a_copy_is_what_it_was_before(r):
+    reads = r.reads
+    out = r.m.handover(paired=OWNER, message=r.copy(r.tap()), change={"changes": [dict(DENTIST, every="", kind="")]})
+    r.m.c.site_taps.kinds.clear()
+    assert out["status"] == r.hands()["status"] == "nothing" and r.reads == reads
+
+
+def test_a_device_not_added_or_removed_before_the_write_does_nothing(r):
+    assert r.hands(added=False)["him"] == site_taps.NOT_ADDED
+    assert r.hands()["him"] == site_taps.NOT_BACK and r.kind.claims == [] and len(r.asked()) == 1
+    r.turn(24 * 3600)
+    assert r.hands()["him"] in (site_taps.NOT_BACK, site_taps.NOT_CLEARED) and len(r.asked()) == 2
+    r.d.thumbs_up(OWNER)
+    first = r.proof_of
+
+    def gone(copy):                                                     # removed between the check and the write
+        got = first(copy)
+        return {**got, "added": r.kind.claims == []}
+    r.m.link.site_proof = gone
+    assert r.hands()["status"] == "refused" and r.kind.acts == 0 and len(r.kind.claims) == 1
+    r.turn()
+    assert r.told() == []                                               # nothing done, so nothing said
+
+
+@pytest.mark.parametrize("what", ["link", "discord"])
+def test_what_cant_be_read_settles_nothing_and_the_same_tap_goes_through_later(r, what):
+    p = r.tap()
+    where = r if what == "link" else r.d
+    where.down = True
+    out = r.hands(p)
+    assert out["status"] == "unread" and "him" not in out and r.kind.claims == []
+    where.down = False
+    assert r.hands(copy=r.last)["status"] == "sending"
+
+
+def test_the_link_gone_right_before_the_write_stops_it(r):
+    real = r.proof_of
+
+    def once(copy):
+        if r.kind.claims:
+            raise LinkError(0, "ConnectionRefusedError")
+        return real(copy)
+    r.m.link.site_proof = once
+    out = r.hands()
+    assert out["status"] == "refused" and "still added" in out["him"] and r.kind.acts == 0
+
+
+@pytest.mark.parametrize("stop", [RuntimeError("cut off"), LedgerBusy("busy")])
+def test_a_tap_that_stopped_halfway_is_found_out_and_never_done_again(r, stop):
+    r.kind.end = stop
+    assert r.hands()["status"] == "unread"
+    r.turn()
+    assert r.hands(copy=r.last)["status"] == "unread" and r.told() == []           # not known: nothing is said of it
+    r.kind.known = Word("done", "Done.")
+    r.turn()
+    assert len(r.told()) == 1 and r.hands(copy=r.last)["status"] == "done" and r.kind.acts == 1
+
+
+def test_a_tap_that_stopped_halfway_with_nothing_done_says_so_and_he_hears_no_line(r):
+    r.kind.end, r.kind.known = RuntimeError("cut off"), Word("error", "Nothing changed.")
+    r.hands()
+    r.turn()
+    assert r.told() == [] and r.hands(copy=r.last)["him"] == "Nothing changed."
+    assert not r.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap_line:%'").fetchone()
+
+
+def test_a_tap_settled_at_once_is_kept_with_its_claim_and_acts_on_nothing(r):
+    r.kind.at_once = Word("same", "That is your answer already.")
+    assert r.hands()["status"] == r.hands(copy=r.last)["status"] == "same" and r.kind.acts == 0
+    r.turn()
+    assert r.told() == []
+
+
+def test_a_kind_cant_end_a_tap_with_an_unknown_word_or_refuse_without_a_reason(r):
+    for bad in (Word("sent", "x"), Word("refused")):
+        r.kind.at_once = bad
+        out = r.hands()
+        assert "him" not in out and out["status"] == "error"
+    assert not r.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap%'").fetchone()
+
+
+def test_his_line_waits_for_discord_and_a_late_one_is_one_health_item(r):
+    heard = []
+    r.m.c.site_taps.late = heard.append
+    send, r.m.d.send = r.m.d.send, lambda *a, **kw: (_ for _ in ()).throw(DiscordError(0, "down"))
+    r.hands()
+    r.turn()
+    r.turn(11 * 60)
+    r.turn()
+    assert heard == [True] and r.told() == []
+    r.m.c.site_taps = again = site_taps.Taps(r.m.ledger, r.m.c.site_taps.devices, heard.append)     # a restart
+    again.kinds["dinner"] = r.kind
+    r.m.d.send = send
+    r.turn()
+    r.turn()
+    assert len(r.told()) == 1 and heard == [True, False]
+    items = []
+    r.m.c.sync = SimpleNamespace(_raise_once=lambda i: items.append(i.key), store=SimpleNamespace(clear_health=items.append))
+    r.m.c._site_tap_late(True)
+    r.m.c._site_tap_late(False)
+    assert items == ["site|tap line"] * 2
+
+
+def test_old_taps_are_forgotten_but_never_one_still_not_known(r):
+    r.kind.end = RuntimeError("cut off")
+    r.hands()
+    r.kind.end = Word("sending", "On its way.")
+    r.hands()
+    r.turn(3 * 24 * 3600)
+    r.hands()
+    words = [json.loads(v.split(" ", 1)[1])["word"] for (v,) in r.m.ledger.db.execute(
+        "SELECT value FROM meta WHERE key>='site_tap:' AND key<'site_tap;'")]
+    assert sorted(words) == ["claimed", "sending"]

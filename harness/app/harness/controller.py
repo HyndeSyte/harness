@@ -33,8 +33,9 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, vault, waiting, watch)
+               handover, policy, provenance, render, rules, scrub, site_taps, site_words, vault, waiting, watch)
 from .calendar_change import CalendarChange
+from .sync_model import Issue
 from .chat import Decision, Incoming
 from .config import Config
 from .discord_api import DiscordError, escape
@@ -46,6 +47,7 @@ from .runner import CLARIFY_WAIT_S, Runner
 from .vault import LABELS, Vault
 
 log = logging.getLogger("harness.controller")
+SITE_TAP_HEALTH = "site|tap line"
 
 SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
@@ -189,6 +191,9 @@ class Controller:
         self._handover_jobs: dict[str, list] = {}
         # 0.28.0: undos he asked Cain for in words: (the change's proposal, its request, the outbox row before it, h).
         self._handover_undos: list[tuple] = []
+        # His signed taps on his site (site_taps.py): a kind of thing he can answer there registers in its `kinds`.
+        self.site_taps = site_taps.Taps(self.ledger, lambda: site_words.Devices(
+            self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id), self._site_tap_late)
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -502,6 +507,8 @@ class Controller:
             if self.calendar_change.touched and self.calendar is not None:
                 self.calendar.read_soon()  # so Gmail and work follow in a minute, not half an hour
             self.calendar_change.touched = False
+        if self.discord is not None and not self.ledger.fenced:
+            self.site_taps.tell(lambda text: self.discord.api.send(self.discord.dm(), text))
         self._announce_settings()
         self._beat()
         if self.calendar is not None:
@@ -3332,6 +3339,13 @@ class Controller:
         mine = [m for m in msgs if str((m.get("author") or {}).get("id")) == str(owner)]
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
+            if m is not None and m not in mine and self.site_taps.kinds and not (h.change or h.undo):
+                # A copy the link posted of his signed tap on his site: checked and settled there, never as his words.
+                link = getattr(self.discord_chat, "link", None)
+                got = self.site_taps.handle(h.message, link.site_proof) if hasattr(link, "site_proof") else None
+                if got is not None:
+                    h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
+                    return
             if m is None or m not in mine:
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
                                     "nothing was done. Nothing changed.")
@@ -3430,6 +3444,13 @@ class Controller:
                 self._note_for_question(job_id, note, flags)
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
+
+    def _site_tap_late(self, late: bool) -> None:
+        if self.sync is not None and late:
+            self.sync._raise_once(Issue(SITE_TAP_HEALTH, "site", "The calendar App's own line about a tap on his site hasn't "
+                                        "gone out for over 10 minutes.", self.ledger.now()))
+        elif self.sync is not None:
+            self.sync.store.clear_health(SITE_TAP_HEALTH)
 
     def _change_again(self, job_id: str, params: dict) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
