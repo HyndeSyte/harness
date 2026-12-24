@@ -390,6 +390,24 @@ describe("the watch over his DM", () => {
     await w.r.link.reply({ text: "Hi.", replyTo: m.id }); await w.pass(30);
     expect(w.told.map((x) => x[0])).toEqual(["tell", "clear"]);
   });
+  test("the log names each message the alarm is about once, by id and time, with none of his words", async () => {
+    const raised = (w: { logs: string[] }) => w.logs.filter((l) => l.startsWith("alarm raised"));
+    let rc = 75;
+    const w = watch({ rc: () => rc }), sent = [w.r.his("zanzibar marmalade"), w.r.his("quince and saffron")];
+    await w.pass(27); expect([w.told.length > 0, raised(w)]).toEqual([true, []]);        // busy: nothing was raised yet
+    const busy = w.told.length;
+    rc = 1; await w.pass(130);                                                           // not kept: asked for again each hour
+    expect(w.told.length - busy).toBe(3);
+    const time = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z";
+    expect(raised(w).length).toBe(2);
+    sent.forEach((m, i) => expect(raised(w)[i]).toMatch(new RegExp(`^alarm raised at ${time}: no answer to his message ${m.id} of ${time}$`)));
+    rc = 0; w.restart(); await w.pass(90);
+    expect(raised(w).length).toBe(2);                                                    // nor again after a restart
+    expect(w.logs.join("\n")).not.toMatch(/zanzibar|marmalade|quince|saffron/);
+    // The chat unread raises the same alarm, about no message.
+    const v = watch(); await v.pass(1); v.r.failing.add(`GET /channels/${DM}/messages`); await v.pass(30);
+    expect([v.told.length, raised(v)]).toEqual([1, []]);
+  });
   test("a new alarm replaces an all-clear still owed, and its own end is said once", async () => {
     let rc = 0;
     const w = watch({ rc: () => rc }), m = w.r.his("hello");
@@ -414,6 +432,7 @@ describe("the watch over his DM", () => {
     expect(Object.keys(w.kept().open)).toEqual([a]);
     expect(w.r.relayed.at(-1)).toContain("alarm test");
     expect(w.told.length).toBe(1); expect(w.told[0][2]).toStartWith("this is a test");
+    expect(w.logs.filter((l) => l.startsWith("alarm raised") && l.includes(`the alarm test's line ${a} `)).length).toBe(1);
     await w.r.link.reply({ text: "Seen.", replyTo: a }); await w.pass(2);
     expect(w.told.at(-1)).toEqual(["clear", "unanswered"]);
     // Armed and never used, it is put away after an hour.

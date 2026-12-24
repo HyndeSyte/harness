@@ -309,7 +309,7 @@ hands the message over once more, never a third time. Three other waits have an 
 message is 2 hours old (the long-turn alarm comes then); an alarm that he keeps restarting, 45 minutes; and a quiet fresh
 start, 30 minutes. A day after he was handed it, the App stops waiting and says so. If the plugin puts a reaction on every
 message by itself (`ackReaction`), a reaction doesn't count, and the line to Cain asks for a reply instead. After a clock
-jump or a restart the waits start anew. Messages from your site keep their own watch (above). To test it on the Pi, as root in the App: `touch /data/link/owed-drill`, wait
+jump or a restart the waits start anew. The App log names each message the alarm is about once, by its id and time. Messages from your site keep their own watch (above). To test it on the Pi, as root in the App: `touch /data/link/owed-drill`, wait
 5 seconds, then `/opt/cain/notice.sh say "Alarm test, nothing for you to do" quiet`. The link takes that one line as
 yours, once, and its alarm says it is a test; it clears when Cain replies to the line.
 

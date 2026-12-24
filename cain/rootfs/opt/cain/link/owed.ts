@@ -12,7 +12,7 @@ export const NUDGE_MS = 10 * 60_000, AFTER_NUDGE_MS = 15 * 60_000, BLIND_MS = 20
 const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line to Cain is cut at 1000 characters (main.ts)
 // link: a card or notice the link posted; app: a line of the App's (alert.sh).
 export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean }
-export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean }
+export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean; told?: boolean }
 export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean; ending?: boolean }
 // told: an alarm that he can't be reached stands: it waits for its end. The others end at the message's age here, and give
 // Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (some for a day,
@@ -196,5 +196,11 @@ export class Owed {
     const rc = await d.notice("tell", "unanswered", j.raise === "due" ? dueCause(j.due, now, d.tz) : BLIND);
     // 75, its lock busy: nothing went, again in a minute. Any other failure may have gone out.
     this.tried = j.raise; this.again = now + (rc === 75 ? 0 : RETRY_MS);
+    // Which messages the alarm is about, once each: notice.sh's own line doesn't say.
+    if (rc <= 1) for (const [id, r] of Object.entries(this.f.open)) if (j.due.includes(j.f.open[id]) && !r.told) {
+      r.told = true;
+      d.log(`alarm raised at ${new Date(now).toISOString()}: no answer to ${r.drill ? "the alarm test's line" : "his message"} ${id} of ${new Date(r.at).toISOString()}`);
+    }
+    this.keep();
   }
 }
