@@ -8,27 +8,29 @@ import { Platform, StyleSheet, View, useWindowDimensions, type HostInstance } fr
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
+import type { Entry } from "./calendar";
+import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { GUTTER, RADII, sideOf, useTheme } from "./theme";
+import { GUTTER, RADII, isWide, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
 // current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
-export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string };
+export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; event: Entry };
 
 interface SheetApi {
   // Whether the sheet is up: the talk bar steps aside while it is.
   open: boolean;
   openItem: (item: Item, board: Board) => void;
   openTalk: (item: Item | null, prefill?: string) => void;
+  openEvent: (event: Entry) => void;
   close: () => void;
 }
 
-const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, close: () => {} });
+const Ctx = createContext<SheetApi>({ open: false, openItem: () => {}, openTalk: () => {}, openEvent: () => {}, close: () => {} });
 export const useSheet = () => useContext(Ctx);
 
 // The sheet reads the board and the clock as every screen does (useBoard), so its words and the rows behind
@@ -79,7 +81,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
     if (gone && up) closed(up.id);
   }, [gone, up, closed]);
   const api = useMemo<SheetApi>(
-    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), close }),
+    () => ({ open: isOpen, openItem: (item, board) => open({ kind: "item", item, board }), openTalk: (item, prefill) => open({ kind: "talk", item, prefill }), openEvent: (event) => open({ kind: "event", event }), close }),
     [open, close, isOpen],
   );
   const onSend = useCallback(
@@ -102,6 +104,8 @@ export function SheetProvider({ children }: { children: ReactNode }) {
         <Host key={up.id} id={up.id} leaving={!!up.leaving} onGone={closed} onClose={close} dialogKey={state.kind}>
           {state.kind === "talk" ? (
             <TalkSheet item={state.item} prefill={state.prefill} onSend={onSend} />
+          ) : state.kind === "event" ? (
+            <EventSheet event={state.event} />
           ) : item ? (
             <ItemSheet item={item} board={live ?? state.board} now={now} onTalk={talkAbout} />
           ) : null}
@@ -143,8 +147,8 @@ function Host({
     return () => clearTimeout(t);
   }, [leaving, slidOut, reduced]);
   const { width } = useWindowDimensions();
-  // The sheet follows the column of the screen under it: Home's is wider on a desktop.
-  const home = usePathname() === "/";
+  // The sheet follows the column of the screen under it: Home's and the calendar's are wider on a desktop.
+  const wide = isWide(usePathname());
   const snapPoints = useMemo(() => ["90%"], []);
   const backdrop = useCallback(
     (p: BottomSheetBackdropProps) => <BottomSheetBackdrop {...p} appearsOnIndex={0} disappearsOnIndex={-1} pressBehavior="close" opacity={theme.dark ? 0.5 : 0.32} />,
@@ -163,7 +167,7 @@ function Host({
         keyboardBehavior="interactive"
         keyboardBlurBehavior="restore"
         android_keyboardInputMode="adjustResize"
-        style={{ marginHorizontal: sideOf(width, home) }}
+        style={{ marginHorizontal: sideOf(width, wide) }}
         backgroundStyle={{ backgroundColor: theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
         handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
         accessible={false}

@@ -27,6 +27,7 @@ import {
   type Pending,
   type Posted,
 } from "./answers";
+import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import type { Board, Row } from "./snapshot";
@@ -312,9 +313,12 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const code = device && enrollment === "yours" ? device.code : null;
   const value: Answering = { phase, note, enrollment, code, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
+  const calendar = useCalendarLive({ device, phase, removed, inbox: board?.talk?.inbox });
   return (
     <AnsweringContext.Provider value={value}>
-      <TalkingContext.Provider value={talking}>{children}</TalkingContext.Provider>
+      <TalkingContext.Provider value={talking}>
+        <CalendarContext.Provider value={calendar}>{children}</CalendarContext.Provider>
+      </TalkingContext.Provider>
     </AnsweringContext.Provider>
   );
 }

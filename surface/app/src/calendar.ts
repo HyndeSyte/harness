@@ -1,0 +1,195 @@
+// His calendar on the site, the parts that are plain functions: the days ahead (surface/shared/calendar.ts) as the
+// lines the page draws, what its titles and Home's row say, and the calm line when something is missing. The keys,
+// the fetch and the sealed copy live in src/calendar-live.ts. Moments show on this device's clock, as every time on
+// the site does; an all-day event is the days it names. Nothing here ever says he is free: work times may not be in it.
+import type { DayEvent, DaysAhead } from "../../shared/calendar";
+import type { NoticeAction } from "./model";
+import type { Reason } from "./snapshot";
+import { asOf, clock, madeWhen, word } from "./time";
+
+const HOUR = 3_600_000;
+
+// One line of a day: an event with the drive to it folded in.
+export interface Entry {
+  k: string;
+  title: string;
+  from: number;
+  to: number;
+  allDay: boolean;
+  family: boolean; // on the Family calendar, not his own
+  leave: number | null;
+  back: number | null; // when the drive home ends
+  place: string | null;
+  series: boolean;
+  guests: boolean;
+}
+
+const midnight = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, m - 1, d).getTime();
+};
+export const dayStart = (at: Date, plus = 0) => new Date(at.getFullYear(), at.getMonth(), at.getDate() + plus);
+const dayName = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+// A drive or a school run names the event it is for (o): one before it says when to leave, one after it when he is
+// back. One whose event isn't here keeps a line of its own.
+export function entries(days: DaysAhead): Entry[] {
+  const out = new Map<string, Entry>();
+  const allDay = (e: DayEvent) => e.s.length === 10;
+  const at = (e: DayEvent, v: string) => (allDay(e) ? midnight(v) : Date.parse(v));
+  const trips = new Set(days.events.filter((e) => e.o && (e.c === "drive" || e.c === "school") && !allDay(e)));
+  const line = (e: DayEvent) =>
+    out.set(e.k, {
+      k: e.k, title: e.t, from: at(e, e.s), to: at(e, e.e), allDay: allDay(e), family: e.c === "family",
+      leave: null, back: null, place: e.p ?? null, series: !!e.r, guests: !!e.g,
+    });
+  for (const e of days.events) if (!trips.has(e)) line(e);
+  for (const t of trips) {
+    const e = out.get(t.o!);
+    const [s, end] = [Date.parse(t.s), Date.parse(t.e)];
+    if (!e || e.allDay) line(t);
+    else if (s < e.from) e.leave = Math.min(e.leave ?? s, s);
+    else e.back = Math.max(e.back ?? end, end);
+  }
+  return [...out.values()].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+export interface Day {
+  at: Date; // its midnight
+  list: Entry[];
+  work: string | null;
+}
+// Null for a day the parcel doesn't hold: such a day is never drawn, so it never looks empty.
+export function dayOf(days: DaysAhead, all: Entry[], at: Date): Day | null {
+  const name = dayName(at);
+  if (name < days.from || name > days.to) return null;
+  const [a, z] = [at.getTime(), dayStart(at, 1).getTime()];
+  // All day first, then by time. One that began on an earlier day still counts, one that ends at midnight doesn't.
+  const list = all.filter((e) => e.from < z && (e.to > a || e.from >= a)).sort((x, y) => Number(whole(y, at)) - Number(whole(x, at)));
+  return { at, list, work: workLine(days, a, z) };
+}
+// Today and the six days after it, those the parcel holds.
+export const weekOf = (days: DaysAhead, all: Entry[], now: Date) => [0, 1, 2, 3, 4, 5, 6].map((n) => dayOf(days, all, dayStart(now, n))).filter((d): d is Day => !!d);
+export const whole = (e: Entry, at: Date) => e.allDay || (e.from <= at.getTime() && e.to >= dayStart(at, 1).getTime());
+export const over = (e: Entry, now: Date) => e.to <= now.getTime();
+
+const full = (ms: number) => clock(new Date(ms).toISOString());
+// "10:30": a day's list is in order, so the half of the day goes without saying; its label and its sheet say it.
+export const short = (ms: number) => full(ms).replace(/\s[AP]M$/, "");
+export const timeLabel = (e: Entry, at: Date) => (whole(e, at) ? "All day" : e.from < at.getTime() ? `To ${short(e.to)}` : short(e.from));
+export const span = (from: number, to: number) => {
+  const [a, b] = [full(from), full(to)];
+  return from === to ? a : a.slice(-2) === b.slice(-2) && to - from < 12 * HOUR ? `${a.slice(0, -3)} to ${b}` : `${a} to ${b}`;
+};
+
+// Work is only when it is busy: one quiet line a day, stretches that touch joined.
+function workLine(days: DaysAhead, a: number, z: number): string | null {
+  const runs: [number, number][] = [];
+  for (const [s, e] of days.work) {
+    const [from, to] = [Math.max(Date.parse(s), a), Math.min(Date.parse(e), z)];
+    if (from >= to) continue;
+    const last = runs[runs.length - 1];
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else runs.push([from, to]);
+  }
+  if (!runs.length) return null;
+  const shown = runs.length > 3 ? `${span(runs[0][0], runs[runs.length - 1][1])}, on and off` : runs.map((r) => span(...r)).join(", ");
+  return `Work, busy ${shown}`;
+}
+
+// What comes next today: the first thing still to start, else the one going on now.
+export function nextOf(day: Day, now: Date): Entry | null {
+  const left = day.list.filter((e) => !whole(e, day.at) && !over(e, now));
+  return left.find((e) => e.from > now.getTime()) ?? left[0] ?? null;
+}
+
+const cut = (s: string, max = 44) => (Array.from(s).length > max ? `${Array.from(s).slice(0, max - 1).join("").trimEnd()}…` : s);
+export const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+export const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
+
+// An empty day says so only of the calendars that were read: with one of them missing it claims less.
+const nothing = (days: DaysAhead, when: string, else_ = false) =>
+  missing(days, false).length ? `Nothing${else_ ? " else" : ""} here for ${when}` : `Nothing${else_ ? " else" : ""} on your calendar ${when}`;
+
+export function dayHeading(days: DaysAhead, day: Day, now: Date): string {
+  const next = nextOf(day, now);
+  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${short(next.from)}` : `${cut(next.title)} until ${short(next.to)}`;
+  const on = day.list.filter((e) => whole(e, day.at));
+  if (on.length) return on.length === 1 ? cut(on[0].title) : `${cap(things(on.length))} all day`;
+  return nothing(days, "today", day.list.length > 0);
+}
+
+const weekday = (d: Date) => d.toLocaleDateString("en-US", { weekday: "long" });
+const monthDay = (d: Date) => d.toLocaleDateString("en-US", { month: "long", day: "numeric" });
+export const longDay = (d: Date) => `${weekday(d)}, ${monthDay(d)}`;
+
+// The week in one line, by count alone: the one day that stands out (five things or more, and more than any other).
+export function weekHeading(days: DaysAhead, week: Day[]): string {
+  const [first, second] = [...week].sort((a, b) => b.list.length - a.list.length);
+  if (!first?.list.length) return nothing(days, "this week");
+  if (first.list.length >= 5 && first.list.length > (second?.list.length ?? 0)) return `Busy ${first === week[0] ? "today" : weekday(first.at)}`;
+  return `${cap(things(new Set(week.flatMap((d) => d.list.map((e) => e.k))).size))} this week`;
+}
+export function weekSpan(week: Day[]): string {
+  const [a, z] = [week[0].at, week[week.length - 1].at];
+  return a === z ? monthDay(a) : `${monthDay(a)} to ${a.getMonth() === z.getMonth() ? z.getDate() : monthDay(z)}`;
+}
+
+// A line as a screen reader says it, with the half of the day and whose it is.
+export function spoken(e: Entry, at: Date): string {
+  const when = whole(e, at) ? "All day" : e.from < at.getTime() ? `Until ${full(e.to)}` : full(e.from);
+  return [`${when}, ${e.title}`, e.family && "Family", e.leave !== null && `Leave ${full(e.leave)}`, e.place].filter(Boolean).join(". ");
+}
+
+// On a device he hasn't added the row is the way to add it: the page has the set-up.
+export const ADD_ROW = { title: "Your calendar", line: "Add this device to see it here." };
+// Home's one row: the next thing, when to leave, what follows it, and how old that is. Past an hour old it names
+// nothing: only the way to the last copy is left.
+export function homeLine(days: DaysAhead, now: Date): { title: string; line: string } | null {
+  const all = entries(days);
+  const today = dayOf(days, all, dayStart(now));
+  if (!today) return null;
+  const age = `${cap(asOf(days.made, now))}.`;
+  if (late(days, now)) return { title: "Your calendar", line: `${age} Changes may be missing.` };
+  const said = (title: string, ...line: (string | false | null | undefined)[]) => ({ title, line: [...line, ...missing(days, false), age].filter(Boolean).join(" ") });
+  const next = nextOf(today, now);
+  if (next) {
+    const then = today.list.find((e) => e !== next && !whole(e, today.at) && e.from >= next.from && e.from > now.getTime());
+    return said(
+      next.from > now.getTime() ? `Next: ${cut(next.title)}, ${full(next.from)}` : `Now: ${cut(next.title)}, until ${full(next.to)}`,
+      next.family && "On the Family calendar.",
+      next.leave !== null && next.leave > now.getTime() && `Leave by ${short(next.leave)}.`,
+      then && `Then ${cut(then.title)} at ${full(then.from)}.`,
+    );
+  }
+  const tomorrow = dayOf(days, all, dayStart(now, 1));
+  const first = tomorrow?.list.find((e) => !whole(e, tomorrow.at) && e.from >= tomorrow.at.getTime());
+  return said(nothing(days, "today", today.list.length > 0), first && `Tomorrow: ${cut(first.title)} at ${full(first.from)}.`);
+}
+
+// --- what is missing --------------------------------------------------------------------------------------
+
+// A new parcel comes at least every 15 minutes; an hour without one means changes may be missing.
+export const late = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
+
+export function calendarNotice(days: DaysAhead, reason: Reason | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
+  const of = `Your calendar ${asOf(days.made, now)}.`;
+  if (reason === "signin") return { text: `Your sign-in ran out. ${of}`, action: "signin" };
+  if (offline || reason === "offline") return { text: `No signal. ${of}`, action: "retry" };
+  if (late(days, now)) return { text: `Your calendar hasn't updated since ${madeWhen(days.made, now).replace(/^(at|on) /, "")}. Changes may be missing.`, action: "retry" };
+  return null;
+}
+
+// The parts that weren't read: never, or not for long before the parcel was made. Work is read less often.
+export function missing(days: DaysAhead, work = true): string[] {
+  const old = (at: string | null, hours: number) => !at || Date.parse(days.made) - Date.parse(at) > hours * HOUR;
+  return [
+    old(days.read.me, 1) && "Your own calendar isn't up to date.",
+    old(days.read.family, 1) && "Family isn't up to date.",
+    work && old(days.read.work, 3) && (days.read.work ? "Work times aren't up to date." : "Work times aren't here yet."),
+  ].filter((l): l is string => !!l);
+}
+
+// A place a map can find: a house number and a street. A room, a link or a town alone gets no button.
+export const isStreet = (p: string | null): p is string => !!p && !p.includes("://") && /(^|,\s*|\s-\s)\d+[A-Za-z]?\s+[A-Za-z0-9.' ]*[A-Za-z]{2}/.test(p);
+export const directions = (place: string) => `https://maps.apple.com/?daddr=${encodeURIComponent(place)}`;

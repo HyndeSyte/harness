@@ -21,7 +21,7 @@ const WAITING_LINES: Record<Exclude<Enrollment, "yours">, string> = {
 
 // Shown above the rows while this device isn't set up to answer and some row could be answered here. The Talk
 // sheet shows it too (force, its own test id prefix and words), when he taps Send on a device not added yet.
-export function SetupCard({ rows, force = false, id = "answer", noneLine }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string }) {
+export function SetupCard({ rows, force = false, id = "answer", noneLine, go = "Answer from here" }: { rows: readonly Row[]; force?: boolean; id?: string; noneLine?: string; go?: string }) {
   const theme = useTheme();
   const a = useAnswering();
   if (a.phase === "waiting" && a.enrollment) {
@@ -74,13 +74,13 @@ export function SetupCard({ rows, force = false, id = "answer", noneLine }: { ro
         <Press
           onPress={a.setUp}
           disabled={a.phase === "busy"}
-          label="Answer from here"
+          label={go}
           hint="Sets this device up with Face ID or Windows Hello"
           testID={`${id}-setup-go`}
           style={[styles.btn, { backgroundColor: theme.accent }]}
         >
           <T variant="subheadStrong" color={theme.onAccent}>
-            {a.phase === "busy" ? "Setting up…" : "Answer from here"}
+            {a.phase === "busy" ? "Setting up…" : go}
           </T>
         </Press>
       </View>
