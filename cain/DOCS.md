@@ -1266,15 +1266,18 @@ back anything, it has no Supervisor access, and no switch.
   with the kind of the last error only, again each day (never at night), and once when they work again. GitHub out
   of reach for the PC jobs has its own notice to you, so it isn't said twice. `/data/due/<job>.failing` is there from
   the first failed round to the next good one. A turn of the alarms that got no lock doesn't count as finished.
-- **Late jobs of the App itself** (0.35.14). The probe looks at every such mark after each pass. A job past its time
-  is started again, and once more by force 5 minutes later. Still late 5 minutes after that, Cain hears once; 2 hours
-  later you do, once and in one line for all, between 7 AM and 10 PM, only when a mark says what stops for you. Each
-  who heard hears once when it runs again. After the clock is set, nothing is late until the job has had its whole
-  time again. While Cain is stopped, at a usage limit, frozen or signed out, his line waits until he is back, and a
-  late build or install is told to neither while a limit, a freeze or a sign-out lasts (a sign-out for a day
-  at most). The link isn't among the jobs: the liveness check above looks at it. The probe can't tell of itself: the
-  outside heartbeats go quiet (`heartbeat_url`, held back when the probe has finished no pass for 20 minutes, and
-  `probe_heartbeat_url`), which tells nobody until one of them is set. What was said is kept in `/data/probe/due.json`.
+- **Late jobs of the App itself** (0.35.14). The probe looks at every such mark after each pass. What a job past
+  its time runs is stopped, with all that it started, so its loop starts it again; what of that still runs 5
+  minutes later is ended by force, and what was started since is left to work. Still late 5 minutes after that,
+  Cain hears once (of one that recovers before that, twice a day at most); 2 hours later you do, once and in one
+  line for all, between 7 AM and 10 PM, only when a mark says what stops for you. Each who heard hears once when it
+  runs again, you only once a round has worked. After the clock is set, also between a start and the first look (a
+  power cut), nothing is late until the job has had its whole time again. While Cain is stopped, at a usage limit,
+  frozen or signed out, his line waits until he is back, and a late build or install is told to neither while a
+  limit, a freeze or a sign-out lasts (a sign-out for a day at most). The link isn't among the jobs: the liveness
+  check above looks at it. The probe doesn't judge itself: when it hangs, the outside heartbeats go quiet
+  (`heartbeat_url`, held back when the probe has finished no pass for 20 minutes, and `probe_heartbeat_url`), which
+  tells nobody until one of them is set. What was said is kept in `/data/probe/due.json`.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App

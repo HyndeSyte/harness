@@ -16,7 +16,7 @@ function rig() {
   const dir = mkdtempSync(join(tmpdir(), "due-")), marks = join(dir, "marks"), kept = join(dir, "kept"), file = join(dir, "due.json");
   mkdirSync(marks); mkdirSync(kept);
   const cain: string[] = [], owner: string[] = [], started: string[] = [];
-  const how = { rc: 0, there: true, full: false, out: false, skew: 0 };
+  const how = { rc: 0, there: true, full: false, out: false, skew: 0, self: "" };
   let clock = {};
   const touch = (n: string, t: number) => { const f = join(kept, `${n}.ran`); writeFileSync(f, ""); utimesSync(f, t / 1000, t / 1000); };
   const r = {
@@ -25,9 +25,9 @@ function rig() {
     mark: (n: string, t: number, o: { allow?: number; pid?: number; words?: string } = {}) =>
       writeFileSync(join(marks, n), `${(o.allow ?? H) / 1000} ${(t + (o.allow ?? H)) / 1000} ${o.pid ?? 50} 7 ${o.words ?? ""}\n`),
     restart: () => { clock = {}; },
-    look: (now: number) => dueJobs({ now, upMs: now - T + H - how.skew, tz: TZ, marks, kept, file, clock, out: how.out,
+    look: (now: number) => dueJobs({ now, upMs: now - T + H - how.skew, tz: TZ, marks, kept, file, clock, out: how.out, self: how.self,
       write: (p, t) => { if (how.full) throw new Error("full"); writeFileSync(p, t); },
-      restart: (m, hard) => { started.push(`${m.pid}${hard ? " hard" : ""}`); return how.there; },
+      restart: (m, left) => { started.push(`${m.pid}${left ? ` left of ${left}` : ""}`); return how.there ? ["51:900"] : []; },
       relay: (t) => cain.push(t), say: (l) => { owner.push(l); return how.rc; }, log: () => {} }),
     // Every 5 minutes, as the probe does: how many lines Cain and the owner got.
     run: (from: number, to = from) => { const a = [cain.length, owner.length]; for (let t = from; t <= to; t += 5 * MIN) r.look(t); return [cain.length - a[0], owner.length - a[1]]; },
@@ -59,9 +59,9 @@ test("one that stays late is told to Cain once, 2 hours later to the owner once,
   const r = rig();
   r.mark("a-job", T, { words: WORDS }); r.touch("a-job", T + 5 * MIN);
   expect(r.run(T + 65 * MIN, T + 70 * MIN)).toEqual([0, 0]);
-  expect(r.started).toEqual(["50", "50 hard"]);
+  expect(r.started).toEqual(["50", "50 left of 51:900"]);
   expect(r.run(T + 75 * MIN)).toEqual([1, 0]);
-  expect(r.cain[0]).toStartWith("Late in your App: a-job (last finished Mar 4 at 9:05 AM; the App started it again, which didn't help). Log it as a Build item");
+  expect(r.cain[0]).toStartWith("Late in your App: a-job (last finished Mar 4 at 9:05 AM; the App started it again, and it hasn't finished since). Log it as a Build item");
   expect(r.cain[0]).toEndWith("Not a message from Dane.");
   expect(r.run(T + 80 * MIN, T + 190 * MIN)).toEqual([0, 0]);
   expect(r.run(T + 195 * MIN)).toEqual([1, 1]);
@@ -136,6 +136,53 @@ test("a clock set forward or back raises nothing, and a job dead since is still 
     expect(r.started).toEqual([]);
     if (by > 0) { expect(r.run(T + by + 75 * MIN, T + by + 2 * H)[0]).toBe(1); expect(r.cain[0]).not.toContain("daily"); }
   }
+});
+
+test("a clock set between the marks and the first look, as after a power cut, makes nothing late; a probe started again knows it too", () => {
+  for (const by of [5 * H, -5 * H]) {
+    const r = rig(), up = Math.floor((T - H) / 1000);   // the machine started an hour before T, by the clock then
+    writeFileSync(join(r.marks, ".clock"), `${up}\n`);
+    r.mark("a-job", T, { words: WORDS }); r.mark("a-step", T, { pid: 0, allow: 4 * H });
+    r.how.skew = by;
+    expect(r.run(T + by + 3 * MIN, T + by + 20 * MIN)).toEqual([0, 0]);
+    r.restart();
+    expect(r.run(T + by + 25 * MIN, T + by + 60 * MIN)).toEqual([0, 0]);
+    expect(r.started).toEqual([]);
+    if (by < 0) continue;   // set back: late once the clock is past the mark's own time again
+    // A probe started again and again hides no job that is late since.
+    for (let t = T + by + 65 * MIN; t <= T + by + 2 * H; t += 5 * MIN) { r.restart(); r.look(t); }
+    expect([r.started.length, r.cain.length]).toEqual([2, 1]);
+  }
+});
+
+test("the probe never judges or stops itself", () => {
+  const r = rig();
+  r.mark("probe", T); r.how.self = "probe";
+  expect([r.run(T, T + 9 * H), r.started]).toEqual([[0, 0], []]);
+});
+
+test("Dane hears that it works again only once a round has worked; Cain, that its rounds still fail", () => {
+  const r = rig(), failing = join(r.kept, "a-job.failing");
+  r.mark("a-job", T, { words: WORDS });
+  expect(r.run(T, T + 4 * H)).toEqual([2, 1]);
+  writeFileSync(failing, "1 0"); r.touch("a-job", T + 4 * H + MIN);
+  expect(r.run(T + 4 * H + 5 * MIN, T + 4 * H + 55 * MIN)).toEqual([1, 0]);
+  expect(r.cain[2]).toStartWith("a-job (its rounds still fail) in your App runs again.");
+  rmSync(failing); r.touch("a-job", T + 4 * H + 58 * MIN);
+  expect(r.run(T + 5 * H, T + 5 * H + 30 * MIN)).toEqual([0, 1]);
+  expect(r.owner[1]).toBe("Cain's App is saving changes to your list again.");
+});
+
+test("a job that hangs again after each good round is started each time, and Cain hears of two a day", () => {
+  const r = rig();
+  r.mark("a-job", T);
+  const day = (from: number) => { const n = [r.cain.length, r.started.length]; for (let t = from; t < from + 24 * H; t += 65 * MIN) { r.run(t, t + 60 * MIN); r.touch("a-job", t + 62 * MIN); } return [r.cain.length - n[0], r.started.length - n[1]]; };
+  expect(day(T)).toEqual([2, 23]);
+  expect(day(T + 23 * 65 * MIN)[0]).toBe(2);
+  expect(r.owner).toEqual([]);
+  // All well for a day: nothing is kept.
+  for (let t = T + 51 * H; t < T + 76 * H; t += 30 * MIN) { r.touch("a-job", t); r.look(t); }
+  expect(readFileSync(r.file, "utf8")).toBe("{}");
 });
 
 test("the App started anew while a job is late: no word that it runs again, and no second line", () => {
@@ -213,13 +260,32 @@ test("a mark that isn't as the run script writes it silences no other", () => {
   expect(markOf("bad", T, r.marks, r.kept)).toBe(null);
 });
 
-test("only what a loop of the run script's own runs now is stopped", () => {
+test("all that a loop of the run script's own runs is stopped, the deepest first; by force, only what is left of it", () => {
   const proc = mkdtempSync(join(tmpdir(), "proc-")), killed: string[] = [];
-  const p = (pid: number, ppid: number, name = "bash") => { mkdirSync(join(proc, `${pid}`)); writeFileSync(join(proc, `${pid}`, "stat"), `${pid} (${name}) S ${ppid} 1 1`); };
-  p(7, 1); p(50, 7); p(51, 50, "a ) S 9 b"); p(52, 51); p(60, 1); p(61, 60);
-  const go = (pid: number, hard = false) => restartJob({ pid, parent: 7 }, hard, proc, (k, s) => killed.push(`${k} ${s}`));
-  expect([go(50), go(50, true), go(60), go(99), go(0)]).toEqual([true, true, false, false, false]);
-  expect(killed).toEqual(["51 SIGTERM", "51 SIGKILL"]);
+  const p = (pid: number, ppid: number, start = pid * 10, name = "bash") => { mkdirSync(join(proc, `${pid}`), { recursive: true }); writeFileSync(join(proc, `${pid}`, "stat"), `${pid} (${name}) S ${ppid} ${Array(17).fill(1).join(" ")} ${start} 1\n`); };
+  p(7, 1); p(50, 7); p(51, 50, 510, "a ) S 9 b"); p(52, 51); p(53, 52); p(60, 1); p(61, 60); mkdirSync(join(proc, "99"));
+  const go = (pid: number, left?: string[]) => { killed.length = 0; return [restartJob({ pid, parent: 7 }, left, proc, (k, s) => killed.push(`${k} ${s}`)), [...killed]]; };
+  for (const pid of [60, 99, 0]) expect(go(pid)).toEqual([[], []]);
+  const [first, sent] = go(50) as [string[], string[]];
+  expect([first, sent]).toEqual([["53:530", "52:520", "51:510"], ["53 SIGTERM", "52 SIGTERM", "51 SIGTERM"]]);
+  // 5 minutes on: 51 ended and 54 runs in its place, with a git of its own; 52 hangs on under process 1; another got 53's number.
+  rmSync(join(proc, "51"), { recursive: true }); p(52, 1, 520); p(53, 54, 9_000); p(54, 50);
+  expect(go(50, first)).toEqual([["52:520"], ["52 SIGKILL"]]);
+  rmSync(join(proc, "52"), { recursive: true });
+  expect(go(50, first)).toEqual([[], []]);
+});
+
+test.skipIf(process.platform === "win32")("a real loop: what its command started ends with it, and the loop runs on", async () => {
+  const p = Bun.spawn(["bash", "-c", "( while true; do bash -c 'sleep 300 & wait; true'; sleep 0.1; done ) & echo $!; wait"], { stdout: "pipe" });
+  const loop = Number(new TextDecoder().decode((await p.stdout.getReader().read()).value)), m = { pid: loop, parent: p.pid };
+  await Bun.sleep(500);
+  const first = restartJob(m), alive = (id: string) => { try { return readFileSync(`/proc/${id.split(":")[0]}/stat`, "utf8").split(") ")[1][0] !== "Z"; } catch { return false; } };
+  await Bun.sleep(700);
+  expect([first.length, first.some(alive), restartJob(m, first)]).toEqual([2, false, []]);
+  process.kill(loop, "SIGSTOP");   // so nothing of this test is left running
+  const next = restartJob(m);
+  expect([next.length, next.some((id) => first.includes(id))]).toEqual([2, false]);
+  process.kill(loop, "SIGKILL"); p.kill();
 });
 
 // The probe itself, as the run script starts it (Windows has no Linux folder modes).

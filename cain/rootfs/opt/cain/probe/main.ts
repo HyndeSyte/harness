@@ -1224,21 +1224,28 @@ export function checkLate(p: Paths, now: number, tz: string, mode: string, notic
     file: p.late, write: writeWhole, mended: LATE_MENDED,
     relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
 }
-// A late job's loop starts its command again once that ends: what the loop runs now is stopped. Only a loop of the run
-// script's own (its parent, as the mark says), never another process that got its number.
-export function restartJob(m: Pick<Mark, "pid" | "parent">, hard: boolean, proc = "/proc", kill: (pid: number, sig: NodeJS.Signals) => unknown = process.kill): boolean {
+// A late job's loop starts its command again once that ends: all that runs below the loop is stopped, the deepest first, so
+// no git or lock holder outlives what started it. Only a loop of the run script's own (its parent, as the mark says),
+// never another process that got its number. The answer names each by number and start time. With `left`, such an answer:
+// by force, and only those of them that still run, wherever they hang now; what the loop started since is left to work.
+export function restartJob(m: Pick<Mark, "pid" | "parent">, left?: string[], proc = "/proc", kill: (pid: number, sig: NodeJS.Signals) => unknown = process.kill): string[] {
+  const all = new Map<number, { up: number; id: string }>();
   try {
-    const parent = (pid: string | number) => { try { return Number(readFileSync(`${proc}/${pid}/stat`, "utf8").replace(/^.*\) \S /s, "").split(" ")[0]); } catch { return 0; } };
-    if (m.pid < 2 || parent(m.pid) !== m.parent) return false;
-    const kids = readdirSync(proc).filter((n) => /^\d+$/.test(n) && parent(n) === m.pid).map(Number);
-    for (const k of kids) try { kill(k, hard ? "SIGKILL" : "SIGTERM"); } catch { /* it ended meanwhile */ }
-    return kids.length > 0;
-  } catch { return false; }
+    for (const n of readdirSync(proc)) if (/^\d+$/.test(n)) try {
+      const f = readFileSync(`${proc}/${n}/stat`, "utf8").replace(/^.*\) /s, "").split(" ");
+      all.set(Number(n), { up: Number(f[1]), id: `${n}:${f[19]}` });
+    } catch { /* it ended meanwhile */ }
+  } catch { return []; }
+  const under: number[] = [];
+  if (left) under.push(...[...all].filter(([, p]) => left.includes(p.id)).map(([n]) => n));
+  else if (m.pid > 1 && all.get(m.pid)?.up === m.parent) for (let up = [m.pid]; up.length; under.unshift(...up)) up = [...all].filter(([n, p]) => up.includes(p.up) && !under.includes(n)).map(([n]) => n);
+  for (const n of under) try { kill(n, left ? "SIGKILL" : "SIGTERM"); } catch { /* as above */ }
+  return under.map((n) => all.get(n)!.id);
 }
 const DUE_CLOCK = {};
 export function checkDue(p: Paths, now: number, tz: string, mode: string, notice: PassDeps["notice"], marks = MARKS): void {
   checkFolder(p.dir);
-  dueJobs({ now, upMs: uptime() * 1000, tz, marks, kept: KEPT, file: p.due, write: writeWhole, clock: DUE_CLOCK,
+  dueJobs({ now, upMs: uptime() * 1000, tz, marks, kept: KEPT, file: p.due, write: writeWhole, clock: DUE_CLOCK, self: env.CAIN_JOB,
     out: cainOut(p, mode, now) !== "", restart: restartJob,
     relay: (text) => relay(p.relay, text), say: (line) => notice("say", line), log });
 }
