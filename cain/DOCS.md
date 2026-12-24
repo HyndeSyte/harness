@@ -318,7 +318,7 @@ of the site doesn't count); an error of the site's own every time (a 500, or a 5
 day all the same. A note Cain 0.35.21 left (who it was for, no number) counts as maybe there once the site has answered
 so. An answer that the site takes no calendar empties a note, unless it was written as maybe there at a site heard to
 take one (a site put back to an older version still holds it), and while that was its last answer (until a send may have reached it again) nothing it never
-took is late and a removal says nothing. The log says each reason once. (surface/README.md, His calendar.)
+took is late; a removal is told all the same, and taken back if the site then says it never had one. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
