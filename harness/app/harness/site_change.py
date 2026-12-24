@@ -16,13 +16,12 @@ from .site_taps import Offer, Tap, Word
 
 KIND = "change"
 ANSWERS = {"do": "approve", "not": "decline"}
-SEEN = "site_change_signed"                  # meta: when the first signed tap on a change was taken
 LINE = "you tapped Do it on your site for the change on the card above."
 GONE = "That tap wasn't taken: that card isn't open any more. A newer card under your message is the one to tap."
 NOT_DONE = "That tap didn't go through and nothing changed. The card is still open."
 HELD = "Not taken: that card is being answered from his site right now. Nothing more was done."
-UNSIGNED = ("Not taken: on his site this card is answered with Do it or Not now under his message, which his device "
-            "signs. This came from an older page; a reload brings the new one. The card in Discord works as ever.")
+UNSIGNED = ("Not taken: on his site this card is answered only with Do it or Not now under his message, which his "
+            "device signs. The card in Discord works as ever. Nothing changed.")
 
 
 def typed_on_site(ledger, job_id: str) -> bool:
@@ -91,15 +90,14 @@ def offer(ledger, text: str, buttons) -> dict | None:
 
 def refusal(ledger, press: dict) -> str:
     """Why a press on a card can't be taken, or "". `signed`: only this file's own press for a tap it claimed (the
-    link sends strings under fixed names, handover.py). A signed tap holds the card (claim): any other answer loses.
-    A site press on a typed change's card with no signed tap is refused once signed taps have been seen; before the
-    first, it is taken as it was, so an App installed ahead of the link and page breaks nothing."""
+    link sends strings under fixed names). A signed tap holds the card (claim): any other answer loses. A press
+    from his site on a typed change's card with no signed tap behind it is refused, from the first day."""
     got = approvals.parse_callback_data(str(press.get("custom_id", ""))[2:])
     if got is None or press.get("signed") is True:
         return ""
     if ledger.get_meta(f"site_change_held:{got[1]}") is not None:
         return HELD
-    if press.get("app") != handover.SITE_APP or ledger.get_meta(SEEN) is None:
+    if press.get("app") != handover.SITE_APP:
         return ""
     a = _open(ledger.db, got[1], ledger.now())
     return UNSIGNED if a is not None and typed_on_site(ledger, a["job_id"]) else ""
@@ -130,8 +128,6 @@ class Change:
         if not _live(_open(db, tap.id, self.ledger.now()), self.ledger.now()) or self.ledger.get_meta(held) is not None:
             return Word("nothing", GONE)
         self.ledger.set_meta(held, f"{tap.device}:{tap.nonce}", db)
-        if self.ledger.get_meta(SEEN) is None:
-            self.ledger.set_meta(SEEN, self.ledger.now().isoformat(), db)
         return LINE if tap.answer == "do" else ""
 
     @staticmethod
@@ -145,8 +141,7 @@ class Change:
                        (f"site_change_held:{tap.id}", f"{tap.device}:{tap.nonce}"))
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
-        """His answer, taken as a tap in Discord is. The card is always given back: used up when it went, open again
-        when it didn't, so one failed read of Discord never leaves a change that can't be answered."""
+        """His answer, taken as a tap in Discord is. The card is always given back: used up, or open again."""
         a = _open(self.ledger.db, tap.id, self.ledger.now())
         why = stands()
         if why:
@@ -164,9 +159,8 @@ class Change:
         return Word("refused", f"That tap wasn't taken: {render.plain(said) or 'the card turned it down'}")
 
     def found(self, tap: Tap) -> Word | None:
-        """A tap claimed before a stop: sure at once, from the records, and never a calendar write. His answer and the
-        request's approval are one write: used up by this tap, it went (the run settles its own cut-off write by
-        reading the calendar). Still open: nothing was or will be done (no journal replays it); it is given back."""
+        """A tap claimed before a stop: sure at once, from the records. His answer and the request's approval are one
+        write: used up by this tap, it went. Still open: nothing was or will be done, and it is given back."""
         a = _open(self.ledger.db, tap.id, self.ledger.now())
         self._give_back(tap)
         if a is not None and a["consumed_at"] is not None and a["consumed_update_id"] == self._press_id(tap) \

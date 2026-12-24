@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.12
+
+- **A calendar change you type on your site now waits on a card.** Before, Harness did nothing with it. Now the change Cain builds from your words comes as a card with Do it and Not now, and nothing goes to your calendar until you answer.
+- **For now you answer that card in Discord.** Your site shows it under your message once the next Cain update is in.
+- **The card says exactly what will change,** and your device signs those very lines with your answer.
+- **Only one answer wins,** and a press from your site that your device didn't sign is turned down.
+- **If the event changed after the card was made, nothing is written** and a fresh card comes.
+
 ## 0.29.11
 
 - **Nothing looks different yet.** This is groundwork for answering from your site: Harness can now check a tap you make there for itself. Nothing uses it until the next updates.

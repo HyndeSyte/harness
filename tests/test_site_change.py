@@ -136,16 +136,8 @@ def test_an_event_changed_since_the_card_is_not_written_and_a_fresh_card_comes(s
     assert s.m.gmail.events[HAIRCUT]["start"] != as_it_is
 
 
-def test_an_unsigned_site_press_is_taken_until_a_signed_tap_was_seen_and_refused_after(s):
+def test_an_unsigned_press_from_his_site_on_such_a_card_is_refused_from_the_first_day(s):
     # The App with today's link and page: the card is under Needs you, pressed by the link with no signed tap.
-    s.types("add the dentist 3 to 4 today", DENTIST)
-    out = s.m.send(Handover(kind="press", press=site_press(s.m, "Do it")))
-    assert out["press"] == "ok", out
-    s.turn(5)
-    assert len(s.events()) == 1
-    # Once a signed tap on a change was taken, the link's word alone is no longer enough for such a card.
-    s.types("add a walk 5 to 6 today", change("gmail", "add", "Walk", dates="", start=at(17).isoformat(), end=at(18).isoformat()))
-    assert s.taps("not")["status"] == "declined"
     s.types("add lunch 12 to 1 today", LUNCH)
     out = s.m.send(Handover(kind="press", press=site_press(s.m, "Do it", uid=SITE_ID + 7)))
     assert out["press"] == "refused" and out["said"] == site_change.UNSIGNED, out
@@ -160,7 +152,6 @@ def test_an_unsigned_site_press_is_taken_until_a_signed_tap_was_seen_and_refused
 
 def test_a_card_he_was_asked_in_discord_is_no_site_card_and_its_site_press_stays_as_it_was(s):
     from test_site_press import dentist_card
-    s.m.ledger.set_meta(site_change.SEEN, "2026-11-11T00:00:00+00:00")
     dentist_card(s.m)
     assert all("site" not in c for c in s.m.link.cards.values())
     assert s.m.send(Handover(kind="press", press=site_press(s.m, "Add anyway")))["press"] == "ok"
