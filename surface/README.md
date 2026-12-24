@@ -1105,7 +1105,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   raising it is seen at once.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
-- A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
+- A copy home made more than 3 days ago by the device's own clock (`src/sealed-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
   to the 3 days, and one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it

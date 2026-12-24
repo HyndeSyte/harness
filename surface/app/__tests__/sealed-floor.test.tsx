@@ -7,6 +7,9 @@ import { fetchSealed, floorOf, forgetFloors } from "../src/sealed-live";
 const ID = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
 const N = Date.parse("2027-01-07T14:00:00Z");
+// A parcel past its time by the device's clock is never opened, so the clock stands at theirs.
+beforeEach(() => void jest.spyOn(Date, "now").mockReturnValue(N));
+afterEach(() => jest.restoreAllMocks());
 const list: MailOwed = { v: 1, made: "2027-01-07T13:59:00Z", tz: "UTC", read: null, stop: null, more: 0, items: [] };
 const days = { v: 1 as const, made: "2027-01-07T13:59:00Z", tz: "UTC", from: "2027-01-07", to: "2027-02-08", read: { me: null, family: null, work: null }, events: [], work: [] };
 

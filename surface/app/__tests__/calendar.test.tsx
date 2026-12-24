@@ -8,8 +8,7 @@ import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
 import { awayLine, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
-import { CALENDAR_KEY } from "../src/calendar-keep";
-import { CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
+import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, fetchParcel, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
 import { makeDays, makeFixture } from "../src/dev/fixture";
