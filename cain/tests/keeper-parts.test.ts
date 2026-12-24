@@ -1,6 +1,7 @@
 // Cain 0.19.0: Cain's parts for the keeper App (keeper/): /health tied to the link's Discord gateway, the
 // link's armed read from the keeper failing closed on each bad case, and the probe's verdict and the
 // keeper's last line said once.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";

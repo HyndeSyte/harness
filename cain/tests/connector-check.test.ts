@@ -3,6 +3,7 @@
 // stand-in `claude` that lists what a signed-in one would: they prove the comparison and that a
 // machine with no account fails loudly, not that real connectors load (that is the check's job,
 // on a signed-in machine: cain/docs/connector-check.md).
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

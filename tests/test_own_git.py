@@ -43,4 +43,3 @@ def test_the_names_are_gone_here_and_both_halves_have_one_list():
     assert not set(GIT_POINTS_AT) & set(os.environ)
     text = (ROOT / "cain" / "tests" / "own-git.ts").read_text(encoding="utf-8")
     assert tuple(re.findall(r'"(GIT_[A-Z_]+)"', text)) == GIT_POINTS_AT
-    assert 'preload = ["./cain/tests/own-git.ts"]' in (ROOT / "bunfig.toml").read_text(encoding="utf-8")

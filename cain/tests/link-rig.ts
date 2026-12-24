@@ -1,4 +1,5 @@
 // A fake Discord, record and clock around Cain's link (link/core.ts), for the tests.
+import "./own-git.ts";
 import { generateKeyPairSync, sign as edSign } from "node:crypto";
 import { emptyState, Link, type Pull, State } from "../rootfs/opt/cain/link/core";
 import { ACTIONS_APP, type Facts, type Landed, type OnlyMain } from "../rootfs/opt/cain/link/merge";

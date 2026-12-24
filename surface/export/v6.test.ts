@@ -3,6 +3,7 @@
 // file). Each row's offer and the cases that leave it off, the choice labels through the privacy filter, the
 // settled answers and enrolled devices, the enrollment waiting on his tap (signed, so the site can tell whose it
 // is), the signer's run-time gate, the command line, and version 5 unchanged without the site file.
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

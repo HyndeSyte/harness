@@ -1,5 +1,6 @@
 // The Discord broker (rootfs/opt/cain/discord/broker.ts): an explicit list both ways, the gate
 // on every send, attachments as bytes only, and nothing passed when the gate can't decide.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

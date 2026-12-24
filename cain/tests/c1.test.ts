@@ -1,6 +1,7 @@
 // The switch to the new way (C1 plan 3.12) and its contract: the journal's rules, the retry
 // limit, who may call the link in each state, what uid 1000 may read, the backup's manifest,
 // the secret values searched for, and the keys (the old relay key signs nothing).
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

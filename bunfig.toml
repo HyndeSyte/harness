@@ -1,3 +1,0 @@
-# Read from the folder bun is started in: this one, for every suite in RELEASING.md and CI.
-[test]
-preload = ["./cain/tests/own-git.ts"]

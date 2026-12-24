@@ -1,5 +1,6 @@
 // GET /outages in the Worker: who may ask, what is asked of the outside service, and how long an answer is
 // kept. The count itself is outages.test.ts. Made-up values only.
+import "../../cain/tests/own-git.ts";
 import { beforeAll, expect, test } from "bun:test";
 import { makeKeyPair } from "../export/lib";
 import type { Rules } from "./src/outages";

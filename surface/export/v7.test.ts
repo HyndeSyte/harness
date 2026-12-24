@@ -3,6 +3,7 @@
 // set (else version 6 exactly as before), copied as sealed (sealed bytes pass no word filter), its oldest
 // entries dropped past TALK_MAX_BYTES, checked by the signer's gate, signed over SIGNED_FIELDS_V7, and still
 // opened by a device after the round trip.
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

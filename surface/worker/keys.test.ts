@@ -1,5 +1,6 @@
 // Ninth round, item 7: one key list for the Worker and the app (surface/public-keys.txt), checked by
 // surface/check-keys.ts in CI and read by the manual deploy (surface/README.md, Deploy).
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

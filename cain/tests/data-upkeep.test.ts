@@ -1,4 +1,5 @@
 // The daily upkeep of /data (rootfs/opt/cain/data-upkeep.ts): what it deletes, when it runs, and who hears when it fails.
+import "./own-git.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

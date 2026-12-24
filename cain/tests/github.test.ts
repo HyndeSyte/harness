@@ -1,6 +1,7 @@
 // How the link reaches GitHub (link/github.ts), run for real: the ssh options parse, git
 // sets up the link's copy once (and tries again if that failed), and a git call whose ssh
 // hangs is cut off at its limit.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -5,6 +5,7 @@
 // with the exit code, the new server gets his session's handshake again (its answer goes nowhere),
 // his connection stays, and the state file says "server-down" meanwhile, naming it apart from a
 // session that exited.
+import "./own-git.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 // Room for a busy CI runner: these tests run real processes, and the image test builds beside them, so one that
 // takes 3 to 4.6 s alone can pass bun's 5 s default (one took 5.2 s). 30 seconds is room, not a wait.

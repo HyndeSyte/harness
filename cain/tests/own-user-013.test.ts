@@ -1,6 +1,7 @@
 // Main's Cain 0.13.0 (the security watch, replies with links through the keeper) brought into the
 // own-user build (Cain 0.13.1): the broker's gate holds a plugin reply with a link as the reply hook
 // does, and notes it in root's folder; Cain's keeper reaches the key record through the link.
+import "./own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

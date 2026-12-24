@@ -1,3 +1,4 @@
+import "../../cain/tests/own-git.ts";
 import { describe, expect, test } from "bun:test";
 import { toTime } from "./lib";
 

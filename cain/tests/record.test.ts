@@ -1,3 +1,4 @@
+import "./own-git.ts";
 import { describe, expect, test, beforeEach } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

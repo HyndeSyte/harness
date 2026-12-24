@@ -2,6 +2,7 @@
 // Discord, as the Cain App's feed hands it in (--waiting). Its rows, the privacy filter on their text, the
 // shape every reader checks, the signer's run-time gate, the command line, and the Worker's order at one
 // record revision.
+import "../../cain/tests/own-git.ts";
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { chmodSync, chownSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { sign } from "node:crypto";
