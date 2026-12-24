@@ -1127,15 +1127,16 @@ last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 - **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
   if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
   out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
-- **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
-  it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
-  alert comes again too. Seen on the site means on Home or Needs you, on screen, within a minute of his opening it,
-  coming back to it, a touch or a key; a page left open says nothing.
+- **Told again once, at the next 7 AM**, when the question is still open and he hasn't had it on screen on the site,
+  from its alert or otherwise. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too. On screen means on Home, Needs you or the alert's own page, within a minute of his opening it,
+  coming back to it, an alert's tap, a touch or a key; a page left open says nothing.
 - **A push carries no payload**: the words are in `app/public/sw.js`, so neither the push service nor a lock screen
   is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
-- **A tap** opens `/question`: the question alone, from a fresh view. Already answered, it is Home, saying so.
-  With no signal to check with, it is everything that needs him. A page already open is asked to go there, so
+- **A tap** opens `/question`: the question alone. Already answered, it is Home, saying so, but only when a
+  whole view that came since the tap no longer holds it. With none (no signal, a weak one, an old view), it is
+  everything that needs him, and the question is still told again in the morning. A page already open is asked to go there, so
   nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens.
 - **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
 - **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
@@ -1571,7 +1572,7 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
 send that failed>,"stopped":{<a device's name>:<when>}}`, a
 status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
 or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
-last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
+last alert (the site doesn't send it), and `{"opened":[<ids>]}` that he had those questions on screen on the site. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
 
