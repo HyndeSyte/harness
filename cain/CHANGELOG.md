@@ -1,10 +1,18 @@
 # Changelog
 
-## 0.35.10
+## 0.35.11
 
 - Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
 - An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
 - A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.9
 
