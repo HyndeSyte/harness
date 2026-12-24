@@ -26,6 +26,8 @@ test("job(): marks its start, goes on after a crash, and only an end with 0 coun
   expect([m.allow, m.words, m.ran, m.pid > 1, m.parent > 0]).toEqual([H, "some words", 0, true, true]);
   expect(Math.abs(m.due - Date.now() - H)).toBeLessThan(MIN);
   const ok = bash(`${STOP(2)}( job a-job 3600 5 "" true )`);
+  // Written once a minute at most, whatever names the work itself uses (the sign-in page's turn sets `at`).
+  expect(bash(`${STOP(5)}touch() { echo wrote; }\nwork() { at=x; }\n( job a-job 3600 2 "" work )`).out.match(/wrote/g)!.length).toBeLessThan(3);
   expect(Math.abs(statSync(join(ok.dir, "a-job.ran")).mtimeMs - Date.now())).toBeLessThan(MIN);
 });
 
@@ -85,6 +87,15 @@ test("job(): after quick failures in a row a longer pause each time, a minute at
   expect(go(2, '[ "$n" = 2 ]', 5)).toEqual([4, 8, 2, 4, 8]);
   expect(go(2, "SECONDS=$((SECONDS + 100)); return 1", 3)).toEqual([2, 2, 2]);   // it ran a while first
   expect(go(600, "return 1", 2)).toEqual([600, 600]);
+});
+
+test("job(): the log names each failed end, by the job's name and exit only; one that dies at once every time, once an hour", () => {
+  const go = (work: string, n: number, by = 0) => bash(`n=0; sleep() { SECONDS=$((SECONDS + ${by})); [ $((n+=1)) -lt ${n} ] || exit 0; }\nwork() { ${work}; }\n( job a-job 3600 2 "some words" work a-secret )`).out.match(/\[cain\].*/g) ?? [];
+  expect(go("return 7", 2)[0]).toMatch(/^\[cain\] the job a-job ended \(exit 7\) after \d s; started again in 4 s$/);
+  expect(go("true", 5)).toEqual([]);
+  expect(go("return 1", 60).length).toBe(4);        // before 4, 8, 16 and 32 seconds, then none within the hour
+  expect(go("return 1", 130, 60).length).toBe(6);   // two hours of it
+  expect(go("SECONDS=$((SECONDS + 100)); return 1", 4).length).toBe(4);
 });
 
 test("a mark whose times lie ahead of a clock set back gives the job its whole time, no more", () => {

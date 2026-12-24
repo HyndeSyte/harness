@@ -313,9 +313,10 @@ export TMUX_CMD
 # (due.ts; a test fails on a loop begun any other way):
 #   job <name> <seconds> <pause> "<what stops for Dane without it, or nothing>" <command...>
 # runs the command for ever, pause seconds after each end, whatever the end; after quick failures in a row longer each
-# time, up to a minute. After <seconds> without finishing well it is
-# late. Ending with 0 is finishing well; a program that stays up says so itself (due.ts ran). mark() alone is for a daily
-# step inside another job. A mark that can't be written stops nothing.
+# time, up to a minute. The log names each failed end; of a job that dies at once every time, one an hour once the pause
+# is a minute. After <seconds> without finishing well it is late. Ending with 0 is finishing well; a program that stays
+# up says so itself (due.ts ran). mark() alone is for a daily step inside another job. A mark that can't be written stops
+# nothing.
 DUE=/run/cain/due DUE_KEPT=/data/due
 rm -rf "$DUE" 2>/dev/null || true
 mkdir -p -m 700 "$DUE" "$DUE_KEPT" 2>/dev/null || true
@@ -332,17 +333,23 @@ mark() {   # mark <name> <seconds> <its loop's pid, or 0> <words>
     || bashio::log.warning "The job $1 has no mark: nobody hears if it is late"
 }
 job() {
-  local name="$1" pause="$3" at="" wait="$3" from
+  local name="$1" pause="$3" stamped="" wait="$3" from rc said=-3600
   mark "$1" "$2" "$BASHPID" "$4"
   export CAIN_JOB="$name"
   shift 4
   while true; do
     from=$SECONDS
-    if "$@" 2>&1; then
+    if "$@" 2>&1; then rc=0; else rc=$?; fi
+    if [ "$rc" = 0 ]; then
       wait=$pause
-      if [ "$at" != $((SECONDS / 60)) ]; then at=$((SECONDS / 60)); touch "$DUE_KEPT/$name.ran" 2>/dev/null || true; fi
-    elif [ $((SECONDS - from)) -gt 60 ]; then wait=$pause
-    elif [ "$wait" -lt 60 ]; then wait=$((wait < 30 ? wait * 2 : 60)); fi
+      if [ "$stamped" != $((SECONDS / 60)) ]; then stamped=$((SECONDS / 60)); touch "$DUE_KEPT/$name.ran" 2>/dev/null || true; fi
+    else
+      from=$((SECONDS - from))
+      if [ "$from" -gt 60 ]; then wait=$pause; elif [ "$wait" -lt 60 ]; then wait=$((wait < 30 ? wait * 2 : 60)); fi
+      if [ "$wait" != 60 ] || [ $((SECONDS - said)) -ge 3600 ]; then
+        said=$SECONDS; echo "[cain] the job $name ended (exit $rc) after $from s; started again in $wait s"
+      fi
+    fi
     sleep "$wait" || true
   done
 }

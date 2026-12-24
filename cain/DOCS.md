@@ -1266,6 +1266,8 @@ back anything, it has no Supervisor access, and no switch.
   with the kind of the last error only, again each day (never at night), and once when they work again. GitHub out
   of reach for the PC jobs has its own notice to you, so it isn't said twice. `/data/due/<job>.failing` is there from
   the first failed round to the next good one. A turn of the alarms that got no lock doesn't count as finished.
+  The App's log names each failed end (the part, its exit and how long it ran); of a part that dies at once every
+  time, one an hour.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
