@@ -33,7 +33,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, site_taps, site_words, vault, waiting, watch)
+               handover, policy, provenance, render, rules, scrub, site_taps, site_words, vault, waiting, watch, words_match)
 from .calendar_change import CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
@@ -177,6 +177,7 @@ class Controller:
         self.outbox = Outbox(ledger, api, sleep=sleep, tz=base_config.timezone)
         self.config: Config | None = None
         self.runner: Runner | None = None
+        self.words_match = None            # words_match.Reader, set by __main__: the cold read before a no-card change
         self.canary: daily.Canary | None = None
         self.commands: commands.Commands | None = None
         self.callbacks: callbacks.Callbacks | None = None
@@ -219,6 +220,7 @@ class Controller:
                              sleep=self.sleep, monotonic=self.monotonic,
                              budgets_ok=self._budget_ok, family_add=self.family_add,
                              calendar_change=self.calendar_change)
+        self.runner.words_match = self.words_match
         if self.calendar_change is not None:
             self.calendar_change.fast_check = self._still_his
             self.calendar_change.after_fast = self._newer_since
@@ -3390,6 +3392,13 @@ class Controller:
         if later:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
+        if later:
+            # His own messages after it, oldest first, for the read of whether one takes it back (words_match.py).
+            # None: one of them can't be read as plain words of his, so the change is his card.
+            said = [self._discord_words(x, msgs, owner) for x in reversed(mine[:later])]
+            plain = later <= words_match.MAX_LATER and all(
+                t.strip() and not {"forwarded", "attachment"} & set(f) and not self._screen_text(t) for t, f, _ in said)
+            origin["later"] = [t for t, _, _ in said] if plain else None
         note = ""
         if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
@@ -4148,6 +4157,7 @@ class Controller:
             "discord": self._discord_status(),
             # Fifteenth round: mail skipped by kind (sender, subject, rule), and why mail_skip.json was ignored.
             "mail_judge": self.mail_judge.status() if self.mail_judge is not None else None,
+            "words_match": self.words_match.status() if self.words_match is not None else None,
             "mail_skipped": self.mail_dates.skipped_status() if self.mail_dates is not None else None,
             "mail_skip_problem": (getattr(self.mail_dates, "skip_problem", "") or None)
             if self.mail_dates is not None else None,
