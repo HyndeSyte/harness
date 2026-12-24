@@ -30,6 +30,7 @@
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
 //   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 
+import { ROADS } from "./worker/src/calendar";
 import { isOutages } from "./worker/src/outages";
 import { parseJson, readCapped } from "./worker/src/worker";
 
@@ -302,7 +303,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
 
   // His sealed pages' routes, asked without naming a device: only the Worker refuses that so, and nothing of his is read.
-  for (const path of ["/calendar", "/mail"]) {
+  for (const path of Object.keys(ROADS)) {
     const res = await ask(fetchFn, `${app}${path}`, { "cf-access-token": s.ownerAccessToken }, 4, wait);
     const said = res && (await readCapped(res, OUTAGES_MAX).catch(() => null));
     const taken = res?.status === 400 && /x-surface-device/.test(new TextDecoder().decode(said ?? new Uint8Array()));
@@ -310,7 +311,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   }
 
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/calendar`, `${app}/mail`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, ...Object.keys(ROADS).map((p) => `${app}${p}`), `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";

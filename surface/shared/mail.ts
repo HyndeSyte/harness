@@ -6,8 +6,8 @@
 // subject, and one line the judge wrote. Never an address, an email's text, a link, an attachment's name or a
 // mailbox's own id. The subject is the sender's own words, so it is kept out of every log, alarm and error, here and at
 // the sender: a problem names a field and a place. The page sends nothing to anyone and changes no mail; it only shows.
-import { canonical, isLine as oneLine, isPlainObject } from "./canonical";
-import { dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
+import { isLine as oneLine, isPlainObject } from "./canonical";
+import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
 
 export const MAIL_V = 1;
 export const PURPOSE_MAIL = "heycain-mail";
@@ -38,7 +38,7 @@ export interface Matter {
   w: (typeof WAITING)[number];
   n: (typeof IF_NOTHING)[number];
   since: string; // the day its first email came
-  by?: string; // its last day, when it has one
+  by?: string; // its last day, when it has one. It may be before `since`: a last notice for a day already gone
   subj?: string; // the newest email's subject as the sender wrote it, one line: how he knows the mail and finds it in his
   // mail app. Left out by the sender when it carries a link
   u?: true; // the judge isn't sure it needs him
@@ -59,21 +59,30 @@ export interface MailOwed {
 const MAIL_FIELDS = ["v", "made", "tz", "read", "stop", "items", "more"] as const;
 const MATTER_FIELDS = ["k", "what", "who", "w", "n", "since", "by", "subj", "u", "f", "st", "on", "why"] as const;
 
-// Text from outside reaches the page, which shows it as plain text: nothing that hides, reorders or leads away.
-const HIDDEN = /[\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/;
-const LINK = /:\/\/|www\./i;
-const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && v.trim() !== "" && !HIDDEN.test(v);
+// Text from outside reaches the page, which shows it as plain text. Refused in every line: a character that hides,
+// reorders or says nothing (every format and control character, the line and paragraph separators, the variation
+// selectors and the fillers that draw as nothing). Refused in the line and the subject: anything that reads as a link
+// (a scheme, mailto:, tel:, sms:, www., a bare site name such as example.com, which also catches a short link).
+// Refused in the name: an at sign, a scheme, www., and a site name with a path; a bare site name may be a sender's name.
+const HIDDEN = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+const SCHEME = /:\/\/|(?:mailto|tel|sms):|www\./iu;
+const LINK = new RegExp(`${SCHEME.source}|(?:^|[^\\p{L}\\p{N}])(?:[\\p{L}\\p{N}-]+\\.)+\\p{L}{2,}(?![\\p{L}\\p{N}])`, "iu");
+const NAME_LINK = new RegExp(`[@\\uFF20\\uFE6B]|${SCHEME.source}|\\.\\p{L}{2,}/`, "iu");
+const isLine = (v: unknown, max: number): v is string => oneLine(v, max) && !HIDDEN.test(v);
+const isWhat = (v: unknown): v is string => isLine(v, WHAT_MAX) && !LINK.test(v);
+const isWho = (v: unknown): v is string => isLine(v, WHO_MAX) && !NAME_LINK.test(v);
+const isSubject = (v: unknown): v is string => isLine(v, SUBJECT_MAX) && !LINK.test(v);
 const among = (list: readonly string[], v: unknown) => typeof v === "string" && list.includes(v);
 function matterProblem(m: unknown, last: string): string | null {
   if (!isPlainObject(m)) return "not a matter";
   if (typeof m.k !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(m.k)) return `k: not a key of ${KEY_LENGTH} characters minted at home`;
-  if (!isLine(m.what, WHAT_MAX) || LINK.test(m.what)) return `what: not one plain line of at most ${WHAT_MAX} characters`;
-  if (!isLine(m.who, WHO_MAX) || /[@\uFF20\uFE6B]/.test(m.who)) return `who: not a name of at most ${WHO_MAX} characters`;
+  if (!isWhat(m.what)) return `what: not one plain line of at most ${WHAT_MAX} characters`;
+  if (!isWho(m.who)) return `who: not a name of at most ${WHO_MAX} characters`;
   if (!among(WAITING, m.w)) return "w: not someone who can wait";
   if (!among(IF_NOTHING, m.n)) return "n: not something that can happen";
   if (!isDay(m.since) || m.since > last) return "since: not a day up to the day it was made";
-  if (m.by !== undefined && (!isDay(m.by) || m.by < m.since)) return "by: not a day from the day it came";
-  if (m.subj !== undefined && (!isLine(m.subj, SUBJECT_MAX) || LINK.test(m.subj))) return `subj: not one plain line of at most ${SUBJECT_MAX} characters`;
+  if (m.by !== undefined && !isDay(m.by)) return "by: not a day";
+  if (m.subj !== undefined && !isSubject(m.subj)) return `subj: not one plain line of at most ${SUBJECT_MAX} characters`;
   for (const k of ["u", "f"] as const) if (m[k] !== undefined && m[k] !== true) return `${k}: not true or left out`;
   if (m.st === undefined ? m.on !== undefined : !among(STATES, m.st) || !isDay(m.on) || m.on > last || m.on < m.since) return "st, on: not a state with its day, or neither";
   if (m.st === "left" ? !among(WHYS, m.why) : m.why !== undefined) return "why: not the reason a matter left, or on one that hasn't";
@@ -112,7 +121,26 @@ export function onlyKnown(d: MailOwed): MailOwed {
 
 // The size a list has when sealed: its known fields only, as onlyKnown leaves them.
 const named = (o: object, fields: readonly string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => fields.includes(k)));
-const mailBytes = (d: { items: object[] }) => new TextEncoder().encode(canonical({ ...named(d, MAIL_FIELDS), items: d.items.map((m) => named(m, MATTER_FIELDS)) })).length;
+const mailBytes = (d: { items: object[] }) => bodyBytes({ ...named(d, MAIL_FIELDS), items: d.items.map((m) => named(m, MATTER_FIELDS)) }).length;
+
+// What the page shows in place of a line or a name that can't be shown as it came.
+export const WHAT_UNSAID = "A mail needs you";
+export const WHO_UNSAID = "Name not shown";
+// How every sender makes each matter's text fit to show, so one odd mail never refuses the whole list: hidden
+// characters are taken out and each line cut to its length; a subject that still can't be shown (a link in it) is left
+// out; a name or a line that still can't is replaced by fixed words, and the matter stays. Nothing else is touched:
+// what is left wrong is the sender's own fault, and mailProblem names it by field. Run it before fitMail.
+export function cleanMail(d: MailOwed): MailOwed {
+  if (!isPlainObject(d) || !Array.isArray(d.items)) return d;
+  const plain = (v: unknown, max: number) => (typeof v === "string" ? Array.from(v.replace(new RegExp(HIDDEN.source, "gu"), "")).slice(0, max).join("").trim() : v);
+  const items = d.items.map((m) => {
+    if (!isPlainObject(m)) return m;
+    const [what, who, subj] = [plain(m.what, WHAT_MAX), plain(m.who, WHO_MAX), plain(m.subj, SUBJECT_MAX)];
+    const { subj: _, ...rest } = m;
+    return { ...rest, what: isWhat(what) ? what : WHAT_UNSAID, who: isWho(who) ? who : WHO_UNSAID, ...(isSubject(subj) ? { subj } : {}) };
+  });
+  return { ...d, items };
+}
 // How every sender makes a list fit: at most ITEMS_MAX matters and MAIL_BYTES_MAX bytes, the least pressing (the end)
 // left home and counted in `more` when still open. A list mailProblem passes but for its size comes back passing.
 export function fitMail(d: MailOwed): MailOwed {
@@ -136,5 +164,7 @@ export const MAIL: Road<MailOwed, typeof PURPOSE_MAIL> = {
   made: (d) => d.made,
 };
 export type MailParcel = Sealed<typeof PURPOSE_MAIL>;
-export const sealMail = (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now()) => seal(MAIL, inboxPriv, list, boxes, n);
+// A list is cleaned and fitted here, so a sender can't forget to. What it still refuses is thrown with a field and a
+// place only (mailProblem): the sender turns that into an alarm naming the field, and the page shows the last list's age.
+export const sealMail = (inboxPriv: CryptoKey, list: MailOwed, boxes: Record<string, string>, n = Date.now()) => seal(MAIL, inboxPriv, fitMail(cleanMail(list)), boxes, n);
 export const openMail = (boxPriv: CryptoKey, inbox: string, device: string, p: MailParcel) => open(MAIL, boxPriv, inbox, device, p);

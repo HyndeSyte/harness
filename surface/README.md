@@ -1441,7 +1441,7 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's seven routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
   hostname>/outages`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
@@ -1541,9 +1541,15 @@ for each matter and nothing more:
   unsure, replied to, archived or gone;
 - a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
 
-What never travels: an address, an email's text, a link, an attachment or its name, a mailbox's id. The shape refuses
-an at sign in a name, a link in the subject or the line, and characters that hide or reorder text; a sender leaves a
-subject out when it carries a link. No subject, name or line is ever in a log, an alarm or an error: a problem names a
+What never travels: an address, an email's text, an attachment or its name, a mailbox's id. What the shape refuses,
+and no more than this: in every line, a character that hides, reorders or draws as nothing (every format and control
+character, the line and paragraph separators, the variation selectors, the fillers); in the subject and the line,
+anything that reads as a link (a scheme, `mailto:`, `tel:`, `sms:`, `www.`, a bare site name such as `example.com`, so
+a short link too); in the name, an at sign, a scheme, `www.` and a site name with a path, while a bare site name may
+stand as a sender's name. So one odd mail never stops the list, `cleanMail` takes hidden characters out, cuts each line
+to its length, leaves out a subject that still can't be shown, and puts fixed words in place of a name or line that
+can't; `sealMail` runs it and `fitMail` itself. A last day may be before the day the mail came. What is still refused
+is thrown with a field and a place only, for the sender to raise as an alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a problem names a
 field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape itself, and
 `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list yet.
 
