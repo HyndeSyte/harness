@@ -201,13 +201,11 @@ export async function sawQuestions(ids: string[]): Promise<boolean> {
   return !!a;
 }
 
-// The questions the last alert was about, or null when it can't be asked. Asking says he opened them, so the Worker
-// doesn't tell them again in the morning.
+// The questions the last alert was about, or null when it can't be asked. Only asked: he has opened them once they are
+// on screen (sawQuestions), and until then the Worker tells them again in the morning.
 export async function alerted(): Promise<string[] | null> {
-  const a = real(await ask({ opened: true }));
-  if (!a) return null;
-  await clearAlert(a.last, a.last);
-  return a.last;
+  const a = real(await ask());
+  return a && a.last;
 }
 
 // What the top of Home says until he leaves the site: that the alert he just tapped was about something no longer
