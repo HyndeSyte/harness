@@ -1,6 +1,8 @@
 // The shared talk protocol (talk.ts): sealing a message for the Pi, sealing the thread for his devices,
 // and the shape checks.
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { canonical, toBase64 } from "./canonical";
 import {
   boxProblem,
@@ -16,6 +18,7 @@ import {
   rawOf,
   saidProblem,
   sealEntry,
+  saidDigest,
   sealMessage,
   talkProblem,
   TEXT_MAX,
@@ -41,6 +44,27 @@ describe("a message to the Pi", () => {
     expect(m.box).toBe(await rawOf(box.publicKey));
     expect(JSON.stringify(m)).not.toContain("Friday");
     expect(await openMessage(home.pair.privateKey, m)).toEqual({ about: "Fence quote", text: "Call them Friday? ünïcødé ok" });
+  });
+
+  test("with a salt the device signs its words too: the same bytes the calendar App checks, and nothing opens that doesn't hash to them", async () => {
+    const { vectors } = JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/site-said-vectors.json"), "utf8"));
+    expect(vectors.length).toBeGreaterThanOrEqual(5);
+    for (const v of vectors) expect(await saidDigest(v.salt, v.about, v.text)).toBe(v.digest);
+    const home = await pi();
+    const box = await makeBoxPair();
+    const salt = "5a".repeat(32);
+    const m = await sealMessage(box, DEV, home.raw, { about: "Fence quote", text: "Call them Friday" }, AT, NONCE, salt);
+    expect(messageProblem(m)).toBeNull();
+    expect(m.said).toBe(await saidDigest(salt, "Fence quote", "Call them Friday"));
+    expect(await openMessage(home.pair.privateKey, m)).toEqual({ about: "Fence quote", text: "Call them Friday", salt });
+    // Another digest, the digest taken off, or one put on a message sealed without a salt: none opens.
+    expect(await openMessage(home.pair.privateKey, { ...m, said: await saidDigest(salt, null, "Call them Friday") })).toBeNull();
+    const { said: _, ...bare } = m;
+    expect(await openMessage(home.pair.privateKey, bare)).toBeNull();
+    const old = await sealMessage(box, DEV, home.raw, { about: null, text: "hello" }, AT, NONCE);
+    expect("said" in old).toBe(false);
+    expect(await openMessage(home.pair.privateKey, { ...old, said: m.said })).toBeNull();
+    expect(messageProblem({ ...old, said: "XY" })).toBe("said: not 64 hex digits");
   });
 
   test("doesn't open with another inbox key, or when any bound field changes", async () => {

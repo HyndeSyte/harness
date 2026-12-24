@@ -8,7 +8,9 @@
 - **Each device needs your thumbs up once.** The first time a device asks, Harness posts a message in Discord with a code. The same code is under the message box on your site. If they match, a thumbs up lets that device in. Take it off and the device is stopped.
 - **Harness tells you in Discord about every change made this way.** If one wasn't you, say "undo that" there.
 - **This is looser than before:** anyone who controls a device you added, or the Cloudflare account that serves your site, could now change your calendar and not only read it.
-- **What you had open is never taken for your words.** An invitation's title reaches Cain as a label beside what you typed, never inside it.
+- **What you had open is never taken for your words.** An invitation's title reaches Cain as a label beside what you typed, never inside it. It is cut to 120 characters and stripped of quotes and brackets on the way.
+- **Your device can sign your very words.** Cain's side now takes a message whose words are signed along with it and passes Harness what it needs to check them. Until your site's page sends that (a small change of its own, after this), every change from your site waits on a card.
+- **Cain's reply on your site is Harness's answer, word for word,** so a refusal never reads as done.
 
 ## 0.35.22
 
