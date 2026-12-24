@@ -1,0 +1,203 @@
+// His calendar on the site: the days ahead as the calendar specialist hands them to Cain's link, and the sealed
+// parcel the link makes of them for his added devices. Shared by the link (Bun), the Worker and the app.
+//
+// It is not part of the signed snapshot: one parcel, replaced whole, at an address of its own (/calendar), so a
+// paused feed never ages his calendar and a new field here is no new snapshot version.
+// Sealed as his talk is (talk.ts): one new content key a parcel, wrapped for each added device by ECDH between
+// the Pi's inbox key and that device's box key, so opening it also proves the Pi made it. Its own HKDF info and
+// associated data, so no talk entry opens as a calendar or the other way round. The Worker sees sizes, times and
+// device ids, never a title, a place, a time of his or how many there are (the plain text is padded).
+import { canonical, isPlainObject } from "./canonical";
+import { instant } from "./instant";
+import { agreed, b64Bytes, enc, exactly, isB64, isIv, jsonOf, KEYS_MAX, openWith, own, randomBytes, sealWith, WRAP_FIELDS } from "./talk";
+import { isDeviceId, isNonce } from "./v6";
+
+export const CALENDAR_V = 1;
+export const PURPOSE_CALENDAR = "heycain-calendar";
+const INFO_CALENDAR = "heycain-calendar v1";
+
+// Where an event comes from: his own calendar, Family, or a block the specialist keeps (a drive, a school run).
+export const CALENDARS = ["me", "family", "drive", "school"] as const;
+export type CalendarName = (typeof CALENDARS)[number];
+export const DAYS_AHEAD = 42; // today and the 41 days after it
+export const DAYS_MAX = 62; // the most a parcel may span
+export const EVENTS_MAX = 800;
+export const WORK_MAX = 800;
+export const EVENT_KEY_MAX = 64;
+export const EVENT_TITLE_MAX = 200;
+export const PLACE_MAX = 300;
+export const PAD_STEP = 8 * 1024;
+export const DAYS_BYTES_MAX = 64 * 1024; // the canonical body, in UTF-8; past it the sender drops the farthest days
+export const PARCEL_BYTES_MAX = 96 * 1024; // the whole parcel, as JSON
+
+// Every moment is one form, UTC to the second ("2027-01-05T19:30:00Z"), so two compare as text. Every day is
+// "2027-01-05", at home (`tz`).
+export interface DayEvent {
+  k: string; // names this event in this parcel and the next ones: letters, digits, - and _; made up by the sender, never a
+  // calendar's own id (which can hold an address)
+  t: string; // its title, one line
+  s: string; // a moment; or, all day, its first day
+  e: string; // a moment, never before s; or, all day, the day AFTER its last day
+  c: CalendarName;
+  p?: string; // its place, one line, when it has one
+  r?: true; // one of a series
+  g?: true; // it has other people on it
+  o?: string; // a drive's or a school run's: the k of the event it is for, when that is in the parcel
+}
+export interface DaysAhead {
+  v: typeof CALENDAR_V;
+  made: string; // when the specialist put it together: a moment
+  tz: string; // home's time zone, "America/New_York"
+  from: string; // the first day in it
+  to: string; // the last day in it (included), so the page never calls a day it doesn't hold free
+  // When each was last read whole: a moment. null: not read (yet), so the page says that part is missing.
+  read: { me: string | null; family: string | null; work: string | null };
+  events: DayEvent[]; // by s, then k
+  work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
+}
+const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work"] as const;
+const READ_FIELDS = ["me", "family", "work"] as const;
+const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "o"] as const;
+
+const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+export const isMoment = (v: unknown): v is string => typeof v === "string" && MOMENT.test(v) && !Number.isNaN(instant(v));
+export const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(instant(`${v}T00:00:00Z`));
+export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+// ASCII, so every language sorts it alike.
+const isKey = (v: unknown): v is string => typeof v === "string" && v.length <= EVENT_KEY_MAX && /^[A-Za-z0-9_-]+$/.test(v);
+const isLine = (v: unknown, max: number): v is string => typeof v === "string" && !!v.trim() && Array.from(v).length <= max && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(v);
+const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+
+function eventProblem(e: unknown): string | null {
+  if (!isPlainObject(e)) return "not an event";
+  if (!isKey(e.k)) return "k: not a short key";
+  if (!isLine(e.t, EVENT_TITLE_MAX)) return `t: not one line of at most ${EVENT_TITLE_MAX} characters`;
+  if (!(CALENDARS as readonly unknown[]).includes(e.c)) return "c: not a calendar the page knows";
+  if (isDay(e.s) ? !isDay(e.e) || e.e <= e.s : !isMoment(e.s) || !isMoment(e.e) || e.e < e.s) return "s, e: not two moments or two days in order";
+  if (e.p !== undefined && !isLine(e.p, PLACE_MAX)) return `p: not one line of at most ${PLACE_MAX} characters`;
+  for (const k of ["r", "g"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
+  if (e.o !== undefined && !isKey(e.o)) return "o: not a short key";
+  return null;
+}
+
+// What is wrong with a body, or null. It names the field and the place in the list, never a title or a place, so it
+// can be logged. A field it doesn't know is no fault: a device with an older page still shows a newer body.
+export function daysProblem(d: unknown): string | null {
+  if (!isPlainObject(d)) return "not days ahead";
+  if (d.v !== CALENDAR_V) return "v: not version 1";
+  if (!isMoment(d.made)) return "made: not a moment";
+  if (typeof d.tz !== "string" || !/^[A-Za-z0-9_+\-/]{1,64}$/.test(d.tz)) return "tz: not a time zone's name";
+  if (!isDay(d.from) || !isDay(d.to) || d.to < d.from || dayNumber(d.to) - dayNumber(d.from) >= DAYS_MAX) return `from, to: not at most ${DAYS_MAX} days in order`;
+  const read = d.read;
+  if (!isPlainObject(read) || READ_FIELDS.some((k) => read[k] !== null && !isMoment(read[k]))) return "read: not a moment or null for each calendar";
+  if (!Array.isArray(d.events) || d.events.length > EVENTS_MAX) return `events: not at most ${EVENTS_MAX}`;
+  const keys = new Set<string>();
+  let last = "";
+  for (const [i, e] of d.events.entries()) {
+    const p = eventProblem(e);
+    if (p) return `events[${i}]: ${p}`;
+    const x = e as DayEvent;
+    if (keys.has(x.k)) return `events[${i}]: a key twice`;
+    const place = `${x.s}\n${x.k}`;
+    if (place < last) return `events[${i}]: not by s, then k`;
+    keys.add(x.k);
+    last = place;
+  }
+  if (!Array.isArray(d.work) || d.work.length > WORK_MAX) return `work: not at most ${WORK_MAX}`;
+  if (d.work.length && read.work === null) return "work: busy times that nothing read";
+  for (const [i, w] of d.work.entries()) {
+    if (!Array.isArray(w) || w.length !== 2 || !isMoment(w[0]) || !isMoment(w[1]) || w[1] <= w[0]) return `work[${i}]: not two moments in order`;
+    if (i && w[0] < (d.work[i - 1] as string[])[0]) return `work[${i}]: not oldest first`;
+  }
+  return null;
+}
+
+// Only the fields named above, at every level: what the link seals, so a field nobody decided on never leaves the
+// house. Call it on a body daysProblem passed.
+export function onlyKnown(d: DaysAhead): DaysAhead {
+  const pick = (o: object, fields: readonly string[]) => Object.fromEntries(fields.filter((k) => Object.hasOwn(o, k)).map((k) => [k, (o as Record<string, unknown>)[k]]));
+  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, READ_FIELDS), events: d.events.map((e) => pick(e, EVENT_FIELDS)) } as unknown as DaysAhead;
+}
+
+// --- the parcel ---------------------------------------------------------------------------------------
+
+export interface Parcel {
+  v: typeof CALENDAR_V;
+  purpose: typeof PURPOSE_CALENDAR;
+  at: string; // the body's own `made`: the one thing about it said in the open, so an older one never replaces a newer
+  id: string; // 16 random bytes, hex: new each parcel
+  iv: string;
+  ct: string; // AES-GCM of the padded body under the content key; associated data {v, purpose, at, id}
+  keys: Record<string, { iv: string; wrapped: string }>; // device id -> the content key sealed for that device
+}
+export const PARCEL_FIELDS = ["v", "purpose", "at", "id", "iv", "ct", "keys"] as const;
+
+const CT_MAX = Math.ceil((DAYS_BYTES_MAX + 16) / 3) * 4;
+export function parcelProblem(p: unknown): string | null {
+  if (!isPlainObject(p) || !exactly(p, PARCEL_FIELDS)) return "not exactly a calendar parcel's fields";
+  if (p.v !== CALENDAR_V || p.purpose !== PURPOSE_CALENDAR) return "not a version 1 calendar parcel";
+  if (!isMoment(p.at)) return "at: not a moment";
+  if (!isNonce(p.id)) return "id: not 32 hex digits";
+  if (!isIv(p.iv)) return "iv: not 12 bytes";
+  if (!isB64(p.ct, CT_MAX)) return "ct: not sealed text of a calendar's size";
+  const k = p.keys;
+  if (!isPlainObject(k) || Object.keys(k).length > KEYS_MAX) return `keys: not at most ${KEYS_MAX} devices`;
+  for (const [dev, w] of Object.entries(k)) {
+    if (!isDeviceId(dev)) return "keys: not keyed by device id";
+    if (!isPlainObject(w) || !exactly(w, WRAP_FIELDS) || !isIv(w.iv) || !b64Bytes(w.wrapped, 48)) return "keys: not a sealed content key";
+  }
+  return null;
+}
+
+const head = (p: Pick<Parcel, "at" | "id">) => ({ v: CALENDAR_V, purpose: PURPOSE_CALENDAR, at: p.at, id: p.id });
+const bodyAad = (p: Pick<Parcel, "at" | "id">) => enc.encode(canonical(head(p)));
+const keyAad = (p: Pick<Parcel, "at" | "id">, device: string) => enc.encode(canonical({ ...head(p), device }));
+
+// The body's bytes with spaces after them up to the next whole step, which JSON reads past.
+export function padded(d: DaysAhead): Uint8Array {
+  const plain = enc.encode(canonical(d));
+  if (plain.length > DAYS_BYTES_MAX) throw new Error(`the days ahead are over ${DAYS_BYTES_MAX} bytes`);
+  const out = new Uint8Array(Math.ceil(plain.length / PAD_STEP) * PAD_STEP).fill(0x20);
+  out.set(plain);
+  return out;
+}
+
+// Seals a body daysProblem passed for exactly the devices in `boxes` (id -> raw box public key). A device not in it
+// can't open this parcel or any later one.
+export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>): Promise<Parcel> {
+  const h = { at: days.made, id: Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, "0")).join("") };
+  const raw = randomBytes(32);
+  const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["encrypt"]);
+  const { iv, ct } = await sealWith(ck, padded(onlyKnown(days)), bodyAad(h));
+  const keys: Parcel["keys"] = {};
+  for (const device of Object.keys(boxes).sort().slice(0, KEYS_MAX)) {
+    const wk = await agreed(inboxPriv, boxes[device], enc.encode(h.id), INFO_CALENDAR);
+    const w = await sealWith(wk, raw, keyAad(h, device));
+    keys[device] = { iv: w.iv, wrapped: w.ct };
+  }
+  return { ...head(h), iv, ct, keys } as Parcel;
+}
+
+// Opens a parcel on a device. `inbox` is the Pi's key from the signed snapshot (talk.inbox), never from the parcel.
+// "not-for-this-device": this device isn't among its keys (not added yet, or removed). "unreadable": it is, but it
+// doesn't open or isn't days ahead.
+export async function openCalendar(boxPriv: CryptoKey, inbox: string, device: string, p: Parcel): Promise<DaysAhead | "not-for-this-device" | "unreadable"> {
+  try {
+    if (parcelProblem(p)) return "unreadable";
+    if (!Object.hasOwn(p.keys, device)) return "not-for-this-device";
+    const w = p.keys[device];
+    const wk = await agreed(boxPriv, inbox, enc.encode(p.id), INFO_CALENDAR);
+    const raw = await openWith(wk, w.iv, w.wrapped, keyAad(p, device));
+    if (!raw || raw.length !== 32) return "unreadable";
+    const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
+    const body = jsonOf(await openWith(ck, p.iv, p.ct, bodyAad(p)));
+    if (daysProblem(body) || (body as DaysAhead).made !== p.at) return "unreadable";
+    return body as DaysAhead;
+  } catch {
+    return "unreadable";
+  }
+}
+
+// Whether `next` may take the place of `held`: never an older one, wherever it came from. The Worker and the device
+// both ask it.
+export const replaces = (next: Pick<Parcel, "at">, held: Pick<Parcel, "at"> | null | undefined): boolean => !held || next.at >= held.at;
