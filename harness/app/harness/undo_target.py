@@ -14,8 +14,10 @@ from . import render
 
 SLACK = timedelta(seconds=5)               # Discord's clock beside this one
 RUN_OFF_WORDS = "I left one school run off your calendar"      # how the sync's line starts (sync_plan.py, run_off)
+JUST_UNDONE = "the last thing done was an undo, and nothing has changed since"
 UNDER_WAY = ("undoing", "That undo is already under way.")
 NONE_LEFT = "There's no change of his left to undo there, so nothing was undone."
+RUNNING = ("requested", "undoing", "settling")
 SPENT = ("refused", "stale", "changed", "absent", "fence_refused")     # ended with nothing written, when no undo is kept
 
 
@@ -51,7 +53,9 @@ def _root(ledger, job: str) -> str:
 def _changes(ledger, rows: list, until: datetime) -> list[Change]:
     """Every live change he may mean, newest first."""
     db, when = ledger.db, datetime.fromisoformat
-    out = [Change(when(r["created_at"]), r, "" if r["undo_state"] != "none" else
+    # An undo still running counts from when he asked for it, so nothing older passes for the newest meanwhile.
+    out = [Change(when(r["updated_at"] if r["undo_state"] in RUNNING else r["created_at"]), r,
+                  "" if r["undo_state"] != "none" else
                   "his last change there changed nothing" if _spent(r) else
                   "the newest change isn't done yet, or can't be undone from here")
            for r in rows if r["undo_state"] != "undone"]
@@ -78,6 +82,11 @@ def _changes(ledger, rows: list, until: datetime) -> list[Change]:
                                              "\u201d Its school runs follow the calendar, so that has no undo") for x in
             db.execute("SELECT text, sent_at FROM outbox WHERE kind='notice' AND state='sent' AND text LIKE ?||'%'",
                        (RUN_OFF_WORDS,)).fetchall() if when(x["sent_at"]) <= until]
+    # Right after an undo, "undo that" is most likely about that undo, or said twice: never the next older change.
+    back = [r["updated_at"] for r in rows if r["undo_state"] == "undone"] + [c["consumed_at"] for c in db.execute(
+        "SELECT consumed_at FROM choices WHERE kind='mail_dates_undo' AND consumed_at IS NOT NULL").fetchall()]
+    if out and back and all(c.at <= when(max(back)) for c in out):
+        out.append(Change(min(when(max(back)), until), None, JUST_UNDONE))
     return sorted(out, key=lambda c: (c.at, c.row is None), reverse=True)
 
 
@@ -146,11 +155,13 @@ def find(cc, ref: str, asked: Asked, chat_id: int | None, ttl: timedelta):
     elif one is not None:
         return one.row, "", ""
     words = f"Nothing was undone: {why}."
-    offer = [c.row for c in fits if c in opens] or [c.row for c in opens[:1]]
+    offer = [c.row for c in fits if c in opens] or \
+        [c.row for c in opens[:3 if any(c.note == JUST_UNDONE for c in fits) else 1]]
     if offer:
         each = " or ".join(f"{cc._undo_words([r])}, from {cc._local(r['created_at'])} (--undo {number(r)})" for r in offer)
         words += (f" Ask him in words whether he means {each}. On his yes, hand over that --undo with his answer's id as "
-                  "--message; the number is for you, not him.")
+                  "--message; the number is for you, not him. If the message you just handed over already names one of "
+                  "them, don't ask: hand over that --undo with the same --message.")
     return None, "nothing", words
 
 

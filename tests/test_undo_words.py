@@ -8,6 +8,7 @@ import pytest
 
 from harness import choices
 from harness.handover import Handover
+from harness.ledger import iso
 from fake_caldav import no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_mail_card_known_events import card_out, found, m  # noqa: F401
@@ -219,7 +220,9 @@ def test_a_number_is_that_change_or_nothing(m):
     assert undo(m, n)["status"] == "undone" and not on_family(m, "Patel visit") and undone(m) == 1
     for _ in range(2):                               # stale: already undone, and never the newer one
         assert undo(m, n)["status"] == "nothing" and undone(m) == 1
-    assert undo(m, said)["status"] == "undone"       # one is left after that message
+    by_words(m, 2)
+    later(m, minutes=1)
+    assert len(numbers(undo(m, said))) == 2         # two are left after that message
 
 
 def test_what_he_changed_by_hand_since_is_left_and_said(m):
@@ -296,7 +299,84 @@ def test_a_second_message_while_an_undo_runs_never_reaches_an_older_change(m):
         m.c.tick()
     undo(m, "last", mid)
     assert m.gmail_times(PT_ID) == BACK and len(dentists(m)) == 1
-    assert undo(m)["status"] == "undone" and not dentists(m)                  # asked again in a new message
+    assert undo(m)["status"] == "nothing" and len(dentists(m)) == 1           # nor does a new message after it
+
+
+def two_changes(m):
+    first = m.he_says("add the dentist 3 to 4 today")
+    m.claude.script = [ask(DENTIST)]
+    m.handover(paired=OWNER, message=first)
+    later(m, minutes=1)
+    by_words(m, 1)
+    later(m, minutes=1)
+    return first
+
+
+@pytest.mark.parametrize("ref", ["last", "its own id", "an older message"])
+def test_a_bare_undo_right_after_an_undo_asks_and_writes_nothing(m, ref):
+    older = m.he_says("ok")
+    two_changes(m)
+    assert undo(m)["status"] == "undone"
+    later(m, minutes=1)
+    before = {k: dict(e) for k, e in m.gmail.events.items()}
+    mid = m.he_says("undo that")
+    out = undo(m, {"last": "last", "its own id": mid}.get(ref, older), mid)
+    assert out["status"] == "nothing" and "last thing done was an undo" in out["said"] and "Dentist" in out["said"], out
+    assert m.gmail.events == before and undone(m) == 1
+    assert undo(m, numbers(out)[0])["status"] == "undone" and not dentists(m)          # his answer
+
+
+@pytest.mark.parametrize("by", ["number", "message", "receipt"])
+def test_a_second_undo_that_names_its_change_runs(m, by):
+    first = two_changes(m)
+    assert undo(m)["status"] == "undone"
+    later(m, minutes=1)
+    mid, ref, extra = None, first, {}
+    if by == "number":                               # "last" says the numbers, and the same message goes again with one
+        mid = m.he_says("undo the dentist one too")
+        ref = numbers(undo(m, "last", mid))[0]
+    elif by == "receipt":
+        ref, extra = "last", reply_to("1570052956487680999")
+        m.link.shown_as["1570052956487680999"] = m.ledger.db.execute(
+            "SELECT x.message_id FROM outbox x JOIN calendar_changes c ON c.job_id=x.job_id WHERE x.message_id IS NOT"
+            " NULL ORDER BY c.created_at, x.id").fetchone()[0]
+    assert undo(m, ref, mid, **extra)["status"] == "undone" and not dentists(m)
+
+
+def test_the_same_message_handed_over_twice_gets_no_question(m):
+    two_changes(m)
+    mid = m.he_says("undo that")
+    assert undo(m, "last", mid)["status"] == "undone"
+    out = undo(m, "last", mid)
+    assert out["status"] == "undone" and "Nothing more was undone" in out["said"] and not numbers(out), out
+    assert undone(m) == 1 and len(dentists(m)) == 1
+
+
+def test_a_new_change_after_an_undo_is_the_one_taken_back(m):
+    two_changes(m)
+    assert undo(m)["status"] == "undone"
+    later(m, minutes=1)
+    m.tells("PT moved to 11:30 today", ask(MOVE_PT))
+    later(m, minutes=1)
+    assert undo(m)["status"] == "undone" and m.gmail_times(PT_ID) == BACK and len(dentists(m)) == 1
+
+
+def test_right_after_the_undo_button_on_a_mail_message_too(m):
+    two_changes(m)
+    mail_date(m, 1)
+    with m.ledger.tx() as db:                        # he tapped its Undo, and the date is off
+        db.execute("UPDATE choices SET consumed_at=? WHERE kind='mail_dates_undo'", (iso(m.ledger.now()),))
+        db.execute("UPDATE mail_dates SET state='gone'")
+    later(m, minutes=1)
+    out = undo(m)
+    assert out["status"] == "nothing" and len(numbers(out)) == 2 and undone(m) == 0, out
+
+
+def test_an_undo_still_running_is_the_newest_thing_though_its_change_is_older(m):
+    first = two_changes(m)
+    later(m, minutes=1)
+    assert m.cc.undo_by_words(first)[0] == "undoing"
+    assert m.cc.undo_by_words("last") == ("undoing", "That undo is already under way.", None)
 
 
 def test_an_undo_kept_while_stopped_is_not_the_messages_answer(m):
