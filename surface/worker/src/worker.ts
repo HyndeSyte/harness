@@ -773,8 +773,11 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
   if (!methods.includes(method)) return new Response(null, { status: 405, headers: { allow: methods.join(", ") } });
   return null;
 }
-// A sealed page's path is nothing else's: the site reads it, the link uploads it, and no other route has that pair.
-export const roadRouteProblem = (path: string, routes = ROUTES) => (routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`);
+// A sealed page's path is nothing else's: the site reads it, the link uploads it, no other route has that pair, and it
+// is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, and the answer queue's).
+export const STORE_PATHS = ["/latest", "/answers"];
+export const roadRouteProblem = (path: string, routes = ROUTES) =>
+  !STORE_PATHS.includes(path) && routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`;
 for (const path of Object.keys(ROADS)) {
   const wrong = roadRouteProblem(path);
   if (wrong) throw new Error(wrong);
