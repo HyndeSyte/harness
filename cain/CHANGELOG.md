@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.26
+
+- **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.
+
 ## 0.35.24
 
 - **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
