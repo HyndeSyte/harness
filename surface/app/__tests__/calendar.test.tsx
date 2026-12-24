@@ -456,8 +456,8 @@ describe("the page", () => {
     show(d);
     tap("view-week");
     expect(text("heading")).toBe("Two things this week");
-    expect(text("day-6")).toMatch(/Some overlap.*Work, two times from 1:00 PM to 5:00 PM$/);
-    expect(text("day-7")).toBe("Thu7Work from 9:00 AM to 12:00 PM");
+    expect(text("day-6")).toMatch(/Some overlap.*Work, two times from\u00a01:00\u00a0PM\u00a0to\u00a05:00\u00a0PM$/);
+    expect(text("day-7")).toBe("Thu7Work from\u00a09:00\u00a0AM\u00a0to\u00a012:00\u00a0PM");
     expect(label("day-8")).toBe("Friday, January 8. Nothing");
     // The day opened counts as the week did: its events, not its work.
     tap("day-6");
