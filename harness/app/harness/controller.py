@@ -3448,12 +3448,13 @@ class Controller:
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
-    def _site_tap_late(self, late: bool) -> None:
+    def _site_tap_late(self, late: bool, link: bool = False) -> None:
+        key, what = (SITE_TAP_HEALTH, "The calendar App's own line about a tap on his site hasn't gone out for over 10 minutes.") \
+            if not link else ("site|tap link", "Taps on his site wait: Cain couldn't be asked about one for over 10 minutes.")
         if self.sync is not None and late:
-            self.sync._raise_once(Issue(SITE_TAP_HEALTH, "site", "The calendar App's own line about a tap on his site hasn't "
-                                        "gone out for over 10 minutes.", self.ledger.now()))
+            self.sync._raise_once(Issue(key, "site", what, self.ledger.now()))
         elif self.sync is not None:
-            self.sync.store.clear_health(SITE_TAP_HEALTH)
+            self.sync.store.clear_health(key)
 
     def _change_again(self, job_id: str, params: dict) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,

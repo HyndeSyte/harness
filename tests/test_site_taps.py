@@ -331,7 +331,7 @@ def test_what_cant_be_read_settles_nothing_and_the_same_tap_goes_through_later(r
     where = r if what == "link" else r.d
     where.down = True
     out = r.hands(p)
-    assert out["status"] == ("nothing" if what == "link" else "unread") and "him" not in out and r.kind.claims == []
+    assert out["status"] == "unread" and "him" not in out and r.kind.claims == []
     where.down = False
     assert r.hands(copy=r.last)["status"] == "sending"
 
@@ -395,14 +395,14 @@ def test_a_kind_that_gave_a_line_cant_say_nothing_was_written(r, word):
 
 def test_his_line_waits_for_discord_and_a_late_one_is_one_health_item(r):
     heard = []
-    r.m.c.site_taps.late = heard.append
+    r.m.c.site_taps.late = lambda late, link=False: link or heard.append(late)
     send, r.m.d.send = r.m.d.send, lambda *a, **kw: (_ for _ in ()).throw(DiscordError(0, "down"))
     r.hands()
     r.turn()
     r.turn(11 * 60)
     r.turn()
     assert heard == [True] and r.told() == []
-    r.m.c.site_taps = again = site_taps.Taps(r.m.ledger, r.m.c.site_taps.devices, heard.append)     # a restart
+    r.m.c.site_taps = again = site_taps.Taps(r.m.ledger, r.m.c.site_taps.devices, r.m.c.site_taps.late)     # a restart
     again.kinds["dinner"] = r.kind
     r.m.d.send = send
     r.turn()
@@ -412,7 +412,20 @@ def test_his_line_waits_for_discord_and_a_late_one_is_one_health_item(r):
     r.m.c.sync = SimpleNamespace(_raise_once=lambda i: items.append(i.key), store=SimpleNamespace(clear_health=items.append))
     r.m.c._site_tap_late(True)
     r.m.c._site_tap_late(False)
-    assert items == ["site|tap line"] * 2
+    r.m.c._site_tap_late(True, link=True)
+    assert items == ["site|tap line"] * 2 + ["site|tap link"]
+
+
+def test_a_link_that_keeps_failing_is_one_health_item_and_drops_no_tap(r):
+    heard = []
+    r.m.c.site_taps.late = lambda late, link=False: link and heard.append(late)
+    p = r.tap()
+    for down, minutes, now in ((1, 0, []), (1, 9, []), (0, 0, [False]), (1, 0, []), (1, 9, []), (1, 1, [True])):
+        r.m.clock.advance(minutes=minutes)
+        heard.clear()
+        r.down = bool(down)
+        out = r.hands(p) if down else r.hands()
+        assert (out["status"], "him" in out, heard) == (("unread", False, now) if down else ("sending", True, now))
 
 
 @pytest.mark.parametrize("where", ["find", "claim", "found"])
@@ -439,7 +452,7 @@ def test_a_kinds_fault_is_unread_and_writes_nothing(r, monkeypatch, where):
 
 def test_one_line_that_cant_go_out_stops_no_other_and_never_the_turn(r):
     heard = []
-    r.m.c.site_taps.late = heard.append
+    r.m.c.site_taps.late = lambda late, link=False: link or heard.append(late)
     r.kind.end = RuntimeError("cut off")
     r.hands()
     r.kind.end = Word("sending", "On its way.")
