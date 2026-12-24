@@ -3544,7 +3544,7 @@ class Controller:
         SITE_TELL_LATE."""
         cc = self.calendar_change
         if not cc.site_tells:
-            return                           # no line is kept: nothing is read (calendar_change sets it when one is)
+            return
         rows = self.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'site_tell:%' ORDER BY key").fetchall()
         now = self.ledger.now()
         late = False
@@ -3658,7 +3658,6 @@ class Controller:
                          + "). Nothing more was undone.")
             return
         if site is not None and h.undo != "last":
-            # Which older change is Cain's reading, not his signed words.
             h.finish("refused", "Not undone: from his site only his last change there can be undone. Nothing changed.")
             return
         if site is not None:
