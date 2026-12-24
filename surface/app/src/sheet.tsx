@@ -14,7 +14,7 @@ import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
 import { send as sendToCain } from "./talk";
-import { GUTTER, RADII, sideOf, useTheme } from "./theme";
+import { GUTTER, RADII, isWide, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
@@ -147,8 +147,8 @@ function Host({
     return () => clearTimeout(t);
   }, [leaving, slidOut, reduced]);
   const { width } = useWindowDimensions();
-  // The sheet follows the column of the screen under it: Home's is wider on a desktop.
-  const home = usePathname() === "/";
+  // The sheet follows the column of the screen under it: Home's and the calendar's are wider on a desktop.
+  const wide = isWide(usePathname());
   const snapPoints = useMemo(() => ["90%"], []);
   const backdrop = useCallback(
     (p: BottomSheetBackdropProps) => <BottomSheetBackdrop {...p} appearsOnIndex={0} disappearsOnIndex={-1} pressBehavior="close" opacity={theme.dark ? 0.5 : 0.32} />,
@@ -167,7 +167,7 @@ function Host({
         keyboardBehavior="interactive"
         keyboardBlurBehavior="restore"
         android_keyboardInputMode="adjustResize"
-        style={{ marginHorizontal: sideOf(width, home) }}
+        style={{ marginHorizontal: sideOf(width, wide) }}
         backgroundStyle={{ backgroundColor: theme.sheet, borderTopLeftRadius: RADII.need, borderTopRightRadius: RADII.need }}
         handleIndicatorStyle={{ backgroundColor: theme.soft2, width: 40, height: 5 }}
         accessible={false}

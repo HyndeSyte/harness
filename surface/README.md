@@ -1065,7 +1065,7 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow. Home has one row for it, under Needs you, by the
+`/days` shows the owner's calendar: today, then tomorrow, or the seven days from today (Week), each day opening on its own. Home has one row for it, under Needs you, by the
 page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
@@ -1073,6 +1073,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
+- The week counts events, never work: a day's work is one quiet line. On a desktop tomorrow sits beside today and the
+  week's days side by side.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
 - The highest parcel number a device opened is remembered apart from the copy, so a wipe never lets an older one back in.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.

@@ -104,6 +104,8 @@ export function dayOf(days: DaysAhead, all: Entry[], day: string): Day | null {
   d.list = all.filter((e) => e.from < d.to && (e.to > d.from || e.from >= d.from)).sort((x, y) => Number(whole(y, d)) - Number(whole(x, d)));
   return d;
 }
+// Today and the six days after it, those the parcel holds.
+export const weekOf = (days: DaysAhead, all: Entry[], now: Date) => [0, 1, 2, 3, 4, 5, 6].map((n) => dayOf(days, all, plusDays(todayAt(days, now), n))).filter((d): d is Day => !!d);
 export const whole = (e: Entry, d: Day) => !!e.allDay || (e.from <= d.from && e.to >= d.to);
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
@@ -149,8 +151,8 @@ export function nextOf(day: Day, now: Date): Entry | null {
 export const firstOf = (day: Day | null) => day?.list.find((e) => e.his && !whole(e, day) && e.from >= day.from) ?? null;
 
 const cut = (s: string) => (Array.from(s).length > 44 ? `${Array.from(s).slice(0, 43).join("").trimEnd()}…` : s);
-const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
+export const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+export const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 
 // Only what is known: nothing at a set time, never that he has nothing on. `missing` says which calendars weren't read.
 export const nothing = (days: DaysAhead, when: string, more = false) => `Nothing${more ? " else" : ""} ${missing(days, false).length ? "here " : ""}at a set time ${when}`;
@@ -167,7 +169,30 @@ export function dayHeading(days: DaysAhead, day: Day, tomorrow: Day | null, now:
   return nothing(days, "today", timed.length > 0);
 }
 
-export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+const says = (day: string, how: Intl.DateTimeFormatOptions) => new Date(utcOf(day)).toLocaleDateString("en-US", { ...how, timeZone: "UTC" });
+export const weekday = (day: string, how: "long" | "short" = "long") => says(day, { weekday: how });
+const monthDay = (day: string) => says(day, { month: "long", day: "numeric" });
+export const longDay = (day: string) => `${weekday(day)}, ${monthDay(day)}`;
+
+// A day among others: its events, and work as one quiet line, however many busy times it has.
+export const eventsOf = (d: Day) => d.list.filter((e) => !e.work);
+export function workLine(d: Day): string | null {
+  const w = d.list.filter((e) => e.work);
+  if (!w.length) return null;
+  const [a, z] = [Math.max(w[0].from, d.from), Math.min(Math.max(...w.map((e) => e.to)), d.to)];
+  return `Work${w.length > 1 ? `, ${word(w.length)} times` : ""} from ${full(a)} to ${full(z)}`;
+}
+// The week in one line, by count alone: the one day that stands out (five things or more, and more than any other).
+export function weekHeading(days: DaysAhead, week: Day[]): string {
+  const count = (d?: Day) => (d ? eventsOf(d).length : 0);
+  const [first, second] = [...week].sort((a, b) => count(b) - count(a));
+  if (!count(first)) return week.some(workLine) ? "Only work this week" : nothing(days, "this week");
+  if (count(first) >= 5 && count(first) > count(second)) return `Busy ${first === week[0] ? "today" : weekday(first.day)}`;
+  return `${cap(things(new Set(week.flatMap((d) => eventsOf(d).map((e) => e.k))).size))} this week`;
+}
+export function daySpan(a: string, z: string): string {
+  return a === z ? monthDay(a) : `${monthDay(a)} to ${a.slice(0, 7) === z.slice(0, 7) ? Number(z.slice(8)) : monthDay(z)}`;
+}
 
 // An event's own day and time in full, on this device's clock, for its sheet.
 export function eventWhen(e: Entry): string {

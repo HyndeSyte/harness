@@ -1,13 +1,34 @@
-// The calendar's pieces: one day's lines. What is on now, next, clashing or Family is a word, never a look alone.
-import { useContext, useState } from "react";
-import { Platform, StyleSheet, View } from "react-native";
-import { clash, dayCount, leaveLine, mark, over, spoken, times, type Day, type Entry } from "../calendar";
+// The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
+import { useContext, useEffect, useRef, useState } from "react";
+import { Platform, StyleSheet, View, type HostInstance } from "react-native";
+import { cap, clash, dayCount, eventsOf, leaveLine, longDay, mark, over, spoken, things, times, weekday, whole, workLine, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { FontScale, T } from "./Text";
 
 const unread = Platform.OS === "web" ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
+
+export type View_ = "today" | "week";
+const VIEWS: [View_, string][] = [["today", "Today"], ["week", "Week"]];
+
+export function Switch({ view, onView }: { view: View_; onView: (v: View_) => void }) {
+  const theme = useTheme();
+  return (
+    <View role="tablist" aria-label="Show" style={[styles.track, { backgroundColor: theme.dark ? theme.card : theme.soft }]}>
+      {VIEWS.map(([v, name]) => {
+        const on = v === view;
+        return (
+          <Press key={v} role="tab" selected={on} label={name} onPress={() => onView(v)} testID={`view-${v}`} containerStyle={{ flex: 1 }} style={[styles.tab, on ? elevate(theme, 2) : styles.off, on && theme.dark ? { backgroundColor: theme.soft2 } : null]}>
+            <T variant={on ? "subheadStrong" : "subhead"} color={on ? theme.ink : theme.muted}>
+              {name}
+            </T>
+          </Press>
+        );
+      })}
+    </View>
+  );
+}
 
 // The one pill: a Family event. His own carry none, and it never names a person: the data doesn't know who.
 function Family() {
@@ -116,7 +137,96 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date | null
   );
 }
 
+// Each day is one control that opens the day. On a phone the days run down the page; on a desktop they stand side by
+// side. `from`: the day he came back from, which takes the focus again.
+export function Week({ week, today, empty, columns, from, onDay }: { week: Day[]; today: string; empty: string; columns: boolean; from: string | null; onDay: (day: string) => void }) {
+  return (
+    <View style={columns ? styles.columns : null} testID="week">
+      {week.map((d) => (
+        <WeekDay key={d.day} day={d} today={d.day === today} empty={empty} column={columns} focus={from === d.day} onDay={onDay} />
+      ))}
+    </View>
+  );
+}
+
+function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today: boolean; empty: string; column: boolean; focus: boolean; onDay: (day: string) => void }) {
+  const theme = useTheme();
+  const max = column ? 6 : 4;
+  const [list, work, both] = [eventsOf(day), workLine(day), day.list.some((e) => clash(e, day)) ? "Some overlap" : null];
+  const shown = list.length > max ? list.slice(0, max - 1) : list;
+  const more = list.length > shown.length ? `${list.length - shown.length} more` : null;
+  const said = [today && "Today", longDay(day.day), list.length ? cap(things(list.length)) : !work && empty, ...shown.map((e) => spoken(e, day, null, null)), more, both, work];
+  return (
+    <Press
+      pressRef={useFocus(focus)}
+      onPress={() => onDay(day.day)}
+      label={said.filter(Boolean).join(". ")}
+      testID={`day-${Number(day.day.slice(8))}`}
+      containerStyle={column ? styles.column : null}
+      style={[column ? styles.columnIn : styles.weekRow, { borderColor: theme.line }]}
+    >
+      <View style={column ? null : styles.dayName}>
+        <T variant="footnote" color={theme.muted} style={today ? { fontWeight: "700", color: theme.ink } : null}>
+          {today ? "Today" : weekday(day.day, "short")}
+        </T>
+        <T variant="title">{String(Number(day.day.slice(8)))}</T>
+      </View>
+      <View style={styles.lines}>
+        {shown.map((e) => (
+          <View key={e.k} style={styles.title}>
+            <T variant="subhead" numberOfLines={column ? 3 : 2} style={[styles.digits, { flexShrink: 1 }]}>
+              {whole(e, day) ? null : <T variant="subheadStrong">{`${times(e, day)[0]}  `}</T>}
+              {e.title}
+            </T>
+            {e.family ? <Family /> : null}
+          </View>
+        ))}
+        {more ? <T variant="subheadStrong" color={theme.muted}>{more}</T> : null}
+        {both ? <T variant="subheadStrong">{both}</T> : null}
+        {list.length || work ? null : (
+          <T variant="subhead" color={theme.muted}>
+            {empty}
+          </T>
+        )}
+        {work ? (
+          <T variant="footnote" color={theme.muted}>
+            {work}
+          </T>
+        ) : null}
+      </View>
+    </Press>
+  );
+}
+
+export function AllWeek({ onPress }: { onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Press pressRef={useFocus(true)} onPress={onPress} label="All week" testID="all-week" style={styles.done}>
+      <Icon name="back" size={18} color={theme.muted} />
+      <T variant="subheadStrong">All week</T>
+    </Press>
+  );
+}
+
+// A view that takes another's place takes the focus too, so the keyboard and a screen reader never lose theirs.
+function useFocus(on: boolean) {
+  const ref = useRef<HostInstance>(null);
+  useEffect(() => {
+    if (on && Platform.OS === "web" && ref.current instanceof HTMLElement) ref.current.focus();
+  }, [on]);
+  return ref;
+}
+
 const styles = StyleSheet.create({
+  track: { flexDirection: "row", borderRadius: RADII.row, padding: 3, gap: 3, marginTop: SPACE.lg, marginBottom: SPACE.md, maxWidth: 440 },
+  tab: { minHeight: TAP, borderRadius: 11, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  off: { borderColor: "transparent" },
+  weekRow: { flexDirection: "row", gap: SPACE.md, paddingVertical: SPACE.md, borderBottomWidth: 1 },
+  dayName: { width: 52 },
+  lines: { flex: 1, gap: 5 },
+  columns: { flexDirection: "row", gap: SPACE.sm, marginTop: SPACE.sm },
+  column: { flex: 1, flexBasis: 0, minWidth: 0 },
+  columnIn: { flex: 1, borderTopWidth: 1, paddingTop: SPACE.sm, gap: SPACE.sm },
   pill: { borderWidth: 1, borderRadius: RADII.pill, paddingHorizontal: 9, minHeight: 24, justifyContent: "center" },
   row: { flexDirection: "row", gap: SPACE.md, minHeight: 60, paddingVertical: SPACE.md, borderBottomWidth: 1 },
   next: { flexDirection: "row", gap: SPACE.md, minHeight: 60, padding: SPACE.lg, marginVertical: SPACE.sm, borderWidth: 1, borderRadius: RADII.row },

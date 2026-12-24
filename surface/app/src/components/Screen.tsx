@@ -38,6 +38,7 @@ export function reloadPage() {
 export function Screen({
   state,
   home,
+  wide: broad = home,
   barTitle,
   heading,
   sub,
@@ -49,6 +50,8 @@ export function Screen({
   state: BoardState;
   // Home's bar: the wordmark and when it was updated. Every other screen: Back, and its own title.
   home?: boolean;
+  // The wide column on a desktop, as Home has.
+  wide?: boolean;
   barTitle?: string;
   heading: (board: Board) => string;
   sub?: (board: Board) => string;
@@ -69,11 +72,11 @@ export function Screen({
   const { board, condition, reason, now, refresh, refreshing } = state;
   const note = own === undefined || !board ? notice(condition, reason, board?.madeAt ?? null, now) : own;
   const pull = useWebPull(scrollY, refresh);
-  const wide = bordered(width, home);
+  const wide = bordered(width, broad);
 
   return (
     <View style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
-      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
+      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, broad), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
           onScroll={onScroll}
           scrollEventThrottle={16}

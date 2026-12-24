@@ -6,7 +6,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
-import { awayLine, clash, dayCount, dayOf, directions, entries, eventWhen, homeRow, isStreet, leaveLine, missing, nextOf, times, todayAt } from "../src/calendar";
+import { awayLine, clash, dayCount, dayOf, directions, entries, eventWhen, homeRow, isStreet, leaveLine, missing, nextOf, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
@@ -17,6 +17,8 @@ import { toBoard, type Board } from "../src/snapshot";
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
 const mockPush = jest.fn();
 jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => "/days", Redirect: () => null }));
+let mockWidth = 390;
+Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 let mockState: BoardState;
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
 
@@ -41,9 +43,11 @@ const page = (el: ReactElement) => (
 );
 const show = (days: DaysAhead | null, over: Partial<Calendar> = {}, at = now, el = <Days />) => {
   setBoard(at);
+  act(() => void window.dispatchEvent(new Event("resize")));
   return render(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "none", days, ...over }}>{page(el)}</CalendarContext.Provider>);
 };
 beforeEach(() => {
+  mockWidth = 390;
   mockPush.mockClear();
 });
 
@@ -98,6 +102,18 @@ describe("a parcel as days", () => {
     const day = dayOf(d, entries(d), "2027-01-05")!;
     expect(day.list.map((e) => [e.title, ...times(e, day)])).toEqual([["Work", "9:00 AM", "to 12:00 PM"], ["Thing lunch", "12:30 PM", "to 1:00"], ["Work", "1:00 PM", "to 2:00"]]);
     expect(missing(d)).toEqual([]);
+  });
+
+  test("the week's title counts events and never work; an empty one claims no more than it knows", () => {
+    const say = (d: DaysAhead) => weekHeading(d, weekOf(d, entries(d), now));
+    const work = { read: { me: made, family: made, work: made }, work: [[at(6, 9), at(6, 10)]] as [string, string][] };
+    expect(say(daysOf([ev("a", at(5, 9), at(5, 10)), ev("t", "2027-01-06", "2027-01-08")], work))).toBe("Two things this week");
+    expect(say(daysOf([], work))).toBe("Only work this week");
+    expect(say(daysOf([]))).toBe("Nothing at a set time this week");
+    expect(say(daysOf([], { read: { me: made, family: null, work: null } }))).toBe("Nothing here at a set time this week");
+    // A week the copy doesn't reach the end of is only as long as it holds.
+    const short = daysOf([], { ...work, to: "2027-01-07" });
+    expect(weekOf(short, entries(short), now).map(workLine)).toEqual([null, "Work from 9:00 AM to 10:00 AM", null]);
   });
 
   const one = (events: DayEvent[], over: Partial<DaysAhead> = {}) => {
@@ -204,6 +220,48 @@ describe("the page", () => {
     for (const row of screen.getAllByTestId(/^event-/)) for (const el of row.querySelectorAll("*")) if ([...el.childNodes].some((n) => n.nodeType === 3)) expect(el.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
+  test("the week: each day one control, a full one cut with its count, an empty one said; a day opens and comes back", () => {
+    show(makeDays(now));
+    expect(screen.getAllByRole("tab").map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Today", "true"], ["Week", "false"]]);
+    tap("view-week");
+    expect(screen.getByTestId("view-week").getAttribute("aria-selected")).toBe("true");
+    expect([text("heading"), text("sub")]).toEqual(["Busy Friday", "January 5 to 11 · as of 8:56 AM"]);
+    expect(screen.getAllByTestId(/^day-\d+$/)).toHaveLength(7);
+    expect(text("day-8")).toContain("7 more");
+    expect(text("day-8")).toContain("8:00 AM  Farrier");
+    expect(label("day-9")).toBe("Saturday, January 9. Nothing at a set time");
+    expect(label("day-6")).toBe("Wednesday, January 6. Two things. 8:00 AM to 9:00, PT. Room 4. 6:00 PM to 7:00, Parents' evening. Family. Maple School");
+    tap("day-8");
+    expect(text("heading")).toBe("Friday, January 8");
+    expect(document.activeElement).toBe(screen.getByTestId("all-week"));
+    expect(screen.getAllByTestId(/^event-/)).toHaveLength(10);
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("day-8"));
+  });
+
+  test("a day in the week says its work in one line and that things overlap; an old copy's week is titled by its age", () => {
+    const d = daysOf([ev("a", at(6, 9), at(6, 10)), ev("b", at(6, 9, 30), at(6, 11))], { read: { me: made, family: made, work: made }, work: [[at(6, 13), at(6, 14)], [at(6, 15), at(6, 17)], [at(7, 9), at(7, 12)]] });
+    show(d);
+    tap("view-week");
+    expect(text("heading")).toBe("Two things this week");
+    expect(text("day-6")).toMatch(/Some overlap.*Work, two times from 1:00 PM to 5:00 PM$/);
+    expect(text("day-7")).toBe("Thu7Work from 9:00 AM to 12:00 PM");
+    cleanup();
+    show(d, {}, new Date(now.getTime() + 2 * 3_600_000));
+    tap("view-week");
+    expect(text("heading")).toBe("Your calendar, as of 8:59 AM");
+  });
+
+  test("a desktop puts tomorrow beside today and the week's days side by side", () => {
+    mockWidth = 1400;
+    show(makeDays(now));
+    expect(getComputedStyle(screen.getByTestId("column")).maxWidth).toBe("1120px");
+    expect(text("sec-tomorrow")).toBe("Tomorrow");
+    tap("view-week");
+    expect(getComputedStyle(screen.getByTestId("week")).flexDirection).toBe("row");
+    expect(text("day-8")).toContain("5 more");
+  });
+
   test("work is a line to read, not one to open", () => {
     show(daysOf([ev("a", at(5, 10), at(5, 11))], { read: { me: made, family: made, work: made }, work: [[at(5, 13), at(5, 14)]] }));
     const work = screen.getByTestId(`event-work:${at(5, 13)}`);
@@ -284,7 +342,7 @@ describe("the page", () => {
 
   test("every control is at least 44 points tall", () => {
     show(makeDays(now));
-    for (const el of screen.getAllByTestId(/^(event-|done|update)/)) expect(parseFloat(getComputedStyle(el).minHeight)).toBeGreaterThanOrEqual(44);
+    for (const el of [...screen.getAllByRole("tab"), ...screen.getAllByTestId(/^(event-|done|update)/)]) expect(parseFloat(getComputedStyle(el).minHeight)).toBeGreaterThanOrEqual(44);
   });
 
   // Whatever is known of the day, never that it is empty of everything: work may not be in it.
