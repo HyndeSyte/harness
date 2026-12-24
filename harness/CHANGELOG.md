@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.29.9
+## 0.29.10
 
 - **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
-- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
+- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same characters your site shows under the message box as "This device's ID", in fours, so you can see they match.
 - **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
-- **The message leads with the code.** The device's name in it is only what your site says, so the code is what to compare. A device already on the list is never replaced by another key.
-- **Your words can be signed too.** When your site's page signs what you typed along with the message, Harness checks they are the very words. A page that doesn't yet is still read; the next update gives its changes a card.
+- **The message leads with this device's ID.** The device's name in it is only what your site says, so the ID is what to compare. A device already on the list is never replaced by another key.
+- **A made-up device can't hold up one you approved.** Harness asks for a thumbs up at most once every 10 minutes for each device, and devices it has never listed share one turn. A device you gave a thumbs up before is asked again without waiting behind them.
+- **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
+- **Words your device didn't sign are kept apart,** as what Cain's link says you typed, never as your words.
+- **Your words can be signed too.** Your site's page can have the device sign the very words you typed, with no change to the message's shape, so an older page, Cain or Harness still takes it. Harness checks the words against what was signed (96 bits). Words that weren't signed are kept apart and nothing may rest on them.
+
+## 0.29.9
+
+- **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
+- **The hours you have the kids are on your site's calendar.** When Harness has blocked your calendar because you have the kids during a Family event, the page lists "You have the kids" as a line of yours, with the hours that are blocked. It is listed only while that block is really on your calendar. A block Harness made because it couldn't tell what a Family event means is not listed.
+- **A calendar with an event that can't be placed says so at once.** When an event that repeats, runs over several days or names no day can't be read, that calendar counts as not read whole from the moment the event comes until it reads again. Before, the page could go up to 45 minutes without saying some of it may be missing.
+- **Work times: smaller fixes.** A health item that is open stays one item when the reason changes, with the new words in it, and closes when an answer comes. A question to Google is not given up early when the clock is set back, and one that never comes back counts as failing from when it was asked. The log says again that a work time couldn't be read if that comes back after a good answer. The hours of a drive, a school run or "You have the kids" are the ones really on your calendar, not a newer plan that isn't written yet, and a work time is taken for your own copy only against those. When the reason work's times can't be read changes, you are told once in the new words; a restart never tells you the same reason again. The log counts events left out only because they carry Harness's mark with no record of them, as a number and never a title.
 
 ## 0.29.8
 
@@ -14,7 +24,7 @@
 - **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out, but only when that event of yours is one that gets copied to work and is really on the page. A work meeting that happens to have exactly the same hours as such an event isn't shown either; your own event is there at that time, so the time never looks free, and the message counts how many were left out. Anything else stays.
 - **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
 - **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day. After a day of that, or two hours of Google not answering, it is listed under health until an answer comes.
-- **Work times cover the same days as your events.** They are cut to the days on the page by the day at home, at both ends.
+- **Work times cover the same days as your events.** They are cut to the days on the page by the day at home, at both ends. An answer from Google counts only for the days it was asked about: after midnight, the new last day is never shown as clear at work from an older answer. Harness asks for one day more than the page shows, and asks again at once if that still isn't enough.
 
 ## 0.29.7
 

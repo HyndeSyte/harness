@@ -46,6 +46,8 @@ SPANS_MAX = 1000
 TIMEOUT_S = 20
 DEAD = timedelta(seconds=4 * TIMEOUT_S)  # an ask still out after twice its two requests' time is given up on
 LASTS = {"failed": STALE, "refused": DAILY}      # how long of each is a health item; empty and no address never are
+MARGIN = 1                               # days asked past the last one wanted, so the days still held cover a new day
+_unread: set[str] = set()                # the kinds of unreadable stretch already logged
 SAID = {
     "none": "work's busy times aren't asked for: his settings name no work calendar",
     "refused": "work's busy times aren't on his site: Google shows the App nothing of that calendar (not shared with it); asked again in a day",
@@ -138,6 +140,16 @@ def not_his(stretches: list, own) -> list:
     return out
 
 
+def unreadable(kind: str = "") -> None:
+    """One log line for each kind of stretch that couldn't be read: work then shows as unread, and this says why.
+    With no kind: an answer was read whole, so a kind that comes back is said again."""
+    if not kind:
+        _unread.clear()
+    elif kind not in _unread:
+        _unread.add(kind)
+        log.warning("work's busy times: a stretch couldn't be read (%s), so none are shown", kind)
+
+
 def _thread(job: Callable[[], None]) -> None:
     threading.Thread(target=job, name="work-busy", daemon=True).start()
 
@@ -152,35 +164,58 @@ class WorkBusy:
         self._going: datetime | None = None                 # when the ask now out began
         self._since: tuple[str, datetime] | None = None     # the kind of answer since the last whole one, and from when
         self._next: datetime | None = None
-        self._held: tuple[datetime, list] | None = None     # the last whole answer, and when it came
+        self._held: tuple | None = None                     # the last whole answer: when, the stretches, its first and last day
+        self._asked: tuple | None = None                    # the first and last day of the last ask
         self._kind = ""                                     # what the last try was, for one log line per change
         self._token: tuple[str, str, datetime] | None = None
 
     def latest(self, now: datetime, tz: str, days: int) -> tuple[str | None, list]:
-        """(when work's times were last read whole, the stretches), or (None, []). Never waits and never raises."""
+        """(when work's times were last read whole, the stretches), or (None, []). Never waits and never raises.
+        An answer stands only for the days it was asked for: once today or the last day wanted is outside them, work is
+        unread and it is asked again at once. Each ask takes MARGIN days more, so a new day at midnight is covered."""
         try:
+            first = now.astimezone(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
+            day, last = first.date(), first.date() + timedelta(days=days - 1)
+            covers = lambda span: span is not None and span[0] <= day and last <= span[1]    # noqa: E731
+            said = False
             with self._lock:
-                out = self._going is not None and timedelta(0) <= now - self._going < DEAD
-                ask = not out and (self._next is None or not timedelta(0) < self._next - now <= DAILY)
+                if self._going is not None and now < self._going:
+                    self._going = now            # the clock went back: the ask is counted from here, never given up for that
+                out = self._going is not None and now - self._going < DEAD
+                if self._going is not None and not out:
+                    # Given up on: a failure like any other, going on since the ask began.
+                    said, self._going = self._heard("failed", now, self._going), None
+                moved = not covers(self._held and self._held[2]) and not covers(self._asked)
+                ask = not out and (moved or self._next is None or not timedelta(0) < self._next - now <= DAILY)
                 if ask:
-                    self._going = now
+                    self._going, self._asked = now, (day, last + timedelta(days=MARGIN))
+                span = self._asked
+            if said:
+                log.warning(SAID["failed"])
             if ask:
-                first = now.astimezone(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
                 try:
-                    self.spawn(lambda: self._ask(now, first.astimezone(timezone.utc), first + timedelta(days=days)))
+                    self.spawn(lambda: self._ask(now, first.astimezone(timezone.utc), first + timedelta(days=days + MARGIN), span))
                 except BaseException:
                     with self._lock:
                         self._going = None
                     raise
             with self._lock:
                 held = self._held
-            if held and timedelta(0) <= now - held[0] < STALE:
+            if held and timedelta(0) <= now - held[0] < STALE and covers(held[2]):
                 return held[0].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), held[1]
         except Exception as e:           # noqa: BLE001: his days go to his site whatever happens here
             log.warning("work's busy times: %s", type(e).__name__)
         return None, []
 
-    def _ask(self, now: datetime, start: datetime, end: datetime) -> None:
+    def _heard(self, kind: str, now: datetime, began: datetime | None = None) -> bool:
+        """Under the lock: what the last try was. A failure's time starts again when its kind changes. True when the
+        kind is new, for one log line."""
+        self._since = None if kind == "ok" else (kind, self._since[1] if self._since and self._since[0] == kind else began or now)
+        self._next = now + (EVERY if kind == "ok" else AGAIN if kind == "failed" else DAILY)
+        new, self._kind = kind != self._kind, kind
+        return new
+
+    def _ask(self, now: datetime, start: datetime, end: datetime, span: tuple | None = None) -> None:
         kind, found = "failed", None
         try:
             kind, found = self._query(now, start, end.astimezone(timezone.utc))
@@ -191,17 +226,21 @@ class WorkBusy:
                 heard = self._going is now       # not when this ask was given up on and another went after it
                 if heard:
                     if kind == "ok":
-                        self._held = (now, found)
+                        self._held = (now, found, span)
                     elif kind != "failed":
                         self._held = None        # Google said there is nothing to show: the old times don't stand
-                    self._since = None if kind == "ok" else (kind, self._since[1] if self._since else now)
-                    self._next = now + (EVERY if kind == "ok" else AGAIN if kind == "failed" else DAILY)
-                    said, self._kind, self._going = kind != self._kind, kind, None
+                    said, self._going = self._heard(kind, now), None
             if heard and said:
                 if kind == "ok":
                     log.info("work's busy times are read: %d stretches", len(found))
                 else:
                     log.warning(SAID[kind])
+
+    def going(self) -> str | None:
+        """The kind of answer since the last whole one, or "". None before the first try since the start: nothing is
+        known yet. An item open for one kind says the next in its place."""
+        with self._lock:
+            return self._since[0] if self._since else "" if self._kind else None
 
     def trouble(self, now: datetime) -> str | None:
         """"failed" or "refused" once that has gone on for its time in LASTS with no whole answer between; else None."""
@@ -212,7 +251,7 @@ class WorkBusy:
     def address(self) -> str:
         """The work calendar's address, lower-cased, or "": for telling which of his events have work as a guest."""
         try:
-            return address_of(self.settings())
+            return address_of(self.settings()).strip().lower()
         except Exception:                # noqa: BLE001: settings that can't be read name no guest
             return ""
 

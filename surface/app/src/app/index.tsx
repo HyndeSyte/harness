@@ -7,7 +7,7 @@ import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
 import { useBoard } from "../data";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, stateLine } from "../model";
+import { AREA_LIST, CARDS_ON_HOME, SPLIT_GAP, homeLayout, liveAsks, motionSummary, needCount, needsYou, nextFromCain, overdueKnown, overdueLine, overdueOldest, roadmapLine, stateLine } from "../model";
 import { useSheet } from "../sheet";
 import { contentWidth } from "../theme";
 import { longDate } from "../time";
@@ -36,6 +36,9 @@ export default function Home() {
         const liveShown = live.slice(0, cardsShown);
         const next = nextFromCain(board);
         const motion = motionSummary(board, state.now);
+        const lateLine = overdueLine(board, state.now);
+        const oldest = overdueOldest(board, state.now);
+        const plan = roadmapLine(board, state.now);
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
@@ -83,6 +86,14 @@ export default function Home() {
             ) : (
               <Empty testID="empty-motion">Nothing is moving right now.</Empty>
             )}
+            <View style={{ marginTop: 8, gap: 8 }}>
+              <LinkRow title="Roadmap" line={plan} label={`Roadmap. ${plan}`} onPress={() => router.push("/roadmap")} testID="roadmap-row" />
+              {!overdueKnown(board) ? null : oldest ? (
+                <LinkRow title={lateLine} line={oldest} label={`${lateLine}. ${oldest}`} onPress={() => router.push("/overdue")} testID="overdue-row" />
+              ) : (
+                <Empty testID="overdue-none">{lateLine}</Empty>
+              )}
+            </View>
           </>
         );
         const life = (

@@ -15,7 +15,9 @@ import {
   isIsoTime,
   isPlainObject,
   isRevision,
+  laterProblem,
   offerProblem,
+  overdueProblem,
   parseKeyEntries,
   pendingProblem,
   PURPOSE_SNAPSHOT,
@@ -42,10 +44,11 @@ import { dmLinkOf, isDiscordLink, SNAPSHOT_VERSION_5, WAITING_MAX, type Waiting 
 import { ANSWER_STATES, isDeviceId, isEnrollCode, isNonce, SNAPSHOT_VERSION_6, type AnswerResult, type DeviceRow, type Offer, type Pending as Enrolling } from "../../shared/v6";
 import { talkProblem, type Talk } from "../../shared/talk";
 import { SIGNED_FIELDS_V7, SNAPSHOT_VERSION_7 } from "../../shared/v7";
+import { SNAPSHOT_VERSION_8, type Later, type LaterRow, type Overdue } from "../../shared/v8";
 
 ed.hashes.sha512 = sha512;
 
-export type { AnswerResult, Area, DeviceRow, Enrolling, Item, Move, Offer, Talk, ThemeCount, Waiting };
+export type { AnswerResult, Area, DeviceRow, Enrolling, Item, LaterRow, Move, Offer, Talk, ThemeCount, Waiting };
 
 // A waiting row as the app keeps it: version 6 may add an offer, the buttons he can press from the site.
 // A row without one (version 5, or a version 6 row the Pi gave none) stays a link to Discord.
@@ -83,6 +86,9 @@ export interface Board {
   // inbox key his messages are sealed to, and the last entries, each opened only with this device's box key.
   // Versions 4 to 6 carry none (absent): the Talk sheet then copies and opens Discord as before.
   talk?: Talk;
+  // Version 8 (shared/v8.ts): overdue promises, and ideas put off. Absent before it; null is can't tell, never none.
+  overdue?: Overdue | null;
+  later?: Later | null;
 }
 
 export interface Ask {
@@ -103,7 +109,7 @@ export type Loaded = { ok: true; board: Board } | { ok: false; reason: Reason };
 export function supported(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const s = raw as Record<string, unknown>;
-  return (s.version === SNAPSHOT_VERSION_4 || s.version === SNAPSHOT_VERSION_5 || s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7) &&
+  return [SNAPSHOT_VERSION_4, SNAPSHOT_VERSION_5, SNAPSHOT_VERSION_6, SNAPSHOT_VERSION_7, SNAPSHOT_VERSION_8].includes(s.version as number) &&
     s.app === APP_ID && s.purpose === PURPOSE_SNAPSHOT;
 }
 
@@ -119,20 +125,22 @@ const hasExactly = (o: Record<string, unknown>, fields: readonly string[]) => {
 // (shared/v6.ts) is version 5 plus each row's offer, the settled answers, the devices and the pending
 // enrollment, each checked by the shared shape checks. Version 7 (shared/v7.ts) is version 6 plus the sealed
 // talk, checked by talkProblem; its signed fields are SIGNED_FIELDS_V7.
+// Version 8 (shared/v8.ts) adds overdue and later; a malformed one reads as can't tell (toBoard), the rest still loads.
 export function wellFormedV4(s: unknown): s is SignedV4 & { sig: string } {
   if (!isPlainObject(s) || !supported(s)) return false;
   // waiting_more may be absent from a version 5 (signed without it), and then reads as 0; present, it must
   // be a count (a signed null is refused: waitingMoreOf).
   const fields = v5Fields(s) ?? SIGNED_FIELDS_V4;
   if (!hasExactly(s, [...fields, "sig"])) return false;
-  const v6 = s.version === SNAPSHOT_VERSION_6 || s.version === SNAPSHOT_VERSION_7;
+  const v7 = s.version === SNAPSHOT_VERSION_7 || s.version === SNAPSHOT_VERSION_8;
+  const v6 = s.version === SNAPSHOT_VERSION_6 || v7;
   if (s.version === SNAPSHOT_VERSION_5 || v6) {
     const more = waitingMoreOf(s);
     if (!isCount(s.live) || more === null || !Array.isArray(s.items)) return false;
     if (more > 0 && !(Array.isArray(s.waiting) && s.waiting.length === WAITING_MAX)) return false;
     if (waitingProblem(s.waiting, s.items.map((i) => (isPlainObject(i) ? String(i.id) : "")), v6 ? SNAPSHOT_VERSION_6 : SNAPSHOT_VERSION_5) !== null) return false;
     if (v6 && (answersProblem(s.answers) !== null || devicesProblem(s.devices) !== null || pendingProblem(s.pending) !== null)) return false;
-    if (s.version === SNAPSHOT_VERSION_7 && talkProblem(s.talk) !== null) return false;
+    if (v7 && talkProblem(s.talk) !== null) return false;
   }
   if (typeof s.sig !== "string" || typeof s.key_id !== "string" || !/^[0-9a-f]{16}$/.test(s.key_id)) return false;
   if (!isIsoTime(s.made_at) || (s.revision !== null && !isRevision(s.revision))) return false;
@@ -192,6 +200,8 @@ export function toBoard(raw: {
   devices?: unknown;
   pending?: unknown;
   talk?: unknown;
+  overdue?: unknown;
+  later?: unknown;
 }): Board {
   const items: Item[] = [];
   let dropped = 0;
@@ -227,6 +237,7 @@ export function toBoard(raw: {
   const n = (v: unknown) => (isCount(v) ? v : 0);
   // Only rows that fit, each a text, a link to his Discord DM and a time; an item code no item has is dropped.
   const ids = new Set(items.map((i) => i.id));
+  const sent = raw.items.map((i) => String((i as { id?: unknown } | null)?.id));
   const waiting: Row[] = [];
   for (const w of Array.isArray(raw.waiting) ? raw.waiting : []) {
     const r = (w && typeof w === "object" ? w : {}) as Record<string, unknown>;
@@ -257,6 +268,9 @@ export function toBoard(raw: {
     ...("pending" in raw ? { enrolling } : {}),
     // The talk only whole (check verified its shape already); anything else reads as none.
     ...(raw.talk !== undefined && talkProblem(raw.talk) === null ? { talk: raw.talk as Talk } : {}),
+    // Only whole, else can't tell. A promise on an item not drawn here still counts, with no item.
+    ...(raw.overdue !== undefined ? { overdue: overdueProblem(raw.overdue, sent) === null ? overdueOn(raw.overdue as Overdue | null, ids) : null } : {}),
+    ...(raw.later !== undefined ? { later: laterProblem(raw.later) === null ? (raw.later as Later | null) : null } : {}),
     waitingMore: isCount(raw.waiting_more) ? raw.waiting_more : 0,
     dmLink: waiting.length ? dmLinkOf(waiting[0].link) : null,
     madeAt: raw.made_at,
@@ -266,6 +280,9 @@ export function toBoard(raw: {
     hidden: n(raw.excluded_rows) + n(raw.skipped_rows) + dropped,
   };
 }
+
+const overdueOn = (o: Overdue | null, ids: ReadonlySet<string>): Overdue | null =>
+  o && { count: o.count, list: o.list.map((e) => ({ item: e.item !== null && ids.has(e.item) ? e.item : null, days: e.days })) };
 
 // The order the app shows items in: Your move, Cain's on it, Queued, Parked; within each, newest move
 // first, one whose last move can't be read after those; ties keep the snapshot's order.
@@ -294,26 +311,30 @@ type FetchLike = (
 // HTTP answer is "offline". One with no whole answer inside LOAD_LIMIT is "slow": the clock covers the body
 // too, since a stalled connection often gives its headers first. Anything else that fails is unreadable.
 export const LOAD_LIMIT = 20_000;
-export async function loadSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Loaded> {
+type Failed = { ok: false; reason: Reason };
+export const loadSnapshot = (url: string, publicKeys: string, fetchImpl?: FetchLike): Promise<Loaded> =>
+  loadJson<Loaded>(url, (raw) => check(raw, publicKeys), fetchImpl, { "x-surface-reads": "8" });
+// `other`: what an answer that isn't 200 means at this address, where it means more than unreadable.
+export async function loadJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike = (u, init) => fetch(u, init), headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<Loaded>((done) => {
+  const late = new Promise<Failed>((done) => {
     timer = setTimeout(() => {
       done({ ok: false, reason: "slow" });
       stop.abort();
     }, LOAD_LIMIT);
   });
   try {
-    return await Promise.race([readSnapshot(url, publicKeys, fetchImpl, stop.signal), late]);
+    return await Promise.race([readJson(url, take, fetchImpl, stop.signal, headers, other), late]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLike, signal: AbortSignal): Promise<Loaded> {
+async function readJson<T>(url: string, take: (raw: unknown) => T | Promise<T>, fetchImpl: FetchLike, signal: AbortSignal, headers?: Record<string, string>, other?: Record<number, T>): Promise<T | Failed> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
-    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal });
+    res = await fetchImpl(url, { cache: "no-store", credentials: "same-origin", redirect: "manual", signal, headers });
   } catch {
     return { ok: false, reason: "offline" };
   }
@@ -327,6 +348,7 @@ async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLik
     const fromWorker = !!body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string";
     return { ok: false, reason: fromWorker ? "notallowed" : "unreadable" };
   }
+  if (other?.[res.status]) return other[res.status];
   if (!res.ok) return { ok: false, reason: "unreadable" };
   let raw: unknown;
   try {
@@ -334,5 +356,5 @@ async function readSnapshot(url: string, publicKeys: string, fetchImpl: FetchLik
   } catch {
     return { ok: false, reason: "unreadable" };
   }
-  return check(raw, publicKeys);
+  return take(raw);
 }

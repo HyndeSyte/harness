@@ -19,6 +19,9 @@ import { DOWNGRADE } from "../../shared/v5";
 import { DOWNGRADE_V6 } from "../../shared/v6";
 import { BODY_MAX, envelopeProblem, type Envelope, type QueueEntry } from "../../shared/answer";
 import { DOWNGRADE_V7 } from "../../shared/v7";
+import { DEVICE_HEADER, NOT_A_DEVICE, PARCEL_BYTES_MAX, type Parcel } from "../../shared/calendar";
+import { isDeviceId } from "../../shared/v6";
+import { calendarFetch, readUpload } from "./calendar";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -386,13 +389,21 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
   }
   if (path === "/answers/list") {
     if (!isCount(body.after)) return Response.json({ result: "failed" });
-    return Response.json(await listEntries(state, body.after, now));
+    return Response.json({ ...(await listEntries(state, body.after, now)), reads: await pageReads(state.storage) });
   }
   if (path === "/answers/ack") {
     if (!isCount(body.through)) return Response.json({ result: "failed" });
     return Response.json(await ackEntries(state, body.through, now));
   }
   return new Response(null, { status: 404 });
+}
+
+// The newest snapshot version his page last said it reads (x-surface-reads), 7 until one says more: the Worker names 8
+// to the link only after such a page. A page refused the stored snapshot lowers it, so Cain's next upload is one it reads.
+const PAGE_READS = "page:reads";
+const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
+async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
+  if ((reads > 7 || version > reads) && (await pageReads(storage)) !== reads) await storage.put(PAGE_READS, reads);
 }
 
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
@@ -402,6 +413,7 @@ export class SnapshotStore {
   constructor(private state: DOState) {}
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === "/calendar") return calendarFetch(this.state, request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -410,6 +422,9 @@ export class SnapshotStore {
       } catch {
         return Response.json({ result: "failed" });
       }
+      // A note that can't be kept never keeps the page from its snapshot.
+      const reads = Number(request.headers.get(READS_HEADER));
+      if (reads) await notePage(this.state.storage, reads, isStored(held) ? Number(versionOf(held)) : 0).catch(() => {});
       if (held === undefined) return Response.json({ result: "empty" });
       return Response.json(isStored(held) ? { result: "held", stored: held } : { result: "unreadable" });
     }
@@ -737,17 +752,17 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // it takes (ROUTES, round 2 of pull request 109, item 2):
 // - the app hostname (APP_ORIGIN's host; Access: the owner's email only) takes the owner's routes,
 //   GET /snapshot, GET /snapshot/digest, the reset (DELETE /snapshot), and the site's answers and
-//   enrollments (POST /answers, POST /devices);
+//   enrollments (POST /answers, POST /devices), and reads his calendar's sealed parcel (GET /calendar);
 // - the ingest hostname (INGEST_HOSTNAME; Access: the exporter's service token only) takes the exporter's
 //   routes, PUT /snapshot and its digest-only read-back GET /snapshot/digest, and the Pi's side of the
-//   answer queue (GET /answers, POST /answers/ack), with the same service token and publisher header;
+//   answer queue (GET /answers, POST /answers/ack), and his calendar (PUT /calendar), with the same service token and publisher header;
 // - a path outside a hostname's table is 404, a method outside it 405 (with Allow), before Access or the
 //   store is looked at;
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"] },
-  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/calendar": ["GET"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
 // 404 or 405.
@@ -803,8 +818,8 @@ async function askStore(env: Env, request: Request): Promise<StoreAnswer | null>
   }
 }
 
-async function readStored(env: Env): Promise<Stored | null> {
-  const r = await askStore(env, new Request("https://store/latest", { method: "GET" }));
+async function readStored(env: Env, reads?: number): Promise<Stored | null> {
+  const r = await askStore(env, new Request("https://store/latest", { method: "GET", headers: reads ? { [READS_HEADER]: String(reads) } : {} }));
   if (r?.result === "empty") return null;
   if (r?.result === "held" && isStored(r.stored)) return r.stored;
   if (r?.result === "unreadable") throw new Unavailable(`the stored snapshot is unreadable; ${RECOVER}`);
@@ -908,10 +923,12 @@ export type DataRoute =
   | "POST /answers"
   | "POST /devices"
   | "GET /outages"
+  | "GET /calendar"
+  | "PUT /calendar"
   | "GET /answers"
   | "POST /answers/ack";
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
-  if (route === "PUT /snapshot" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
+  if (route === "PUT /snapshot" || route === "PUT /calendar" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
@@ -922,8 +939,11 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const current = await readStored(env);
+  const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
+  const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
+  // Every build answers a 401 with "Sign in again", which reloads the page; Retry would not help it.
+  if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
   // The Worker's status for the app (pull request 109's follow-up, item 2): the held snapshot's time and
   // when the Worker received it, in headers beside the signed body (which may carry no other field), so
   // the app can tell its age and say when it is stale from the Worker's answer alone, whatever became of
@@ -1102,8 +1122,7 @@ async function getAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (after === null || [...params.keys()].some((k) => k !== "after") || params.getAll("after").length !== 1)
     return json(400, { error: "the query must be exactly after=<seq>, a whole number (0 for everything)" });
   const r = await askQueue(env, "/answers/list", { after, now: deps.now() });
-  // Never 8 before the app that reads it (the change that adds it lifts this): the site would fill with what no page shows.
-  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v < 8).join(",") });
+  if (r?.result === "entries" && Array.isArray(r.entries)) return json(200, r.entries, { [READS_HEADER]: READ_VERSIONS.filter((v) => v <= Number(r.reads)).join(",") });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be read");
 }
@@ -1127,6 +1146,39 @@ async function ackAnswers(request: Request, env: Env, deps: Deps): Promise<Respo
   if (r?.result === "ahead") return json(400, { error: "through is past the last entry queued", last: r.last });
   if (r?.result === "unreadable") throw new Unavailable(QUEUE_UNREADABLE);
   throw new Unavailable("the answer queue could not be written");
+}
+
+// His calendar's sealed parcel (./calendar.ts). PUT (ingest hostname, the exporter's service token and publisher
+// header): the link's signed upload. GET (app hostname, the owner): the parcel, for the device its header names.
+const askCalendar = async (env: Env, body?: Parcel) =>
+  askStore(env, new Request("https://store/calendar", body ? { method: "POST", body: JSON.stringify(body) } : {}));
+async function putCalendar(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("PUT /calendar", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may upload" });
+  const bytes = await readCapped(request, PARCEL_BYTES_MAX);
+  if (!bytes) return json(413, { error: "too large" });
+  const parsed = parseJson(bytes);
+  if (!parsed) return json(400, { error: "not JSON" });
+  const parcel = await readUpload(parsed.value, (await keyList(env.SNAPSHOT_PUBLIC_KEYS || "")) ?? [], deps.now(), SIGNATURE_REFUSED);
+  if ("error" in parcel) return json(parcel.status, { error: parcel.error });
+  const r = await askCalendar(env, parcel);
+  if (r?.result === "stored") return json(200, { stored: parcel.n });
+  // With the held one's number and time, neither a secret, so the link can step past them.
+  if (r?.result === "older") return json(409, { error: "not newer than the calendar held", n: r.n, at: r.at });
+  throw new Unavailable("the calendar could not be written");
+}
+async function getCalendar(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("GET /calendar", request, who, env, deps.now())) return json(403, { error: "not the owner" });
+  const device = request.headers.get(DEVICE_HEADER);
+  if (!isDeviceId(device)) return json(400, { error: `the ${DEVICE_HEADER} header must name this device` });
+  const r = await askCalendar(env);
+  if (r?.result !== "held") throw new Unavailable("the calendar could not be read");
+  const parcel = r.parcel as Parcel | null;
+  if (!parcel) return json(404, { error: "no calendar yet" });
+  return Object.hasOwn(parcel.keys, device) ? json(200, parcel) : json(410, { error: NOT_A_DEVICE });
 }
 
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
@@ -1227,6 +1279,7 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/devices") return await postQueue("devices", request, env, deps);
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
+        if (url.pathname === "/calendar") return role === "app" ? await getCalendar(request, env, deps) : await putCalendar(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });

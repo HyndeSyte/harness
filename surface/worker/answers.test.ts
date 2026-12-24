@@ -443,7 +443,7 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
     expect((await entriesOf(e)).length).toBe(1);
   });
 
-  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it; it doesn't name 8, which no app of his reads yet", async () => {
+  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it; it doesn't name 8 before a page of his reads it", async () => {
     at(0);
     const e = env();
     const r = await list(e, 0);
@@ -735,6 +735,46 @@ describe("snapshot version 7 in the store's order", () => {
     expect((await bodyOf(await put(e, v6(9)))).error).toBe(DOWNGRADE_V7);
     expect((await put(e, v7(3))).status).toBe(200);
     expect(held(e)).toMatchObject({ version: 7, live: 3 });
+  });
+
+  // Every pair of an app and this Worker, deployed in any order or put back: what goes up is always what the page reads.
+  test("8 is named only after a page that reads it; a page that can't is refused a stored 8 once, and then 8 isn't named until one can", async () => {
+    at(0);
+    const e = env();
+    const read = async (reads?: string) => {
+      const headers = { "cf-access-jwt-assertion": await ownerJwt(), ...(reads === undefined ? {} : { "x-surface-reads": reads }) };
+      return (await worker.fetch(new Request(`${APP}/snapshot`, { headers }), e)).status;
+    };
+    let live = 0;
+    // Cain's next upload, as his link and feed make it: version 8 only while the Worker names 8.
+    const upload = async () => {
+      const eight = (await list(e, 0)).headers.get("x-surface-reads")!.split(",").includes("8");
+      expect((await put(e, eight ? v8(++live) : v7(++live))).status).toBe(200);
+      return eight ? 8 : 7;
+    };
+    expect([await upload(), await read(), await read("7"), await upload()]).toEqual([7, 200, 200, 7]);   // an older app, or none yet
+    expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
+    for (const old of [undefined, "7", "x", "0"]) {
+      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // an old tab, or an older app put back
+      expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
+    }
+    // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
+    for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, 401, 7]);
+    expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
+    // The exporter's own reads say nothing about a page.
+    await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
+    expect(await upload()).toBe(8);
+  });
+
+  test("a note of what the page reads that can't be kept never keeps the page from its snapshot", async () => {
+    at(0);
+    let broken = false;
+    const map = new Map<string, unknown>();
+    const e = env({ get: async (k) => map.get(k), put: async (k, v) => { if (broken && k === "page:reads") throw new Error("full"); map.set(k, structuredClone(v)); } });
+    await put(e, v7(1));
+    broken = true;
+    const r = await worker.fetch(new Request(`${APP}/snapshot`, { headers: { "cf-access-jwt-assertion": await ownerJwt(), "x-surface-reads": "8" } }), e);
+    expect([r.status, (await list(e, 0)).headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
   });
 
   test("a version 8 whose overdue or put-off list isn't its shape is refused", async () => {
