@@ -193,7 +193,7 @@ WAITING = ("Not done: that device isn't cleared to change his calendar from his 
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked, "signs": a message with signed words has come from it (signs)}. "removed": the link said the device isn't added at his site. The row stays, so
+    words, "at": when it was asked}. That a device's page has signed its words is kept apart (signs). "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
     NEW message, asked at most once every ASK_REMOVED for that device."""
 
@@ -230,12 +230,16 @@ class Devices:
     def signs(self, device: str, seen: bool = False) -> bool:
         """Whether a message with signed words has come from this device. `seen`: one just did, from a listed
         device, and it is written down. From then on that device's page is one that signs, so a message of its
-        without signed words is no older page's: it is refused, never put on a card."""
-        row = self._row(device)
-        if seen and row.get("state") == "listed" and not row.get("signs"):
-            self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "signs": True}))
+        without signed words is no older page's: it is refused, never put on a card. The mark is a key of its
+        own (site_signs:<device>) that nothing here ever takes away: not a thumbs up taken off, a new ask, a
+        removal or a dropped row. Only a restore of the ledger from before it can lose it."""
+        key = f"site_signs:{device}"
+        if self.ledger.get_meta(key) is not None:
             return True
-        return row.get("signs") is True
+        if seen and self._row(device).get("state") == "listed":
+            self.ledger.set_meta(key, self.ledger.now().isoformat())
+            return True
+        return False
 
     def drop(self, device: str) -> None:
         with self.ledger.tx() as db:
@@ -298,16 +302,27 @@ class Devices:
             if self._thumbed(row):
                 with self.ledger.tx() as db:
                     self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**row, "state": "listed"}), db)
+                    self.ledger.set_meta(f"site_known:{s.device}", s.key, db)
                     self.ledger.event("site_device_listed", {"device": s.device}, db=db)
                 return True
-        # One such message at most every ASK_AGAIN, whatever the device: nothing can fill his DM with them.
-        last = self.ledger.get_meta("site_device_asked")
-        if last and now - datetime.fromisoformat(last) < ASK_AGAIN:
+        # One such message at most every ASK_AGAIN for a device (its own row's time), and one every ASK_AGAIN for
+        # all devices this App has never listed, together: nothing can fill his DM with them, and keys a stolen
+        # link makes up can't use up the turn of a device he gave his thumbs up before. (A device's very first ask
+        # shares the turn with made-up ones and can be delayed by them, never replaced.)
+        def recent(at) -> bool:
+            try:
+                return now - datetime.fromisoformat(at) < ASK_AGAIN
+            except (TypeError, ValueError):
+                return False
+        known = self.ledger.get_meta(f"site_known:{s.device}") == s.key
+        if (row.get("key") == s.key and row.get("state") == "asked" and recent(row.get("at"))) \
+                or (not known and recent(self.ledger.get_meta("site_device_asked"))):
             return False
         text = ask_text(s)
         sent = self.api.send(self.dm(), text)
         with self.ledger.tx() as db:
-            self.ledger.set_meta("site_device_asked", now.isoformat(), db)
+            if not known:
+                self.ledger.set_meta("site_device_asked", now.isoformat(), db)
             self.ledger.set_meta(f"site_device:{s.device}", json.dumps(
                 {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat()}), db)
             self.ledger.event("site_device_asked", {"device": s.device}, db=db)

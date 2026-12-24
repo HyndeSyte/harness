@@ -313,5 +313,26 @@ def test_a_device_that_has_signed_its_words_is_known_as_one_that_does(rig):
     d.thumbs_up()
     assert devices.cleared(s) and not devices.signs(dev.id)
     assert devices.signs(dev.id, seen=True) and devices.signs(dev.id) and devices.cleared(s)
-    devices.removed(dev.id)                                             # the mark stays with the row
+    # The mark is its own: a removal, his thumbs up taken off (the row dropped) and a new ask all leave it.
+    devices.removed(dev.id)
     assert devices.signs(dev.id) and devices.is_removed(dev.id)
+    devices.drop(dev.id)
+    assert devices.signs(dev.id)
+    ledger.set_meta("site_device_asked", (NOW - timedelta(hours=1)).isoformat())
+    assert not devices.cleared(s) and devices.signs(dev.id)
+
+
+def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
+    ledger, d, devices = rig
+    mine, s = Device(0x1D0C5), None
+    s = site_words.read(mine.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    d.reacted.clear()                                                   # his thumbs up is lost
+    ledger.set_meta("site_device_asked", (NOW - timedelta(hours=1)).isoformat())
+    made_up = site_words.read(Device(0x2222).proof(), NOW)
+    assert not devices.cleared(made_up) and len(d.sent) == 2            # a made-up key takes the shared turn
+    assert not devices.cleared(site_words.read(Device(0x3333).proof(), NOW)) and len(d.sent) == 2   # the next waits
+    assert not devices.cleared(s) and len(d.sent) == 3                  # his own device is asked all the same
+    assert not devices.cleared(s) and len(d.sent) == 3                  # and once only within the ten minutes
