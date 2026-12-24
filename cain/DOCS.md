@@ -302,12 +302,17 @@ An upload that fails is tried again after 30 seconds, then less often, up to eve
 changes. One message reaches you, and one line Cain, when none has gone through for 10 minutes or the device list can't
 be read for that long; from 9 PM to 9 AM yours waits for the morning. When the one that failed leaves out a device the
 site's parcel is, or may be, sealed for, it comes at once, at night too, and over an earlier
-one. With that note damaged it comes for a device removed or lapsed since the link started, and whenever the parcel for
-no device is the one that failed, since a device may have gone while Cain was down. It clears with the next upload
-the site takes; while the device list can't be read, only the removal is over then, and no new message comes. Until the
+one. With that note damaged it comes for a device removed or lapsed since the link started; and whenever the parcel for
+no device is the one that failed, since a device may have gone while Cain was down, though none is known to have: that
+one says it can't be told whether a device that left your list can still open the calendar, not that one can. A removal's
+message stays the standing one over a late update, so it never waits for the morning. It clears with the next upload
+the site takes; while the device list can't be read, only the removal is over then, and no new message comes. A device
+file that can't be read at all counts as a list that can't be read, whoever the site's calendar is for. Until the
 site has taken its first calendar, a removed device, no answer, or a site that isn't ready raises nothing; one that
-refuses it, or answers with an error of its own, is told by day. A first one that may have landed, its answer lost,
-counts as taken for a removed device. The log says each reason once. (surface/README.md, His calendar.)
+refuses it, or answers with an error of its own, is told by day, and holds none. A first one that may have landed, its
+answer lost, counts as taken for a removed device, and as late after 10 minutes with no answer; so does a note Cain
+0.35.21 left (who it was for, no number), until the site answers that it takes no calendar. That answer doesn't
+end a first one noted as maybe there: a site put back to an older version still holds it. The log says each reason once. (surface/README.md, His calendar.)
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
