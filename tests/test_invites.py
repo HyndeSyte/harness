@@ -1,6 +1,7 @@
 """His Yes, Maybe or No to an invitation, from his site (invites.py), seen from the other side: whoever invited
 him gets one mail for one tap, never two, and never one he didn't tap for. Google is a fake that mails whoever invited
 him when his answer changes. All names are invented."""
+import hashlib
 import json
 import re
 import secrets
@@ -13,6 +14,8 @@ import pytest
 
 from harness import caldav, google_cal, handover, invites, site_days, site_taps
 from harness.net import HttpResponse, TransportError
+from harness.sync_model import PERSONAL
+from harness.vault import Vault
 from test_site_words import Device
 from test_sync_engine import (ADDRESS, APP_PASSWORD, APPLE_ID, FAMILY_URL, KEY, START, TOKEN, TOMORROW, TZ, UTC,  # noqa: F401
                               FakeGoogle, FlakyICloud, at, tick, timed, w)
@@ -99,16 +102,16 @@ def words(got):
 
 def anew(w):
     """The App started again."""
-    w.e.invites = w.e.site.invites = invites.Invites(w.e, lambda: w.on)
+    w.e.invites = w.e.site.invites = invites.Invites(w.e, lambda: w.on, w.vault.mark)
     w.door = Door(w, w.e.invites)
 
 
 @pytest.fixture
-def site(w, monkeypatch):  # noqa: F811
+def site(w, monkeypatch, tmp_path):  # noqa: F811
     g = Google()
     w.g = w.gc.transport = g
-    w.sent, w.on = [], True
-    w.e.invites = invites.Invites(w.e, lambda: w.on)
+    w.sent, w.on, w.vault = [], True, Vault(str(tmp_path / "secrets.json"))
+    w.e.invites = invites.Invites(w.e, lambda: w.on, w.vault.mark)
     w.door = Door(w, w.e.invites)
     w.e.site = site_days.SiteDays(w.e, lambda b: w.sent.append(json.loads(json.dumps(b))), spawn=lambda job: job(),
                                   invites=w.e.invites)
@@ -404,14 +407,71 @@ def test_a_series_written_another_way_is_still_the_same(site):
     assert w.door.take(t)[0] == "sending" and w.g.mails == [("weekly1", "accepted")]
 
 
-@pytest.mark.parametrize("what", ["his addresses", "the calendar"])
+def test_a_mark_gives_no_address_away_and_a_new_secret_makes_new_ones(site):
+    """An address that someone guesses can't be tried against what his site holds."""
+    w = site
+    f, q = (shown(w, "Weekly")[0]["i"][x] for x in ("f", "q"))
+    guesses = [SAM, "sender\n" + SAM, "site-days\nsender\n" + SAM]
+    assert f not in [hashlib.sha256(g.encode()).hexdigest()[:24] for g in guesses] + [site_days._name(g) for g in guesses]
+    old = tapped(w, "yes", "all", event=shown(w, "Weekly")[0])
+    w.vault.reset()
+    assert w.door.take(old) == ("nothing", site_taps.NO_THING) and w.g.mails == []     # a tap from before isn't sent
+    w.g.edit("dinner1", description="x")
+    tick(w, 60, 2)
+    day = shown(w, "Weekly")[0]
+    assert len({f, q, day["i"]["f"], day["i"]["q"]}) == 4 and tap(w, "yes", "all", event=day)[0] == "sending"
+
+
+def test_the_marks_are_the_same_from_the_store_and_from_the_read_before_the_write(site):
+    w = site
+    w.g.edit("weekly1", recurrence=["RRULE:FREQ=DAILY;COUNT=3", "EXDATE;TZID=America/New_York:20270101T090000"])
+    tick(w, 60, 2)
+    rows, day, marks_of = w.e.store.source(PERSONAL), shown(w, "Weekly")[0], lambda e: w.e.invites._marks(e, "recurrence" in e)
+    for eid, title in (("dinner1", "Team dinner"), ("weekly1", "Weekly")):
+        kind, read = w.gc.look(ADDRESS, eid)
+        marks = marks_of(json.loads(rows[eid].raw))
+        assert kind == "ok" and marks_of(read) == marks == tuple(shown(w, title)[0]["i"].get(k, "") for k in ("f", "q"))
+        other = {**read, "organizer": {"email": " " + SAM.upper()}, **({"recurrence": [
+            "EXDATE;TZID=America/New_York:20270101T090000", "RRULE:COUNT=3; FREQ=daily"]} if "recurrence" in read else {})}
+        assert marks_of(other) == marks                     # written another way, and still the same
+    base = w.g.events["weekly1"]
+    _, one = w.gc.look(ADDRESS, "weekly1_" + next(s.inst for s in w.e.last_sources.values() if s.ext_id == "weekly1"))
+    assert marks_of(one)[0] == day["i"]["f"]                # a day's sender is its series'
+    assert len({marks_of({**base, x: {**base[x], "timeZone": "Europe/Paris"}})[1] for x in ("start", "end")} | {day["i"]["q"]}) == 3
+
+
+@pytest.mark.parametrize("what", ["its hours", "its sender"])
+@pytest.mark.parametrize("when", ["the sync has read it", "the sync hasn't"])
+def test_every_one_is_never_taken_from_a_day_changed_on_its_own(site, when, what):
+    """The page offers only "This one" there. A tap for all of them, made up with its series' mark or its own, goes nowhere."""
+    w = site
+    first, second = shown(w, "Weekly")[:2]
+    inst = next(s.inst for s in sorted(w.e.last_sources.values(), key=lambda s: str(s.start)) if s.ext_id == "weekly1")
+    _, day = w.gc.look(ADDRESS, f"weekly1_{inst}")
+    day = {**day, "end": {**day["end"], "dateTime": (google_cal._when(day["end"]) + timedelta(hours=1)).isoformat()}} \
+        if what == "its hours" else {**day, "organizer": {"email": "other@example.com", "displayName": "Sam Lee"}}
+    w.g.put({**day, "originalStartTime": day["start"]})
+    if when == "the sync has read it":
+        tick(w, 60, 2)
+        own = next(e for e in shown(w, "Weekly") if e["s"] == first["s"])
+        assert own["i"]["one"] and "q" not in own["i"]
+        first = {**own, "r": True, "i": {**{k: v for k, v in own["i"].items() if k != "one"}, "q": second["i"]["q"]}}
+        assert w.e.invites.find(page(first, "all")[0]) is None           # so no signature over anything can stand for it
+    for q, word in ((second["i"]["q"], "refused" if when == "the sync hasn't" else "nothing"), (w.e.invites._marks(day, True)[1], "nothing")):
+        first["i"]["q"] = q
+        assert tap(w, "yes", "all", event=first)[0] == word and w.g.mails == [] and w.g.patches == 0
+        w.clock.advance(seconds=1)
+    assert tap(w, "yes", "all", event=second)[0] == "sending"
+
+
+@pytest.mark.parametrize("what", ["his other addresses", "this calendar's"])
 def test_what_cant_be_read_after_the_claim_is_answered_at_once(site, monkeypatch, what):
     w = site
     claim = w.e.invites.claim
 
     def then(tap, db):
         got = claim(tap, db)
-        if what == "the calendar":
+        if what == "this calendar's":
             monkeypatch.setattr(w.e, "address_fn", lambda: 1 / 0)
         else:
             w.e.invites.me = lambda: 1 / 0
@@ -419,6 +479,13 @@ def test_what_cant_be_read_after_the_claim_is_answered_at_once(site, monkeypatch
     monkeypatch.setattr(w.e.invites, "claim", then)
     assert tap(w, "yes") == words(invites.NOT_WRITTEN)
     assert w.e.invites._rows() == {} and w.g.patches == 0               # so nothing stands in the way of his next tap
+
+
+def test_a_secret_that_cant_be_read_sends_nothing(site, monkeypatch):
+    w = site
+    t, claim = tapped(w, "yes"), w.e.invites.claim
+    monkeypatch.setattr(w.e.invites, "claim", lambda *a: (claim(*a), setattr(w.e.invites, "mark", lambda *x: open("/none/such")))[0])
+    assert w.door.take(t) == words(invites.CHANGED) and w.e.invites._rows() == {} and w.g.patches == 0
 
 
 @pytest.mark.parametrize("zone", ["Not/A_Zone", "", 7])
@@ -582,7 +649,7 @@ def test_only_another_persons_invitation_has_buttons(site, made):
 def beside(w, then):
     """`then`, right after the App first read the event for a tap: another tap or another delivery, at that very moment,
     in an App of its own over the same ledger, so nothing but the ledger can keep them apart."""
-    other, look, got = Door(w, invites.Invites(w.e, lambda: w.on)), w.gc.look, []
+    other, look, got = Door(w, invites.Invites(w.e, lambda: w.on, w.vault.mark)), w.gc.look, []
 
     def first(*a):
         w.gc.look = look

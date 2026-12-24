@@ -120,33 +120,32 @@ def _who(event: dict) -> str:
     return _line(str((event.get("organizer") or {}).get("displayName") or ""), 80)
 
 
-def _sender(e: dict) -> str:
-    """The sender's address as a mark, so that his page has something to sign and never the address."""
-    return _name("sender\n" + _mail(e, "organizer"))
-
-
-def _series(e: dict) -> str:
-    """Which days a series has, as a mark: its rule, the days added and left out, its first day, hours and zone."""
-    return _name("series\n" + json.dumps([sorted(map(str, e.get("recurrence") or [])), *_span(_when(e["start"]), _when(e["end"])),
-                                          str(e["start"].get("timeZone") or "")]))
+def _series(e: dict) -> list:
+    """How a series repeats, however Google writes it."""
+    rule = sorted(sorted(re.split("[;:]", "".join(str(r).upper().split()))) for r in e.get("recurrence") or [])
+    return [rule, *_span(_when(e["start"]), _when(e["end"])), *(str(e[x].get("timeZone") or "") for x in ("start", "end"))]
 
 
 def _seen(e: dict) -> tuple[str, ...]:
     """What his page has of the event Google has now, as the sync (sync_read.py) and the days (site_days.py) make it."""
     title = " ".join(str(e.get("summary") or "").split())[:ical.MAX_SUMMARY]
     return (_line(title, TITLE_MAX) or "(no title)", *_span(_when(e["start"]), _when(e["end"])),
-            _line(str(e.get("location") or "").strip(), PLACE_MAX), _who(e), _sender(e))
+            _line(str(e.get("location") or "").strip(), PLACE_MAX), _who(e), _mail(e, "organizer"))
 
 
 class Invites:
     """invite:<the event's or its series' id> in the ledger's meta is the last tap for it. Taps come in the controller's one
     thread (site_taps.Kind), `look` in the sync's: each write of a row is made only while the row is as it was read."""
 
-    def __init__(self, sync, on: Callable[[], bool]):
+    def __init__(self, sync, on: Callable[[], bool], mark: Callable[..., str]):
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
-        self.on = on
+        self.on, self.mark = on, mark
         self._looked: datetime | None = None
         self.me: Callable[[], set] = lambda: set()       # his other addresses; set by the caller
+
+    def _marks(self, e: dict, every: bool) -> tuple[str, str]:
+        """What a tap signs unseen: the sender's address and, for every one, how it repeats."""
+        return self.mark("sender", _mail(e, "organizer")), self.mark("series", _series(e)) if every else ""
 
     def _mine(self) -> set:
         """Every address of his, the one of this calendar too."""
@@ -200,7 +199,7 @@ class Invites:
                 return None
             base, _, e = got
             whole = bool(e.get("recurrence"))     # a day like the rest of its series, not one changed on its own
-            out = {"a": SAID.get(src.partstat.upper(), "none"), "f": _sender(e), **({"q": _series(e)} if whole else {})}
+            out = {"a": SAID.get(src.partstat.upper(), "none"), **{k: v for k, v in zip("fq", self._marks(e, whole)) if v}}
             who = _who(e)
             if who:
                 out["o"] = who
@@ -245,7 +244,7 @@ class Invites:
             return None
         _, _, scope, src, e = got
         return Offer(strings(_line(src.title, TITLE_MAX) or "(no title)", *_span(src.start, src.end), _line(src.location, PLACE_MAX),
-                             _who(e), _sender(e), _series(e) if scope == "all" else "", scope, bool(e.get("recurrence"))), frozenset(ANSWERS))
+                             _who(e), *self._marks(e, scope == "all"), scope, bool(e.get("recurrence"))), frozenset(ANSWERS))
 
     def claim(self, tap: Tap, db) -> Word | str:
         got, now = self._event(tap.id), self.ledger.now()
@@ -289,17 +288,16 @@ class Invites:
             return None                          # it changed this moment: looked at again
         return NOT_WRITTEN
 
-    @staticmethod
-    def _as_shown(row: dict, shown: str, day: dict, e: dict, mine: set) -> bool:
+    def _as_shown(self, row: dict, shown: str, day: dict, e: dict, mine: set) -> bool:
         """Whether both events, read just now, still are what he signed (`shown`): `day` the one his page had, `e` what the
         answer goes on, the same one or its series."""
         every = row["scope"] == "all"
         try:
             (title, _, _, *rest), (its, _, _, *others) = _seen(day), _seen(e)      # the times of a series are in its mark
             return _guest(day, mine) and _guest(e, mine) and bool(e.get("recurrence")) == every \
-                and digest(strings(*_seen(day), _series(e) if every else "", row["scope"], row["whole"])) == shown \
+                and digest(strings(*_seen(day)[:-1], *self._marks(e, every), row["scope"], row["whole"])) == shown \
                 and (title, rest) == (its, others) and (not every or day.get("recurringEventId") == row["base"])
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except Exception:                        # noqa: BLE001
             return False                         # it can't be read, so nobody knows that it is
 
     def _mark(self, shown: str, row: dict, stands: Callable[[], str]) -> tuple[Word, dict]:

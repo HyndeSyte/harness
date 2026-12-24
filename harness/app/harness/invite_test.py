@@ -83,6 +83,9 @@ SAYS = {
 class Stop(Exception):
     """Ends the test; its word is a key of NOT_RUN."""
 
+    def __init__(self, why):
+        self.why = why
+
 
 class Transport(CalDavTransport):
     """His iCloud, with two methods more, and no write but inside the test's own calendar."""
@@ -177,8 +180,8 @@ class Cloud:
                 if _his(read(n, "HEADER]"), gmail, asked):
                     for part in read(n, "]<0.262144>").walk():
                         lines = _lines(part.get_payload(decode=True) or b"") if part.get_content_type() == "text/calendar" else ()
-                        if "method:reply" in lines and f"uid:{uid}" in lines:
-                            said.add(_says(lines, gmail, self.mine))
+                        if "method:reply" in lines and f"uid:{uid.lower()}" in lines:
+                            said.add(_says([x for x in lines if x.endswith(":mailto:" + gmail.lower())], gmail, set()))
         return next((s for s in ("yes", "name", "guests") if s in said), "untold")
 
 
@@ -229,7 +232,7 @@ class InviteTest:
 
     def _keyed(self, *what) -> str:
         """An address kept without holding it, nor a hash that a guess could find: his Google key is in it."""
-        return hashlib.sha256(json.dumps([self.google.key(), what], sort_keys=True).encode()).hexdigest()
+        return self.sync.invites.mark("test", hashlib.sha256(self.google.key().encode()).hexdigest(), what)
 
     def _others(self, e: dict) -> str:
         """Every other guest's entry on Google's copy."""
@@ -253,7 +256,7 @@ class InviteTest:
             with deadline(40):
                 self.cloud.ready(gmail)
         except (Stop, TransportError) as e:
-            return "refused", f"No card was sent: {NOT_RUN[str(e) if isinstance(e, Stop) else 'unread']}."
+            return "refused", f"No card was sent: {NOT_RUN[e.why if isinstance(e, Stop) else 'unread']}."
         ident = uuid.uuid4().hex[:12]
         with self.ledger.tx() as db:
             run = choices.mint(self.ledger, kind="invite_test", target=f"run {ident}", chat_id=chat_id, ttl_s=CARD_S, db=db)
@@ -305,7 +308,7 @@ class InviteTest:
                 getattr(self, "_" + row["step"])(row, now, now - datetime.fromisoformat(row["at"]))
         except Stop as e:
             if row["step"] != "clean":           # while cleaning up it only goes on trying
-                self._end(self._row(), str(e))
+                self._end(self._row(), e.why)
         except Exception as e:                   # noqa: BLE001: tried again until the step's time is up
             log.warning("the invitation test: %s in step %s", type(e).__name__, row.get("step"))
             if row.get("step") not in (None, "clean") and now - datetime.fromisoformat(row["at"]) >= STEP + timedelta(minutes=2):

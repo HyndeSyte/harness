@@ -1976,13 +1976,13 @@ sync's own test event, not a drive that is only planned, and not an event cut fo
 stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
 when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
 
-## Answering an invitation from your site (0.29.13)
+## Answering an invitation from your site (0.29.14, the live test and the marks 0.29.15)
 
 An event someone else invited you to can carry what your site needs for Yes, Maybe and No: your answer now, who sent it,
 and how your last tap went. It carries nothing of it, and your site shows no buttons, until one live test has passed. The
 `invitations` option, on `off`, takes the buttons away.
 
-**The live test (0.29.14).** Google says a program's own account may change a guest's answer, but not plainly that
+**The live test (0.29.15).** Google says a program's own account may change a guest's answer, but not plainly that
 whoever invited you is then told. So one live test settles both, and it runs only on your tap. Cain asks for the card
 (`keeper.sh fastpath invite-test`). The card names the two addresses, both yours: your iCloud invites your Gmail to
 "Test, ignore", ten days ahead at 3:00 AM, shown as free, on a calendar made for the test. Harness answers Maybe, reads
@@ -2006,12 +2006,16 @@ that doesn't say who made it.
 
 One tap is one answer to one event. Your device's signature covers the event, your answer and what the page showed of
 it (title, hours, place, who sent it, "This one" or "Every one"). It covers two marks too, which your page doesn't show:
-one for the sender's address and, for "Every one", one for which days the series has. So nothing on the way can turn a No into a Yes or put
+one for the sender's address and, for "Every one", one for how the series repeats: its rule with the days added and left
+out, its first day, hours and time zones. Days that the sender moved on their own aren't in it. Both are made with a secret
+that only Harness has, kept with its keys and sent nowhere, so nobody who saw a mark could try addresses against it. The
+secret is made at its first use, and a reset of the settings forgets it. When it changes, every mark changes with it: a tap
+made on the page before that is refused as changed, and your page has the new marks with the next days it gets. So nothing on the way can turn a No into a Yes or put
 another title over it. The tap is written down before Google is asked, and an answer Google may have taken is never sent
 again. While an answer to an event, or to any day of its series, is still on its way, another tap for it isn't taken. A
 tap over 5 minutes old isn't taken. A repeating event asks "This one" or "Every one", and only what you chose is
 answered. Harness reads the event again right before: if its title, hours, place or sender isn't what your page showed, if a series
-you answer whole has other days now, if it was
+you answer whole repeats another way now, if it was
 called off, or if it already has that answer, nothing is sent and you hear why. Google takes the answer only for the very
 version Harness read, so a change in that last moment stops it too.
 

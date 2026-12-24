@@ -29,10 +29,11 @@ class World:
     def __init__(self, ledger, clock, **x):
         self.ledger, self.clock, self.x, self.cals, self.events, self.wrote, self.mail = ledger, clock, x, {}, {}, [], "untold"
         self.client = caldav.FamilyCalDav(self, lambda: ("id@example.net", "pass-word", ROOT + "/7/calendars/fam/"))
-        self.key, self.me = "key", ME
+        self.key, self.me, self.secret = "key", ME, "own"
         self.gc = google_cal.GoogleCalendar(SimpleNamespace(request=self.google), lambda: self.key, clock)
         self.gc._access = lambda: ("token", None)
-        self.sync = SimpleNamespace(ledger=ledger, google=self.gc, address_fn=lambda: self.me, tz="America/Chicago")
+        self.sync = SimpleNamespace(ledger=ledger, google=self.gc, address_fn=lambda: self.me, tz="America/Chicago",
+                                    invites=SimpleNamespace(mark=lambda *what: json.dumps([self.secret, hash(json.dumps(what))])))
         self.start()
 
     def start(self):
@@ -204,7 +205,9 @@ def test_a_whole_yes_is_the_proof_and_nothing_is_left(world, caplog):
     ({"copy": ("PARTSTAT=ACCEPTED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=NEEDS-ACTION",
                "PARTSTAT=DECLINED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=TENTATIVE")}, "another guest's entry", "no"),
     ({"mine": ["id@example.net", HOST, "alias@me.com"], "copy": ("PARTSTAT=ACCEPTED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=NEEDS-ACTION",
-               "CN=A:MAILTO:Alias@me.com\r\nATTENDEE;PARTSTAT=TENTATIVE")}, "It works", "yes"),       # himself, by another of his addresses
+               "CN=A;PARTSTAT=ACCEPTED:MAILTO:Alias@me.com\r\nATTENDEE;PARTSTAT=TENTATIVE")}, "It works", "yes"),    # himself, by another address
+    ({"copy": (";PARTSTAT=ACCEPTED:mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=NEEDS-ACTION",
+               ":mailto:" + HOST + "\r\nATTENDEE;PARTSTAT=TENTATIVE")}, "It works", "yes"),       # with no word on him
     ({"host": {"responseStatus": "declined"}}, "another guest's entry", "no")])
 def test_what_each_result_says(world, x, says, proof):
     w = world(**x)
@@ -279,7 +282,7 @@ def test_a_meeting_that_goes_on_changing_ends_the_test(world):
     assert "went on changing" in w.run() and w.wrote.count("PATCH") == 3 and w.proof() is None and not w.cals
 
 
-@pytest.mark.parametrize("which", ["gmail", "icloud", "key"])
+@pytest.mark.parametrize("which", ["gmail", "icloud", "key", "secret"])
 @pytest.mark.parametrize("turns", [0, 1, 2, 3])
 def test_it_runs_only_between_the_two_addresses_the_card_named(world, which, turns):
     """Changed before the tap, before the answer, before it is read back, and before the other side is read."""
@@ -291,6 +294,8 @@ def test_it_runs_only_between_the_two_addresses_the_card_named(world, which, tur
             w.me = "other@example.com"
         elif which == "key":
             w.key = "another"
+        elif which == "secret":
+            w.secret = "another"
         else:
             w.x["mine"] = ["else@icloud.com"]
     w.t.offer(OWNER)
@@ -463,6 +468,9 @@ def test_only_the_mail_of_this_very_run_counts(world, clock):
     assert cloud.mailed(ME, UID, asked, Box(*stale)) == cloud.mailed(ME, UID, asked, Box()) == "untold"
     assert cloud.mailed(ME, UID, asked, Box(*stale, true)) == "yes"
     assert cloud.mailed(ME, UID, asked, Box(*stale, answer(after, his=f'PARTSTAT=TENTATIVE;SENT-BY="mailto:a@b.org":mailto:{ME}'))) == "name"
+    assert cloud.mailed(ME, UID.upper(), asked, Box(true)) == cloud.mailed(ME, UID, asked, Box(answer(after, uid=UID.upper()))) == "yes"
+    both = answer(after, his=f"PARTSTAT=TENTATIVE:mailto:{ME}\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:x@example.org")
+    assert cloud.mailed(ME, UID, asked, Box(both)) == "yes"              # his own line only: a reply has no word on others
     others = Box(answer(after, HOST), answer(after, "x@example.org"), answer(before))
     assert cloud.mailed(ME.upper(), UID, asked, Box(true)) == "yes" and cloud.mailed(ME, UID, asked, others) == "untold"
     assert others.opened == []                                           # nobody else's mail is opened, nor an old one
