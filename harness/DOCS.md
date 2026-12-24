@@ -1979,9 +1979,19 @@ when there are none. Work's stretches are cut to the days in the message, by the
 ## Answering an invitation from your site (0.29.13)
 
 An event someone else invited you to can carry what your site needs for Yes, Maybe and No: your answer now, who sent it,
-and how your last tap went. It carries nothing of it, and your site shows no buttons, until a live test has passed; that
-test comes with the next version. Google says a program's own account may change a guest's answer, but not plainly that
-whoever invited you is then told, so the test settles both. The `invitations` option, on `off`, takes the buttons away.
+and how your last tap went. It carries nothing of it, and your site shows no buttons, until one live test has passed. The
+`invitations` option, on `off`, takes the buttons away.
+
+**The live test (0.29.14).** Google says a program's own account may change a guest's answer, but not plainly that
+whoever invited you is then told. So one live test settles both, and it runs only on your tap. Cain asks for the card
+(`keeper.sh fastpath invite-test`). The card names the two addresses, both yours: your iCloud invites your Gmail to
+"Test, ignore", ten days ahead at 3:00 AM, shown as free, on a calendar made for the test. Harness answers Maybe, reads
+the answer on your Gmail calendar and on iCloud's own copy, and deletes the meeting and its calendar. If iCloud's copy
+shows nothing after 10 minutes, it looks in your iCloud inbox for that one email, read-only, and reads only who sent
+it. Only "the answer is there, and it came in your name" turns the buttons on, at once; a plain no turns them off, and
+a test that couldn't finish changes nothing. If Harness stops in the middle, it cleans up when it starts again. What it
+can't delete within half an hour it tells you, and goes on trying. The log says the result, never an address. A second
+run needs a second card; while one card waits, no other is sent.
 
 Once it has passed, a tap on your site changes only your own answer on the event, only if the event is still as Harness
 read it, and Google emails whoever invited you. 20 answers a day at most. Harness's Google key could change your answers

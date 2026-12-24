@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.14
+
+- **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card.
+- **This is looser than before:** once the test works, a tap on your site has Harness email your answer to whoever invited you. The `invitations` setting, on `off`, stops all of it.
+
 ## 0.29.13
 
 - **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
