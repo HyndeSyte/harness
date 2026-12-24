@@ -1,16 +1,18 @@
 // His calendar for his site, the link's side (link/calendar.ts and its seams in link/site.ts and link/main.ts): sealed
-// for the devices he has added, never on disk, never in the log, a removed device out at once. A fake Worker that checks
-// what the real one does; made-up values only.
+// for the devices he has added, never on disk, never in the log, a removed device out at once. The site's end is the
+// Worker's own code for an upload and for the store (surface/worker/src/calendar.ts); made-up values only.
 import { expect, test } from "bun:test";
-import { generateKeyPairSync, sign, verify } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DaysAhead, openCalendar, type Parcel, parcelBytes, parcelProblem, replaces } from "../rootfs/opt/cain/surface/shared/calendar";
+import { type DaysAhead, openCalendar, type Parcel } from "../rootfs/opt/cain/surface/shared/calendar";
 import { makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/talk";
 import { bodyMax, CALENDAR_BODY, RETRY_MS, SiteCalendar } from "../rootfs/opt/cain/link/calendar";
 import { SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
 import { ROOT_ROUTES, CAIN_ROUTES, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
+import { keyIdOf } from "../rootfs/opt/cain/feed/side";
+import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
@@ -28,24 +30,27 @@ async function setup() {
   const t = { now: NOW };
   const logs: string[] = [];
   const pair = generateKeyPairSync("ed25519");
+  const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const list = [{ id: keyIdOf(pem), raw: new Uint8Array(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32)), retired: false }];
+  const kept = new Map<string, unknown>();
+  const state = { storage: { get: async (k: string) => kept.get(k), put: async (k: string, v: unknown) => void kept.set(k, v), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <T,>(f: () => Promise<T>) => f() };
   const w = { held: null as Parcel | null, puts: [] as Parcel[], down: 0 as number, gate: null as Promise<void> | null, signer: true };
   const fetch = async (url: any, init: any) => {
     if (new URL(String(url)).pathname !== "/calendar") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
     expect([init.method, init.redirect, init.headers["x-surface-publisher"]]).toEqual(["PUT", "manual", "fake-publisher"]);
-    const { parcel, key_id, sig } = JSON.parse(init.body);
-    expect(parcelProblem(parcel)).toBeNull();
-    expect(verify(null, parcelBytes(parcel, key_id), pair.publicKey, Buffer.from(sig, "base64"))).toBe(true);
+    const parcel = await readUpload(JSON.parse(init.body), list, t.now, "signature");
+    if ("error" in parcel) return Response.json(parcel, { status: parcel.status });
     w.puts.push(parcel);
     if (w.gate) await w.gate;
     if (w.down) return Response.json({ error: "x" }, { status: w.down });
-    if (!replaces(parcel, w.held)) return Response.json({ error: "older" }, { status: 409 });
-    w.held = parcel;
-    return Response.json({ stored: parcel.n });
+    const { result } = (await (await calendarFetch(state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string };
+    if (result === "stored") w.held = parcel;
+    return Response.json({ result }, { status: result === "stored" ? 200 : 409 });
   };
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const log = (l: string) => { logs.push(l); };
   const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: () => store.talk.key(store.talkLive()),
-    signer: () => (w.signer ? { key_id: "0123456789abcdef", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null) });
+    signer: () => (w.signer ? { key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") } : null) });
   const calendar = make();
   const site = new SiteAnswers({ link: r.link as any, load: () => r.state(), store, now: () => t.now, fetch: fetch as any, tokens, log, calendar });
   store.markLive(t.now); store.markTalkLive(t.now);
