@@ -1,4 +1,4 @@
-// Late cloud jobs (Cain 0.35.10): a Build or an install that hangs, or ends with nobody dealing with it, is
+// Late cloud jobs (Cain 0.35.11): a Build or an install that hangs, or ends with nobody dealing with it, is
 // said once to Cain, then once to the owner. The one sign read is the file Cain keeps in /data/jobs for each run
 // (cse_<id>, "build | <title>" or "ship | <title>"): he writes it at the start and deletes it once he has dealt
 // with the end, so a file still there is a job still open. No hold, record or start log is read.
@@ -8,7 +8,7 @@ import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, r
 import { join } from "node:path";
 
 const MIN = 60_000;
-export const BUILD_MS = 240 * MIN;    // the longest real one took 229 minutes, his part included (Dec 9 to 23)
+export const BUILD_MS = 240 * MIN;    // the longest real one took 229 minutes, his part included
 export const INSTALL_MS = 90 * MIN;   // the longest real one took 54
 export const OWNER_MS = 120 * MIN;    // Cain's time to deal with it before the owner hears
 const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
