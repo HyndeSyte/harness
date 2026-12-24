@@ -6,12 +6,13 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
 import { AnsweringProvider, useAnswering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventDrive, eventPath, eventWhen, homeRow, isStreet, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
+import { awayLine, calendarNotice, clash, dayHeading, dayOf, directions, entries, eventAt, eventDrive, eventPath, eventWhen, homeRow, isStreet, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
-import { makeDays, makeFixture } from "../src/dev/fixture";
+import { makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
+import { makeDays } from "./fixtures/days";
 
 // His calendar on the site: what a parcel becomes on the page and on Home, what each fault says, and that this
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
@@ -303,14 +304,6 @@ describe("the page", () => {
     const work = screen.getByTestId(`event-work:${at(5, 13)}`);
     expect([work.tagName, work.getAttribute("role"), work.firstElementChild!.textContent]).toEqual(["DIV", null, "1:00 PM to 2:00, Work"]);
     expect(work.textContent).toContain("Work");
-  });
-
-  test("something that lasts days says which day this is", () => {
-    const d = daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" }), ev("one", "2027-01-05", "2027-01-06")]);
-    const day = dayOf(d, entries(d), "2027-01-05")!;
-    expect(day.list.map((e) => dayCount(e, day))).toEqual(["Day 2 of 4", null]);
-    show(d);
-    expect(screen.getAllByTestId("event-trip").map((n) => n.getAttribute("aria-label"))).toEqual(["All day, Lake trip. Day 2 of 4", "All day, Lake trip. Day 3 of 4"]);
   });
 
   test("an event opens its own sheet: when, the drive, where, and Directions only for a street; it offers no change", () => {

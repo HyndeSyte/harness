@@ -1,7 +1,7 @@
 // The calendar's pieces: one day's lines. What is on now, next, clashing or Family is a word, never a look alone.
 import { useContext, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import { clash, dayCount, leaveLine, mark, opens, over, spoken, times, type Day, type Entry } from "../calendar";
+import { clash, leaveLine, mark, opens, over, spoken, times, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
@@ -26,7 +26,7 @@ function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | 
   const theme = useTheme();
   const scale = useContext(FontScale);
   const [at, to] = times(e, day);
-  const [on, count, leave, both] = [mark(e, day, next, now), dayCount(e, day), leaveLine(e, now, day), clash(e, day)];
+  const [on, leave, both] = [mark(e, day, next, now), leaveLine(e, now, day), clash(e, day)];
   const up = e === next;
   // With large text the time stands over the title, so neither is squeezed.
   const tall = scale > 1.2;
@@ -56,7 +56,6 @@ function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | 
           </T>
           {e.family ? <Family /> : null}
         </View>
-        {count ? <T variant="subhead">{count}</T> : null}
         {leave ? (
           <View style={styles.leave}>
             <Icon name="vehicles" size={18} color={theme.muted} />

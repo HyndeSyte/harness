@@ -155,12 +155,6 @@ export function clash(e: Entry, d: Day): string | null {
   const o = hit.find((x) => x.to > e.from) ?? hit.pop();
   return o ? `${o.to > e.from ? "Starts" : "Time to leave is"} before ${cut(o.title)} ends` : null;
 }
-// Where a day stands in something that lasts several: "Day 2 of 4".
-export function dayCount(e: Entry, d: Day): string | null {
-  if (!e.allDay || e.allDay[0] === e.allDay[1]) return null;
-  const n = (a: string, z: string) => Math.round((utcOf(z) - utcOf(a)) / (24 * HOUR)) + 1;
-  return `Day ${n(e.allDay[0], d.day)} of ${n(...e.allDay)}`;
-}
 // Whether "next" may be said plainly: every calendar was read and every event could be shown.
 const sure = (d: Day) => d.read.me && d.read.family && d.read.work && !d.list.some((x) => x.title === UNSHOWN);
 // The word a line carries: on now, on the day it is now; or next, only among what is here when something may be missing.
@@ -168,7 +162,7 @@ export const mark = (e: Entry, d: Day, next: Entry | null, now: Date | null) =>
   now && !whole(e, d) && e.from <= now.getTime() && !over(e, now) && now.getTime() >= d.from ? "Now" : e !== next ? null : sure(d) ? "Next" : "Next here";
 // A line as a screen reader says it, in one go.
 export function spoken(e: Entry, d: Day, next: Entry | null, now: Date | null): string {
-  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", dayCount(e, d), leaveLine(e, now, d), clash(e, d), e.place];
+  const lines = [`${times(e, d).filter(Boolean).join(" ")}, ${e.title}`, e.family && "Family", leaveLine(e, now, d), clash(e, d), e.place];
   return [mark(e, d, next, now), ...lines].filter(Boolean).join(". ");
 }
 
