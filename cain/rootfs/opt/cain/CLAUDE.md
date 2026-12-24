@@ -1115,6 +1115,7 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves it to Done.
    - `{"op": "line", "item": "P45", "set": {"Area": "home", "Title": "...", "Status": "...", "Done": "...", "Move": "cain"}}`:
      its line on his site, no hold needed. Send a new item's with it (`base` if the row was open).
+     An ask leaves Needs you only with `"written"`, the line's Written as read.
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An
@@ -1123,10 +1124,8 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
      ends.
    - `{"op": "pass", "item": "P33", "to": "laptop:<session id>"}`,
      `{"op": "release", "item": "P33"}` and `{"op": "renew", "item": "P33"}`, for an item
-     you hold; a hold lapses after a day without a word from its holder, so a job that
-     runs longer renews it.
-   - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one, for
-     the item's holder, who reads it before its next write.
+     you hold; a hold lapses after a day without a word from its holder, so longer jobs renew it.
+   - `{"op": "note", "item": "P33", "text": "<his words>"}`: anyone may leave one.
    - `{"op": "expect", "item": "P33", "hash": "<row sha>"}`, or `"state": "open"` or
      `"state": "done"` in place of the hash: changes nothing, and the whole request is a
      conflict unless it holds when the keeper applies it.

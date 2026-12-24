@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.15
+
+- When you've said something about an item that still asks you, Cain is told at each check-in that you may have answered it, until he settles it or lets it stand.
+- Something still under Needs you leaves only when Cain names that exact question. An answer to an older one no longer can take a newer one off.
+
 ## 0.35.14
 
 - Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.

@@ -1692,6 +1692,17 @@ and `remove`:
   `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
   else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
   can't be read).
+- **An ask leaves his list only when it is named.** A `line` op that moves a line from `you` to anything else must carry
+  `written`, the line's Written as read. That is the ask's identity: any later rewrite changes it, so an answer to an older
+  ask can't take off a newer one. Without it, or with another, that op is set aside, the rest of the request lands, and the
+  outcome gives the op that fits. A `put` of the whole file is held to the file's own hash, and an item that closes takes
+  its line with it. His tap closes its own card, as before; the line doesn't say which question it asks, so a tap on a card
+  doesn't change it.
+- **A row in a `decisions.md` never takes an ask off**, whatever its form: it doesn't say which question it answers. When a
+  row by him names an item in its first two cells and that item's ask was up before the row and still is, the outcome gives
+  its sender the `line` op, filled in but for Waits. Each check-in then tells Cain, and nobody else, that the ask may be
+  answered, until its line is written again (an empty `line` op says the ask stands), goes, or the item closes. The keeper
+  keeps only the item and that Written, in its own state file (`asks`).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row

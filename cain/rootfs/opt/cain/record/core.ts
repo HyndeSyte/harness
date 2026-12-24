@@ -27,7 +27,8 @@ export type Op =
   | { op: "row-close"; item: string; evidence: string }
   | { op: "note"; item: string; text: string }                        // anyone, any item: kept for its holder
   // Its line on his site. base: the row's hash as read, when it was open before this request. An empty set: still true.
-  | { op: "line"; item: string; base?: string; set: Record<string, string> }
+  // written: the line's Written as read. It names the ask: only an op naming the one now up takes a `you` line off him.
+  | { op: "line"; item: string; base?: string; written?: string; set: Record<string, string> }
   // Changes nothing: the whole request is a conflict unless it holds when the request is applied.
   // hash: the open row's hash. state: the item is open, or in Done. Exactly one of the two.
   | { op: "expect"; item: string; hash?: string; state?: "open" | "done" }
@@ -544,6 +545,14 @@ function lineWhy(l: SurfaceLine, now: number, pending: string | null): string | 
     if (NOT_PLAIN.test(v) || (v.match(/\b[A-Za-z]{1,3}\d+\b/g) ?? []).some((w) => itemKnown(pending, w.toUpperCase())))
       return `${k} names an item id, a file, a pull request or a commit; use plain words`;
   return null;
+}
+
+// The asks still up out of these (item: its line's Written when a row on the item was filed). One is let go once its line
+// is written again, goes or stops asking him, or its item closes.
+export function asksUp(pending: string | null, surface: string | null, asks: Record<string, string>): Record<string, string> {
+  const lines = linesOf(surface), open = openIds(pending);
+  return lines ? Object.fromEntries(Object.entries(asks).filter(([id, w]) => (open.ids.has(id) || !open.sure)
+    && lines.some((l) => l.id.toUpperCase() === id && l.move === "you" && l.written === w && !linePrivate(l)))) : asks;
 }
 
 // ---- Notes: words about an item for whoever holds it (state/notes/<item>.md) ----
@@ -1187,7 +1196,7 @@ function lendProblem(o: { item: string; base: string; set: Record<string, string
 
 // lent: held rows the stall check changed under the rule above, each with its holder (main.ts tells Cain of his).
 export type Plan =
-  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; note?: string }
+  | { state: "ok"; writes: Map<string, string | null>; holds: Holds; holdsChanged: boolean; lent?: { item: string; holder: string }[]; owed?: Owed; asks: Record<string, string>; note?: string }
   | { state: "conflict" | "rejected" | "refused" | "waiting"; reason: string };
 
 // Checks a change against the record and returns the files to write, or why not.
@@ -1538,6 +1547,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   const safe = (read: (p: string) => string | null, p: string) => { try { return read(p); } catch { return null; } };
   const linesWere = safe(tree.read, SURFACE_FILE), openNow = openRows(current(PENDING_PATH)), setAside: string[] = [];
   let aside = NO_LINES;
+  const unnamed: Record<string, string> = {}, asks: Record<string, string> = {};
   const off = closedLines(linesWere, safe(current, SURFACE_FILE), tree.read(PENDING_PATH), current(PENDING_PATH));
   if (off.text !== null) writes.set(SURFACE_FILE, off.text);
   for (const o of req.ops ?? []) {
@@ -1547,7 +1557,9 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (asRead !== null && !o.base) return rejected(`line ${id}: needs base, its row's hash as read`);
     if (asRead !== null && rowHash(asRead) !== o.base) return conflict(`line ${id}: its row changed since it was read`);
     if (text === null || !linesOf(text)) { setAside.push(id); continue; }
-    const e = setLine(text, id, { ...Object.fromEntries(Object.entries(o.set).map(([k, v]) => [k.toLowerCase(), v])), written: iso });
+    const set = Object.fromEntries(Object.entries(o.set).map(([k, v]) => [k.toLowerCase(), v])), up = linesOf(text)!.find((l) => l.id.toUpperCase() === id);
+    if (up?.move === "you" && (set.move ?? "you").trim().toLowerCase() !== "you" && o.written !== up.written) { unnamed[id] = up.written; continue; }
+    const e = setLine(text, id, { ...set, written: iso });
     if ("rejected" in e) return rejected(e.rejected);
     if ("conflict" in e) return conflict(e.conflict);
     const why = lineWhy(linesOf(e.text)!.find((l) => l.id.toUpperCase() === id)!, at.getTime(), current(PENDING_PATH));
@@ -1555,6 +1567,18 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     if (Buffer.byteLength(e.text) > MAX_BYTES) { aside = FULL; setAside.push(id); continue; }
     writes.set(SURFACE_FILE, e.text);
   }
+  // A row by him in a decisions.md takes no ask off: it doesn't say which question it answers. Where the ask was up before
+  // the row and still is, the sender gets the op that would, and each check-in names it (asksUp).
+  for (const [p, t] of writes) if (APPEND_ONLY.test(p) && t) {
+    const had = new Set((tree.read(p) ?? "").split(/\r?\n/)), by = t.split(/\r?\n/).filter((r) => r.trim().startsWith("|") && !had.has(r)).map(cells).filter((c) => OWNER_ROLE.test(c[2] ?? ""));
+    for (const w of by.flatMap((c) => `${c[0]} ${c[1]}`.toUpperCase().match(/\b[A-Z]{1,3}\d+\b/g) ?? []))
+      for (const l of linesOf(linesWere) ?? []) if (l.id.toUpperCase() === w) asks[w] = l.written;
+  }
+  const mayBe = asksUp(current(PENDING_PATH), safe(current, SURFACE_FILE), asks), still = { ...unnamed, ...mayBe }, not = Object.keys(unnamed);
+  const ops = Object.entries(still).map(([item, written]) => JSON.stringify({ op: "line", item, base: rowHash(openRow(current(PENDING_PATH), item) ?? ""), written,
+    set: { Move: "cain", Waits: "<what comes next>" } }));
+  const note = [off.note, not.length && `the line op for ${not.join(", ")} doesn't name the ask now up (its line's Written), so it stays`,
+    ops.length && `still asking him: ${Object.keys(still).join(", ")}. If he settled it, send ${ops.join(" and ")}`].filter(Boolean).join(". Also, ");
   // Commitments, once every op is in (docs/design/nothing-stalls.md, sections 1 and 2), judged on the
   // request's final record. Whenever the open list is written, every item that was open at any point
   // while planning (added or reopened in this request included) is checked.
@@ -1604,7 +1628,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
   if (typeof stored === "string" && !parseCommitments(stored, ctx.storeSeen))
     return rejected(`this change would leave ${COMMITMENTS_PATH} unreadable, so nothing is written`);
   // A change that changes nothing would be logged as done for nothing.
-  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${aside}, so no line was written` : off.note ?? "changes nothing");
+  if (!explicit && ![...writes].some(([p, c]) => c !== tree.read(p))) return rejected(setAside.length ? `${aside}, so no line was written` : note || "changes nothing");
   if (wait) return { state: "waiting", reason: wait };
   // The holder's word on its own row renews its hold.
   for (const id of touched) if (holds[id]?.holder === sender) holds[id].renewed = iso;
@@ -1615,7 +1639,7 @@ export function plan(req: Request, tree: Tree, ctx: PlanContext): Plan {
     const left = new Set([...setAside, ...(owedLines(after, safe(current, SURFACE_FILE)) ?? []).filter((id) => row.has(id) || !was?.includes(id))]);
     if (left.size) owed = { ...owedOf([...left]), ...(setAside.length ? { why: aside } : {}) };
   }
-  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), ...(off.note ? { note: off.note } : {}) };
+  return { state: "ok", writes, holds, holdsChanged: holdsText(holds) !== holdsText(ctx.holds ?? {}), ...(lent.length ? { lent } : {}), ...(owed ? { owed } : {}), asks: mayBe, ...(note ? { note } : {}) };
 }
 
 export function frontMatter(text: string): { id?: string; title?: string; sources: string[]; replaces: string[]; aliases: string[] } {

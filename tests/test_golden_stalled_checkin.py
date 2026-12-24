@@ -66,3 +66,23 @@ def test_a_check_in_names_the_open_items_without_a_line_on_his_site(tmp_path):
     assert "can't be read as one table (state/surface.md)" in said["unread"], said
     for name in ("none", "older keeper"):
         assert "Scheduled check-in" in said[name] and "his site" not in said[name], said
+
+
+def test_a_check_in_names_the_asks_that_may_be_answered(tmp_path):
+    if not shutil.which("jq"):
+        pytest.skip("no jq")
+    holds = tmp_path / "record-holds.json"
+    os.environ["HOLDS_FILE"] = str(holds)
+    said, at = {}, "2026-12-18T12:00:00.000Z"
+    try:
+        for name, more in {"two": {"asks": {"P60": at, "P61": at}}, "none": {"asks": {}}, "older keeper": {}}.items():
+            holds.write_text(json.dumps({**STATUS, **more}), encoding="utf-8")
+            (tmp_path / name).mkdir()
+            out = _checkin(tmp_path / name, "0712", IDLE, day="2026-12-19")
+            said[name] = " ".join(_said(tmp_path / name, l) for l in out.splitlines() if " -l " in l)
+    finally:
+        del os.environ["HOLDS_FILE"]
+    assert f"may be answered: a decisions row was filed on the item since: P60 (written {at}), P61 (written {at}). Read the row" in said["two"], said
+    assert 'its line op with "written" as given and Move cain; if not, the line op with "set": {}, and the ask stands' in said["two"], said
+    for name in ("none", "older keeper"):
+        assert "Scheduled check-in" in said[name] and "may be answered" not in said[name], said
