@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.19
+
+- Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.
+
 ## 0.35.18
 
 - Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.

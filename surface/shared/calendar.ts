@@ -115,8 +115,8 @@ export function daysProblem(d: unknown): string | null {
 // Only the fields named above, at every level: what the link seals, so a field nobody decided on never leaves the
 // house. Call it on a body daysProblem passed.
 export function onlyKnown(d: DaysAhead): DaysAhead {
-  const pick = (o: object, fields: readonly string[]) => Object.fromEntries(fields.filter((k) => Object.hasOwn(o, k)).map((k) => [k, (o as Record<string, unknown>)[k]]));
-  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, READ_FIELDS), events: d.events.map((e) => pick(e, EVENT_FIELDS)) } as unknown as DaysAhead;
+  const pick = <T extends object>(o: T, fields: readonly (keyof T)[]): T => Object.fromEntries(fields.filter((k) => Object.hasOwn(o, k)).map((k) => [k, o[k]])) as T;
+  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, READ_FIELDS), events: d.events.map((e) => pick(e, EVENT_FIELDS)) };
 }
 
 // --- the parcel ---------------------------------------------------------------------------------------

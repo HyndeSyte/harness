@@ -87,12 +87,12 @@ export const TALK_FIELDS = ["inbox", "thread"] as const;
 
 // --- shapes ---------------------------------------------------------------------------------------
 
-export function exactly(o: Record<string, unknown>, fields: readonly string[]): boolean {
+function exactly(o: Record<string, unknown>, fields: readonly string[]): boolean {
   const keys = Object.keys(o);
   return keys.length === fields.length && keys.every((k) => fields.includes(k));
 }
-export const isB64 = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
-export const b64Bytes = (v: unknown, n: number): boolean => {
+const isB64 = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
+const b64Bytes = (v: unknown, n: number): boolean => {
   if (!isB64(v, Math.ceil(n / 3) * 4)) return false;
   try {
     return fromBase64(v).length === n;
@@ -101,7 +101,7 @@ export const b64Bytes = (v: unknown, n: number): boolean => {
   }
 };
 const isRawKey = (v: unknown) => b64Bytes(v, RAW_KEY_BYTES);
-export const isIv = (v: unknown) => b64Bytes(v, IV_BYTES);
+const isIv = (v: unknown) => b64Bytes(v, IV_BYTES);
 export const isMessageId = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{16,19}$/.test(v);
 // Sealed text: AES-GCM adds 16 bytes; a code point is at most 4 UTF-8 bytes; canonical JSON escapes add a little.
 const ctMax = (chars: number) => Math.ceil(((chars * 4 + 200) * 1.1 + 16) / 3) * 4;
@@ -173,9 +173,9 @@ export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
 
 // --- bytes ----------------------------------------------------------------------------------------
 
-export const enc = new TextEncoder();
+const enc = new TextEncoder();
 const dec = new TextDecoder("utf-8", { fatal: true });
-export const own = (bytes: Uint8Array) => new Uint8Array(bytes);
+const own = (bytes: Uint8Array) => new Uint8Array(bytes);
 const ECDH = { name: "ECDH", namedCurve: "P-256" } as const;
 
 export const messageBytes = (m: Message): Uint8Array => enc.encode(canonical(m));
@@ -202,7 +202,7 @@ async function publicOf(rawB64: string): Promise<CryptoKey> {
 }
 
 // The AES-GCM key one side's private half and the other's public half agree on, for one salt and purpose.
-export async function agreed(priv: CryptoKey, otherRaw: string, salt: Uint8Array, info: string): Promise<CryptoKey> {
+async function agreed(priv: CryptoKey, otherRaw: string, salt: Uint8Array, info: string): Promise<CryptoKey> {
   const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: await publicOf(otherRaw) }, priv, 256);
   const hk = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
@@ -214,19 +214,19 @@ export async function agreed(priv: CryptoKey, otherRaw: string, salt: Uint8Array
   );
 }
 
-export async function sealWith(key: CryptoKey, plain: Uint8Array, aad: Uint8Array): Promise<{ iv: string; ct: string }> {
+async function sealWith(key: CryptoKey, plain: Uint8Array, aad: Uint8Array): Promise<{ iv: string; ct: string }> {
   const iv = randomBytes(IV_BYTES);
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: own(iv), additionalData: own(aad) }, key, own(plain)));
   return { iv: toBase64(iv), ct: toBase64(ct) };
 }
-export async function openWith(key: CryptoKey, iv: string, ct: string, aad: Uint8Array): Promise<Uint8Array | null> {
+async function openWith(key: CryptoKey, iv: string, ct: string, aad: Uint8Array): Promise<Uint8Array | null> {
   try {
     return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: own(fromBase64(iv)), additionalData: own(aad) }, key, own(fromBase64(ct))));
   } catch {
     return null;
   }
 }
-export function jsonOf(bytes: Uint8Array | null): unknown {
+function jsonOf(bytes: Uint8Array | null): unknown {
   if (!bytes) return null;
   try {
     return JSON.parse(dec.decode(bytes));
@@ -322,3 +322,6 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     return null;
   }
 }
+
+// For the calendar parcel (calendar.ts), sealed the same way.
+export { agreed, b64Bytes, enc, exactly, isB64, isIv, jsonOf, openWith, own, sealWith };
