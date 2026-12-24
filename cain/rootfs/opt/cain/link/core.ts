@@ -572,6 +572,7 @@ export interface State {
   // moving Stop can sit. From the PostToolUse hook, and seeded from his transcripts.
   sent?: Record<string, SentRec>;
   seeded?: number;                   // when his transcripts were last read for them
+  closed?: Record<string, number>;   // messages of his named to answered, and when (owed.ts)
   stopAt?: string;                   // the message holding the moving Stop
   repostedAt?: number;               // while stopped: when Turn back on was last re-posted
   hisAt?: number;                    // the newest message of his the link heard of (a reply of Cain's answered it)
@@ -1948,6 +1949,30 @@ export class Link {
     throw new Error("his DM goes back further than the link looks");
   }
 
+  // For owed.ts: his DM after an id, by ids and marks only, never words. reactions: whether one by the bot is Cain's.
+  // Throws when it can't be read whole, so nothing is judged on part of it.
+  async dmAfter(after: string, reactions: boolean): Promise<import("./owed").Seen[]> {
+    const { owner, dm, bot } = await this.identity(), out: import("./owed").Seen[] = [];
+    for (let page = 0; page < 2 * HISTORY_PAGES; page++) {
+      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100&after=${after}`);
+      if (!Array.isArray(batch)) throw new Error("no list of messages");
+      const s = this.d.load();
+      for (const m of batch) {
+        const id = String(m?.id ?? ""), by = String(m?.author?.id ?? "");
+        if (!SNOWFLAKE.test(id)) throw new Error("a message without an id");
+        if (BigInt(id) > BigInt(after)) after = id;
+        // 0 is a message, 19 a reply; anything else (a pin, a call) asks for nothing.
+        if ((by === owner ? ![0, 19].includes(m.type ?? 0) : by !== bot) || this.siteSaid(id)) continue;
+        out.push({ id, at: snowflakeTime(id), who: by === owner ? "his" : s.sent?.[id] ? "cain" : s.messages[id] ? "link" : "app",
+          ...(m.message_reference?.message_id ? { ref: String(m.message_reference.message_id) } : {}),
+          ...(reactions && Array.isArray(m.reactions) && m.reactions.some((x: any) => x?.me === true) ? { mine: true } : {}) });
+      }
+      if (batch.length < 100) return out;
+    }
+    throw new Error("his DM goes back further than the link looks");
+  }
+  named(id: string): boolean { return !!this.d.load().closed?.[id]; }
+
   // Cain showed a card that had already gone out by itself: it takes his item and
   // question, so his replies to it find what it's about, and a newer card from the
   // specialist for the same question replaces it. It only weighs against the
@@ -3283,6 +3308,7 @@ export class Link {
       const now = this.d.now();
       const s = this.d.load();
       const out: string[] = [];
+      s.closed = { ...Object.fromEntries(Object.entries(s.closed ?? {}).filter(([, at]) => at > now - REMEMBER_MS)), [msgId]: now };
       const open = Object.entries(s.messages).filter(([, m]) => m.kind === "ask" && live(m, now) && sameAsk(m, meta));
       // His message must come after the ask it closes (an earlier one can't answer it).
       if (open.some(([id]) => BigInt(msgId) < BigInt(id)))

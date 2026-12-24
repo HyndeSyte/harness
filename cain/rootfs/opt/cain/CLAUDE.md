@@ -325,6 +325,8 @@ specialist (the Harness add-on) does.
   after other messages or when work he asked for finishes, is a reply to the message it
   answers. This overrides your plugin's note to leave out reply_to for the latest
   message. A relayed line that ends "Nothing to tell him" is for you alone.
+- A message of his that needs no words gets your thumbs up on it. A relayed line that names messages
+  with no answer asks only for that: thumbs up if you answered, else reply by id; never redo the work.
 - His messages don't show what they reply to. When one might answer something earlier
   (a short reply, a yes or no, "done", or one that doesn't say what it's about), first run
   `/opt/cain/keeper.sh replied <message_id>` (the id in his message's tag): it says

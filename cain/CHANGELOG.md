@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.13
+
+- If a message you send Cain in Discord has no answer after 10 minutes, the App hands it to him again. This covers messages sent while he was restarting, which he could miss before.
+- If there is still no answer 15 minutes after that, your phone tells you once, with the time of your message. A quiet line follows when he has caught up.
+- Your phone also tells you once when the App can't read your Discord chat for 20 minutes, since it can't tell then.
+- When Cain is stopped, signed out or frozen you still get that one alarm, not a second one about the message.
+- A message that needs no words from Cain, a thanks for one, gets a thumbs up from him.
+
 ## 0.35.12
 
 - Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
