@@ -16,8 +16,9 @@
 
 ## 0.35.23
 
-- Until your site has answered as one that takes a calendar, nothing about your calendar there is told: not an outage of the site or the network, however long, and not a removed device. Before, a first calendar sent into an outage could bring a message at night.
-- Once it has, a first calendar that may have landed with its answer lost counts as there: a device you remove then is told at once, and 10 minutes with no answer is told by day.
+- A first calendar that never left home (your site couldn't be reached at all) is not counted as there: nothing is told of it, however long, and not when you remove a device. Before, a first calendar sent into an outage could bring a message at night.
+- One that may have got there (no answer after it went, or an error from your site once it had it) counts as there at once: a device you remove then is told at once, after a restart too.
+- That an update is late is told only once your site has answered as one that takes a calendar, or when it answers every calendar with an error of its own. While its last answer was that it takes none, nothing is late; a removed device is told all the same when a calendar may be there. Telling you comes first: that message stands until your site takes a calendar again, however long it says it takes none.
 - If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
 - A message about a removed device is no longer replaced by one about a late update.
 - A device file that can't be read at all is told like any list that can't be read.
