@@ -70,7 +70,7 @@ function sender(hook: boolean) {
     + `p=""; for a in "$@"; do [ "$p" != --data-binary ] || printf '%s\\n' "$a" >> "${d}/habody"; p="$a"; done\n`, { mode: 0o755 });
   if (!Bun.which("flock")) writeFileSync(join(d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(d, "options.json"), JSON.stringify(hook ? { notice_hook: "h".repeat(40) } : {}));
-  const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d, NOTICE_DAY_S: "0" };
+  const env = { ...process.env, PATH: [join(d, "bin"), process.env.PATH ?? ""].join(process.platform === "win32" ? ";" : ":"), NOTICE_OPT: join(d, "opt"), NOTICE_DATA: d, NOTICE_DAY_S: "0", NOTICE_BOOT: String(Math.floor(Date.now() / 1000)) };
   return { d, run: (...a: string[]) => Bun.spawnSync(["bash", NOTICE, ...a], { env }).exitCode,
     full: (...a: string[]) => { const r = Bun.spawnSync(["bash", NOTICE, ...a], { env }); return { rc: r.exitCode, err: r.stderr.toString() }; },
     lines: (f: string) => existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").trim().split("\n") : [] };
