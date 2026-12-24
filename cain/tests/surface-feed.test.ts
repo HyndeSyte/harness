@@ -669,7 +669,7 @@ test("the real exporter accepts the run copy and the policy the feed pins (a che
   feed.pin(tip, feed.digests()!);
   const c = feed.check();
   expect(c.code).toBe(0);
-  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0 });
+  expect(c.counts).toEqual({ rowsIn: 2, term: 0, word: 0, other: 0, up: 2, vocab: 0, allow: 0, unread: 0 });
   // Cain 0.24.0 kept the allow-listed rows' digests; from version 4 no row is up through a list, so the
   // report's digests line is there and empty.
   expect(c.prints).toEqual([]);
