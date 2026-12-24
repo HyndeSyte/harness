@@ -295,7 +295,8 @@ at once. After a restart there are none until the calendar App's next post; the 
 unless a device it may be sealed for isn't added any more: then a parcel with no days, for no device, takes its place at
 once. While the device list can't be read, or has no last use for any device, nothing new is sealed.
 `/data/link/calendar-for.json` keeps those ids and the number and time of the last parcel the site took, so the next goes
-past them after a restart or a clock set back.
+past them after a restart or a clock set back. If that note can't be read while the list has no last use for any device,
+the parcel for no device goes up, since a removed one could not be told from the rest.
 
 An upload that fails is tried again after 30 seconds, then less often, up to every 5 minutes, and at once when something
 changes. One message reaches you, and one line Cain, when none has gone through for 10 minutes or the device list can't
