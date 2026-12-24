@@ -148,7 +148,7 @@ describe("0.29.0: a message from his site, settled", () => {
     expect(t.site.interval()).toBe(POLL_IDLE_MS);
   });
 
-  test("about an item: its title leads the DM line and the session's text, and his entry keeps it", async () => {
+  test("about an item: its title leads the DM line, and his entry and the drop keep it", async () => {
     const t = await setup();
     const d = await device();
     t.pin(d);
@@ -676,7 +676,7 @@ describe("0.30.0: a message waits until Cain's session has it", () => {
     expect(t.logs.filter((l) => l.includes("it is a link"))).toHaveLength(1);
   });
 
-  test("what his session gets: a channel message of his, tagged via site, with its item in front; nothing until it is listening", () => {
+  test("what his session gets: a channel message of his, tagged via site, its item beside his words and never in them; nothing until it is listening", () => {
     const out: any[] = [];
     const s = new BrokerSession({ toClient: (l: string) => { out.push(JSON.parse(l)); }, toServer: () => {}, log: () => {} } as any);
     const m = { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", text: "Still on?", about: "Fence repair" };
@@ -692,8 +692,8 @@ describe("0.30.0: a message waits until Cain's session has it", () => {
     expect(s.siteMessage(m)).toBe(false);
     out.length = 0;
     expect(s.siteMessage(m, Date.now() + LISTEN_MS)).toBe(true);
-    expect(out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: "About Fence repair: Still on?",
-      meta: { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", via: "site" } } }]);
+    expect(out).toEqual([{ jsonrpc: "2.0", method: "notifications/claude/channel", params: { content: "Still on?",
+      meta: { chat_id: "1", message_id: "2", user: "dane", user_id: "3", ts: "2026-12-12T15:00:00.000Z", via: "site", about: "Fence repair" } } }]);
   });
 });
 
@@ -1543,5 +1543,45 @@ describe("0.30.0 review round 1: a message Cain's session has, with no answer th
     expect(talkFileProblem(f({ ...base, lateAlarm: 1 }))).not.toBeNull();
     expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, late: true }))).not.toBeNull();
     expect(talkFileProblem(f({ ...base, from: "cain", nonce: null, reminded: 1 }))).not.toBeNull();
+  });
+});
+
+// A calendar change typed on his site: the calendar specialist checks his device's signature itself, so the link hands
+// over exactly what was signed (site.ts proof, GET /site-proof), to the specialist alone.
+describe("what his device signed, kept for the specialist's own check", () => {
+  test("the signed message as it came, the key it checked out under, his words apart from what he had open, and whether the device is added now", async () => {
+    const { verifyDeviceSig } = await import("../rootfs/opt/cain/surface/shared/answer");
+    const { fromBase64 } = await import("../rootfs/opt/cain/surface/shared/canonical");
+    const { linkRoutes } = await import("../rootfs/opt/cain/link/http");
+    const { routeAllowed } = await import("../rootfs/opt/cain/link/auth");
+    const { PROOF_KEEP_MS } = await import("../rootfs/opt/cain/link/site");
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    const env = await t.message(d, "move the dentist to 3:30", { about: "Cancel lunch Friday" });
+    t.q.push(env);
+    await t.site.tick();
+    const id = t.r.last().id;
+    const p = t.site.proof(id)!;
+    expect(p).toEqual({ message: env.message, sig: env.sig, key: d.b64, label: "Safari on iPhone", said: { about: "Cancel lunch Friday", text: "move the dentist to 3:30" }, added: true });
+    // The bytes the specialist rebuilds (sorted keys, no spaces) are the bytes the device signed.
+    const m = p.message as unknown as Record<string, unknown>;
+    const rebuilt = "{" + Object.keys(m).sort().map((k) => `${JSON.stringify(k)}:${JSON.stringify(m[k])}`).join(",") + "}";
+    expect(await verifyDeviceSig(fromBase64(p.key), new TextEncoder().encode(rebuilt), p.sig)).toBe(true);
+    // Only the specialist's signed line may ask; Cain's session can't read it, and no other message has one.
+    const routes = linkRoutes({ link: t.r.link, toHarness: async () => true, site: { list: () => [], find: () => ({ status: "refused", said: "" }), proof: (x) => t.site.proof(x) } });
+    const get = (who: any, mid: string) => routes(new Request(`http://link/site-proof?m=${mid}`), new URL(`http://link/site-proof?m=${mid}`), who, "");
+    expect(await (await get("specialist", id)).json()).toEqual(JSON.parse(JSON.stringify(p)));
+    expect((await get("cain", id)).status).toBe(403);
+    expect((await get("specialist", "12345")).status).toBe(404);
+    expect(routeAllowed("cain", "/site-proof")).toBe(false);
+    // Removed since, or its key changed: still handed over, so the specialist refuses it itself, but not added.
+    t.store.saveDevices(t.store.devices().map((x) => ({ ...x, device_key: "other" })));
+    expect(t.site.proof(id)).toMatchObject({ key: d.b64, added: false });
+    t.store.saveDevices([]);
+    expect(t.site.proof(id)).toMatchObject({ added: false });
+    // Kept as long as a card of the change can wait, no longer.
+    t.r.later(PROOF_KEEP_MS + 1000);
+    expect(t.site.proof(id)).toBeNull();
   });
 });

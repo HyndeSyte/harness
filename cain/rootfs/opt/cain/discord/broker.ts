@@ -161,16 +161,17 @@ export class BrokerSession {
     return true;
   }
 
-  // Cain 0.30.0: a message he sent from his site, handed to his session as a message of his channel: what he typed
-  // ("About <item>: " in front when he sent it about an item), with the copy's ids and his own time, and via "site".
+  // Cain 0.30.0: a message he sent from his site, handed to his session as a message of his channel: what he typed,
+  // and nothing else, with the copy's ids and his own time, and via "site". What he had open when he typed it goes
+  // beside his words as `about`, never in them: it may be a title someone else wrote (an invitation's).
   // false when there is no session to hand it to yet. Claude Code drops a channel message without a word until it has
   // connected the server whole and then taken up its channel, which nothing here sees: so this waits for its first
   // tools/list to be answered and LISTEN_MS after that.
   siteMessage(d: { chat_id: string; message_id: string; user: string; user_id: string; ts: string; text: string; about: string | null }, now = Date.now()): boolean {
     if (this.closed || !this.ready || this.listed === null || now - this.listed < LISTEN_MS) return false;
     this.d.toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
-      content: d.about ? `About ${d.about}: ${d.text}` : d.text,
-      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site" } } }));
+      content: d.text,
+      meta: { chat_id: d.chat_id, message_id: d.message_id, user: d.user, user_id: d.user_id, ts: d.ts, via: "site", ...(d.about ? { about: d.about } : {}) } } }));
     try { this.d.heard?.(); } catch { /* the probe then asks as usual */ }
     this.d.log("handed his session a message from his site");
     return true;

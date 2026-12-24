@@ -105,6 +105,15 @@ export const OWED_KEEP_MS = 24 * 3600_000;
 export const IN_DISCORD = "Cain answered in Discord. His words couldn't be brought here, so read them there.";
 const retryWait = (tries: number) => Math.min(TALK_RETRY_MS * 2 ** Math.max(0, tries - 1), POLL_BACKOFF_MAX_MS);
 export const CODE_KEEP_MS = 30 * 24 * 3600_000;
+// A calendar change he types on his site: the calendar specialist takes the link's word for nothing, so the link keeps
+// each message exactly as his device signed it, by its copy's id, and hands it over when asked (GET /site-proof,
+// SiteAnswers.proof). The specialist refuses one older than 5 minutes, but asks again right before it writes, which for
+// a change waiting on his tap can be as late as its card lasts (12 hours): so it is kept a little longer than that.
+// `key` is the device key it checked out under, so the specialist can still check a message whose device was removed
+// since, and refuse it itself.
+export const PROOF_KEEP_MS = 13 * 3600_000;
+export interface Proof { message: Message; sig: string; key: string; label: string; kept: number }
+export interface ProofAnswer { message: Message; sig: string; key: string; label: string; said: { about: string | null; text: string }; added: boolean }
 // An entry's seq more than this past the Pi's clock is no real one (seq is the Worker's clock in milliseconds).
 export const SEQ_AHEAD_MS = 24 * 3600_000;
 export interface Tokens { id: string; secret: string; token: string }
@@ -175,6 +184,10 @@ export class SiteStore {
     return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at } : null;
   }
   saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
+  // What his devices signed, by the id of the copy posted in his DM, kept PROOF_KEEP_MS (SiteAnswers.proof).
+  get proofsPath() { return join(this.dir, "site-proofs.json"); }
+  proofs(): Record<string, Proof> { const p = readJson<unknown>(this.proofsPath, {}); return p && typeof p === "object" && !Array.isArray(p) ? p as Record<string, Proof> : {}; }
+  saveProofs(p: Record<string, Proof>): void { writeSecret(this.proofsPath, JSON.stringify(p)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }
   // A file missing a part (an older link's, or a damaged one) gives the parts it has and empty ones for the rest,
   // so nothing reading it can throw.
@@ -327,6 +340,19 @@ export class SiteAnswers {
     if (this.listed(x.nonce)) return;
     this.record({ nonce: x.nonce, state: x.state, why: x.why });
     if (x.state !== "applied" && x.open) await this.note({ card: x.card, label: x.label }, x.why ?? "home refused it");
+  }
+
+  // What his device signed behind the copy `id` in his DM, for the calendar specialist to check itself, or null: the
+  // signed message and signature as they came, the key they checked out under, his words as opened here, and whether
+  // that device, with that key, is added this moment (asked again right before the specialist writes).
+  proof(id: string): ProofAnswer | null {
+    const x = this.d.store.proofs()[id];
+    if (!x || !(this.d.now() - x.kept <= PROOF_KEEP_MS)) return null;
+    let e: Kept | undefined;
+    try { e = this.thread().entries.find((k) => k.id === id && k.from === "you"); } catch { return null; }
+    if (!e) return null;
+    const added = this.listedDevices().some((d) => d.id === x.message.device && d.device_key === x.key);
+    return { message: x.message, sig: x.sig, key: x.key, label: x.label, said: { about: e.about, text: e.text }, added };
   }
 
   // -- devices -----------------------------------------------------------------
@@ -718,6 +744,12 @@ export class SiteAnswers {
       }
     }
     const tag = talkTag(body.device, "message", m.nonce);
+    try {
+      const proofs = this.d.store.proofs(), t = this.d.now();
+      for (const [id, x] of Object.entries(proofs)) if (!(t - x.kept <= PROOF_KEEP_MS)) delete proofs[id];
+      proofs[p.id] ??= { message: m, sig: b.sig, key: signer, label: dev.label, kept: t };
+      this.d.store.saveProofs(proofs);
+    } catch (e) { this.log(`couldn't keep what his device signed for a message from his site (${String(e).slice(0, 80)}); a calendar change can't rest on it`); }
     // His entry first, so a reply of Cain's that comes fast finds it in the thread.
     if (!(done && mark?.kept)) {
       try {
