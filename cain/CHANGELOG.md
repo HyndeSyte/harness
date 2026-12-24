@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.35.25
+
+- **A calendar change you type on your site can now be answered there.** When you type a change to Cain on your site, Harness puts it on a card. That card now also shows in your talk on your site, with exactly what will change and two buttons: Do it and Not now.
+- **Your tap is signed by your device.** It signs the very lines you see with your answer, and Harness checks that before it does anything. Nothing about the tap is readable on the way.
+- **The card in Discord still works.** Whichever you answer first counts, and then the buttons on your site go away.
+- **If your tap isn't taken, your talk says why,** in Harness's own words.
+- This needs the Harness update that makes these cards. Until that is in, nothing looks different.
+
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
+- **A tap must come from the device that signed it.** One that names another device is refused before anything is posted.
+- **A tap waiting on Harness is never dropped or called undelivered,** also when Harness can't be reached at all. It is asked about again until Harness answers, or for a day, after which you hear that it isn't known.
+
 ## 0.35.23
 
 - A first calendar that never left home (your site couldn't be reached at all) is not counted as there: nothing is told of it, however long, and not when you remove a device. Before, a first calendar sent into an outage could bring a message at night.

@@ -12,6 +12,7 @@ import { useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
+import { TapOffer } from "./TapOffer";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
 import { TAP_MAIN, elevate, useTheme } from "../theme";
 import { clock } from "../time";
@@ -374,6 +375,7 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
           {status}
         </T>
       ) : null}
+      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} out={line.tapped} disabled={!canAgain} testID={`${id}-offer`} /> : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>

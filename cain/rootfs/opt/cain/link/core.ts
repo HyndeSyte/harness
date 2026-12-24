@@ -99,6 +99,7 @@ import type { StopState } from "../stop";
 import { judgeChecks, WINDOWS_CHECK, type Facts, type HeadChecks, type Landed, type OnlyMain } from "./merge";
 import { asksChoice, listedInNeedsYou } from "../feed/core";
 import { isLine } from "../surface/shared/canonical";
+import { type Offer, offerOf } from "../surface/shared/talk";
 import { answerable, greyedComponents, greyedState, greyIds, PAUSE_BOUND_MS, PAUSE_PENDING_GRACE_MS, PAUSE_STUCK_MS, pauseDue, type Paused, type PausedCard,
   type PauseStore, type PauseWhy, shapeOf, stillGreyed, ungreyed } from "./pause";
 const REPLY = 4;                                       // an interaction's answer as a message of its own (ephemeral here)
@@ -240,6 +241,7 @@ export function siteChoices(s: State, msgId: string, now: number): SiteOffer | n
   if (m.kind !== "card" || typeof m.card !== "number" || m.question === "stop") return null;
   const c = s.cards[String(m.card)];
   if (!c || c.shown !== msgId || !asksChoice(m.labels, m.role, m.roled)) return null;
+  if (c.site) return null;   // answered there only by his signed tap
   // Review round 3: only a card from a specialist that takes presses from his site (it sent its ordinary list).
   if (!Array.isArray(c.ordinary)) return null;
   const own = (c.rows ?? []).flatMap((r: any) => r?.components ?? []).filter((b: any) => !TOGGLE_IDS(b?.custom_id));
@@ -454,6 +456,7 @@ export const PRE_EDIT_READ_MS = 1_500;   // the read of a message's flags before
 const shortPath = (path: string) => path.replace(/\/[^/]{40,}/g, "/…");
 
 export interface Card {
+  site?: Offer;
   text: string; rows: any[]; kind: string; created: number; shown: string | null; expires?: number | null;
   due?: number | null;               // when it goes out by itself if Cain hasn't shown it (cards with buttons, from 0.7.2)
   outcome?: "expired";               // its own expiry passed before it went out: it never goes out
@@ -633,6 +636,15 @@ export function excerpt(text: string, n = 150): string {
 // carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
 // empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
 // card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
+// The calendar App's offer with a card (site_change.py), each answer labelled by the card's own button. Kept only if offerOf passes.
+const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" } };
+function siteOf(v: any, comps: any[]): Offer | undefined {
+  if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
+  const buttons = comps.flatMap((r: any) => r?.components ?? []);
+  const label = (w: string) => String(buttons.find((b: any) => b?.custom_id === `k:${SITE_BUTTON[v.kind]?.[w]}:${v.id}`)?.label ?? "").trim();
+  return offerOf({ kind: v.kind, id: v.id, strings: v.strings, answers: Object.fromEntries(v.answers.map((w: unknown) => [String(w), label(String(w))])) }) ?? undefined;
+}
+
 function ordinaryOf(v: unknown, comps: any[]): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const ids = new Set(buttonIds(comps));
@@ -1512,6 +1524,13 @@ export class Link {
     const msg = await this.post(text, [], { nonce: stableNonce("site-talk", nonce), quiet: true });
     return { id: String(msg.id), chat_id: dm, user: await this.ownerName(owner), user_id: owner };
   }
+  // The calendar App's words on a tap of his it didn't take (site.ts handTap), as a reply to that tap's copy, so they join
+  // his talk like any answer; the same nonce again comes back as the message already made.
+  async siteReply(text: string, replyTo: string, nonce: string): Promise<void> {
+    const msg = await this.post(text, [], { replyTo, nonce: stableNonce("site-tap", nonce) });
+    const id = String(msg.id);
+    await this.sent({ tool: "reply", ids: [id], question: false, call: `site-tap-${id}`, reply_to: replyTo }, { background: true });
+  }
   // A message of Cain's as Discord holds it, for the thread his site shows (site.ts bringOwed): null once it is deleted
   // there; only the bot's own. Files stay in Discord, and the entry says so.
   async siteWords(id: string): Promise<string | null> {
@@ -1703,7 +1722,7 @@ export class Link {
   }
 
   // -- cards from specialists -------------------------------------------------
-  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string; role?: unknown; ordinary?: unknown }): Promise<number> {
+  async addCard(c: { text: string; rows?: any[]; kind?: string; expires?: unknown; after?: unknown; req?: string; role?: unknown; ordinary?: unknown; site?: unknown }): Promise<number> {
     // A request already made a card (the link stopped before it could answer, or failed): that
     // card, never a second one. A notice that goes out at once and isn't out yet goes now: its
     // post is once only, by its posting mark and a look in his DM first (C1 re-check R2, R3).
@@ -1768,6 +1787,9 @@ export class Link {
     const role = cardRole(c.role);
     const ordinary = ordinaryOf(c.ordinary, comps);
     s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
+    const forSite = siteOf(c.site, comps);
+    if (c.site != null && !forSite) this.log("a card's offer for his site isn't one; the card goes without it");
+    if (forSite) s.cards[String(id)].site = forSite;
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);
@@ -1823,6 +1845,15 @@ export class Link {
       : f.gaveWay ? `It had gone out by itself; this filed it${under}, and as a newer card for the same question is up, its buttons came off. ${done}`
       : f.replaced ? `It had gone out by itself; this filed it${under} and took the buttons off ${f.replaced === 1 ? "an older card" : `${f.replaced} older cards`} for the same question. ${done}`
       : `It had gone out by itself; this only filed it${under}. ${done}` };
+  }
+
+  // The cards his site may show with answers to tap: each still up with its buttons.
+  siteOffers(): { message: string; offer: Offer }[] {
+    const s = this.d.load(), now = this.d.now();
+    return Object.values(s.cards).flatMap((c) => {
+      const m = c.site && c.shown ? s.messages[c.shown] : null;
+      return c.site && m && m.buttons === true && !m.outcome && !m.gone && !(m.expires != null && m.expires <= now) ? [{ message: c.shown!, offer: c.site }] : [];
+    });
   }
 
   // The labels on a message's buttons while they're up, as far as the link knows ([] once off).
