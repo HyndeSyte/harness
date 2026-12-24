@@ -1,19 +1,17 @@
-"""One signed tap on his site, whatever it is on: checked here once, for every kind of thing he can answer there.
+"""One signed tap on his site, checked here once for every kind of thing he can answer there.
 
-What his device signs is a tap of its own (surface/shared/tap.ts, the same bytes; tests/fixtures/site-taps.json has
-examples for both sides): the kind and this App's own id of the thing, his answer, and a digest of the very strings this
-App sent for it to be shown. It travels sealed inside an ordinary message; Cain's link opens that, posts its copy in his
-DM and names the copy here. Nothing rests on the link's word or on any typed words. In this order:
+His device signs a tap of its own (surface/shared/tap.ts): the kind and this App's own id of the thing, his answer, and a
+digest of the very strings this App sent for it. It comes sealed inside an ordinary message; Cain's link posts its copy in
+his DM and names the copy here. Nothing rests on the link's word or on typed words. In this order:
 
-1. the shape, the key against the device's id, the signature, and the send time (read);
-2. the thing: its kind knows it, the strings are the ones he was shown, and the answer is one it offers. Anything else is
-   "nothing", with no message to him and no read of Discord, so made-up taps can't fill his DM;
+1. shape, key against device id, signature, send time (read);
+2. the thing: its kind knows it, the strings are the ones shown, the answer is one it offers. Else "nothing", with no
+   message to him and no read of Discord, so made-up taps can't fill his DM;
 3. the device is added at the link now, and has his thumbs up, read from Discord now (site_words.Devices);
-4. the tap's one-time id and its kind's own claim of the thing go into the ledger in one write, with the word it is
-   settled with when that is known already. The same tap again, as any copy, gets that same word;
-5. right before the kind writes anywhere, the device is asked for once more (the `stands` it is given).
+4. the tap's one-time id and its kind's claim of the thing are one write. The same tap again gets the same word;
+5. right before the kind writes anywhere, the device is asked for once more (`stands`).
 
-A kind is registered in `kinds`. This file knows none.
+A kind registers in `kinds`; this file knows none.
 """
 from __future__ import annotations
 
@@ -40,11 +38,10 @@ FRESH, AHEAD = timedelta(minutes=5), timedelta(seconds=60)      # an older tap i
 KEEP = timedelta(days=2)                     # a tap's id, long after its 5 minutes
 AGAIN, LATE = timedelta(seconds=30), timedelta(minutes=10)      # this App's own line to him: tried again; late
 
-# The words a tap is settled with, the same list as the link's (tests/fixtures/site-tap-words.json, tested on both sides).
-# `not`: nothing came of it, and it is settled only with words for him: without them, as with any other word, it isn't
-# settled yet and the link asks again.
+# The words a tap is settled with, the link's list too (tests/fixtures/site-tap-words.json). `not`: nothing came of it,
+# settled only with words for him. Anything else isn't settled yet, and the link asks again.
 SETTLED = {"took": ("sending", "same", "done", "declined", "undone"), "not": ("refused", "nothing", "error")}
-SAID = ("sending", "done", "undone")         # he hears of these from this App itself, whatever the link does
+SAID = ("sending", "done", "undone")         # he hears of these from this App itself
 
 NOT_HIS = ("That tap wasn't taken: it didn't arrive the way your device signed it, or it took more than 5 minutes. You can "
            "tap again.")
@@ -88,8 +85,8 @@ class Kind(Protocol):
         """The thing as this App holds it, or None. Reads the ledger only."""
 
     def claim(self, tap: Tap, db) -> Word | str:
-        """In the write that keeps the tap's id: the thing is this tap's now, or a Word when it is settled at once. A
-        str claims it: what this App tells him itself about it ("" for nothing). Nothing outside the ledger."""
+        """In the write that keeps the tap's id, and nothing outside the ledger. A Word settles it at once; a str claims
+        the thing: what this App tells him itself about it, or ""."""
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
         """After a claim, once. `stands()` right before it writes anywhere: why the device no longer counts, or ""."""
@@ -99,8 +96,7 @@ class Kind(Protocol):
 
 
 def digest(strings) -> str:
-    """What a tap says of the strings shown: the SHA-256, in hex, of their list as canonical JSON (half of a broken
-    character is written out, as a browser does)."""
+    """The SHA-256, in hex, of the strings' list as canonical JSON; half of a character is escaped, as browsers do."""
     text = json.dumps(list(strings), ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(re.sub("[\ud800-\udfff]", lambda m: f"\\u{ord(m[0]):04x}", text).encode()).hexdigest()
 
@@ -247,8 +243,8 @@ class Taps:
             return "I couldn't read your thumbs up for that device in Discord"
 
     def tell(self, send: Callable[[str], object]) -> None:
-        """Each turn: this App's own lines about taps, with its own token. A line goes once its tap is settled as done,
-        and stays until Discord took it; `late` hears while any has waited LATE."""
+        """Each turn: this App's own lines, once their taps are settled, each kept until Discord took it. `late` hears
+        whether any has waited LATE."""
         wrote, now, left = self._wrote, self.ledger.now(), []
         if wrote == self._read or now < self._next:
             return

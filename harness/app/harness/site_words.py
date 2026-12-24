@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from .discord_api import DiscordError
 
 ASK_AGAIN = timedelta(minutes=10)      # a new thumbs-up message at most this often
-ASK_REMOVED = timedelta(days=1)        # for a device removed, or whose thumbs up he took off: from then, and between
+ASK_REMOVED = timedelta(days=1)        # the same for a device removed, or whose thumbs up he took off, from then on
 THUMBS_UP = "\U0001F44D"
 
 
@@ -78,10 +78,11 @@ def told_text(mark: dict, what: str) -> str:
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked, "gone": when it was removed or his thumbs up was found taken off, until it is listed
-    again}. Taken off, it is "asked" once more: his thumbs up back on that message counts. "removed": the link said the device isn't added at his site. The row stays, so
+    words, "at": when it was asked, "gone": when it was removed, his thumbs up was found taken off, or it was asked
+    again after that}. "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
-    NEW message. A device with "gone" is asked no sooner than ASK_REMOVED after it, and at most that often."""
+    NEW message, no sooner than ASK_REMOVED after "gone". Taken off, it is "asked" once more: his thumbs up back on
+    the same message counts, and a new message comes no sooner than that either."""
 
     def __init__(self, ledger, api, dm, owner):
         self.ledger, self.api, self.dm, self.owner = ledger, api, dm, owner
@@ -110,6 +111,12 @@ class Devices:
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"
 
+    def drop(self, device: str) -> None:
+        with self.ledger.tx() as db:
+            self.ledger.set_meta(f"site_device:{device}", json.dumps(
+                {**self._row(device), "state": "asked", "gone": self.ledger.now().isoformat()}), db)
+            self.ledger.event("site_device_dropped", {"device": device}, db=db)
+
     def stands(self, device: str, key: str | None) -> bool:
         """Right before a write: listed, and his thumbs up still on the message that listed it, read just now.
         Taken off, the device is off the list. Raises the API's error when Discord can't be read."""
@@ -117,10 +124,7 @@ class Devices:
         if not self._held(device, key):
             return False
         if not self._thumbed(row):
-            now = self.ledger.now().isoformat()
-            with self.ledger.tx() as db:
-                self.ledger.set_meta(f"site_device:{device}", json.dumps({**row, "state": "asked", "gone": now}), db)
-                self.ledger.event("site_device_dropped", {"device": device}, db=db)
+            self.drop(device)
             return False
         return True
 
@@ -145,7 +149,7 @@ class Devices:
 
     def cleared(self, s: Signed) -> bool:
         """Whether this device may change his calendar. One not listed is asked for his thumbs up (one message
-        at most every ASK_AGAIN, or ASK_REMOVED once it has "gone"). Raises the API's error when Discord can't be read: nothing is decided."""
+        at most every ASK_AGAIN). Raises the API's error when Discord can't be read: nothing is decided."""
         row, now = self._row(s.device), self.ledger.now()
         if row.get("state") == "listed" or "gone" in row:
             # A row another key holds is never written over. Listed: his thumbs up is read again each time.
@@ -155,9 +159,8 @@ class Devices:
                 return self.stands(s.device, s.key)
         if row.get("key") == s.key and row.get("state") == "asked":
             if self._thumbed(row):
-                listed = {k: v for k, v in row.items() if k != "gone"}
                 with self.ledger.tx() as db:
-                    self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**listed, "state": "listed"}), db)
+                    self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**row, "state": "listed"}), db)
                     self.ledger.set_meta(f"site_known:{s.device}", s.key, db)
                     self.ledger.event("site_device_listed", {"device": s.device}, db=db)
                 return True
