@@ -31,7 +31,7 @@ import {
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
-import { OwedContext, useOwedLive } from "./owed-live";
+import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
 import { TalkingContext, useTalkingLive } from "./talking";
@@ -260,6 +260,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const startOver = useCallback(() => {
     if (deviceRef.current) forgetFloors(env.ls, deviceRef.current.id);
     put(env.ls, OLD_FLOOR, null);
+    forgetSeen(env.ls);
     setDevice(null);
     setError(null);
     setOwnSeen(null);

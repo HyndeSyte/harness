@@ -1,5 +1,6 @@
 import { usePathname } from "expo-router";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { AppState } from "react-native";
 import { AGAIN, CLOCK_WRONG, FAILED, calendarNotice, todayAt } from "../calendar";
 import { Fold, Left, Matters } from "../components/Owed";
 import { Empty, Section } from "../components/Parts";
@@ -38,10 +39,18 @@ export default function OwedMail() {
   const { now } = board;
   const refresh = async () => void (await Promise.all([board.refresh(), owed.refresh()]));
   const state = { ...board, refresh, refreshing: board.refreshing || busy };
+  const [open, setOpen] = useState(false);
+  // Whether the app itself is in front, followed as it changes: a page drawn behind another tab or app isn't seen.
+  const [active, setActive] = useState(() => AppState.currentState === "active");
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (s) => setActive(s === "active"));
+    setActive(AppState.currentState === "active");
+    return () => sub.remove();
+  }, []);
   // Home's row steps back once he has seen this list: this page is the one in front, and the list is not in doubt.
-  const front = usePathname() === "/owed" && (typeof document === "undefined" || document.visibilityState !== "hidden");
-  const shown = list && front && !doubtful(list, now) ? mark(list, now) : null;
-  const { see } = owed;
+  const front = usePathname() === "/owed" && active;
+  const { see, seen } = owed;
+  const shown = list && front && !doubtful(list, now) ? mark(list, now, !open, seen) : null;
   useEffect(() => {
     if (shown !== null) see(shown);
   }, [shown, see]);
@@ -70,7 +79,7 @@ export default function OwedMail() {
           ))}
           {/* An old or unfinished reading names nothing as first. */}
           <Matters list={first} today={today} first={!doubtful(list, now)} />
-          {wait.length ? <Fold list={wait} today={today} /> : null}
+          {wait.length ? <Fold list={wait} today={today} open={open} onPress={() => setOpen(!open)} /> : null}
           {unsure.length ? (
             <>
               <Section title="Might need you" testID="sec-unsure" />

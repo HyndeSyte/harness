@@ -49,8 +49,8 @@ export default function Home() {
         const oldest = overdueOldest(board, state.now);
         const plan = roadmapLine(board, state.now);
         const day = homeRow(calendar, state.now, answering.phase, settable(answering));
-        // The mail he owes: one row under what needs him, only on a device that holds the list or lost sight of it.
-        const owes = mail.body ? mailRow(mail.body, state.now, mail.seen) : mail.state === "none" || mail.state === "stopped" ? AWAY : null;
+        // The mail he owes: one row under what needs him, only on a device that holds the list or once did.
+        const owes = mail.body ? mailRow(mail.body, state.now, mail.seen) : mail.lost ? AWAY : null;
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
