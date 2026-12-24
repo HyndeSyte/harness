@@ -301,14 +301,16 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const og = await outagesState(await ask(fetchFn, `${app}/outages`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
 
-  // His calendar's route, asked without naming a device: only the Worker refuses that so, and nothing of his is read.
-  const cal = await ask(fetchFn, `${app}/calendar`, { "cf-access-token": s.ownerAccessToken }, 4, wait);
-  const said = cal && (await readCapped(cal, OUTAGES_MAX).catch(() => null));
-  const taken = cal?.status === 400 && /x-surface-device/.test(new TextDecoder().decode(said ?? new Uint8Array()));
-  line(taken ? null : `GET ${app}/calendar as the owner: ${cal ? cal.status : "no answer"}, not the Worker's (does its route take /calendar?)`, `GET ${app}/calendar as the owner: the Worker answers, not Pages`);
+  // His sealed pages' routes, asked without naming a device: only the Worker refuses that so, and nothing of his is read.
+  for (const path of ["/calendar", "/mail"]) {
+    const res = await ask(fetchFn, `${app}${path}`, { "cf-access-token": s.ownerAccessToken }, 4, wait);
+    const said = res && (await readCapped(res, OUTAGES_MAX).catch(() => null));
+    const taken = res?.status === 400 && /x-surface-device/.test(new TextDecoder().decode(said ?? new Uint8Array()));
+    line(taken ? null : `GET ${app}${path} as the owner: ${res ? res.status : "no answer"}, not the Worker's (does its route take ${path}?)`, `GET ${app}${path} as the owner: the Worker answers, not Pages`);
+  }
 
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/calendar`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/calendar`, `${app}/mail`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
     const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
     const cache = res?.headers.get("cache-control") ?? "";
