@@ -1553,6 +1553,17 @@ is thrown with a field and a place only, for the sender to raise as an alarm; th
 field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape itself, and
 `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list yet.
 
+The page is at `/owed` (`app/src/app/owed.tsx`, `src/owed.ts`), because the Worker answers `/mail` on the same host. It
+only shows: nothing on it sends a reply or changes a mail. Each matter is one line to do, its last day with what
+follows in fixed words, and who waits since when, read as one stop by a screen reader; three show, the rest fold, the
+unsure sit lower and never reach Home. Opening one says how to find the mail by its subject and sender; a button that
+opens the mail waits behind one constant (`OPEN_MAIL` in `src/owed.ts`) until a link is proven to land in his mail app.
+It never says nothing is waiting unless the mail was read in the last two hours and this device's copy is under an
+hour old: otherwise the title is the list's age and the reason is said. Home has one row, naming one sender; once this
+device has shown him the list, the row is one quiet line until a matter comes, goes or changes, or a last day is within
+three days. The device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the
+calendar's (`src/sealed-live.ts`).
+
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
 service, Healthchecks, recorded: nothing at home is asked, nothing is stored, and the snapshot carries

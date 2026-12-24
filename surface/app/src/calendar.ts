@@ -46,7 +46,7 @@ function midnight(day: string, tz: string): number {
   return t - (wall(near, tz) - near);
 }
 export const plusDays = (day: string, n: number) => nameOf(utcOf(day) + n * 24 * HOUR);
-export const todayAt = (days: DaysAhead, now: Date) => nameOf(wall(now.getTime(), days.tz));
+export const todayAt = (days: Pick<DaysAhead, "tz">, now: Date) => nameOf(wall(now.getTime(), days.tz));
 // Whose clock the times are on, said when this device's isn't home's.
 export function awayLine(days: DaysAhead, now: Date): string | null {
   const h = Math.round((wall(now.getTime(), days.tz) - now.getTime()) / 60_000 + now.getTimezoneOffset()) / 60;
@@ -177,10 +177,12 @@ export const longDay = (day: string) => new Date(utcOf(day)).toLocaleDateString(
 
 // --- what is missing --------------------------------------------------------------------------------------
 
+// Any sealed page's body: the mail he owes uses these three as his calendar does.
+type Made = Pick<DaysAhead, "made">;
 // A new parcel comes at least every 15 minutes; an hour without one means changes may be missing.
-export const late = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
+export const late = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
 // Past a day old it is an old copy, never the plan.
-export const stale = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
+export const stale = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
 
 // Why the newest isn't shown, and that it is tried again: never something for him to do.
 export const FAILED: Record<Exclude<Reason, "signin">, string> = {
@@ -193,7 +195,7 @@ export const FAILED: Record<Exclude<Reason, "signin">, string> = {
 };
 export const AGAIN = "It's tried again every few minutes.";
 
-export function calendarNotice(days: DaysAhead, reason: Reason | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
+export function calendarNotice(days: Made, reason: Reason | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
   if (!reason && !offline && !late(days, now)) return null;
   const when = madeWhen(days.made, now).replace(/^(at|on) /, "");
   const of = `This is from ${when}${stale(days, now) ? ", so it may be wrong about today" : late(days, now) ? ", and changes since may be missing" : ""}.`;

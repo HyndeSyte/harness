@@ -28,6 +28,8 @@ import {
   type Posted,
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
+import { OwedContext, useOwedLive } from "./owed-live";
+import { floorIn } from "./sealed-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
 import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import type { Board, Row } from "./snapshot";
@@ -81,7 +83,8 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
-const floorOf = (id: string | undefined) => `cain-calendar-floor:${id}`;
+// One floor for each sealed page and device (src/sealed-live.ts).
+const floorOf = (id: string | undefined, page = "calendar") => `cain-${page}-floor:${id}`;
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -242,7 +245,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   }, [busy, env, flag]);
 
   const startOver = useCallback(() => {
-    put(env.ls, floorOf(deviceRef.current?.id), null);
+    for (const page of ["calendar", "mail"]) put(env.ls, floorOf(deviceRef.current?.id, page), null);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -321,10 +324,17 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     return { get: read, raise: (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined) };
   }, [env, device?.id]);
   const calendar = useCalendarLive({ device, phase, removed, floor, inbox: board?.talk?.inbox });
+  const mailFloor = useMemo(() => {
+    const key = floorOf(device?.id, "mail");
+    return floorIn(() => get(env.ls, key), (v) => put(env.ls, key, v));
+  }, [env, device?.id]);
+  const owed = useOwedLive({ device, phase, removed, floor: mailFloor, inbox: board?.talk?.inbox });
   return (
     <AnsweringContext.Provider value={value}>
       <TalkingContext.Provider value={talking}>
-        <CalendarContext.Provider value={calendar}>{children}</CalendarContext.Provider>
+        <CalendarContext.Provider value={calendar}>
+          <OwedContext.Provider value={owed}>{children}</OwedContext.Provider>
+        </CalendarContext.Provider>
       </TalkingContext.Provider>
     </AnsweringContext.Provider>
   );
