@@ -119,7 +119,8 @@ const readJson = <T>(path: string, d: T): T => { try { return JSON.parse(readFil
 
 // The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
-export const readsSeven = (h: string | null): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === "7");
+export const readsVersion = (h: string | null, n: number): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === String(n));
+export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
   constructor(readonly dir: string) {}
@@ -141,6 +142,11 @@ export class SiteStore {
   get talkLivePath() { return join(this.dir, "talk-live"); }
   talkLive(): boolean { return existsSync(this.talkLivePath); }
   markTalkLive(at: number): void { writeSecret(this.talkLivePath, new Date(at).toISOString()); }
+  // The same for snapshot version 8 (the overdue promises and what is put off), but only for as long as each queue answer
+  // names it: once one doesn't (an older site put back), the file goes and the feed sends version 7 again.
+  get overdueLivePath() { return join(this.dir, "overdue-live"); }
+  overdueLive(): boolean { return existsSync(this.overdueLivePath); }
+  markOverdueLive(on: boolean, at: number): void { if (on) writeSecret(this.overdueLivePath, new Date(at).toISOString()); else rmSync(this.overdueLivePath, { force: true }); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
@@ -1059,6 +1065,12 @@ export class SiteAnswers {
       const j: any = await r.json();
       const list = Array.isArray(j) ? j : j?.entries;
       if (!Array.isArray(list)) throw new Error("not a list of entries");
+      // Review of 0.35.8: only an answer whose body passed its checks moves overdue-live; a malformed one changes nothing.
+      const eight = readsVersion(r.headers.get(READS_HEADER), 8);
+      if (eight !== this.d.store.overdueLive()) {
+        this.d.store.markOverdueLive(eight, this.d.now());
+        this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
+      }
       entries = (list as QueueEntry[]).filter((e) => e && Number.isSafeInteger(e.seq)).sort((x, y) => x.seq - y.seq);
     } catch (e) { this.failed(String(e)); return 0; }
     let n = 0;

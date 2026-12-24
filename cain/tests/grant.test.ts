@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { roundLine, type Brief } from "../rootfs/opt/cain/review/core.ts";
+import { SeatError, roundLine, type Brief } from "../rootfs/opt/cain/review/core.ts";
 import { DEFAULTS, Runner, loadReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import { admit, countedRounds, decisionOf, emptyRounds, readRounds, type DecisionRec, type Rounds } from "../rootfs/opt/cain/review/rounds.ts";
 import { capWords, effectiveCap, emptyGrants, grantWords, readGrants, recordGrant, GRANTS_OWNER, GrantUnsaved, type GrantRec, type Grants } from "../rootfs/opt/cain/review/grants.ts";
@@ -34,7 +34,7 @@ const OWN = { uid: process.getuid!(), gid: process.getgid!() };
 const grantRec = (key: string, rounds: number, over: Partial<GrantRec> = {}): GrantRec =>
   ({ id: `${key}+1${rounds}`, key, rounds, by: "owner", at: NOW.toISOString(), message: `1${rounds}`, reason: "The rollback keeper", item: "P46", pr: null, ...over });
 
-function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; now?: Date } = {}) {
+function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; openai?: () => Promise<SeatAnswer>; now?: Date } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "grant-"));
   const cfg: RunnerConfig = { ...DEFAULTS, queueDir: join(dir, "q"), spendFile: join(dir, "spend.json"), healthFile: join(dir, "health.json"),
     termsFile: join(dir, "terms.txt"), recordQueue: join(dir, "record-queue"), relayFile: join(dir, "relay.queue"),
@@ -42,11 +42,11 @@ function runnerRig(o: { seat?: (i: SeatInput) => Promise<SeatAnswer>; now?: Date
   writeFileSync(cfg.termsFile, "# terms\nAcme Corp\n");
   const posted: DecisionRec[] = [];
   let seat = o.seat ?? answerWith("SERIOUS: the keeper can lose the way back");
-  const now = o.now ?? NOW;
-  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i) }, now: () => now, rand: () => 0.5, log: () => {} });
+  let now = o.now ?? NOW;
+  const runner = new Runner(cfg, { seats: { gemini: async (i) => seat(i), ...(o.openai ? { openai: o.openai } : {}) }, now: () => now, rand: () => 0.5, log: () => {} });
   runner.writeSettings();
   const relays = () => existsSync(cfg.relayFile) ? readFileSync(cfg.relayFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).text as string) : [];
-  return { dir, cfg, runner, posted, relays, setSeat: (f: typeof seat) => { seat = f; },
+  return { dir, cfg, runner, posted, relays, setSeat: (f: typeof seat) => { seat = f; }, later: (ms: number) => { now = new Date(now.getTime() + ms); },
     rounds: () => readRounds(cfg.roundsFile!)!, grants: () => readGrants(cfg.grantsFile!),
     grant: (key: string, n: number, over: Partial<GrantRec> = {}) => recordGrant(cfg.grantsFile!, grantRec(key, n, over), { sync: () => {}, owner: OWN }),
     get: (id: string) => loadReview(cfg.queueDir, id)! };
@@ -165,6 +165,18 @@ describe("the runner honours an earlier grant, and holds again with no card", ()
     await t.runner.tick(); await t.runner.tick();
     expect(t.posted).toEqual([]);
     expect(capStateFor(PRN(46), t.rounds(), held)).toEqual({ state: "none" });
+  });
+
+  test("0.35.9: a granted round of a costly-to-undo review where only one outside seat answers clears nothing", async () => {
+    const t = runnerRig({ openai: async () => { throw new SeatError("timeout", "no answer within 600 s"); } });
+    await threeRounds(t);
+    t.grant("pr-46", 2);
+    t.setSeat(answerWith());                                                    // Gemini finds nothing; OpenAI never answers
+    t.runner.admitAndQueue(brief({ id: "k-4", consequential: true }));
+    for (let i = 0; i < 12; i++) { await t.runner.tick(); t.later(10 * 60_000); }
+    expect(t.get("k-4").status).toBe("incomplete");
+    expect(t.rounds().changes["pr-46"].rounds.map((x) => x.state)).toEqual(["answered", "answered", "answered", "lost"]);
+    expect(capStateFor(PRN(46), t.rounds(), { "pr-46#3": { choice: HOLD, at: 1 } })).toMatchObject({ state: "pending", why: expect.stringContaining("was lost") });
   });
 
   test("0.19.5: a pending or risk cap state no longer refuses the Ship card", async () => {

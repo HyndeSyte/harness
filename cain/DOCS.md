@@ -977,7 +977,8 @@ are named in the next one, however many. If nothing goes in for half an hour whi
 waits (his screen not busy), or for two hours in all, or a draft or a screen the App doesn't know
 stays half an hour, you hear "Cain isn't getting messages", once, and when it's back; a sign-in
 waiting half an hour that no sign-in alarm told you of gets "Cain is waiting at a sign-in", with
-the way to sign in.
+the way to sign in, unless his saved sign-in is still good: then "Cain isn't getting messages",
+saying what his screen shows.
 If a try of the move fails, he keeps running the old way (after a restart of the App, when the
 try ran as his user) and the App says so. Each time, the App tells you itself, from outside his
 session (`/opt/cain/notice.sh`), what happened and the way back:
@@ -1264,10 +1265,11 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
-  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  not again after a restart. Of his bot's word that he works again, one cut off while it was being sent, by a stop of the
+  App, isn't sent again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
   no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
-  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  bot didn't take is tried again until it does, but for the first window below; one that may not have been said stays a
+  day, then that notification comes down with the usual "Cain's Claude sign-in works again", tried until it does.
   Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
   save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
   notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
@@ -1277,7 +1279,9 @@ back anything, it has no Supervisor access, and no switch.
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
   error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
   App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
-  with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
+  with nothing refused and his file good, the only word is "Cain isn't getting messages" after half an hour, saying that
+  his screen shows a sign-in though his file doesn't say he is signed out; "Cain is waiting at a sign-in", with the
+  steps, comes when the file holds no sign-in or can't be read (in the old way, on the screen's words alone).
 - **When his sign-in ends.** Every 5 minutes the App looks at when it ends and tells you once, when 7 days or fewer
   are left, with the date and the steps; one that comes due at night waits for 9 AM. Signing in again brings it down with one line.
   The date is the one Claude Code keeps, its own count when Claude's service gives none, so it says "about"; one that
@@ -1305,8 +1309,8 @@ back anything, it has no Supervisor access, and no switch.
   You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
   step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); one line says when he
   answers. While another alarm tells of the same outage (his parts down, a sign-in, the App's own stop) this one is held,
-  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm from before
-  the freeze stands, for an hour from the freeze at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
+  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm stands that
+  isn't this outage's (raised over 30 minutes before the freeze, or his parts work again, or only what the App types hasn't gone in), for an hour at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
   on time; after the clock jumped, or the App didn't look for 30 minutes, he gets his fresh start first. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
@@ -1343,9 +1347,11 @@ back anything, it has no Supervisor access, and no switch.
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
-  his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
-  screen (his own output, a diff, a message of yours) raise nothing by themselves: only when the next
-  liveness check also goes unanswered, and then as the limit. Frozen ("Cain is frozen") is the
+  his Claude usage limit"), during a planned restart too. The limit's words at the start of any other line of
+  his screen raise nothing by themselves: only when the next
+  liveness check also goes unanswered, and then as the limit, with no fresh start first. So does Claude Code's own line for a limit
+  that another model, or paid use, may still work past (one model's, a spend limit, no usage credits left): while he still answers you
+  hear nothing. Quoted inside a line (his own output, a message of yours) the words count for nothing. Frozen ("Cain is frozen") is the
   liveness check not answered within 10 minutes while nothing excuses him, or, whatever excuses him,
   no answer and no change to his transcript for 25 minutes: every excuse ends. His screen moving is
   never progress (Claude Code's timer and spinner move by themselves). The bound: an ask every 15
@@ -1361,8 +1367,8 @@ back anything, it has no Supervisor access, and no switch.
   answers one asked after it ("Cain is answering again", sent only for a stop you were told of): what
   his session writes on its screen or in its transcript can raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
   his session or of the App neither raises nor clears it. The limit's words aren't from a real
-  capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
-  (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
+  capture yet: they are Claude Code's known wordings, and those in the program itself (2.1.317), kept in `probe/core.ts`
+  (`LIMIT_PATTERNS`, `LIMIT_HINTS`). A limit they miss is still told as frozen.
 - **Plainly: these are liveness checks.** They show his parts run, not that he answers you. They
   can say alive while your messages are lost. A real round trip (a message of yours seen reaching
   his session) is a later item; this release has none, and the App reads nothing of your messages
@@ -1449,7 +1455,7 @@ back anything, it has no Supervisor access, and no switch.
   above) and tells you once when 80 percent of the week's allowance is used, with the day and time it resets. It comes only
   from 9 AM to 9 PM; one reached at night waits for the morning, and is dropped if the week was reset meanwhile. A figure
   that is missing, over 2 hours old or past its reset says nothing. Running out is the usage limit's own alarm, at any
-  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped). After the 80 percent notice, one
+  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped, and one only his bot or only Home Assistant has goes no further). After the 80 percent notice, one
   quiet line comes at the reset, and at an early one, whether or not the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
   once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the
   App never repeats it.
