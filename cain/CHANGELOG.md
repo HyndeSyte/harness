@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.21
+## 0.35.22
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.21
+
+- Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
+- He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
+- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, in the morning if it is night. If a device you removed can still open the last calendar sent, it comes at once, whatever the hour. Before the site can take a calendar at all, he stays quiet.
+- The alarm that answers from your site are waiting is now tried again when the first try doesn't reach you. It had been left out of the retries.
 
 ## 0.35.20
 
