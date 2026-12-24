@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.35.23
+## 0.35.24
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.23
+
+- A first calendar that never left home (your site couldn't be reached at all) is not counted as there: nothing is told of it, however long, and not when you remove a device. Before, a first calendar sent into an outage could bring a message at night.
+- One that may have got there (no answer after it went, or an error from your site once it had it) counts as there at once: a device you remove then is told at once, after a restart too.
+- That an update is late is told only once your site has answered as one that takes a calendar, or when it answers every calendar with an error of its own. While its last answer was that it takes none, nothing is late; a removed device is told all the same when a calendar may be there. Telling you comes first: that message stands until your site takes a calendar again, however long it says it takes none.
+- If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
+- A message about a removed device is no longer replaced by one about a late update.
+- A device file that can't be read at all is told like any list that can't be read.
+- The days ahead can carry two more marks on an event, that it is yours to be at and that you marked it free. Shared shape only: nothing shows or changes until your site's page and the calendar App have their halves.
 
 ## 0.35.22
 

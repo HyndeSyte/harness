@@ -40,7 +40,7 @@ describe("the days ahead", () => {
       ["read:", (d) => delete d.read.work], ["events[1]: a key", (d) => (d.events[1].k = "a1")], ["events[1]: not by s", (d) => d.events.reverse()],
       ["events[2]: t:", (d) => (d.events[2].t = "two\nlines")], ["events[2]: c:", (d) => (d.events[2].c = "zebra")], ["events[2]: k:", (d) => (d.events[2].k = "zebra@x")],
       ["events[2]: s, e:", (d) => (d.events[2].e = "2027-01-05")], ["events[0]: s, e:", (d) => (d.events[0].e = d.events[0].s)],
-      ["events[2]: p:", (d) => (d.events[2].p = "")], ["events[2]: g:", (d) => (d.events[2].g = false)], ["events[1]: o:", (d) => (d.events[1].o = "")],
+      ["events[2]: p:", (d) => (d.events[2].p = "")], ["events[2]: g:", (d) => (d.events[2].g = false)], ["events[2]: h:", (d) => (d.events[2].h = false)], ["events[2]: f:", (d) => (d.events[2].f = "yes")], ["events[1]: o:", (d) => (d.events[1].o = "")],
       ["work:", (d) => (d.work = [[MADE, "2027-01-05T15:00:00Z"]])], ["work[0]:", (d) => { d.read.work = MADE; d.work = [[MADE, MADE]]; }],
     ];
     for (const [says, f] of bad) {
@@ -54,6 +54,11 @@ describe("the days ahead", () => {
     expect(daysProblem(days({ events: [{ k: "a", t: "Trip", s: "2026-12-30", e: "2027-01-06", c: "me" }, { k: "b", t: "Trip", s: "2027-02-08", e: "2027-02-20", c: "me" }] }))).toBeNull();
     // Made late in the evening at home, when it is already tomorrow in UTC.
     expect(daysProblem(days({ made: "2027-01-06T04:30:00Z" }))).toBeNull();
+  });
+  test("his to be at, and marked free, are true or left out, and are sealed", () => {
+    const d = days({ events: [{ k: "a", t: "Game", s: "2027-01-05", e: "2027-01-06", c: "family", h: true }, { k: "b", t: "Note", s: "2027-01-05", e: "2027-01-06", c: "me", f: true }] });
+    expect(daysProblem(d)).toBeNull();
+    expect(onlyKnown(d)).toEqual(d);
   });
   test("a field nobody decided on doesn't stop a reader, and is never sealed", async () => {
     const more = { ...loose(), extra: "x" };
