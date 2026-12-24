@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.8
+
+- While you are away on a trip, your Gmail calendar no longer says you are watching the kids. On the day you leave and the day you are back it still does, except for hours your calendar shows you gone: the times on the stay, or from the start of a flight or drive out and to the end of the one home.
+- When the network drops, you hear about it once, and once when everything works again.
+- Between 10 PM and 7 AM, only what can't wait is said: a school run you would leave for before 7 AM, or a change that failed for something before then. What clears by morning is never said.
+- A school run left off every week is told once, then only when its time, drive or school changes.
+
 ## 0.29.7
 
 - A plain town, or a street with no number, is found without asking you when it names its state, is near home and is the only one it could be. If there are two, or it is far away, you are still asked.

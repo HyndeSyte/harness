@@ -176,8 +176,12 @@ Rules:
      took off by hand is no stop either.
    - Two runs at different places with less time between them than the drive (`_one_run_at_a_time`): the
      first stays; the later one gives no block, is no stop, and raises `Issue(kind=run_off)`, due at once:
-     the engine sends him one message naming the run left off and why (`_run_off_lines`), never the same one
-     twice. Taking the first off by hand gives him the later one.
+     the engine sends him one message naming the run left off and why (`_run_off_lines`). A run of a series
+     is kept by its slot (`sync_plan.run_slot`: the series, the run, the weekday) with the words last told for
+     it: a later week's in the same words but the date (`sync_plan.standing`) isn't said again, and any other
+     words are, every time, back to earlier ones too. A one-off is its own run: said whatever a series says,
+     never with the line about later weeks, and not twice in the same words. Taking the first off by hand
+     gives him the later one.
 5. **Drives** for his own in-person Personal events and for `attend` events:
    - "Busy (drive there)" and "Busy (drive back)".
    - Origin and return: home, or the neighbouring event's place when the gap is shorter than a
@@ -203,7 +207,17 @@ Rules:
    - With one drive home not known, a known one longer than the gap is `Issue(kind=impossible)`, unless
      he can go straight on: then that is the block.
    - An unresolved place gives no block and raises `Issue(kind=unplaced)`.
-6. **Trips:** days inside a trip (from family_copy's stays) get no school runs and no local drives.
+6. **Trips:** days inside a trip (from family_copy's stays, `Plan.trip_days`) get no school runs and no local
+   drives. A kids or "maybe busy" block gives way only while he is away (`Plan.away`), and in doubt it stays:
+   - A stay with times: those times. One inside a block makes it two (the second's leg `part2`).
+   - An all-day stay: the whole of every day between its first and its last. On the first day only from the
+     start of a flight or drive of the trip, on the last only to the end of one; with none that day's blocks
+     stay, so a one-night stay alone takes nothing off. A flight is family_copy's; a drive names the stay's place
+     ("Drive to ..."), or is "Drive home" on the last day.
+     Flights over four hours apart on the first day aren't one way out: the later counts. Known limit: on the
+     last day the latest always counts, so one out again that evening clears the hours he is home between.
+   - Two stays that share a day: he is away on it. With no day shared he may have been home that night.
+   - A block for a Family event he goes to stays.
 7. **Unclassified:** a timed Family event in work hours with class `""` gives a provisional kids
    block, titled "Maybe busy (family)", and raises `Issue(kind=unclassified)`.
    An event he asked for on both calendars (0.28.3) is planned from each: nothing the App keeps says the two
@@ -323,8 +337,14 @@ Rules:
   - a write unconfirmed
   - an adoption conflict
 
-  Past its due time he gets one line, and one line when it clears, through the same notice path
-  `family_gmail._problem` uses. No cards.
+  Past its due time he gets one line, through the same notice path `family_gmail._problem` uses. No cards.
+  What else began within one polling skew of it (ten minutes) goes in the same line, and one that began within
+  that of a problem already told is that problem: a lost network is one line. One line more says it works
+  again, once nothing is wrong. Between 10 PM and 7 AM only what can wait waits for the morning, and what is
+  over by then is never said: a read or blind line, the working-again line, and a left-off run or a write
+  failure whose event (a run: when he must be on the road) is after the first check past 7 AM. An earlier one
+  is said at once. Each line is recorded as said only once it went out, in the same transaction as what it
+  settles: one that couldn't be sent goes again next cycle, and a restart in between may say it twice.
 - **Status:** `status_line()` for the Ingress page, and a `/health` field.
 
 ## Options (`config.yaml`)

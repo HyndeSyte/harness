@@ -44,6 +44,10 @@ AHEAD = timedelta(days=family_copy.AHEAD_DAYS)
 READ_DUE = {FAMILY: timedelta(minutes=15), PERSONAL: timedelta(minutes=45)}
 WRITE_DUE = timedelta(hours=1)
 BLIND_DUE = timedelta(hours=2)        # a calendar with an event tied to no blocks, before a health item
+TOLD = ("read", "write")              # the health items he is told of, and told when they are over
+SKEW = FAMILY_EVERY_NIGHT              # one polling skew: the first check past 7 AM is this long after it
+GROUP = timedelta(minutes=10)          # read problems that start this close together are one outage
+QUIET = (time(22, 0), time(7, 0))     # his night: a line that can wait (_can_wait) waits for the morning
 # Guards.
 MAX_DELETES = 10                       # more removals than this in one cycle, and over a third of what it owns,
 DELETE_SHARE = 1 / 3                   # wait for a full read to agree (a bad read can't empty a calendar)
@@ -57,7 +61,8 @@ SHADOW_REPORT = "sync_shadow"          # what shadow mode would have done at its
 ROLLED_BUILD = "sync_rolled_build"     # the build that rolled back: a new build starts over in shadow
 NIGHTLY = "sync_full_day"              # the local day the nightly full read last ran
 FAILS = "sync_fails"                   # [iso times] of failed or conflicting writes in the first day
-RUN_OFF_SAID = "sync_run_off_said"     # {message: when}: the school runs left off he was told about
+TOLD_DOWN = "sync_told_down"          # set while he has been told of a problem and not yet that all works again
+RUN_OFF_SAID = "sync_run_off_said"     # {sync_plan.standing(message): when last left off}: the runs he was told of
 TOLD_ON = "sync_told_on"               # the build whose activation he was told about
 
 
@@ -98,6 +103,7 @@ class SyncEngine:
         self._unread_said: frozenset = frozenset()  # (cal, resource, reason) last logged as unreadable
         self._blind_said: frozenset = frozenset()   # (cal, resource) unreadable and tied to no uid, last logged
         self._read_clean: set[str] = set()          # calendars read in full and stored since the last cycle, no failure after
+        self._when: dict[str, datetime] = {}        # health key -> the earliest moment it is about (_can_wait)
 
     # -- what the controller asks ------------------------------------------------------------------
     def holds_old(self) -> bool:
@@ -456,6 +462,7 @@ class SyncEngine:
         report: dict = {"at": iso(now), "ops": {}, "wants": len(plan.wants)}
         writers = self._writers()
         failures, why = 0, ""
+        soon = [datetime.max.replace(tzinfo=ZoneInfo("UTC"))]     # when each block a write failed for begins
         for cal in CALENDARS:
             wants = {k: w for k, w in plan.wants.items() if w.cal == cal}
             owned = self.store.owned_in(cal)
@@ -485,14 +492,19 @@ class SyncEngine:
                 got = writer.apply(op, fence)
                 if got.state in ("failed", "conflict", "unknown"):
                     failures += 1
+                    soon += [self._moment(b.start) for b in (op.want, op.row) if b is not None]   # a move: either end
                     why = (self.google.holding() or got.why) if cal == PERSONAL else why
                     log.warning("sync: %s %s on %s: %s", op.kind, op.want.role if op.want else "", cal, got.why)
                 if op.kind in (CREATE, RECREATE, UPDATE, DELETE):
                     self.ledger.event("sync_write", {"cal": cal, "op": op.kind, "state": got.state})
         if failures:
             why = f": {why}" if why.startswith("Google") else ""
-            self.store.raise_health(Issue("write|any", "write", "Calendar sync couldn't make some changes"
-                                          f"{why}; it keeps trying.", now + WRITE_DUE))
+            self._when["write|any"] = min(soon)
+            urgent = self._night(now) and not self._later("write", min(soon), now)
+            issue = Issue("write|any", "write", "Calendar sync couldn't make some changes"
+                          f"{why}; it keeps trying.", now if urgent else now + WRITE_DUE)
+            self._raise_once(issue)
+            self.store.raise_health(issue)      # one already open: its latest reason, and due now if urgent
             self._count_fails(now, failures)
         else:
             self.store.clear_health("write|any")
@@ -571,58 +583,146 @@ class SyncEngine:
     # -- health ---------------------------------------------------------------------------------------
     def _raise_once(self, issue: Issue) -> None:
         """An engine problem: one still open keeps its first deadline, so a problem that goes on is told
-        when that passes (raising it again each cycle would move the deadline on for ever)."""
+        when that passes (raising it again each cycle would move the deadline on for ever). One that is back
+        before he was told it was over (_health_lines) is one he knows of."""
         h = self.store.health(issue.key)
         if h is None or h.cleared_at:
             self.store.raise_health(issue)
+            if h is not None and h.told_at and h.detail == issue.detail:
+                self.store.told(issue.key)
 
     def _issues(self, plan: Plan, now: datetime) -> None:
         kinds = {"unplaced", "impossible", "unclassified", RUN_OFF}
         open_ = {h.key for h in self.store.open_health() if h.kind in kinds}
+        self._when = {k: v for k, v in self._when.items() if k in plan.issues or not k.startswith(RUN_OFF)}
         for issue in plan.issues.values():
+            h = self.store.health(issue.key) if issue.kind == RUN_OFF else None
+            if h is not None and h.told_at and not h.cleared_at and h.detail != issue.detail:
+                self.store.clear_health(issue.key)      # its words changed: weighed again against what he was told
             self.store.raise_health(issue)
+            if issue.when is not None:
+                self._when[issue.key] = issue.when
         for key in open_ - set(plan.issues):
             self.store.clear_health(key)
 
+    def _moment(self, when) -> datetime:
+        return when if isinstance(when, datetime) else datetime.combine(when, time(0), ZoneInfo(self.tz))
+
+    def _night(self, now: datetime) -> bool:
+        return not (QUIET[1] <= now.astimezone(ZoneInfo(self.tz)).time() < QUIET[0])
+
+    def _can_wait(self, h, now: datetime) -> bool:
+        """At night (QUIET), whether a line can wait for the morning (_later)."""
+        return self._night(now) and self._later(h.kind, self._when.get(h.key), now)
+
+    def _later(self, kind: str, when, now: datetime) -> bool:
+        """A read or blind line can wait; a left-off run or a write failure only when what it is about begins after
+        the first check past 7 AM. A write failure whose time isn't known (a restart) can't."""
+        if kind == "read":
+            return True
+        if when is None:
+            return kind != "write"
+        local = now.astimezone(ZoneInfo(self.tz))
+        day = local.date() + timedelta(days=local.time() >= QUIET[0])
+        return when > datetime.combine(day, QUIET[1], ZoneInfo(self.tz)) + SKEW
+
+    def _send(self, text: str) -> bool:
+        """Whether a line went out: one that didn't is not recorded as said, and is tried again next cycle."""
+        try:
+            self.notify(text)
+            return True
+        except Exception as e:
+            log.warning("sync: a line couldn't be sent: %s", e)
+            return False
+
     def _health_lines(self, now: datetime) -> None:
-        """Past its deadline, one line; one more when it clears. Planner issues (a place not known yet)
-        aren't told here: Cain asks for places through the place book, and they clear on their own. The one
-        planner issue he is told of is a school run left off (_run_off_lines)."""
+        """Past its deadline, one line, with any read problem that began within GROUP of it: a lost network is one
+        line, not one for each calendar, and a read problem that began with one he was told of is that one. One
+        more when nothing is wrong any more, never while something still is. At night (QUIET) what can wait
+        (_can_wait) does, and what is over by morning is never said. A line is recorded as said only once it went
+        out, with what it settles: one that fails is tried again; a restart in between may say it twice. Planner
+        issues (a place not known yet) aren't told here: Cain asks for places through the place book, and they clear
+        on their own. The one planner issue he is told of is a school run left off (_run_off_lines)."""
         self._run_off_lines(now)
-        for h in self.store.due_untold(now):
-            if h.kind == RUN_OFF:
-                continue
-            if h.kind == "read" and "iCloud refused" in h.detail and self.held():
-                continue                       # untold here while it's held, it clears unsaid
-            if h.kind in ("read", "write"):
-                self.notify(h.detail)
-            self.store.told(h.key)
-        for h in self.store.cleared_told():
-            if h.kind in ("read", "write"):
-                self.notify("Calendar sync is working again.")
-            self.store.forget_health(h.key)
+
+        def waits(h) -> bool:       # a refused password is untold here while it's held, and clears unsaid
+            return self._can_wait(h, now) or (
+                h.kind == "read" and "iCloud refused" in h.detail and self.held())
+        due = [h for h in self.store.due_untold(now) if h.kind != RUN_OFF and not waits(h)]
+        known = [h for h in self.store.open_health() + self.store.cleared_told() if h.kind in TOLD and h.told_at]
+
+        def near(a, b) -> bool:     # only read problems are one outage
+            return a.kind == b.kind == "read" and abs(
+                datetime.fromisoformat(a.first_at) - datetime.fromisoformat(b.first_at)) <= GROUP
+        fresh = [h for h in due if h.kind in TOLD and not any(near(h, k) for k in known)]
+        fresh += [h for h in self.store.open_health() if h.kind in TOLD and h.told_at is None and h not in due
+                  and not waits(h) and any(near(h, f) for f in fresh)]
+        silent = {h.key for h in due if h not in fresh}
+        if silent:
+            with self.ledger.tx() as db:
+                for key in silent:
+                    self.store.told(key, db)
+        if fresh and self._send("\n\n".join(h.detail for h in fresh)):
+            with self.ledger.tx() as db:
+                for key in dict.fromkeys(h.key for h in fresh):
+                    self.store.told(key, db)
+                self.ledger.set_meta(TOLD_DOWN, "1", db)
+        over = self.store.cleared_told()
+        still = any(h.kind in TOLD for h in self.store.open_health())
+        quiet = self._night(now)
+        if still or quiet:
+            over = [h for h in over if h.kind not in TOLD]      # said once the last of them is over, by day
+        # The mark, and not the row alone: a problem back at night in other words starts its row over as not told.
+        say = not (still or quiet) and bool(self.ledger.get_meta(TOLD_DOWN) or any(h.kind in TOLD for h in over))
+        if not (over or say) or (say and not self._send("Calendar sync is working again.")):
+            return
+        with self.ledger.tx() as db:
+            if say:
+                self.ledger.set_meta(TOLD_DOWN, "", db)
+            for h in over:
+                self.store.forget_health(h.key, db)
 
     def _run_off_lines(self, now: datetime) -> None:
         """School runs left off because he can't do both (sync_plan._one_run_at_a_time): one message for all that
-        are new. Only while this keeps his calendar (in shadow nothing is on it yet). Each is said once in its
-        words, kept for 30 days, so one that clears and comes back (a drive time that failed to look up, a
-        restart) isn't said again, and one whose times changed is."""
+        are new. Only while this keeps his calendar (in shadow nothing is on it yet). A run of a series is kept by
+        its slot (sync_plan.run_slot: the series, the run, the weekday) with the words last told for it, for 30 days
+        after it was last left off: the same run a later week in the same words isn't said again, and words other
+        than the last told ones are, every time. A one-off is kept as itself: said whatever a series says, and not
+        again in the same words (a drive time that failed to look up, a restart). At night one that can wait does."""
         if self.store.mode() != ACTIVE:
             return
-        new = [h for h in self.store.due_untold(now) if h.kind == RUN_OFF]
+        new = [h for h in self.store.due_untold(now) if h.kind == RUN_OFF and not self._can_wait(h, now)]
         if not new:
             return
-        said = {text: at for text, at in self._meta(RUN_OFF_SAID).items()
-                if now - datetime.fromisoformat(at) < timedelta(days=30)}
-        texts = [h.detail for h in new if h.detail not in said]
-        if texts:
-            # Titles come from a shared calendar: made safe as everywhere else he sees one.
-            self.notify("\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts))
-        said.update({t: iso(now) for t in texts})
+        def fresh(at) -> bool:
+            try:
+                return now - datetime.fromisoformat(at) < timedelta(days=30)
+            except (TypeError, ValueError):
+                return False        # no time kept: as if never said
+        kept = self._meta(RUN_OFF_SAID)
+        said = {k: v for k, v in kept.items() if isinstance(v, dict) and fresh(v.get("at", ""))}
+        legacy = {k for k, v in kept.items() if isinstance(v, str) and fresh(v)}     # the earlier form: {words: when}
+        before = {sync_plan.standing(k) for k in legacy}
+        texts, weekly = [], False
+        for h in sorted(new, key=lambda h: (self._when.get(h.key, now), h.key)):     # a later week after an earlier
+            series = sync_plan.run_slot(h.key, h.detail)
+            slot, words = series or h.key, sync_plan.standing(h.detail)     # a one-off: its own run, never another
+            told = words in before if series else h.detail in legacy
+            last = said.get(slot, {}).get("text", words if told else None)
+            if last != words:
+                texts.append(h.detail)        # each change in turn: A, B, A ends on A
+                weekly = weekly or series is not None
+            said[slot] = {"text": words, "at": iso(now)}
+        # Titles come from a shared calendar: made safe as everywhere else he sees one.
+        if texts and not self._send(
+                "\n\n".join(render.family_text(render.defang(render.no_dashes(t))) for t in texts)
+                + ("\n\nIf one is left off again in a later week, I'll only say so if something about it changed."
+                   if weekly else "")):
+            return
         with self.ledger.tx() as db:
             self.ledger.set_meta(RUN_OFF_SAID, json.dumps(said), db)
-            for h in new:
-                self.store.told(h.key, db=db)
+            for key in dict.fromkeys(h.key for h in new):
+                self.store.told(key, db)
 
     # -- switch-over ----------------------------------------------------------------------------------
     def _meta(self, key: str) -> dict:

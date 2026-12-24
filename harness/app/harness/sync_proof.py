@@ -132,10 +132,9 @@ class Proof:
             return
         s = self._state()
         if not s or s.get("done"):
-            if self.due(now):
-                s = self._begin(now)
-            else:
-                return
+            if not self.due(now) or self.engine.last_plan is None:
+                return                  # no plan yet: the days he is away aren't known, so no slot is chosen
+            s = self._begin(now)
         try:
             self._advance(s, now)
         except Exception as e:  # a self-test that breaks fails; it never takes the App down
@@ -152,7 +151,8 @@ class Proof:
         day = now.astimezone(zone).date() + timedelta(days=1)
         cfg = self.engine._cfg()
         work = day
-        while work.weekday() not in cfg.work_days:
+        away = self.engine.last_plan.trip_days        # the plan's own: no kids block on those days
+        while work.weekday() not in cfg.work_days or work in away:
             work += timedelta(days=1)
         slot = datetime.combine(work, cfg.work_start, zone) + timedelta(hours=1)
         with self.ledger.tx() as db:

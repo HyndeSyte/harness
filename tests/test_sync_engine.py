@@ -13,7 +13,7 @@ import pytest
 from harness import caldav, family_copy, google_cal, sync_classes, sync_engine, sync_proof
 from harness import sync_store as ss
 from harness.net import HttpResponse
-from harness.sync_model import FAMILY, PERSONAL
+from harness.sync_model import FAMILY, PERSONAL, Issue
 from harness.sync_proof import Proof
 from harness.sync_write import _after, caldav_uid, google_id
 from fake_caldav import APP_PASSWORD, APPLE_ID, FAMILY_PATH, FAMILY_URL, FakeICloud, no_network, props  # noqa: F401
@@ -525,6 +525,292 @@ def test_failing_family_read_deletes_nothing_tells_once_and_says_when_it_works_a
     assert len(w.told) == 3 and store(w).health("read|family") is None
 
 
+GMAIL_DOWN = "Calendar sync couldn't read your Gmail calendar: Google couldn't be read."
+FAMILY_DOWN = "Calendar sync couldn't read the Family calendar: Family couldn't be read."
+OVER = "Calendar sync is working again."
+
+
+def lose(w, monkeypatch):
+    """Calendars in `down` can't be read. Active, with nothing said yet but that it is on."""
+    down = set()
+    for cal, name, why in ((PERSONAL, "read_personal", "Google"), (FAMILY, "read_family", "Family")):
+        def read(*a, _real=getattr(sync_engine.sync_read, name), _cal=cal, _why=why, **k):
+            if _cal in down:
+                return sync_engine.sync_read.Read(_cal, False, False, why=f"{_why} couldn't be read")
+            return _real(*a, **k)
+        monkeypatch.setattr(sync_engine.sync_read, name, read)
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.told.clear()
+    return down
+
+
+def test_a_lost_network_is_one_line_and_one_when_both_calendars_are_back(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down |= {PERSONAL, FAMILY}
+    tick(w, 60, 120)
+    assert w.told == [FAMILY_DOWN + "\n\n" + GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 10)
+    assert w.told[1:] == [OVER]
+
+
+def test_working_again_is_not_said_while_one_calendar_is_still_down(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    down.add(PERSONAL)                                  # a new problem, later: said on its own
+    tick(w, 60, 50)
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+    down.remove(FAMILY)
+    tick(w, 60, 5)
+    down.add(FAMILY)                                    # back before he was told it was over: he knows
+    tick(w, 60, 30)
+    down.remove(FAMILY)
+    tick(w, 60, 5)
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 5)
+    assert w.told[2:] == [OVER]
+
+
+def test_at_night_a_line_waits_for_the_morning_and_what_is_over_by_then_is_not_said(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 22, 30)
+    down.add(FAMILY)
+    tick(w, 600, 12)
+    assert store(w).due_untold(w.clock())
+    down.clear()
+    tick(w, 600, 3)
+    assert w.told == [] and store(w).health("read|family") is None
+    down.add(FAMILY)
+    while w.clock() < at(TOMORROW + timedelta(days=1), 6, 50):
+        tick(w, 600)
+    assert w.told == []
+    tick(w, 600, 2)
+    assert w.told == [FAMILY_DOWN]
+
+
+def test_a_problem_back_at_night_in_other_words_still_gets_its_working_again(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 21)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    assert w.told == [FAMILY_DOWN]
+    w.clock.t = at(TOMORROW, 23)
+    down.clear()
+    tick(w, 60, 3)
+    store(w).raise_health(Issue("read|family", "read", "Another reason.", w.clock() + timedelta(minutes=15)))
+    tick(w, 60, 10)                                     # read again: over, and its row is gone as never told
+    assert store(w).health("read|family") is None and w.told == [FAMILY_DOWN]
+    w.clock.t = at(TOMORROW + timedelta(days=1), 7, 5)
+    tick(w, 60, 3)
+    assert w.told == [FAMILY_DOWN, OVER]
+
+
+def test_a_read_problem_over_by_seven_is_never_said(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    w.clock.t = at(TOMORROW, 23)
+    down.add(FAMILY)
+    while w.clock() < at(TOMORROW + timedelta(days=1), 6, 55):
+        tick(w, 300)
+    down.clear()
+    tick(w, 60, 30)
+    assert w.told == [] and not store(w).open_health()
+
+
+@pytest.mark.parametrize("hour,at_once", [(6, True), (9, False)])
+def test_a_write_failure_at_night_is_said_at_once_only_for_something_before_seven(w, monkeypatch, hour, at_once):
+    """Past the first day (no roll back), a block that can't be written. For a 6 AM event he hears at once, at
+    night; for a 9 AM one, in the morning."""
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    settle(w)
+    w.g.fail = {"POST": 400, "PUT": 400}
+    sat = TOMORROW + timedelta(days=1)
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, hour), at(sat, hour + 1)))
+    while w.clock() < at(sat, 6, 50):
+        tick(w, 120)
+    said = ["Calendar sync couldn't make some changes: Google refused the change; it keeps trying."]
+    assert store(w).mode() == ss.ACTIVE and w.told == (said if at_once else [])
+    tick(w, 120, 10)
+    assert w.told == said
+
+
+def test_one_outage_seen_minutes_apart_on_each_calendar_is_one_line(w, monkeypatch):
+    """Family fails first; Gmail's failure is seen 8 minutes later (within one polling skew): one line, at
+    Family's deadline, and nothing more when Gmail's own deadline passes."""
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 8)
+    down.add(PERSONAL)
+    tick(w, 60, 60)
+    assert w.told == [FAMILY_DOWN + "\n\n" + GMAIL_DOWN]
+    down.clear()
+    tick(w, 60, 5)
+    assert w.told[1:] == [OVER]
+
+
+def test_a_restart_right_after_working_again_is_sent_may_say_it_again_but_never_loses_it(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    assert w.told == [FAMILY_DOWN]
+    down.clear()
+
+    def dies(text):
+        w.told.append(text)
+        if text == OVER:
+            raise KeyboardInterrupt            # the App stops the moment the line is out
+    w.e.notify = dies
+    with pytest.raises(KeyboardInterrupt):
+        tick(w, 60, 10)
+    w.e = w.make()                             # restarted: not recorded as said, so said again, once
+    tick(w, 60, 30)
+    assert w.told == [FAMILY_DOWN, OVER, OVER] and not store(w).cleared_told()
+
+
+WRITE_DOWN = "Calendar sync couldn't make some changes: Google refused the change; it keeps trying."
+
+
+def flaky(w, part: str) -> None:
+    """The first line containing `part` fails to send; everything else goes out."""
+    failed = []
+
+    def send(text):
+        if part in text and not failed:
+            failed.append(text)
+            raise OSError("Discord didn't answer")
+        w.told.append(text)
+    w.e.notify = send
+
+
+def test_working_again_that_failed_to_send_goes_out_next_cycle_once(w, monkeypatch):
+    down = lose(w, monkeypatch)
+    down.add(FAMILY)
+    tick(w, 60, 20)
+    down.clear()
+    flaky(w, OVER)
+    tick(w, 60, 30)
+    assert w.told == [FAMILY_DOWN, OVER] and not store(w).cleared_told()
+
+
+def swim_at_night(w, monkeypatch, hour: int, minute: int = 0):
+    """Active, past the first day, 11 PM: a Swim meet the next morning at `hour`, written to Google."""
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    settle(w)
+    sat = TOMORROW + timedelta(days=1)
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, hour, minute), at(sat, hour + 1)))
+    return sat
+
+
+def test_an_urgent_write_failure_at_night_that_failed_to_send_goes_out_next_cycle_once(w, monkeypatch):
+    w.g.fail = {"POST": 400, "PUT": 400}
+    swim_at_night(w, monkeypatch, 6)
+    flaky(w, WRITE_DOWN)
+    settle(w, 30)
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_write_failure_at_6_15_for_6_45_is_said_at_once(w, monkeypatch):
+    classify(w, monkeypatch, {"Swim meet": "attend"})
+    activate(w)
+    w.told.clear()
+    sat = TOMORROW + timedelta(days=1)
+    w.clock.t = at(sat, 6, 10)
+    settle(w)
+    w.g.fail = {"POST": 400, "PUT": 400}
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, 6, 45), at(sat, 8)))
+    settle(w, 5)
+    assert w.told == [WRITE_DOWN]
+
+
+@pytest.mark.parametrize("old,new", [(6, 9), (9, 6)])
+def test_a_failed_move_at_night_from_or_to_before_seven_is_said_at_once(w, monkeypatch, old, new):
+    sat = swim_at_night(w, monkeypatch, old)
+    settle(w, 10)
+    assert w.told == [] and w.g.ours()
+    w.g.fail = {"POST": 400, "PUT": 400, "PATCH": 400, "DELETE": 400}
+    w.ic.seed(FAMILY_PATH + "swim.ics", fam_ics("swim", "Swim meet", at(sat, new), at(sat, new + 1)))
+    settle(w, 10)
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_restart_at_night_with_a_write_failure_open_says_it(w, monkeypatch):
+    """After a restart the time of the block is unknown: it can't be weighed as able to wait."""
+    classify(w, monkeypatch, {})
+    activate(w)
+    w.told.clear()
+    w.clock.t = at(TOMORROW, 23)
+    store(w).raise_health(Issue("write|any", "write", WRITE_DOWN, w.clock() - timedelta(minutes=1)))
+    w.e = w.make()
+    w.e._health_lines(w.clock())
+    assert w.told == [WRITE_DOWN]
+
+
+def test_a_departure_exactly_at_the_morning_cutoff_is_not_held(w):
+    w.clock.t = at(TOMORROW, 23)
+    cutoff = at(TOMORROW + timedelta(days=1), 7) + sync_engine.SKEW
+    for when, held in ((cutoff, False), (cutoff + timedelta(minutes=1), True)):
+        w.e._when["k"] = when
+        assert w.e._can_wait(SimpleNamespace(key="k", kind="write"), w.clock()) is held
+
+
+def test_a_write_failure_beside_a_told_read_failure_is_told_when_the_read_is_over(w):
+    """Both begin together; the read is told and recovers; the writes go on failing: told too."""
+    t0 = w.clock()
+    store(w).raise_health(Issue("read|family", "read", FAMILY_DOWN, t0 + timedelta(minutes=15)))
+    store(w).raise_health(Issue("write|any", "write", WRITE_DOWN, t0 + timedelta(hours=1)))
+    w.clock.advance(minutes=16)
+    w.e._health_lines(w.clock())
+    store(w).clear_health("read|family")
+    w.clock.advance(minutes=45)
+    w.e._health_lines(w.clock())
+    assert w.told == [FAMILY_DOWN, WRITE_DOWN]
+
+
+def test_a_read_failure_fifteen_minutes_after_a_told_one_gets_its_own_line(w):
+    t0 = w.clock()
+    store(w).raise_health(Issue("read|family", "read", FAMILY_DOWN, t0 + timedelta(minutes=15)))
+    w.clock.advance(minutes=15)
+    w.e._health_lines(w.clock())
+    store(w).raise_health(Issue("read|personal", "read", GMAIL_DOWN, w.clock() + timedelta(minutes=45)))
+    w.clock.advance(minutes=46)
+    w.e._health_lines(w.clock())
+    assert w.told == [FAMILY_DOWN, GMAIL_DOWN]
+
+
+def run_off(inst: str, day: str, minute: int) -> Issue:
+    key = f"{sync_engine.RUN_OFF}|{FAMILY}|uid-maple|{inst}|drop"
+    return Issue(key, sync_engine.RUN_OFF, f"I left one school run off your calendar: the drop-off for Maple on "
+                 f"Tue Dec {day} at 8:{minute} AM. It's too close to the drop-off for Oak at 8:35 AM.", START)
+
+
+def test_a_run_whose_words_go_a_b_a_in_one_batch_is_told_each_change_and_ends_on_a(w):
+    store(w).set_mode(ss.ACTIVE)
+    batch = [run_off("20261215", "15", 30), run_off("20261222", "22", 28), run_off("20261229", "29", 30)]
+    for issue in batch:
+        store(w).raise_health(issue)
+    w.e._run_off_lines(w.clock())
+    [said] = w.told
+    assert said.split("\n\n")[:3] == [i.detail for i in batch]
+    [kept] = json.loads(w.ledger.get_meta(sync_engine.RUN_OFF_SAID)).values()
+    assert "8:30 AM" in kept["text"] and all(store(w).health(i.key).told_at for i in batch)
+
+
+def test_a_kept_run_with_no_time_is_as_if_never_said(w):
+    store(w).set_mode(ss.ACTIVE)
+    w.ledger.set_meta(sync_engine.RUN_OFF_SAID, json.dumps({"x": {"text": "y"}, "old words": ""}))
+    store(w).raise_health(run_off("20261215", "15", 30))
+    w.e._run_off_lines(w.clock())
+    assert len(w.told) == 1
+
+
 # -- 6. many removals at once ---------------------------------------------------------------------------
 
 def test_many_sources_gone_in_one_delta_wait_for_a_full_read(w, monkeypatch):
@@ -787,6 +1073,44 @@ def test_a_trip_over_a_day_with_no_copy_adds_none(w, monkeypatch):
     activate(w)
     assert copies(w.ic, "Dane - Dentist") == {}
     assert [v[0] for v in copies(w.ic).values()] == ["Dane - away"]
+
+
+def test_a_trip_added_later_takes_off_the_kids_block_already_there(w, monkeypatch):
+    classify(w, monkeypatch, {"Haircut": "kids"})
+    for d in (0, 3):
+        day = TOMORROW + timedelta(days=d)
+        w.ic.seed(FAMILY_PATH + f"cut{d}.ics", fam_ics(f"cut{d}", "Haircut", at(day, 13), at(day, 14)))
+    activate(w)
+
+    def kids():
+        return sorted(e["start"]["dateTime"][:10] for e in w.g.ours().values()
+                      if e["extendedProperties"]["private"]["sync_key"].startswith("kids|"))
+    assert kids() == ["2026-12-11", "2026-12-14"]
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW - timedelta(days=1), TOMORROW + timedelta(days=2)))
+    settle(w)
+    assert kids() == ["2026-12-14"]
+    w.g.cancel("stay1")                                 # the trip is off: he has them again
+    settle(w)
+    assert kids() == ["2026-12-11", "2026-12-14"]
+
+
+def test_the_self_test_asks_for_its_kids_block_on_a_day_he_is_home(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    w.g.put(all_day("stay1", "Stay at Hilton", TOMORROW + timedelta(days=3), TOMORROW + timedelta(days=4)))
+    w.clock.t = at(TOMORROW, 12)                        # Friday: the next work days, Monday and Tuesday, are away
+    tick(w)
+    slot = json.loads(w.ledger.get_meta(sync_proof.STATE))["work"]
+    assert datetime.fromisoformat(slot) == at(TOMORROW + timedelta(days=5), 9)
+
+
+def test_the_self_test_chooses_no_slot_before_there_is_a_plan(w, monkeypatch):
+    classify(w, monkeypatch, {})
+    store(w).set_mode(ss.SHADOW)
+    assert w.e.last_plan is None
+    w.e.proof.step(w.clock())
+    assert w.ledger.get_meta(sync_proof.STATE) is None
+    tick(w)
+    assert json.loads(w.ledger.get_meta(sync_proof.STATE))["work"]
 
 
 def test_take_over_keeps_an_old_copiers_copy_inside_a_trip(w, monkeypatch):

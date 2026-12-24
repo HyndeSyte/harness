@@ -69,7 +69,7 @@ from .family_gmail import SCHOOL_WEEKS, school_horizon
 from .drive import is_a_call, same_place
 from .sync_model import (ATTEND, CLS_ATTEND, CLS_KIDS, CLS_SCHOOL, CLS_UNKNOWN, COPY, DRIVE_BACK, DRIVE_THERE,
                          FAMILY, IMPOSSIBLE, KIDS, MAYBE, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, TRIP, UNCLASSIFIED,
-                         UNPLACED, Issue, Plan, Src, Want, want_key)
+                         UNPLACED, Issue, Plan, Src, Want, source_of, want_key)
 
 NEAR_RUN = 180                 # minutes: an appointment further from a school run than this can't be in its way
 DRIVE_ROUND = 15               # minutes: drive blocks are rounded up to whole quarter hours (Dane, Nov 9)
@@ -173,6 +173,7 @@ def plan(world: World, *, drive: Callable[[str, str], float | None],
     issues = _Issues(out, world.now, zone)
 
     trip_days = _copies(out, personal, cfg, zone, world.kept)
+    out.trip_days = frozenset(trip_days)
     _family_blocks(out, issues, family, world.classes, cfg, zone)
     at_home: dict[date, list[tuple[datetime, datetime, Src]]] = {}
     stops = _stops(issues, personal, family, world, zone, trip_days, place, at_home)
@@ -210,6 +211,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
     by_copy = {family_copy._key(s.occurrence()): s for s in sources}
     planned = family_copy.plan([s.occurrence() for s in sources], cfg.name or "x", cfg.tz)
     away: set[date] = set()
+    stays = []
     for copy_key in sorted(planned):
         fw = planned[copy_key]
         src = by_copy[copy_key]
@@ -218,6 +220,7 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
             while day < fw.end:
                 away.add(day)
                 day += timedelta(days=1)
+            stays.append((src, fw.start, fw.end - timedelta(days=1)))
         if not cfg.name:
             continue
         role = TRIP if fw.word == family_copy.TRIP else COPY
@@ -228,7 +231,63 @@ def _copies(out: Plan, personal: list[Src], cfg: Cfg, zone: ZoneInfo,
         start, end = (fw.start, fw.end) if all_day else (_utc(fw.start, zone), _utc(fw.end, zone))
         out.wants[key] = Want(FAMILY, key, role, fw.title, start, end, all_day, src.key,
                               _day(fw.start, zone), free=False)
+    out.away = tuple(sorted(_away(stays, [s for s in sources if _timed(s)], zone)))
     return away
+
+
+CONNECTION = timedelta(hours=4)     # flights further apart than this aren't one way out
+_DRIVE_OUT = re.compile(r"\s*driv(?:e|ing) to (.+)", re.I)
+_DRIVE_HOME = re.compile(r"\s*driv(?:e|ing)(?= (?:back|home|from)\b)(?: back)?(?: home)?(?: from (.+))?\s*", re.I)
+
+
+def _away(stays: list[tuple[Src, date, date]], timed: list[Src], zone: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """When he is away (UTC, rule 6), from his stays, each with its first and last day. One with times: those. An
+    all-day one says nothing of when he leaves or is back: it's the whole of each day with a night away before it
+    and one after it (its own, or those of a stay that shares the day). On the day he leaves it's only from the start
+    of a flight or drive of the trip, on the day he is back only to the end of one, and with none not at all: a block
+    too many does less harm than one missing."""
+    out = []
+    for stay, first, last in stays:
+        if not stay.all_day:
+            out.append((_utc(stay.start, zone), _utc(stay.end, zone)))
+            continue
+        for n in range((last - first).days + 1):
+            day = first + timedelta(days=n)
+            lo, hi = (_utc(datetime.combine(d, time(0), zone), zone) for d in (day, day + timedelta(days=1)))
+            if not any(a < day <= b for _, a, b in stays):          # he leaves
+                gone = sorted((_utc(s.start, zone), _utc(s.end, zone)) for s in timed
+                              if _local(s.start, zone).date() == day and _of_trip(s, stay, _DRIVE_OUT))
+                if not gone:
+                    continue
+                lo, there = gone[0]
+                for start, end in gone[1:]:
+                    lo = start if start - there > CONNECTION else lo       # the one before was another trip's
+                    there = max(there, end)
+            if not any(a <= day < b for _, a, b in stays):          # he comes back
+                back = [_utc(s.end, zone) for s in timed
+                        if day in (_local(s.start, zone).date(), _local(s.end, zone).date())
+                        and _of_trip(s, stay, _DRIVE_HOME)]
+                if not back:
+                    continue
+                hi = max(back)
+            out.append((lo, hi))
+    return out
+
+
+def _of_trip(src: Src, stay: Src, drive: re.Pattern) -> bool:
+    """A flight (family_copy's), or a drive this way that names the stay's place, or home on the way back."""
+    occ = src.occurrence()
+    if not family_copy.is_gmail(occ) or not family_copy._his(occ):
+        return False
+    if family_copy._is_flight(occ):
+        return True
+    m = drive.fullmatch(src.title)
+    if not m:
+        return False
+    if m.group(1) is None:
+        return True                 # "Drive home"
+    said = set(re.findall(r"\w+", m.group(1).casefold())) - {"the"}
+    return bool(said) and said <= set(re.findall(r"\w+", f"{stay.title} {stay.location}".casefold()))
 
 
 # -- rules 2, 3 and 7: blocks for Family events --------------------------------------------------
@@ -246,12 +305,14 @@ def _family_blocks(out: Plan, issues: "_Issues", family: list[Src], classes: dic
                                   _utc(src.end, zone), False, src.key, day, free=False)
         elif cls in (CLS_KIDS, CLS_UNKNOWN):
             span = _work_overlap(src, cfg, zone)
-            if span is None:
+            parts = _home_parts(span, out.away) if span is not None else []
+            if not parts:
                 continue
             role, title = (KIDS, KIDS_TITLE) if cls == CLS_KIDS else (MAYBE, MAYBE_TITLE)
-            key = want_key(role, src.key)
-            out.wants[key] = Want(PERSONAL, key, role, title, span[0], span[1], False, src.key, day,
-                                  free=role == MAYBE)
+            for i, (lo, hi) in enumerate(parts):
+                key = want_key(role, src.key, f"part{i + 1}" if i else "")
+                out.wants[key] = Want(PERSONAL, key, role, title, lo, hi, False, src.key, day,
+                                      free=role == MAYBE)
             if cls == CLS_UNKNOWN:
                 issues.add(UNCLASSIFIED, src, f"{_name(src)} on {_at(src.start, zone)} isn't sorted yet, "
                                               "so it shows as maybe busy.")
@@ -270,6 +331,15 @@ def _work_overlap(src: Src, cfg: Cfg, zone: ZoneInfo) -> tuple[datetime, datetim
     close = _utc(datetime.combine(d, cfg.work_end, zone), zone)
     lo, hi = max(start, open_), min(end, close)          # in UTC: right in the repeated hour too
     return (lo, hi) if lo < hi else None
+
+
+def _home_parts(span: tuple[datetime, datetime], away) -> list[tuple[datetime, datetime]]:
+    """The parts of a work overlap (UTC, within one local day) while he isn't away (_away)."""
+    parts = [span]
+    for gone, back in away:
+        parts = [p for lo, hi in parts
+                 for p in ((lo, min(hi, gone)), (max(lo, back), hi)) if p[0] < p[1]]
+    return parts
 
 
 # -- rules 4, 5 and 6: the day's stops, and the drives between them ------------------------------
@@ -624,12 +694,13 @@ class _Issues:
             return
         what = {DROP: "drop-off", PICK: "pickup"}
         key = f"{RUN_OFF}|{run.src.key}|{_RUN_LEG[run.kind]}"
+        leave = min(first.start, run.start - timedelta(minutes=need))    # when one of the two needs him on the road
         self.out.issues[key] = Issue(key, RUN_OFF, (
             f"I left one school run off your calendar: the {what[run.kind]} for {_name(run.src)} on "
             f"{self.at(run.start)}. It's too close to the {what[first.kind]} for {_name(first.src)} at "
             f"{_clock(first.start, self.zone)}: the drive between them takes {math.ceil(need)} minutes, and there "
             f"{_minutes_between(gap)}."),
-            _aware(self.now, self.zone))
+            _aware(self.now, self.zone), leave)
 
 
 def _src_order(src: Src):
@@ -705,3 +776,19 @@ def _minutes_between(gap: float) -> str:
         return "is no time between"
     n = math.floor(gap)
     return f"{'is' if n == 1 else 'are'} {n} minute{'' if n == 1 else 's'} between"
+
+
+def standing(detail: str) -> str:
+    """A left-off run's words (_Issues.run_off) without the date, its weekday kept: the same for the same choice
+    in a later week, and other words once a time, a drive or a school in it changes."""
+    return re.sub(r" on ([A-Z][a-z]{2}) [A-Z][a-z]{2} \d{1,2} at ", r" on \1 at ", detail)
+
+
+def run_slot(key: str, detail: str) -> str | None:
+    """A left-off run's place in its series (_Issues.run_off's key and words): the series ("cal|uid"), the run and
+    the weekday. None for a one-off: nothing later is the same run."""
+    src, _, leg = key.partition("|")[2].rpartition("|")
+    day = re.search(r" on ([A-Z][a-z]{2}) [A-Z][a-z]{2} \d{1,2} at ", detail)
+    if not src.rpartition("|")[2] or day is None:
+        return None
+    return f"{source_of(src)}|{leg}|{day.group(1)}"
