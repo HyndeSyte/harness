@@ -4,7 +4,8 @@
 // snapshot fast, and when to send the box note. The keys, the posts and the timers live in src/talking.tsx;
 // the sealing is shared with the Pi (surface/shared/talk.ts).
 import { NONCE_KEEP_MS } from "../../shared/answer";
-import { ABOUT_MAX, TEXT_MAX, type Opened, type SealedEntry } from "../../shared/talk";
+import { ABOUT_MAX, TEXT_MAX, type Offer, type Opened, type SealedEntry } from "../../shared/talk";
+import type { SignedTap } from "../../shared/tap";
 import type { AnswerResult } from "../../shared/v6";
 import type { Failure } from "./answers";
 
@@ -21,6 +22,9 @@ export interface Sent {
   // The post's answer never came (no network answer, or it timed out): it may have reached home, so it is not
   // confirmed yet, never failed, and Send again reuses its nonce.
   unconfirmed?: boolean;
+  // His tap on a thing his talk offers (shared/tap.ts), as this device signed it: it goes with the message, and again
+  // with Send again.
+  tap?: SignedTap;
 }
 
 export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "No word back yet"
@@ -110,7 +114,7 @@ export function againNonce(p: Sent, results: readonly AnswerResult[] | undefined
 // - closed: an entry this device can't open (sent before it could read the conversation);
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
 export type Line =
-  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true }
+  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true; offer?: Offer }
   | { kind: "closed"; id: string; at: string }
   | { kind: "sent"; sent: Sent; status: Status };
 
@@ -131,7 +135,7 @@ export function linesOf(
     }
     const o = e.open;
     if (o.from === "you" && o.nonce) arrived.add(o.nonce);
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}) });
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}), ...(o.offer ? { offer: o.offer } : {}) });
   }
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)

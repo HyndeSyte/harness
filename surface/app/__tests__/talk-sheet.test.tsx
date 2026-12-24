@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
+import { canonical } from "../../shared/canonical";
+import { shownOf } from "../../shared/tap";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
 import { BOX_NOTE_KEY, SENDING_MS, SENT_KEY, type Sent } from "../src/conversation";
 import type { BoardState } from "../src/data";
@@ -199,6 +201,30 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     expect(text("talk-note")).toBe("Your message goes to Cain at home, sealed so only your devices and home can read it. A copy also shows in your Discord messages with Cain.");
     expect(text("talk-note")).not.toContain("—");
     expect(screen.queryByTestId("talk-unavailable")).toBeNull();
+  });
+
+  test("a thing Cain's entry offers shows exactly the calendar's lines with a button for each answer; a tap signs those lines with the answer and goes sealed inside a message", async () => {
+    const d = await storedDevice();
+    const offer = { kind: "change", id: "n0nce-1", strings: ["Change your calendar? Add Dentist, today, 3:00 to 4:00 (Gmail)", 'Exactly: add "Dentist" on Gmail; starts 2026-11-11 15:00', "Answers: Do it / Not now"], answers: { do: "Do it", not: "Not now" } };
+    const asks = { ...entry("cain", offer.strings[0]), offer };
+    live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d, [asks]) }));
+    await flush();
+    await open();
+    const id = `talk-line-${asks.id}-offer`;
+    expect(offer.strings.map((_, i) => text(`${id}-line-${i}`))).toEqual(offer.strings);
+    expect([text(`${id}-do`), text(`${id}-not`)]).toEqual(["Do it", "Not now"]);
+    fireEvent.click(screen.getByTestId(`${id}-not`));
+    await flush();
+    const env = bodies()[0];
+    expect(env.kind).toBe("message");
+    expect(JSON.stringify(env)).not.toContain("n0nce-1");                  // nothing of the tap travels in the open
+    const said = (await openMessage(inbox.privateKey, env.message))!;
+    expect([said.about, said.text]).toEqual([null, "Not now"]);
+    const { t, sig } = said.tap!;
+    expect([t.kind, t.id, t.answer, t.device, t.shown]).toEqual(["change", "n0nce-1", "not", d.id, await shownOf(offer.strings)]);
+    expect(await verifyDeviceSig(d.raw, new TextEncoder().encode(canonical(t)), sig)).toBe(true);
+    expect(text(`${id}-state`)).toBe("Sent to your calendar.");
+    expect(disabled(`${id}-do`)).toBe(true);                              // no second tap while this one is out
   });
 
   test("Send seals his words for home, signs them with this device's key, posts to /answers, and shows Sending; then that home has it, then that Cain does, as home says, on any device", async () => {

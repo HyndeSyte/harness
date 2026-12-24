@@ -8,6 +8,7 @@ import { TEXT_MAX } from "../../../shared/talk";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
+import { TapOffer } from "./TapOffer";
 import { useTalking, type BoxState, type TalkMode } from "../talking";
 import { TAP_MAIN, elevate, useTheme } from "../theme";
 import { clock } from "../time";
@@ -150,7 +151,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         </T>
       )}
       {(mode === "ready" || mode === "registering") && talking.lines.length ? (
-        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
+        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} onTap={talking.tap} />
       ) : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
@@ -250,17 +251,18 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-function Thread({ lines, onAgain, canAgain }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean }) {
+type OnTap = ReturnType<typeof useTalking>["tap"];
+function Thread({ lines, onAgain, canAgain, onTap }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean; onTap: OnTap }) {
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
       {lines.map((l) => (
-        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} />
+        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} onTap={onTap} />
       ))}
     </View>
   );
 }
 
-function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean }) {
+function ThreadLine({ line, onAgain, canAgain, onTap }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean; onTap: OnTap }) {
   const theme = useTheme();
   if (line.kind === "closed") {
     return (
@@ -305,6 +307,7 @@ function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: 
           {status}
         </T>
       ) : null}
+      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} disabled={!canAgain} onAnswer={onTap} testID={`${id}-offer`} /> : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>

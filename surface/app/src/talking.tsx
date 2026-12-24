@@ -4,7 +4,8 @@
 // snapshot every few seconds while the Talk sheet is open or a message waits on an answer. The Talk sheet reads
 // it with useTalking.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { openEntry, rawOf, saidProblem, type Talk } from "../../shared/talk";
+import { openEntry, rawOf, saidProblem, type Offer, type Talk } from "../../shared/talk";
+import { signTap, type SignedTap } from "../../shared/tap";
 import type { AnswerResult } from "../../shared/v6";
 import { ANSWERS_PATH, newNonce, postEnvelope, type Failure, type Posted } from "./answers";
 import type { Phase } from "./answering";
@@ -45,6 +46,9 @@ export interface Talking {
   busy: boolean;
   lines: Line[];
   send: (about: string | null, text: string) => SendOutcome;
+  // His answer to a thing his talk offers: this device signs the offer's id, the answer and the very strings shown, and
+  // it goes as a message saying the answer's label.
+  tap: (offer: Offer, answer: string) => Promise<SendOutcome>;
   // Sends a kept message again: under the same id unless home refused it (conversation.ts againNonce).
   again: (nonce: string) => SendOutcome;
   // The Talk sheet is open while the returned function hasn't been called: the snapshot is read every few seconds.
@@ -53,7 +57,7 @@ export interface Talking {
 
 const noop = () => {};
 const off = (): SendOutcome => ({ ok: false, why: "unavailable" });
-export const TALKING_OFF: Talking = { mode: "copy", box: null, busy: false, lines: [], send: off, again: off, watch: () => noop };
+export const TALKING_OFF: Talking = { mode: "copy", box: null, busy: false, lines: [], send: off, tap: async () => off(), again: off, watch: () => noop };
 export const TalkingContext = createContext<Talking>(TALKING_OFF);
 export const useTalking = () => useContext(TalkingContext);
 
@@ -269,7 +273,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
     (d: Sender, inbox: string, s: Sent, at: Date) => {
       flying.current.add(s.nonce);
       setBusy(true);
-      void messageEnvelope(d, inbox, { about: s.about, text: s.text }, at, s.nonce)
+      void messageEnvelope(d, inbox, { about: s.about, text: s.text, ...(s.tap ? { tap: s.tap } : {}) }, at, s.nonce)
         .then((e) => postTimed(post, e))
         .catch((): Outcome => ({ ok: false, failure: "other" }))
         .then((p) => {
@@ -282,7 +286,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   );
 
   const send = useCallback(
-    (about: string | null, text: string): SendOutcome => {
+    (about: string | null, text: string, tap?: SignedTap): SendOutcome => {
       const d = senderRef.current;
       const t = talkRef.current;
       if (modeRef.current !== "ready" || !d || !t) return { ok: false, why: "unavailable" };
@@ -290,7 +294,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       const said = { about: aboutOf(about), text: text.trim() };
       if (saidProblem(said) !== null) return { ok: false, why: "invalid" };
       const at = new Date();
-      const s: Sent = { nonce: newNonce(), about: said.about, text: said.text, sent: at.toISOString(), state: "sending" };
+      const s: Sent = { nonce: newNonce(), about: said.about, text: said.text, sent: at.toISOString(), state: "sending", ...(tap ? { tap } : {}) };
       // No post without a saved copy: when the record can't be written, nothing goes and his words stay.
       const kept = putOut(ls, s);
       if (!kept.kept) return { ok: false, why: "unsaved", told: kept.told };
@@ -299,6 +303,23 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       return { ok: true };
     },
     [ls, apply, fly],
+  );
+
+  const tap = useCallback(
+    async (offer: Offer, answer: string): Promise<SendOutcome> => {
+      const d = senderRef.current;
+      const label = offer.answers[answer];
+      if (modeRef.current !== "ready" || !d || !label) return { ok: false, why: "unavailable" };
+      if (flying.current.size) return { ok: false, why: "busy" };
+      let signed: SignedTap;
+      try {
+        signed = await signTap(d.pair.privateKey, d.id, { kind: offer.kind, id: offer.id, answer }, offer.strings);
+      } catch {
+        return { ok: false, why: "unavailable" };
+      }
+      return send(null, label, signed);
+    },
+    [send],
   );
 
   const again = useCallback(
@@ -310,7 +331,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       if (modeRef.current !== "ready" || !d || !t) return { ok: false, why: "unavailable" };
       if (flying.current.size) return { ok: false, why: "busy" };
       const at = new Date();
-      const s: Sent = { nonce: againNonce(old, resultsRef.current, newNonce), about: old.about, text: old.text, sent: at.toISOString(), state: "sending" };
+      const s: Sent = { nonce: againNonce(old, resultsRef.current, newNonce), about: old.about, text: old.text, sent: at.toISOString(), state: "sending", ...(old.tap ? { tap: old.tap } : {}) };
       const kept = putOut(ls, s);
       if (s.nonce !== old.nonce) {
         // A fresh id (home refused the old one): its record is written and kept before anything is posted or the
@@ -416,5 +437,5 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
   const boxKey = boxView ? JSON.stringify(boxView) : null;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const boxMemo = useMemo(() => boxView, [boxKey]);
-  return useMemo(() => ({ mode, box: boxMemo, busy, lines, send, again, watch }), [mode, boxMemo, busy, lines, send, again, watch]);
+  return useMemo(() => ({ mode, box: boxMemo, busy, lines, send, tap, again, watch }), [mode, boxMemo, busy, lines, send, tap, again, watch]);
 }
