@@ -1079,7 +1079,9 @@ class Outbox:
             lapse["ordinary"] = self._ordinary(buttons)   # always on a card with buttons (review round 3)
             try:
                 from . import site_change
-                site = site_change.offer(self.ledger, text, buttons)
+                site = site_change.offer(self.ledger, text, buttons, self.tz)
+            except site_change.Unshown as e:     # said on the card, which is answered in Discord only
+                site, text = None, text + "\n" + render.escape(f"On your site this card can't be answered: it has {e}. Its buttons here in Discord work as ever.")
             except Exception as e:       # noqa: BLE001: the card goes without it, and is answered in Discord
                 log.warning("no site offer for a card (%s)", type(e).__name__)
                 site = None

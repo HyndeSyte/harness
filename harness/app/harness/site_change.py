@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import approvals, effects, handover, render
 from .site_taps import Offer, Tap, Word
@@ -48,31 +48,77 @@ def _live(a, now: datetime) -> bool:
         and datetime.fromisoformat(a["expires_at"]) > now
 
 
-def _clock(text) -> str:
-    return str(text)[:16].replace("T", " ")
+class Unshown(Exception):
+    """A change has something his site can't show him whole: no offer there, and the card in Discord says so."""
 
 
-def _exact(ledger, a) -> list[str]:
-    """All the write rests on, with dates as dates: each change's fields, and each event it was bound to."""
-    out = []
-    for c in json.loads(a["params_json"]).get("changes") or []:
-        parts = [f'{c.get("op")} "{c.get("title")}" on {str(c.get("calendar")).capitalize()}']
-        parts += [f"{name} {_clock(c[k]) if k in ('start', 'end') else c[k]}" for k, name in (
-            ("dates", "on"), ("start", "starts"), ("end", "ends"), ("days", "days"), ("until", "until"),
-            ("location", "at")) if c.get(k)]
-        out.append("Exactly: " + "; ".join(parts))
+# Every field of a change the writer may read (effects._CHANGE_KEYS and "kind", "every"). One not here: Unshown.
+FIELDS = ("op", "title", "calendar", "dates", "start", "end", "days", "until", "every", "kind", "location")
+_DAYS = {"MO": "Mon", "TU": "Tue", "WE": "Wed", "TH": "Thu", "FR": "Fri", "SA": "Sat", "SU": "Sun"}
+
+
+def _clock(text, tz) -> str:
+    """A time in his home time; when it was written in another zone, that too. A day stays a day."""
+    text = str(text)
+    if "T" not in text:
+        return text
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        raise Unshown("a time that can't be read") from None
+    if at.utcoffset() is None:
+        raise Unshown("a time with no zone")
+    home = at.astimezone(tz)
+    said = f"{home:%Y-%m-%d %H:%M}" + (f":{home:%S}" if home.second else "")
+    return said if home.utcoffset() == at.utcoffset() else f"{said} your time (written as {at:%H:%M} UTC{at:%z})"
+
+
+def _day(text) -> str:
+    try:
+        d = datetime.fromisoformat(str(text))
+    except ValueError:
+        raise Unshown("a date that can't be read") from None
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def _one(c: dict, tz) -> str:
+    """One change, every field of it, in words."""
+    odd = sorted(str(k) for k in c if k not in FIELDS) + sorted(k for k in FIELDS if not isinstance(c.get(k, ""), str))
+    if odd:
+        raise Unshown("a detail your site can't show yet (" + ", ".join(odd)[:60] + ")")
+    parts = [f'{c.get("op")} "{c.get("title")}" on {str(c.get("calendar")).capitalize()}']
+    if c.get("dates"):
+        parts.append(f'on {c["dates"]}')
+    parts += [f"{name} {_clock(c[k], tz)}" for k, name in (("start", "starts"), ("end", "ends")) if c.get(k)]
+    if c.get("op") == "add_series":
+        n = c.get("every") or "1"
+        parts.append(f'repeats every {"week" if n == "1" else n + " weeks"} on '
+                     + ", ".join(_DAYS.get(d, d) for d in str(c.get("days")).split(","))
+                     + (f' until {_day(c["until"])}' if c.get("until") else " with no end date"))
+    else:
+        parts += [f"{name} {c[k]}" for k, name in (("days", "days"), ("every", "every")) if c.get(k)]
+        if c.get("until"):
+            parts.append(f'until {_day(c["until"])}')
+    parts += [f"{name} {c[k]}" for k, name in (("kind", "kind"), ("location", "at")) if c.get(k)]
+    return "Exactly: " + "; ".join(parts)
+
+
+def _exact(ledger, a, tz) -> list[str]:
+    """All the write rests on: every field of each change, and each event it was bound to. Unshown when it can't."""
+    out = [_one(c, tz) for c in json.loads(a["params_json"]).get("changes") or []]
     try:
         bound = (json.loads(ledger.get_meta(f"calendar_change_bound:{a['id']}") or "{}").get("bound")) or []
     except ValueError:
-        bound = []
-    out += [f'The event as it is now: "{b.get("title")}", {_clock(b.get("start"))}, '
+        raise Unshown("the event it is for, which can't be read") from None
+    out += [f'The event as it is now: "{b.get("title")}", {_clock(b.get("start"), tz)}, '
             f'{str(b.get("calendar")).capitalize()}' for b in bound]
     return out
 
 
-def offer(ledger, text: str, buttons) -> dict | None:
+def offer(ledger, text: str, buttons, tz) -> dict | None:
     """For a card as it goes out: what his site shows for it, or None when it is no card of a change typed there: the
-    card's lines as sent, all the write rests on (_exact), and the answers as worded. Kept, for the tap's check."""
+    card's lines as sent, all the write rests on (_exact), and the answers as worded. Kept, for the tap's check.
+    Unshown: a card of such a change that his site can't show whole."""
     for row in buttons or []:
         for b in row:
             got = approvals.parse_callback_data(str(b[1])) if len(b) > 1 else None
@@ -81,21 +127,21 @@ def offer(ledger, text: str, buttons) -> dict | None:
             a = _open(ledger.db, got[1], ledger.now())
             if a is None or not typed_on_site(ledger, a["job_id"]):
                 return None
-            strings = [line.strip() for line in render.plain(text).splitlines() if line.strip()] + _exact(ledger, a) \
+            strings = [line.strip() for line in render.plain(text).splitlines() if line.strip()] + _exact(ledger, a, tz) \
                 + ["Answers: " + " / ".join(str(x[0]) for x in row)]
             ledger.set_meta(f"site_change:{got[1]}", json.dumps(strings))
             return {"kind": KIND, "id": got[1], "strings": strings, "answers": sorted(ANSWERS)}
     return None
 
 
-def refusal(ledger, press: dict) -> str:
-    """Why a press on a card can't be taken, or "". `signed`: only this file's own press for a tap it claimed (the
-    link sends strings under fixed names). A signed tap holds the card (claim): any other answer loses. A press
+def refusal(ledger, press: dict, signed: bool = False) -> str:
+    """Why a press on a card can't be taken, or "". `signed`: this file's own press for a tap it claimed, said by
+    the caller apart from the press (nothing in a press can say it). A signed tap holds the card (claim): any other answer loses. A press
     from his site on a typed change's card with no signed tap behind it is refused, from the first day."""
     got = approvals.parse_callback_data(str(press.get("custom_id", ""))[2:])
-    if got is None or press.get("signed") is True:
+    if got is None or signed:
         return ""
-    if ledger.get_meta(f"site_change_held:{got[1]}") is not None:
+    if _held(ledger, got[1]):
         return HELD
     if press.get("app") != handover.SITE_APP:
         return ""
@@ -103,11 +149,23 @@ def refusal(ledger, press: dict) -> str:
     return UNSIGNED if a is not None and typed_on_site(ledger, a["job_id"]) else ""
 
 
+HOLD = timedelta(minutes=2)       # a hold older than this is no hold: the tap that set it is settled by `found`
+
+
+def _held(ledger, nonce: str) -> bool:
+    try:
+        at = datetime.fromisoformat((ledger.get_meta(f"site_change_held:{nonce}") or "").split(" ", 1)[0])
+    except ValueError:
+        return False
+    return timedelta(0) <= ledger.now() - at < HOLD
+
+
 class Change:
     """The kind "change" (site_taps.Kind). `press`: the controller's taking of a tap on a card: (outcome, words)."""
 
     def __init__(self, ledger, press: Callable[[dict], tuple[str, str]]):
         self.ledger, self.press = ledger, press
+        self._acting: set[str] = set()       # taps whose act is running: `found` waits for it
 
     def _strings(self, nonce: str) -> tuple[str, ...] | None:
         try:
@@ -124,10 +182,17 @@ class Change:
 
     def claim(self, tap: Tap, db) -> Word | str:
         """The card is held for this tap in the write that keeps the tap's id: any other answer loses (refusal)."""
-        held = f"site_change_held:{tap.id}"
-        if not _live(_open(db, tap.id, self.ledger.now()), self.ledger.now()) or self.ledger.get_meta(held) is not None:
+        now = self.ledger.now()
+        if not _live(_open(db, tap.id, now), now):
             return Word("nothing", GONE)
-        self.ledger.set_meta(held, f"{tap.device}:{tap.nonce}", db)
+        # The check and the set are one statement: taken only when no hold stands (none, or one run out).
+        took = db.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+            "WHERE substr(meta.value, 1, instr(meta.value, ' ') - 1) < ?",
+            (f"site_change_held:{tap.id}", f"{now.isoformat()} {tap.device}:{tap.nonce}",
+             (now - HOLD).isoformat())).rowcount == 1
+        if not took:
+            return Word("nothing", GONE)
         return LINE if tap.answer == "do" else ""
 
     @staticmethod
@@ -137,23 +202,25 @@ class Change:
     def _give_back(self, tap: Tap) -> None:
         """The card is open to any answer again, if this tap is the one holding it."""
         with self.ledger.tx() as db:
-            db.execute("DELETE FROM meta WHERE key=? AND value=?",
-                       (f"site_change_held:{tap.id}", f"{tap.device}:{tap.nonce}"))
+            db.execute("DELETE FROM meta WHERE key=? AND value LIKE ?",
+                       (f"site_change_held:{tap.id}", f"% {tap.device}:{tap.nonce}"))
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
         """His answer, taken as a tap in Discord is. The card is always given back: used up, or open again."""
-        a = _open(self.ledger.db, tap.id, self.ledger.now())
-        why = stands()
-        if why:
+        self._acting.add(tap.nonce)
+        try:
+            a = _open(self.ledger.db, tap.id, self.ledger.now())
+            why = stands()
+            if why:
+                return Word("refused", f"That tap wasn't taken: {why}. The card is still open.")
+            if a is None or a["message_id"] is None:
+                return Word("nothing", GONE)
+            action = "a" if tap.answer == "do" else "d"
+            got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP,
+                                    "custom_id": f"k:{action}:{tap.id}", "message_id": str(a["message_id"])})
+        finally:
+            self._acting.discard(tap.nonce)
             self._give_back(tap)
-            return Word("refused", f"That tap wasn't taken: {why}. The card is still open.")
-        if a is None or a["message_id"] is None:
-            self._give_back(tap)
-            return Word("nothing", GONE)
-        action = "a" if tap.answer == "do" else "d"
-        got, said = self.press({"id": str(self._press_id(tap)), "token": "", "app": handover.SITE_APP, "signed": True,
-                                "custom_id": f"k:{action}:{tap.id}", "message_id": str(a["message_id"])})
-        self._give_back(tap)
         if got == "ok":
             return Word("sending" if tap.answer == "do" else "declined")
         return Word("refused", f"That tap wasn't taken: {render.plain(said) or 'the card turned it down'}")
@@ -161,6 +228,8 @@ class Change:
     def found(self, tap: Tap) -> Word | None:
         """A tap claimed before a stop: sure at once, from the records. His answer and the request's approval are one
         write: used up by this tap, it went. Still open: nothing was or will be done, and it is given back."""
+        if tap.nonce in self._acting:
+            raise RuntimeError("its act is still running")     # asked again: nothing is settled or given back yet
         a = _open(self.ledger.db, tap.id, self.ledger.now())
         self._give_back(tap)
         if a is not None and a["consumed_at"] is not None and a["consumed_update_id"] == self._press_id(tap) \
