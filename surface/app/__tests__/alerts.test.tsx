@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { clearAlert, look, setNotes, WANTED } from "../src/alerts";
 import { AlertNotes, Alerts, AlertTaps, elsewhereLine, FULL, OVER, useSaw, WORDS } from "../src/components/Alerts";
@@ -492,9 +492,11 @@ test("a tapped alert with the site open goes to the question, once per tap", () 
 });
 
 const rows = [1, 2].map((n) => ({ text: `Question ${n}?`, link: `https://discord.com/channels/@me/${q(0)}/${q(n)}`, posted: new Date().toISOString(), item: null }));
-async function open(over: Partial<BoardState> = {}) {
+// `gets`: what the refresh after the tap does. By default a view comes from the site.
+const fresh = async () => void (mockState = { ...mockState, loadedAt: Date.now() });
+async function open(over: Partial<BoardState> = {}, gets: () => Promise<void> = fresh) {
   const now = new Date();
-  mockState = { board: toBoard({ ...makeFixture(now), waiting: rows }), condition: "ready", reason: null, refreshing: false, now, refresh: jest.fn(async () => {}), ...over };
+  mockState = { board: toBoard({ ...makeFixture(now), waiting: rows }), condition: "ready", reason: null, refreshing: false, now, loadedAt: 1, refresh: jest.fn(gets), ...over };
   render(
     <SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } }}>
       <Question />
@@ -511,7 +513,7 @@ test("the question an alert was about opens alone, from a fresh view", async () 
   showing = [{ close }];
   await open();
   expect(close).toHaveBeenCalled();
-  expect(asked).toEqual([["/alerts", { opened: true }]]); // so it isn't told again in the morning
+  expect(asked).toEqual([["/alerts", undefined], ["/alerts", { opened: [q(2)] }]]); // so it isn't told again in the morning
   expect(mockState.refresh).toHaveBeenCalled();
   expect(screen.queryAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid"))).toEqual([`wait-${q(2)}`]);
   expect(screen.getByTestId("question-all")).toBeTruthy();
@@ -545,10 +547,16 @@ test("a Worker from before alerts is asked once and never posted to, by a questi
   }
 });
 
+const cards = () => screen.queryAllByTestId(/^wait-\d+$/).length;
+const went = () => [mockRouter.replace.mock.calls, mockRouter.dismissTo.mock.calls, screen.queryByTestId("alert-over")?.textContent];
+const NEEDS_YOU = [[["/needs-you"]], [], undefined];
+
 test("one already answered goes to Home, which says so until he leaves", async () => {
   last = [q(7)];
+  const close = jest.fn();
+  showing = [{ close }];
   await open();
-  expect(mockRouter.dismissTo).toHaveBeenCalledWith("/");
+  expect([went(), openedOf(), close.mock.calls.length]).toEqual([[[], [["/"]], OVER], [], 1]); // never shown, so never said to be opened
   expect(screen.getByTestId("alert-over").textContent).toBe(OVER);
   const shown = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   act(() => void document.dispatchEvent(new Event("visibilitychange")));
@@ -559,5 +567,59 @@ test("one already answered goes to Home, which says so until he leaves", async (
 test("when it can't be checked, everything that needs him opens, and nothing claims it is over", async () => {
   site = "down";
   await open({ condition: "offline" });
-  expect([mockRouter.replace.mock.calls, screen.queryByTestId("alert-over")]).toEqual([[["/needs-you"]], null]);
+  expect(went()).toEqual(NEEDS_YOU);
+});
+
+// The view held is from before the question: it isn't there, which says nothing about whether it still waits.
+test.each([
+  ["stale", "up"],
+  ["ready", "up"],
+  ["problem", "up"],
+  ["offline", "up"],
+  ["stale", "down"],
+  ["ready", "down"],
+] as const)("no fresh view after the tap (%s, the Worker %s): never called answered, and still told again in the morning", async (condition, is) => {
+  last = [q(7)];
+  site = is;
+  const close = jest.fn();
+  showing = [{ close }];
+  await open({ condition }, async () => {});
+  expect([went(), openedOf(), close.mock.calls]).toEqual([NEEDS_YOU, [], []]);
+});
+
+test("a fresh view that is itself old, or doesn't carry every question, doesn't say one is answered", async () => {
+  last = [q(7)];
+  await open({ condition: "stale" });
+  expect([went(), openedOf()]).toEqual([NEEDS_YOU, []]);
+  cleanup();
+  jest.clearAllMocks();
+  await open({ board: { ...mockState.board!, waitingMore: 1 } });
+  expect([went(), openedOf()]).toEqual([NEEDS_YOU, []]);
+});
+
+test("a slow refresh: nothing is judged or posted until it ends, then the question shows and is said once", async () => {
+  last = [q(2)];
+  const full = toBoard({ ...makeFixture(new Date()), waiting: rows });
+  let done = () => {};
+  await open({ board: { ...full, waiting: [] } }, () => new Promise((r) => (done = () => (void fresh(), (mockState.board = full), r()))));
+  expect([went(), cards(), openedOf()]).toEqual([[[], [], undefined], 0, []]);
+  await act(async () => done());
+  await settle();
+  expect([went(), cards(), openedOf()]).toEqual([[[], [], undefined], 1, [[q(2)]]]);
+  for (let i = 0; i < 3; i++) fireEvent.pointerDown(document);
+  await settle();
+  expect(openedOf()).toEqual([[q(2)]]);
+});
+
+test("a question the kept view already holds shows with no fresh view, and counts as opened", async () => {
+  last = [q(2)];
+  await open({ condition: "offline" }, async () => {});
+  expect([went(), cards(), openedOf()]).toEqual([[[], [], undefined], 1, [[q(2)]]]);
+});
+
+test("a new alert's tap takes away what Home said about the one before", async () => {
+  setNotes({ over: true, stopped: "Stopped." });
+  last = [q(2)];
+  await open();
+  expect([went(), screen.getByTestId("alert-stopped").textContent]).toEqual([[[], [], undefined], "Stopped."]);
 });
