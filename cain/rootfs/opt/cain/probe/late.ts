@@ -109,8 +109,8 @@ export function lateJobs(d: LateDeps): void {
     const ships = due.filter((n) => install.has(n)).length, builds = due.length - ships;
     const count = (n: number, one: string) => (n ? [`${n} ${one}${n > 1 ? "s" : ""}`] : []);
     const began = when(Math.min(...due.map((n) => jobs[n].start)));
-    const one = due.length === 1, head = one ? `${ships ? "An install" : "A build"} that started ${began} still isn't done`
-      : `${[...count(builds, "build"), ...count(ships, "install")].join(" and ")} still aren't done, the oldest started ${began}`;
+    const one = due.length === 1, head = one ? `${ships ? "An install" : "A build"} that started ${began} hasn't been closed out`
+      : `${[...count(builds, "build"), ...count(ships, "install")].join(" and ")} haven't been closed out, the oldest started ${began}`;
     const it = one ? "it" : "them";
     const rc = d.say(d.stopped ? `${head}, and Cain is stopped right now. He gets to ${it} once he is back.`
       : `${head}, and Cain hasn't sorted ${it} out. Reply OK to have him try again.`);
@@ -118,6 +118,6 @@ export function lateJobs(d: LateDeps): void {
     if (rc === 0) for (const n of due) jobs[n].owner = 2;
     else if (NOT_SENT.includes(rc)) { for (const n of due) jobs[n].owner!--; k.said = was.said; }
     if (rc === 0 || NOT_SENT.includes(rc)) keep(k);
-    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this isn't done: ${what(due)}. This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.`);
+    if (!NOT_SENT.includes(rc)) tell(`Dane ${rc === 0 ? "was just told" : "may just have been told (the send ran out of time)"} this hasn't been closed out: ${what(due)}. This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.`);
   }
 }

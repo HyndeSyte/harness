@@ -55,9 +55,9 @@ test("the owner hears 2 hours after Cain, once, in words with no title or id; a 
   expect(r.run(T + 4 * H, T + 355 * MIN)).toEqual([1, 0]);
   r.end("cse_gone");
   expect(r.run(T + 6 * H, T + 12 * H)).toEqual([1, 1]);   // Cain hears that he was told, so an OK makes sense
-  expect(r.owner).toEqual(["A build that started at 9:05 AM still isn't done, and Cain hasn't sorted it out. Reply OK to have him try again."]);
+  expect(r.owner).toEqual(["A build that started at 9:05 AM hasn't been closed out, and Cain hasn't sorted it out. Reply OK to have him try again."]);
   // His OK is never his go to install: a build is retried on a new branch, an install only gets a new Ship card.
-  expect(r.cain.at(-1)).toStartWith("Dane was just told this isn't done: ");
+  expect(r.cain.at(-1)).toStartWith("Dane was just told this hasn't been closed out: ");
   expect(r.cain.at(-1)).toEndWith(". This is not a message from him. If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
@@ -71,7 +71,7 @@ test("each job has its own time, and several owed at once are one line", () => {
   r.job("cse_c", T, "ship | x"); r.job("cse_d", T + 5 * MIN, "ship | y");
   r.run(T + 250 * MIN);
   expect(r.run(T + 370 * MIN, T + 10 * H)).toEqual([1, 1]);
-  expect(r.owner[0]).toBe("1 build and 2 installs still aren't done, the oldest started at 9:05 AM, and Cain hasn't sorted them out. Reply OK to have him try again.");
+  expect(r.owner[0]).toBe("1 build and 2 installs haven't been closed out, the oldest started at 9:05 AM, and Cain hasn't sorted them out. Reply OK to have him try again.");
 });
 
 test("jobs are named oldest first, then by name, whatever order the folder lists them in", () => {
@@ -89,7 +89,7 @@ test("nothing to the owner from 10 PM to 7 AM, then once in the morning if it is
   r.end("cse_gone");
   expect(r.run(at(2, 7, 0))).toEqual([1, 1]);
   expect(r.run(at(2, 7, 5), at(2, 21, 0))).toEqual([0, 0]);
-  expect(r.owner[0]).toStartWith("A build that started Dec 1 at 4:05 PM still");
+  expect(r.owner[0]).toStartWith("A build that started Dec 1 at 4:05 PM hasn't been closed out");
   r.job("cse_c", at(2, 15, 55));
   expect(r.run(at(2, 19, 55), at(2, 21, 55))).toEqual([2, 1]);   // 9:55 PM is still day
 });
@@ -120,7 +120,7 @@ test("a line that didn't reach the owner is tried until it does; one that may ha
   for (r.how.rc of [1, 126, 127]) { expect(r.run(t, t + 5 * MIN)).toEqual([0, 2]); t += 10 * MIN; }   // not run at all: it didn't go
   r.how.rc = 28;
   expect(r.run(T + 7 * H, T + 9 * H)).toEqual([2, 2]);
-  expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this isn't done: ");
+  expect(r.cain.at(-1)).toStartWith("Dane may just have been told (the send ran out of time) this hasn't been closed out: ");
   expect(r.cain.at(-1)).toEndWith("If he answers OK, retry as Past its time says: a build on a new branch; an install only a new Ship card.");
 });
 
@@ -131,14 +131,14 @@ test("the owner gets one line an hour at most: what is owed meanwhile joins the 
   expect(r.run(T + 6 * H)).toEqual([1, 1]);
   expect(r.run(T + 365 * MIN, T + 415 * MIN)).toEqual([0, 0]);
   expect(r.run(T + 7 * H, T + 12 * H)).toEqual([1, 1]);
-  expect(r.owner[1]).toStartWith("2 builds still aren't done");
+  expect(r.owner[1]).toStartWith("2 builds haven't been closed out");
 });
 
 test("while the App has Cain stopped, the owner's line says that and asks nothing", () => {
   const r = rig();
   r.job("cse_b", T); r.run(T + 4 * H);
   r.how.stopped = true; r.run(T + 6 * H);
-  expect(r.owner).toEqual(["A build that started at 9:05 AM still isn't done, and Cain is stopped right now. He gets to it once he is back."]);
+  expect(r.owner).toEqual(["A build that started at 9:05 AM hasn't been closed out, and Cain is stopped right now. He gets to it once he is back."]);
 });
 
 test("a pass with the clock behind, or with no jobs folder, forgets nothing and tells nobody", () => {
@@ -177,7 +177,7 @@ for (const junk of [null, "", "{", "null", "[]", '{"cse_b":{"start":5}}', '{"job
     if (junk !== null) expect(readFileSync(`${r.kept}.bad`, "utf8")).toBe(junk);
     r.restart();
     expect(r.run(T + 11 * H, T + 715 * MIN)).toEqual([1, 1]);
-    expect(r.owner[0]).toStartWith("2 builds still aren't done");
+    expect(r.owner[0]).toStartWith("2 builds haven't been closed out");
   });
 }
 
