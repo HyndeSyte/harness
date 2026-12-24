@@ -5,8 +5,9 @@ import { useContext, type ReactNode } from "react";
 import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
-import type { AnswerResult, Ask, Board, Item, Move, Row } from "../snapshot";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
+import { daysAgo } from "../time";
 import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
@@ -101,10 +102,10 @@ export const surface = (theme: Theme, live: boolean) => elevate(theme, live ? 2 
 // its sheet. The clock a row words an old snapshot against is the app's one clock (useNow, the root's Clock),
 // the same the titles and the sheet read, inside a sheet's provider or not. A row reads only the clock, never
 // useBoard, so a list of rows doesn't open a board query each.
-export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void }) {
+export function ItemRow({ item, board, onOpen, late }: { item: Item; board: Board; onOpen: (item: Item, board: Board) => void; late?: boolean }) {
   const theme = useTheme();
   const now = useNow();
-  const moved = item.move === "you" ? null : movedLine(board, item, now);
+  const moved = (late && lateNote(board, item, now)) || (item.move === "you" ? null : movedLine(board, item, now));
   const live = item.move === "you" || isMoving(board, item);
   return (
     <Press
@@ -132,6 +133,25 @@ export function ItemRow({ item, board, onOpen }: { item: Item; board: Board; onO
   );
 }
 
+// One thing not moving yet: what it waits on and its age. A saved idea has no more to open, so it is no button.
+export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: string; waits?: string | null; age: string | null; onOpen?: () => void; testID: string }) {
+  const theme = useTheme();
+  const style = [styles.row, surface(theme, false)];
+  const text = (
+    <View style={styles.rowText}>
+      <T variant="bodyStrong">{title}</T>
+      {waits ? <T variant="subhead" color={theme.muted}>{waits}</T> : null}
+      {age ? <T variant="footnote" color={theme.muted}>{age}</T> : null}
+    </View>
+  );
+  if (!onOpen) return <View style={style} testID={testID}>{text}</View>;
+  return <Press onPress={onOpen} label={sentences(title, waits, age)} hint="Opens where it stands" testID={testID} style={style}>{text}</Press>;
+}
+export function IdeaRow({ row }: { row: LaterRow }) {
+  const now = useNow();
+  return <PlanRow title={row.title} age={row.asked && `You asked ${daysAgo(row.asked, now, true)}`} testID="idea" />;
+}
+
 // A row that goes somewhere: a title, one line, and a chevron.
 export function LinkRow({ title, line, onPress, label, testID }: { title: string; line?: string; onPress: () => void; label: string; testID?: string }) {
   const theme = useTheme();
@@ -155,7 +175,7 @@ export function List({ children }: { children: ReactNode }) {
 }
 
 // Lines read as one label, each ending once with its own stop.
-const sentences = (...lines: (string | null)[]) =>
+export const sentences = (...lines: (string | null)[]) =>
   lines
     .filter((l): l is string => !!l)
     .map((l) => (/[.?!]$/.test(l.trim()) ? l.trim() : `${l.trim()}.`))

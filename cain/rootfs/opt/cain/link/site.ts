@@ -10,11 +10,13 @@
 //                 Never keys, and never in state.json.
 //   site-state.json  the queue's cursor, the last seq the Worker took an ack for, the nonces already seen (kept
 //                 NONCE_KEEP_MS), and the one enrollment waiting.
-// The checks, in order: the envelope's shape; the device is enrolled and not lapsed; its signature (or its passkey's
-// assertion, with the sign count stored); the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
+// The checks, in order: the envelope's shape; the device is enrolled; its signature; for a strong answer also its
+// passkey's assertion over the same answer, with the sign count stored; the device still enrolled with those keys and
+// not lapsed; the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
 // link under the card's tap key: the card open, rev, the choice and its label, a strong choice with the passkey, and
 // no Stop or Turn back on since the answer was made. Device and signature failures are logged only; every other
-// refusal goes on the answers list with a plain why, and a card still up gets one quiet line in Discord.
+// refusal goes on the answers list with a plain why, and a card still up gets one quiet line in Discord. So does a strong
+// answer from a page out of date, with no device signature, if its passkey's part holds (older): it is never applied.
 //
 // Talking to Cain on the site (Cain 0.29.0, talk-on-site-spec.md and its review round 1; files in talk.ts): a `message`
 // envelope is what he typed, sealed for the Pi's inbox key and signed by his device key; a `box` envelope is a device's
@@ -35,7 +37,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   type Answer, bytesOf, CLOCK_SKEW_MS, DEVICE_LAPSE_MS, deviceIdOf, deviceLabel, type Enroll, enrollCode, envelopeProblem,
-  NONCE_KEEP_MS, type QueueEntry, verifyAssertion, verifyDeviceSig,
+  NONCE_KEEP_MS, type QueueEntry, strongBytes, verifyAssertion, verifyDeviceSig,
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
@@ -194,13 +196,15 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", reload: "Answer in Discord, or reload and tap again" } as const;
+export const OUTDATED = "the page it came from is out of date; answer here, or reload it and tap again";
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
+  if (detail === OUTDATED) return SITE_WHYS.reload;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -367,6 +371,7 @@ export class SiteAnswers {
   async settle(entry: QueueEntry): Promise<"done" | "retry"> {
     const b = entry?.body as any;
     const problem = envelopeProblem(b);
+    if (problem && (await this.older(b))) return "done";
     if (problem) { this.log(`entry ${entry?.seq} isn't a well-formed answer (${problem}); dropped`); return "done"; }
     if (b.kind === "enroll") return this.settleEnroll(b.enroll as Enroll, b.sig);
     // 0.29.0: a message or a box note, before the line below takes any other kind for an answer. Review round 1: one
@@ -381,12 +386,17 @@ export class SiteAnswers {
     const dev = devices.find((x) => x.id === deviceId);
     if (!dev) { this.log(`entry ${entry.seq} came from a device that isn't added; dropped`); return "done"; }
     let count: number | null = null;
-    const raw = fromBase64(dev.device_key);
-    if (b.kind === "answer") {
-      if (!(await verifyDeviceSig(raw, bytesOf(b.answer), b.sig))) { this.log(`entry ${entry.seq}: its signature doesn't verify; dropped`); return "done"; }
-    } else if (b.kind === "batch") {
-      if (!(await verifyDeviceSig(raw, bytesOf(b.batch), b.sig))) { this.log(`entry ${entry.seq}: its signature doesn't verify; dropped`); return "done"; }
-    } else {
+    // Every kind: the added device's own key first, over that kind's own bytes: a strong answer's name it strong and hold
+    // its assertion (strongBytes), so with the passkey part taken off it fails here, before its nonce is spent. A strong
+    // answer then needs his passkey over that answer too: a passkey may be synced to a device he never added, so it never
+    // stands in for the device key. Either failing is dropped the same way (acked, nothing on his site); only this log
+    // says which.
+    const signed = b.kind === "strong" ? strongBytes(b.answer, b.assertion) : bytesOf(b.kind === "batch" ? b.batch : b.answer);
+    if (!(await verifyDeviceSig(fromBase64(dev.device_key), signed, b.sig))) {
+      this.log(`entry ${entry.seq}: its device's signature doesn't verify; dropped`);
+      return "done";
+    }
+    if (b.kind === "strong") {
       const v = await verifyAssertion(dev.passkey, b.answer, b.assertion, dev.count);
       if (!v.ok) { this.log(`entry ${entry.seq}: its passkey assertion was refused (${v.why}); dropped`); return "done"; }
       count = v.count;
@@ -426,7 +436,20 @@ export class SiteAnswers {
     return out;
   }
 
-  private async one(a: Answer, strong: boolean): Promise<"done" | "retry"> {
+  // A strong answer with everything but the device's signature: a page from before 0.35.18 sends these. Never applied, but
+  // he hears why, if an added device's passkey made it: else it is dropped with a log line, so nobody else can have Cain
+  // write to him. A synced passkey can make one on any device, so it doesn't count as this device's use (no touch).
+  private async older(b: any): Promise<boolean> {
+    if (b?.kind !== "strong" || "sig" in b || envelopeProblem({ ...b, sig: "AAAA" })) return false;
+    const dev = this.d.store.devices().find((x) => x.id === b.answer.device);
+    if (!dev || !(await verifyAssertion(dev.passkey, b.answer, b.assertion, dev.count)).ok) return false;
+    if (this.recheck(dev.id, { device_key: dev.device_key, passkey: dev.passkey.key }) !== "ok") return false;
+    await this.one(b.answer, true, OUTDATED);
+    return true;
+  }
+
+  // `no`: why it is refused whatever its card says, once its time and nonce are checked; the card isn't asked.
+  private async one(a: Answer, strong: boolean, no?: string): Promise<"done" | "retry"> {
     const now = this.d.now();
     const at = Date.parse(a.at);
     const listed = this.listed(a.nonce);
@@ -450,7 +473,8 @@ export class SiteAnswers {
     this.d.store.saveState(st);
     const key = this.d.store.key();
     let v: SiteVerdict;
-    if (!key) v = { state: "refused", why: "home can't check its cards right now" };
+    if (no) v = { state: "refused", why: no, open: true };
+    else if (!key) v = { state: "refused", why: "home can't check its cards right now" };
     else {
       try {
         // Its time for the Stop comparison and a Ship's hold is never later than when it reached home: a device clock
@@ -729,7 +753,7 @@ export class SiteAnswers {
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
     this.talkAt = this.d.now();
-    this.log("a message from his site was posted in his DM and waits for Cain's session");
+    this.log(`a message from his site (${dev.label}) was posted in his DM and waits for Cain's session`);
     await this.talkRefresh();
     return "done";
   }

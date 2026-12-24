@@ -24,25 +24,32 @@ const S: Settings = {
 const ownerPolicy = { decision: "allow", include: [{ email: { email: OWNER } }], exclude: [], require: [] };
 const servicePolicy = { decision: "non_identity", include: [{ service_token: { token_id: TOKEN_ID } }], exclude: [], require: [] };
 const APPS: App[] = [
-  { id: S.appAccessId, domain: "surface.example.com", policies: [ownerPolicy] },
-  { id: S.ingestAccessId, domain: "ingest.example.com", policies: [servicePolicy] },
+  { id: S.appAccessId, aud: "aud-app-example", domain: "surface.example.com", policies: [ownerPolicy] },
+  { id: S.ingestAccessId, aud: "aud-ingest-example", domain: "ingest.example.com", policies: [servicePolicy] },
   { id: "elsewhere", domain: "other.example.net", policies: [] },
 ];
 const API = `https://api.cloudflare.com/client/v4/accounts/${S.account}`;
-const challenge = () =>
-  new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/surface.example.com?kid=x`, "cache-control": "private, max-age=0, no-store, no-cache, must-revalidate" } });
+// Access's redirect to the team's sign-in: the hostname asked for after login/, the application's tag as kid.
+const loginTo = (rest: string, more: Record<string, string> = {}) => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/${rest}`, ...more } });
+const challenge = (host = "surface.example.com", aud = "aud-app-example") =>
+  loginTo(`${host}?kid=${aud}&redirect_url=%2F`, { "cache-control": "private, max-age=0, no-store, no-cache, must-revalidate" });
 // The Worker's answer to the owner's digest, and its two hostname settings as the API gives them.
 const workerDigest = () =>
   Response.json({ digest: "a".repeat(64), seq: 3, commit: "c".repeat(40), key_id: "k" }, { headers: { "cache-control": "private, no-store" } });
 const OUTAGES = "https://surface.example.com/outages";
 const outages = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
+const ALERTS = "https://surface.example.com/alerts";
+const COUNTS = "https://surface.example.com/counts";
 const BINDINGS = [
   { type: "plain_text", name: "STORE_NAME", text: "latest" },
   { type: "plain_text", name: "APP_ORIGIN", text: "https://surface.example.com" },
   { type: "plain_text", name: "INGEST_HOSTNAME", text: "ingest.example.com" },
   { type: "secret_text", name: "PUBLISHER_TOKEN" },
 ];
-const serviceRefusal = () => new Response("Forbidden", { status: 403, headers: { "cf-access-domain": "example-team.cloudflareaccess.com", "cache-control": "no-store" } });
+// Access's own 403: it names the hostname asked for and the tag of the application that refused.
+const refusalOf = (host = "ingest.example.com", aud: string | null = "aud-ingest-example", more: Record<string, string> = { "cache-control": "no-store" }) =>
+  new Response("Forbidden", { status: 403, headers: { "cf-access-domain": host, ...(aud === null ? {} : { "cf-access-aud": aud }), ...more } });
+const serviceRefusal = () => refusalOf();
 
 // A Cloudflare that passes every check; `over` replaces one answer by URL. Every request is recorded.
 function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APPS) {
@@ -61,6 +68,10 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
       return over[`owner ${url}`] ? over[`owner ${url}`]() : workerDigest();
     if (url === OUTAGES && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
       return over[`owner ${url}`] ? over[`owner ${url}`]() : outages({ v: 1, state: "off" });
+    if (url === ALERTS && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ v: 1, key: null, on: false, last: [], devices: 0 });
+    if (url === COUNTS && new Headers(init?.headers).get("cf-access-token") === S.ownerAccessToken)
+      return over[`owner ${url}`] ? over[`owner ${url}`]() : Response.json({ v: 1, days: 7, total: 12, screens: { home: 12 }, devices: { iPhone: 12 } });
     if (over[url]) return over[url]();
     if (url.startsWith(`${API}/access/apps?`)) return Response.json({ success: true, result: apps, result_info: { total_pages: 1 } });
     if (url.startsWith(`${API}/access/apps/`)) {
@@ -74,7 +85,7 @@ function cloudflare(over: Record<string, () => Response> = {}, apps: App[] = APP
     if (url.startsWith("https://ingest.example.com/")) return serviceRefusal();
     if (url.endsWith(".workers.dev/snapshot")) return new Response("error code: 1042", { status: 404 });
     // The pages.dev hostnames, behind Access (the project's own application, previews included).
-    if (/^https:\/\/([a-z0-9-]+\.)?surface\.pages\.dev\//.test(url)) return challenge();
+    if (/^https:\/\/([a-z0-9-]+\.)?surface\.pages\.dev\//.test(url)) return challenge(new URL(url).host, "aud-pages-example");
     return new Response("unexpected", { status: 599 });
   };
   return { f, seen };
@@ -87,29 +98,29 @@ describe("the after-deploy check", () => {
   test("everything as it should be passes, one line per check", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.every((l) => l.ok)).toBe(true);
-    expect(lines).toHaveLength(24);
+    expect(lines).toHaveLength(30);
     const r = report(lines);
     expect(r.code).toBe(0);
-    expect(r.text).toHaveLength(25);
+    expect(r.text).toHaveLength(31);
   });
 
-  test("it never writes: every request is a GET but the three anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest and the outage count", async () => {
+  test("it never writes: every request is a GET but the five anonymous inert POSTs; the API token goes only to the API, the owner's Access token only to the build id, the digest, the outage count, alerts and the use count", async () => {
     const { f, seen } = cloudflare();
     await checkLive(S, f, noWait);
     const posts = seen.filter((r) => r.method !== "GET");
-    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://ingest.example.com/answers/ack"]]);
+    expect(posts.map((r) => [r.method, r.url])).toEqual([["POST", "https://surface.example.com/answers"], ["POST", "https://surface.example.com/devices"], ["POST", "https://surface.example.com/alerts"], ["POST", "https://surface.example.com/counts"], ["POST", "https://ingest.example.com/answers/ack"]]);
     for (const r of posts) {
       expect(r.body).toBe(INERT_BODY);
       expect(Object.keys(r.headers).sort()).toEqual(["content-type", "user-agent"]);
     }
     for (const r of seen) {
       expect([r.url, "authorization" in r.headers]).toEqual([r.url, r.url.startsWith("https://api.cloudflare.com/")]);
-      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]).toContain(r.url);
+      if ("cf-access-token" in r.headers) expect(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS, COUNTS]).toContain(r.url);
       // Nothing of the exporter's credentials is ever sent.
       for (const h of ["cf-access-client-id", "cf-access-client-secret", "x-surface-publisher"]) expect(h in r.headers).toBe(false);
     }
-    // Exactly three asks carry the owner's token: the build id, the owner's digest and the outage count.
-    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES]);
+    // Exactly five asks carry the owner's token: the build id, the owner's digest, the outage count, alerts and the use count.
+    expect(seen.filter((r) => "cf-access-token" in r.headers).map((r) => r.url)).toEqual(["https://surface.example.com/build-id.txt", "https://surface.example.com/snapshot/digest", OUTAGES, ALERTS, COUNTS]);
     const src = await Bun.file(new URL("./check-live.ts", import.meta.url)).text();
     for (const name of ["SURFACE_ACCESS_CLIENT_ID", "SURFACE_ACCESS_CLIENT_SECRET", "SURFACE_PUBLISHER_TOKEN", "CLOUDFLARE_API_TOKEN"]) expect(src).not.toContain(name);
     expect(src).not.toMatch(/method:\s*"(PUT|DELETE|PATCH)"/);
@@ -136,14 +147,28 @@ describe("the after-deploy check", () => {
       expect((await failures({ [url]: () => Response.json({}) }))[0]).toMatch(/served without Access/);
     }
     for (const url of ["https://surface.example.com/snapshot", "https://surface.example.com/snapshot?x", "https://surface.example.com/snapshot/digest"])
-      expect(await failures({ [url]: () => new Response(null, { status: 302, headers: { location: `${TEAM}/cdn-cgi/access/login/x` } }) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
+      expect(await failures({ [url]: () => loginTo(`${new URL(url).host}?kid=aud-app-example`) })).toEqual([`GET ${url} has no Cache-Control no-store`]);
   });
 
+  test("a refusal counts only from the hostname's own application: another one's, or one with no tag, fails the route", async () => {
+    const url = "https://ingest.example.com/snapshot";
+    for (const aud of ["aud-app-example", null])
+      expect(await failures({ [url]: () => refusalOf("ingest.example.com", aud) })).toEqual([`GET ${url} without credentials was not refused by Access: 403 from Access, but not from this hostname's application`]);
+    expect(await failures({ [url]: () => refusalOf("surface.example.com", "aud-ingest-example") })).toEqual([`GET ${url} without credentials was not refused by Access: 403 from Access, but for another hostname`]);
+    // The app hostname answers by redirect: one naming another hostname or another application fails the route too.
+    const page = "https://surface.example.com/snapshot";
+    expect(await failures({ [page]: () => challenge("other.example.net", "aud-app-example") })).toEqual([`GET ${page} without credentials was not refused by Access: 302 to this team's sign-in, but for another hostname`]);
+    expect(await failures({ [page]: () => challenge("surface.example.com", "aud-ingest-example") })).toEqual([`GET ${page} without credentials was not refused by Access: 302 to this team's sign-in, but not for this hostname's application`]);
+    // The application read with no tag in its answer: every refusal on its hostname is unproven, and says so.
+    const bare = APPS.map((a) => (a.id === S.ingestAccessId ? { ...a, aud: undefined } : a));
+    const f = await failures({}, bare);
+    expect([f.length > 0, f.every((l) => l.includes("ingest.example.com") && /could not be read to compare/.test(l))]).toEqual([true, true]);
+  });
   test("Cain 0.28.0 review round 4: each answer route, POSTed anonymously with the inert body, must be Access's refusal with no-store", async () => {
     for (const url of ["https://surface.example.com/answers", "https://surface.example.com/devices", "https://ingest.example.com/answers/ack"]) {
       expect(await failures({ [`POST ${url}`]: () => Response.json({ error: "x" }, { status: 403 }) })).toEqual([`POST ${url} without credentials was not refused by Access: 403, but not from Access`]);
       expect((await failures({ [`POST ${url}`]: () => Response.json({ ok: true }) }))[0]).toMatch(/^POST .* served without Access/);
-      expect((await failures({ [`POST ${url}`]: () => new Response("Forbidden", { status: 403, headers: { "cf-access-domain": "example-team.cloudflareaccess.com" } }) })))
+      expect((await failures({ [`POST ${url}`]: () => refusalOf(new URL(url).host, url.includes("ingest.") ? "aud-ingest-example" : "aud-app-example", {}) })))
         .toEqual([`POST ${url} has no Cache-Control no-store`]);
     }
     // On the ingest hostname a sign-in redirect is wrong for a POST too.
@@ -158,9 +183,9 @@ describe("the after-deploy check", () => {
       }
     expect(INGEST_LOGIN).toMatch(/Service Auth, not Allow/);
     // The same redirect on the app hostname is the right refusal there.
-    expect(refusalProblem(challenge(), TEAM, true)).toBeNull();
-    expect(refusalProblem(challenge(), TEAM, false)).toBe(`302: ${INGEST_LOGIN}`);
-    expect(refusalProblem(serviceRefusal(), TEAM, false)).toBeNull();
+    expect(refusalProblem(challenge(), TEAM, true, S.appHost, "aud-app-example")).toBeNull();
+    expect(refusalProblem(challenge(), TEAM, false, S.ingestHost, "aud-ingest-example")).toBe(`302: ${INGEST_LOGIN}`);
+    expect(refusalProblem(serviceRefusal(), TEAM, false, S.ingestHost, "aud-ingest-example")).toBeNull();
   });
 
   test("round 2 of pull request 109, item 1: the production pages.dev host and every alias must answer with Access, never the app", async () => {
@@ -182,8 +207,11 @@ describe("the after-deploy check", () => {
     }
     // A redirect elsewhere is not Access's.
     expect((await failures({ [preview]: () => new Response(null, { status: 302, headers: { location: "https://surface.example.com/" } }) }))[0]).toMatch(/not behind Access/);
-    expect(pagesProblem(null, TEAM, "preview").problem).toMatch(/unknown/);
-    expect(pagesProblem(new Response(null, { status: 404 }), TEAM, "preview").problem).not.toBeNull();
+    expect(pagesProblem(null, TEAM, "preview", "x.surface.pages.dev").problem).toMatch(/unknown/);
+    expect(pagesProblem(new Response(null, { status: 404 }), TEAM, "preview", "x.surface.pages.dev").problem).not.toBeNull();
+    // Access's own 403 there counts for the hostname asked for, and for no other.
+    expect(pagesProblem(refusalOf("x.surface.pages.dev", "aud-of-its-own"), TEAM, "preview", "x.surface.pages.dev").problem).toBeNull();
+    expect(pagesProblem(refusalOf("surface.example.com", "aud-app-example"), TEAM, "preview", "x.surface.pages.dev").problem).not.toBeNull();
   });
 
   test("the outage count: the Worker's own answer, whichever of the three; Pages' page or another shape fails", async () => {
@@ -198,6 +226,78 @@ describe("the after-deploy check", () => {
     const endless = () => new Response(new ReadableStream({ pull: (c) => (++sent > 50 ? c.close() : c.enqueue(new Uint8Array(1024).fill(32))) }), { headers: { "cache-control": "private, no-store" } });
     expect((await failures({ [`owner ${OUTAGES}`]: endless }))[0]).toMatch(/not one of the Worker's three answers/);
     expect(sent).toBeLessThan(10);
+  });
+
+  // The alerts line, the last line and the exit code, for what GET /alerts answers.
+  const alertsRun = async (more: object, s = S) => {
+    const lines = await checkLive(s, cloudflare({ [`owner ${ALERTS}`]: () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, had: 0, failed: null, stopped: {}, ...more }) }).f, noWait);
+    const r = report(lines);
+    return [lines.find((l) => l.text.startsWith(`GET ${ALERTS} as the owner`))!.text.split("owner: ")[1], r.text.at(-1), r.code];
+  };
+  const PASSED = "ok   every check passed";
+  test("alerts: not set up, or that nobody turned them on yet, is said plainly and is no fault", async () => {
+    for (const [more, state] of [
+      [{ key: null, devices: 0 }, "not set up"],
+      [{ devices: 0 }, "set up, no device on: nobody has turned them on, which is no fault"],
+      [{ devices: 1 }, "set up, 1 device on"],
+      [{ devices: 3 }, "set up, 3 devices on"],
+    ] as const)
+      expect(await alertsRun(more)).toEqual([state, PASSED, 0]);
+  });
+
+  test("alerts that are broken exit 1 and are what the last line names, with no rollback", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    for (const [more, state, named] of [
+      [{ failed: { status: 403, at } }, `set up, 2 devices on, but alerts aren't getting through: the push service answered 403 at ${at}`, "the push service answered 403"],
+      [{ failed: { status: 0, at } }, `set up, 2 devices on, but alerts aren't getting through: no answer from the push service at ${at}`, "no answer from the push service"],
+      [{ devices: 0, had: 3 }, "set up, no device on, though 3 devices had them on before the sending key was lost or changed", "the site has to be opened on each"],
+      [{ devices: 0, stopped: { "Safari on iPhone": at } }, `set up, no device on; stopped on Safari on iPhone at ${at}`, "no device has them on any more"],
+      [{ key: null, devices: 0, had: 1 }, "not set up, though 1 device had them on before the sending key was lost or changed", "only if it was deleted on purpose"],
+    ] as const) {
+      const [line, last, code] = await alertsRun(more);
+      expect([line, code]).toEqual([state, 1]);
+      expect(last).toStartWith("FAIL the site itself is as it should be. Alerts are broken: ");
+      expect(last).toContain(named);
+      expect(last).not.toContain(ROLLBACK);
+    }
+    // With the site at fault too, both are named.
+    const both = report([{ ok: false, text: "a" }, { ok: false, text: "b", alerts: "no device has them on" }]);
+    expect(both.text.at(-1)).toContain(`${ROLLBACK} Alerts are broken: no device has them on.`);
+  });
+
+  test("alerts stopped on purpose (SURFACE_ALERTS_STOPPED=1): the key gone where devices were on passes, and says so; a key there after all fails, and so does anything else", async () => {
+    const stopped = { ...S, alertsStopped: true };
+    const gone = "not set up, though 2 devices had them on before the sending key was lost or changed";
+    expect(await alertsRun({ key: null, devices: 0, had: 2 }, stopped)).toEqual([gone, `${PASSED}, but alerts are stopped on purpose, as SURFACE_ALERTS_STOPPED says`, 0]);
+    expect(await alertsRun({ key: null, devices: 0 }, stopped)).toEqual(["not set up", PASSED, 0]);
+    for (const more of [{}, { devices: 0 }, { devices: 0, had: 2 }]) {
+      const [, last, code] = await alertsRun(more, stopped);
+      expect([code, last]).toEqual([1, expect.stringContaining("Alerts are broken: the sending key is there after all")]);
+    }
+    const old = await checkLive(stopped, cloudflare({ [`owner ${ALERTS}`]: () => new Response("<html>") }).f, noWait);
+    expect(report(old).code).toBe(1);
+  });
+
+  test("alerts that stopped on some devices only are named in the last line of a check that passes; fixed words alone are printed", async () => {
+    const at = "2026-12-22T20:00:00.000Z";
+    expect(await alertsRun({ stopped: { "Safari on iPhone": at, "private words": at, "Chrome on Mac": "private" } })).toEqual([
+      `set up, 2 devices on; stopped on Safari on iPhone at ${at}`, `${PASSED}, but alerts stopped on Safari on iPhone; opening the site there turns them on again`, 0,
+    ]);
+  });
+
+  test("alerts: Pages' page, or a count that is none, fails", async () => {
+    const said = (more: object) => () => Response.json({ v: 1, key: "BPub", on: false, last: [], devices: 2, ...more });
+    for (const body of [() => new Response("<html>"), said({ devices: "3 private words" }), said({ devices: -3 }), said({ had: -1 }), said({ devices: 1.5 })])
+      expect((await failures({ [`owner ${ALERTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
+  });
+
+  test("use counts: the last 7 days' total; Pages' page fails", async () => {
+    const lines = await checkLive(S, cloudflare().f, noWait);
+    expect(lines.find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`))).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days` });
+    const some = () => Response.json({ v: 1, days: 7, total: 12, noSignal: { iPhone: 2, Windows: 1, "private words": 4, iPad: "private" } });
+    const said = (await checkLive(S, cloudflare({ [`owner ${COUNTS}`]: some }).f, noWait)).find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`));
+    expect(said).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days; opened with no signal: 2 on iPhone, 1 on Windows` });
+    for (const body of [() => new Response("<html>"), () => Response.json({ v: 1, days: 7, total: -1 })]) expect((await failures({ [`owner ${COUNTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
   });
 
   test("workers.dev must answer, and never as the Worker", async () => {
@@ -256,12 +356,45 @@ describe("the two policies, read", () => {
 
 describe("Access's refusal, told from anything else", () => {
   test("a redirect to this team's sign-in, or Access's own 401 or 403", () => {
-    expect(refusalProblem(challenge(), TEAM)).toBeNull();
-    expect(refusalProblem(serviceRefusal(), TEAM)).toBeNull();
-    expect(refusalProblem(null, TEAM)).toBe("no answer");
-    expect(refusalProblem(new Response(null, { status: 302, headers: { location: `${TEAM}/elsewhere` } }), TEAM)).toMatch(/not to its sign-in/);
-    expect(refusalProblem(new Response(null, { status: 302, headers: { location: "https://evil.example.net/cdn-cgi/access/login/x" } }), TEAM)).toMatch(/not this team's Access/);
-    expect(refusalProblem(new Response(null, { status: 404 }), TEAM)).toBe("404");
+    const app = [TEAM, true, S.appHost, "aud-app-example"] as const, ingest = [TEAM, false, S.ingestHost, "aud-ingest-example"] as const;
+    expect(refusalProblem(challenge(), ...app)).toBeNull();
+    expect(refusalProblem(serviceRefusal(), ...ingest)).toBeNull();
+    expect(refusalProblem(null, ...app)).toBe("no answer");
+    expect(refusalProblem(new Response(null, { status: 302, headers: { location: `${TEAM}/elsewhere` } }), ...app)).toMatch(/not to its sign-in/);
+    expect(refusalProblem(new Response(null, { status: 302, headers: { location: `https://evil.example.net/cdn-cgi/access/login/${S.appHost}?kid=aud-app-example` } }), ...app)).toBe("302, but not to this team's Access");
+    expect(refusalProblem(new Response(null, { status: 404 }), ...app)).toBe("404");
+    // Its redirect: exactly the hostname asked for after login/, and exactly one kid, that hostname's own application's.
+    expect(refusalProblem(challenge(S.appHost, "aud-app-example"), ...app)).toBeNull();
+    for (const [rest, why] of [
+      ["other.example.net?kid=aud-app-example", /for another hostname/],
+      [`${S.appHost}?kid=aud-ingest-example`, /not for this hostname's application/],
+      [`${S.appHost}?redirect_url=%2F`, /no application tag \(kid\)/],
+      [`${S.appHost}?kid=`, /no application tag \(kid\)/],
+      [`${S.appHost}?kid=aud-app-example&kid=aud-ingest-example`, /more than one application tag/],
+      [`${S.appHost}?kid=aud-app-example&kid=aud-app-example`, /more than one application tag/],
+      [`${S.appHost}/more?kid=aud-app-example`, /not with one hostname after login\//],
+      [`${S.appHost}/?kid=aud-app-example`, /not with one hostname after login\//],
+      ["?kid=aud-app-example", /not with one hostname after login\//],
+      ["x", /for another hostname/],
+    ] as const) {
+      const said = refusalProblem(loginTo(rest), ...app);
+      expect([rest, said]).toEqual([rest, expect.stringMatching(why)]);
+      expect(said).not.toMatch(/other\.example\.net|aud-|surface\.example|https?:/); // no location, hostname or tag in the words
+    }
+    expect(refusalProblem(challenge(), TEAM, true, S.appHost, null)).toMatch(/could not be read to compare/);
+    // With no application read by id (pages.dev), the hostname and that a tag is there still count.
+    expect([refusalProblem(challenge("x.surface.pages.dev", "any"), TEAM, true, "x.surface.pages.dev"), refusalProblem(challenge(S.appHost, "any"), TEAM, true, "x.surface.pages.dev")]).toEqual([null, expect.stringMatching(/another hostname/)]);
+    // Access's own 403: the hostname asked for and that hostname's own application, or it is not the refusal meant.
+    expect(refusalProblem(refusalOf(S.appHost, "aud-app-example"), ...app)).toBeNull();
+    expect(refusalProblem(refusalOf(S.ingestHost, "aud-app-example"), ...ingest)).toBe("403 from Access, but not from this hostname's application");
+    expect(refusalProblem(refusalOf(S.ingestHost, null), ...ingest)).toBe("403 from Access, but not from this hostname's application");
+    expect(refusalProblem(refusalOf(S.appHost, "aud-ingest-example"), ...ingest)).toBe("403 from Access, but for another hostname");
+    expect(refusalProblem(new Response("Forbidden", { status: 403, headers: { "cf-access-aud": "aud-ingest-example" } }), ...ingest)).toBe("403, but not from Access");
+    // The team's name there is not the hostname: the old comparison, which no real refusal passed.
+    expect(refusalProblem(refusalOf("example-team.cloudflareaccess.com"), ...ingest)).toBe("403 from Access, but for another hostname");
+    // An application whose tag could not be read proves nothing, and no header's value is ever in the words.
+    expect(refusalProblem(serviceRefusal(), TEAM, false, S.ingestHost, null)).toMatch(/could not be read/);
+    expect(refusalProblem(refusalOf(S.ingestHost, "a-private-tag"), ...ingest)).not.toContain("a-private-tag");
   });
 });
 
@@ -290,6 +423,9 @@ describe("the settings", () => {
     expect(settingsFromEnv({ ...env, SURFACE_APP_HOST: "https://surface.example.com/" })).toEqual(["SURFACE_APP_HOST (not a plain hostname)"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "" })).toEqual(["SURFACE_PAGES_PROJECT"]);
     expect(settingsFromEnv({ ...env, SURFACE_PAGES_PROJECT: "surface.pages.dev" })).toEqual(["SURFACE_PAGES_PROJECT (not a Pages project name)"]);
+    // Alerts stopped on purpose: said with 1 alone, and never needed.
+    expect([s.alertsStopped, settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "1" })]).toEqual([false, { ...s, alertsStopped: true }]);
+    expect(settingsFromEnv({ ...env, SURFACE_ALERTS_STOPPED: "0" })).toEqual(["SURFACE_ALERTS_STOPPED (1, or left out)"]);
   });
 });
 

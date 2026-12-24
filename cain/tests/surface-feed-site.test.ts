@@ -78,9 +78,10 @@ describe("the overdue promises for his site, from the record keeper's status", (
 });
 
 // Review of 0.35.8, the exporter as Cain's image carries it: one row's unsendable text is left out alone, any other
-// fault fails the build, so no snapshot goes up showing less open than there is.
+// fault fails the build, so no snapshot goes up showing less open than there is. Cain 0.35.13: a hold whose time isn't
+// text leaves out its own row, for certain and counted with the rows that can't be read; any other broken hold still fails.
 describe("the vendored exporter: a processing fault fails the build", () => {
-  test("a broken word list or bad holds throws; nothing is built with rows missing", () => {
+  test("a broken word list or holds file throws; a hold with a broken time takes its own row out, never up", () => {
     const dir = mkdtempSync(join(tmpdir(), "feed-fault-"));
     mkdirSync(join(dir, "state"));
     const open = (id: string) => `| ${id} | Tidy the shed. | Cain | Sort it. |  | Done. | 2026-11-20 |`;
@@ -90,7 +91,15 @@ describe("the vendored exporter: a processing fault fails the build", () => {
     const at = new Date("2026-12-03T12:00:00Z");
     expect(buildSnapshot(dir, policy, at).snapshot.items.length).toBe(2);
     expect(() => buildSnapshot(dir, { ...policy, names: null } as any, at)).toThrow();
-    writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: { taken: 5 } }));
+    const hold = (h: unknown) => writeFileSync(join(dir, "state", "holds.json"), JSON.stringify({ P301: h }));
+    for (const bad of [5, true, {}, ["2026-12-01"]]) for (const k of ["taken", "renewed"]) {
+      hold({ holder: "laptop:x", [k]: bad });
+      const b = buildSnapshot(dir, policy, at);
+      expect([b.snapshot.items.map((x) => String(x.id)), b.snapshot.skipped_rows, b.upPrints?.length, b.heldPrints?.length]).toEqual([["P302"], 1, 1, 1]);
+      expect(JSON.stringify(b.snapshot)).not.toContain("P301");
+      expect(b.warnings).toEqual([expect.stringMatching(/PENDING\.md:5: row skipped, its hold has a time that isn't text$/)]);
+    }
+    writeFileSync(join(dir, "state", "holds.json"), "{broken");
     expect(() => buildSnapshot(dir, policy, at)).toThrow();
   });
 });

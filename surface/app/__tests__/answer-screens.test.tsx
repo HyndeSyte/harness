@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { bytesOf, challengeOf, deviceIdOf, verifyDeviceSig } from "../../shared/answer";
+import { bytesOf, challengeOf, deviceIdOf, strongBytes, verifyDeviceSig } from "../../shared/answer";
 import type { Offer } from "../../shared/v6";
 import { PENDING_KEY, WRITE_HEADER, type Pending } from "../src/answers";
 import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, type Answering, type WebEnv } from "../src/answering";
@@ -14,7 +14,7 @@ import { toBoard, type Board, type Row } from "../src/snapshot";
 
 // Answering from the site, as he sees it on Needs you and Home: set-up once, a row's buttons, its line,
 // Clear these, and the taps (a strong one asks for the passkey inside the tap itself).
-const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
+const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), canGoBack: jest.fn(() => true) };
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
@@ -22,6 +22,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 
 import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
+import Question from "../src/app/question";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -169,7 +170,7 @@ describe("as drawn", () => {
   test("three minutes on with no result: Home hasn't picked this up; applied: Done", () => {
     const old = pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() });
     const { unmount } = showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
-    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM.");
+    expect(text(`wait-${card(1)}-status`)).toBe("Yes · Home hasn't picked this up. Sent at 1:58 PM. If its card is still up in Discord, you can answer there.");
     unmount();
     set(boardOf({ answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [old] }), <NeedsYou />);
@@ -187,6 +188,12 @@ describe("as drawn", () => {
     set(boardOf({ waiting: ROWS.slice(1), answers: [{ nonce: "d".repeat(32), state: "applied", why: null }] }));
     showWith(answering({ phase: "ready", pending: [pending()] }), <Home />);
     expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Done");
+  });
+
+  test("a row that has left with no result three minutes on: Answered here says what to do only if its card is still up", () => {
+    set(boardOf({ waiting: ROWS.slice(1) }));
+    showWith(answering({ phase: "ready", pending: [pending({ sent: new Date(now.getTime() - 4 * 60_000).toISOString() })] }), <Home />);
+    expect(text(`answered-${card(1)}`)).toBe("Is the shed layout right?Yes · Home hasn't picked this up. Sent at 1:58 PM. If its card is still up in Discord, you can answer there.");
   });
 
   test("every new control is at least 44 points tall", () => {
@@ -247,19 +254,25 @@ const flush = () => act(async () => {
 
 describe("the real provider", () => {
   const fetchMock = jest.fn();
-  // What the site posted (a refresh of /snapshot after a post is not one).
-  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
+  // What the site posted as answers or set-up (a refresh of /snapshot after a post is not one, nor is what /alerts is asked).
+  const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot" && u !== "/alerts");
   beforeEach(() => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
     (globalThis as { fetch?: unknown }).fetch = fetchMock;
   });
+  // The Worker has alerts, as it says when asked: nothing is posted there before.
+  const hasAlerts = () => fetchMock.mockImplementation(async (u: string) => ({ ok: true, status: u === "/alerts" ? 200 : 202, type: "basic", redirected: false, headers: { get: () => "application/json" }, json: async () => ({ v: 1 }) }));
 
   test("an ordinary tap: Sent at once, signed by this device's key, posted to /answers with the write header, kept in localStorage", async () => {
+    hasAlerts();
     const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const ls = memoryStorage();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} }, ls }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
+    // What Home shows is said to be seen, so it isn't told again in the morning (Alerts): the cards on it, no others.
+    const cards = screen.getAllByTestId(/^wait-\d+$/).map((n) => n.getAttribute("data-testid")!.slice(5));
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === "/alerts" && i?.body).map(([, i]) => JSON.parse(i.body))).toEqual([{ opened: cards }]);
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · Sent");
     await flush();
@@ -292,8 +305,8 @@ describe("the real provider", () => {
     expect(screen.queryByTestId(`wait-${card(2)}-status`)).toBeNull();
   });
 
-  test("a strong tap he confirms posts the assertion for that very answer to /answers", async () => {
-    const d = await storedDevice();
+  test("a strong tap he confirms posts the device's signature and the assertion, both for that very answer, to /answers", async () => {
+    const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
     const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
     live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
@@ -304,22 +317,89 @@ describe("the real provider", () => {
     const env = JSON.parse(posts()[0][1].body as string);
     expect(env.kind).toBe("strong");
     expect(env.answer).toMatchObject({ card: card(2), choice: 0, label: "Ship it", device: d.id });
+    expect(await verifyDeviceSig(d.raw, strongBytes(env.answer, env.assertion), env.sig)).toBe(true);
     expect(env.assertion.credential).toBe("Y3JlZC0x");
     const challenge = like<[CredentialRequestOptions]>(get.mock.calls[0])[0].publicKey!.challenge as Uint8Array;
     expect(Array.from(challenge)).toEqual(Array.from(await challengeOf(env.answer)));
     expect(text(`wait-${card(2)}-status`)).toMatch(/^Ship it · Sent, waiting for home since /);
   });
 
-  test("a strong tap he cancels says Not sent and brings the buttons back", async () => {
+  test("a strong tap he cancels says Not sent, and what to do if nothing asked him, and brings the buttons back", async () => {
     const d = await storedDevice();
     const credentials = like<CredentialsContainer>({ create: jest.fn(), get: jest.fn(async () => { throw new DOMException("no", "NotAllowedError"); }) });
     live({ credentials, store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
     fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
     await flush();
-    expect(text(`wait-${card(2)}-status`)).toBe("Ship it · Not sent.");
+    expect(text(`wait-${card(2)}-status`)).toBe("Ship it · Not sent. If Face ID or Windows Hello didn't ask, answer in Discord, and ask Cain to remove this device so you can set it up again.");
     expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
     expect(posts().length).toBe(0);
+  });
+
+  test("a strong tap that can't be sent says so and points to Discord: a device key that can't sign, a site on another version (400)", async () => {
+    const d = await storedDevice();
+    const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+    const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
+    const verifyOnly: StoredDevice = { ...d, pair: { publicKey: d.pair.publicKey, privateKey: d.pair.publicKey } };
+    const lines = [[verifyOnly, 0, "It didn't send. Try again, or answer in Discord."], [d, 1, "It didn't send. Reload the page, then try again, or answer in Discord."]] as const;
+    for (const [stored, posted, line] of lines) {
+      fetchMock.mockClear();
+      fetchMock.mockResolvedValue({ ok: false, status: 400, type: "basic", redirected: false });
+      const { unmount } = live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => stored, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+      await flush();
+      fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
+      await flush();
+      expect(posts().length).toBe(posted);
+      expect(text(`wait-${card(2)}-status`)).toBe(`Ship it · ${line}`);
+      expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
+      unmount();
+    }
+  });
+
+  // A tapped alert about a Ship question seen by no test before; the Worker says which it was, and can't be told he saw it.
+  const SHIP = [ROWS[0], row(9, "Ship Cain 0.29.0?", offer(9, [["Ship it", true], ["Not needed", false]]))];
+  const tapped = async (env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, answers = 202) => {
+    const close = jest.fn();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => [{ close }] }) } });
+    fetchMock.mockImplementation(async (u: string, i?: RequestInit) => {
+      const status = u !== "/alerts" ? answers : i?.body ? 503 : 200;
+      return { ok: status < 300, status, type: "basic", redirected: false, headers: { get: () => "application/json" }, json: async () => ({ v: 1, last: [card(9)] }) };
+    });
+    const utils = live(env, board, <Question />);
+    await flush();
+    return { ...utils, close };
+  };
+  afterEach(() => void Reflect.deleteProperty(navigator, "serviceWorker"));
+
+  test("a tapped alert's Ship question: both proofs from its own page, and the alert goes only once the answer is taken", async () => {
+    const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
+    const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+    const cred = like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } });
+    const store = { load: async () => d, save: async () => {}, clear: async () => {} };
+    for (const [got, answers, sent, line, closed] of [
+      [null, 202, 0, /^Ship it · Not sent\. If Face ID or Windows Hello didn't ask, answer in Discord/, 0],
+      [cred, 400, 1, /^Ship it · It didn't send\. Reload the page, then try again, or answer in Discord\.$/, 0],
+      [cred, 202, 1, /^Ship it · Sent, waiting for home since /, 1],
+    ] as const) {
+      fetchMock.mockReset();
+      const { close, unmount } = await tapped({ credentials: like<CredentialsContainer>({ get: async () => got }), store }, boardOf({ waiting: SHIP, devices: [{ id: d.id, label: "Chrome on Windows" }] }), answers);
+      expect(screen.queryByTestId(`wait-${card(1)}`)).toBeNull();
+      fireEvent.click(screen.getByTestId(`wait-${card(9)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(9)}-status`), posts().length, close.mock.calls.length]).toEqual([expect.stringMatching(line), sent, closed]);
+      if (sent) {
+        const env = JSON.parse(posts()[0][1].body as string);
+        expect([env.kind, env.answer.card, await verifyDeviceSig(d.raw, strongBytes(env.answer, env.assertion), env.sig)]).toEqual(["strong", card(9), true]);
+      }
+      unmount();
+    }
+  });
+
+  test("a tapped alert's Ship question on a device that isn't set up: no Ship button, set-up offered, and its card in Discord", async () => {
+    await tapped({ store: { load: async () => null, save: async () => {}, clear: async () => {} } }, boardOf({ waiting: SHIP }));
+    expect(screen.queryAllByTestId(/choice/).length).toBe(0);
+    expect(screen.getByTestId("answer-setup-go")).toBeTruthy();
+    expect(text(`wait-${card(9)}`)).toContain("Open in Discord");
   });
 
   test("a full queue (507) and too many (429) say so", async () => {
@@ -436,9 +516,9 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
     fireEvent.click(screen.getByTestId("answer-setup-go"));
     await flush();
     expect(text("answer-setup-error")).toBe("A device is already waiting for your OK in Discord.");
