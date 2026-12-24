@@ -12,6 +12,7 @@ import { CloseButton, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/
 import { useBoard } from "./data";
 import { tap } from "./haptics";
 import type { Board, Item } from "./snapshot";
+import { hushListening } from "./speech";
 import { send as sendToCain } from "./talk";
 import { GUTTER, RADII, sideOf, useTheme } from "./theme";
 import { useToast } from "./toast";
@@ -52,6 +53,7 @@ export function SheetProvider({ children }: { children: ReactNode }) {
 
   const open = useCallback((sheet: SheetState) => {
     if (Platform.OS === "web" && typeof document !== "undefined" && !document.activeElement?.closest('[role="dialog"]')) opener.current = document.activeElement;
+    hushListening();
     upId.current = ++opened.current;
     setUp({ id: upId.current, sheet });
   }, []);

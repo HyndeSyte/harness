@@ -24,6 +24,7 @@ import {
 } from "../../shared/answer";
 import { hex, toBase64 } from "../../shared/canonical";
 import type { AnswerResult, Offer, Pending as Enrolling } from "../../shared/v6";
+import { systemOf } from "../../shared/visit";
 import type { Row } from "./snapshot";
 import { clock } from "./time";
 
@@ -40,18 +41,7 @@ export const writeHeaderValue = (path: string) => (path === DEVICES_PATH ? "devi
 export type Browser = (typeof BROWSERS)[number];
 export type System = (typeof SYSTEMS)[number];
 
-// The system, from the user agent. An iPad asking for the desktop site says "Macintosh", so a Mac with a
-// touch screen is an iPad (Macs have none).
-export function systemOf(ua: string, touchPoints = 0): System {
-  if (/iPad/.test(ua)) return "iPad";
-  if (/iPhone|iPod/.test(ua)) return "iPhone";
-  if (/Macintosh|Mac OS X/.test(ua)) return touchPoints > 1 ? "iPad" : "Mac";
-  if (/Android/.test(ua)) return "Android";
-  if (/Windows/.test(ua)) return "Windows";
-  if (/CrOS/.test(ua)) return "a device";
-  if (/Linux/.test(ua)) return "Linux";
-  return "a device";
-}
+export { systemOf };
 
 // The browser, from the user agent. Chrome, Edge and Firefox on iPhone carry their own marks (CriOS, EdgiOS,
 // FxiOS); Safari's site on the Home Screen drops "Safari/" from its agent, so on iPhone or iPad a plain

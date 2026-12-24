@@ -120,6 +120,7 @@ describe("0.29.0: a message from his site, settled", () => {
     const p = t.posts();
     expect(p.length).toBe(1);
     expect(p[0].body.content).toBe(`From your site: ${text}`);
+    expect(t.logs.some((l) => l.endsWith("a message from his site (Safari on iPhone) was posted in his DM and waits for Cain's session"))).toBe(true);
     expect(p[0].body.flags & SUPPRESS_NOTIFICATIONS).toBe(SUPPRESS_NOTIFICATIONS);
     expect(p[0].body.nonce).toBe(stableNonce("site-talk", talkKey(d.id, "message", env.message.nonce)));
     expect(p[0].body.enforce_nonce).toBe(true);

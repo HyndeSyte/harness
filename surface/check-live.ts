@@ -1,8 +1,8 @@
 // The after-deploy check (surface/README.md, Deploy): a read-only script the operator runs by hand after
-// deploying from a main commit. It never writes anything: every request it makes is a GET but three anonymous
+// deploying from a main commit. It never writes anything: every request it makes is a GET but five anonymous
 // POSTs with an inert body (below), and the only
 // credentials it reads are a read-only Cloudflare API token (Access: Apps and Policies, Read; Workers
-// Scripts, Read) and, for the build id file, the digest and the outage count, the owner's own short-lived Access
+// Scripts, Read) and, for the build id file, the digest, the outage count, alerts and the use count, the owner's own short-lived Access
 // token for the app hostname. It never reads or
 // sends the exporter's credentials. It checks:
 // - the app hostname serves the expected build id (/build-id.txt, read through Access as the owner);
@@ -13,7 +13,7 @@
 // - the data routes on both hostnames, asked anonymously, are refused by Access and carry Cache-Control
 //   no-store; on the ingest hostname the refusal must be Access's own 401 or 403, never a redirect to a
 //   sign-in page (that would mean its policy is Allow, not Service Auth: round 1 of pull request 109, item 3);
-// - the answer routes that take a POST (/answers and /devices on the app hostname, /answers/ack on the ingest
+// - the answer routes that take a POST (/answers, /devices, /alerts and /counts on the app hostname, /answers/ack on the ingest
 //   hostname), asked anonymously with an inert body no route accepts, are refused by Access the same way and
 //   carry Cache-Control no-store (Cain 0.28.0 review round 4);
 // - the Worker's workers.dev host gives no Worker response;
@@ -23,13 +23,18 @@
 //   on the whole hostname (no path), with exactly one policy holding exactly one include and nothing else:
 //   on the app hostname, allow the owner's email alone; on the ingest hostname, Service Auth for the
 //   exporter's service token alone (round 2, item 3: anything broader fails).
-// One plain line per check; on any failure it exits 1, with a line on how to roll back.
+// One plain line per check; on any failure it exits 1, with a line on how to roll back, or, when only alerts are
+// broken, on what is wrong with them.
 //
 // Run: bun surface/check-live.ts, with in the environment SURFACE_APP_HOST, SURFACE_INGEST_HOST,
 //   SURFACE_BUILD_ID, SURFACE_OWNER_ACCESS_TOKEN, SURFACE_OWNER_EMAIL, SURFACE_ACCESS_TEAM_DOMAIN,
 //   SURFACE_APP_ACCESS_APP_ID, SURFACE_INGEST_ACCESS_APP_ID, SURFACE_EXPORTER_SERVICE_TOKEN_ID,
-//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+//   SURFACE_WORKERS_SUBDOMAIN, SURFACE_PAGES_PROJECT, SURFACE_CHECK_API_TOKEN, CLOUDFLARE_ACCOUNT_ID;
+//   and SURFACE_ALERTS_STOPPED=1 only while the alerts' sending key is deleted on purpose.
 
+import { isIsoTime } from "./shared/canonical";
+import { DEVICES } from "./shared/visit";
+import { deviceName } from "./worker/src/alerts";
 import { isOutages } from "./worker/src/outages";
 import { parseJson, readCapped } from "./worker/src/worker";
 
@@ -52,8 +57,10 @@ export interface Settings {
   pagesProject: string;
   apiToken: string;
   account: string;
+  alertsStopped?: boolean; // the alerts' sending key was deleted on purpose
 }
-export type Line = { ok: boolean; text: string };
+// alerts: what is wrong with alerts, for the last line.
+export type Line = { ok: boolean; text: string; alerts?: string };
 
 // One GET, no redirect followed. Network errors and 5xx are tried again a few times: a deploy can take a
 // little while to reach every edge.
@@ -90,12 +97,17 @@ export async function poke(fetchFn: Fetch, url: string, tries = 4, wait = (ms: n
 }
 
 // Access's refusal of an anonymous request: a redirect to the team's /cdn-cgi/access/login/, or a 401 or
-// 403 that Access served itself (its cf-access-domain header names the team). Null when it is one. With
+// 403 that Access served itself (its cf-access-domain header names the hostname asked for). Null when it is one. With
 // login false (the ingest hostname, whose one policy is Service Auth) any redirect is wrong: a redirect to
 // a sign-in page there means the policy is Allow, and the exporter would get a login page too.
 export const INGEST_LOGIN =
   "Access sent it to a sign-in page: the ingest application's policy action must be Service Auth, not Allow (surface/README.md, One-time setup)";
-export function refusalProblem(res: Response | null, team: string, login = true): string | null {
+const LOGIN = "/cdn-cgi/access/login/";
+// `host` is the hostname asked for, and `aud` the tag of its own application, read through the API. A 401 or 403 of
+// Access names them in cf-access-domain and cf-access-aud; its redirect names them in the sign-in address. Both must
+// match wherever an aud is given (without one, the hostname, and that a tag is there). Only whether they match is
+// ever said: never a location, a hostname, a tag or a header's value.
+export function refusalProblem(res: Response | null, team: string, login: boolean, host: string, aud?: string | null): string | null {
   if (!res) return "no answer";
   if ([301, 302, 303, 307, 308].includes(res.status)) {
     if (!login) return `${res.status}: ${INGEST_LOGIN}`;
@@ -105,21 +117,33 @@ export function refusalProblem(res: Response | null, team: string, login = true)
     } catch {
       return `${res.status} with no usable location`;
     }
-    if (to.origin !== team) return `${res.status} to ${to.host}, not this team's Access`;
-    if (!to.pathname.startsWith("/cdn-cgi/access/login/")) return `${res.status} to this team, but not to its sign-in`;
-    return null;
+    if (to.origin !== team) return `${res.status}, but not to this team's Access`;
+    if (!to.pathname.startsWith(LOGIN)) return `${res.status} to this team, but not to its sign-in`;
+    // The sign-in address is /cdn-cgi/access/login/<hostname>?kid=<the application's tag>&redirect_url=... (Cloudflare's
+    // own Pages plugin builds it so, cloudflare/pages-plugins, packages/cloudflare-access/src/api/index.ts, and its
+    // documentation calls kid the application's AUD tag). Any other shape fails, saying what was missing.
+    const named = to.pathname.slice(LOGIN.length), tags = to.searchParams.getAll("kid");
+    if (!named || named.includes("/")) return `${res.status} to this team's sign-in, but not with one hostname after login/`;
+    if (named.toLowerCase() !== host.toLowerCase()) return `${res.status} to this team's sign-in, but for another hostname`;
+    if (tags.length !== 1 || !tags[0]) return `${res.status} to this team's sign-in, but with ${tags.length > 1 ? "more than one application tag" : "no application tag"} (kid)`;
+    if (aud === undefined) return null;
+    if (!aud) return `${res.status} to this team's sign-in, but its application's tag could not be read to compare`;
+    return tags[0] === aud ? null : `${res.status} to this team's sign-in, but not for this hostname's application`;
   }
   if (res.status === 401 || res.status === 403) {
     const domain = (res.headers.get("cf-access-domain") ?? "").toLowerCase();
-    if (domain && `https://${domain}` === team) return null;
-    return `${res.status}, but not from Access`;
+    if (!domain) return `${res.status}, but not from Access`;
+    if (domain !== host.toLowerCase()) return `${res.status} from Access, but for another hostname`;
+    if (aud === undefined) return null;
+    if (!aud) return `${res.status} from Access, but its application's tag could not be read to compare`;
+    return res.headers.get("cf-access-aud") === aud ? null : `${res.status} from Access, but not from this hostname's application`;
   }
   return `${res.status}${res.status >= 200 && res.status < 300 ? ", served without Access" : ""}`;
 }
 
 // --- the Access applications ---------------------------------------------------------------------------
 
-export type App = { id?: unknown; name?: unknown; domain?: unknown; self_hosted_domains?: unknown; destinations?: unknown; policies?: unknown };
+export type App = { id?: unknown; aud?: unknown; name?: unknown; domain?: unknown; self_hosted_domains?: unknown; destinations?: unknown; policies?: unknown };
 type Rule = Record<string, unknown>;
 const empty = (v: unknown) => v === undefined || v === null || (Array.isArray(v) && v.length === 0);
 
@@ -262,6 +286,44 @@ export async function outagesState(res: Response | null): Promise<{ state: strin
   return { problem: `${res ? res.status : "no answer"}, not one of the Worker's three answers (does its route take /outages?)` };
 }
 
+// The owner's GET /alerts: whether the Worker has its sending key, how many devices alerts are on for (after a key is
+// lost or changed, none until he opens the site on each), whether its last sends went through and which
+// devices' alerts stopped, or what is wrong.
+const isCount = (v: unknown): v is number => Number.isInteger(v) && Number(v) >= 0;
+// `broken`: alerts were on and don't come, which no rollback of the site mends; `short`: it is so on some devices only,
+// or on purpose (`stopped`).
+export async function alertsState(res: Response | null, stopped = false): Promise<{ state: string; broken?: string; short?: string } | { problem: string }> {
+  const bytes = res && (await readCapped(res, 4096).catch(() => null));
+  const answer = bytes && (parseJson(bytes)?.value as { v?: unknown; key?: unknown; devices?: unknown; had?: unknown; failed?: { status?: unknown; at?: unknown } | null; stopped?: Record<string, unknown> } | null | undefined);
+  const n = answer?.devices, had = answer?.had ?? 0;
+  if (res?.status !== 200 || answer?.v !== 1 || !(answer.key === null || typeof answer.key === "string") || !isCount(n) || !isCount(had))
+    return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /alerts?)` };
+  const { status, at } = answer.failed ?? {};
+  const failing = Number.isInteger(status) && typeof at === "string" && isIsoTime(at) ? `alerts aren't getting through: ${status ? `the push service answered ${status}` : "no answer from the push service"} at ${at}` : "";
+  // Two of the site's own fixed words, and a time: nothing else of an answer is printed.
+  const ended = Object.entries(answer.stopped ?? {}).filter(([name, at]) => deviceName(name) === name && isIsoTime(at));
+  const devices = (k: number) => `${k} device${k > 1 ? "s" : ""}`;
+  const state = [answer.key ? `set up, ${n ? devices(n) : "no device"} on` : "not set up", ...(failing ? [`but ${failing}`] : [])].join(", ") + ended.map(([name, at]) => `; stopped on ${name} at ${at}`).join("");
+  if (stopped && answer.key) return { state, broken: "the sending key is there after all, though SURFACE_ALERTS_STOPPED says they are stopped on purpose" };
+  if (failing) return { state, broken: failing };
+  if (n) return ended.length ? { state, short: `alerts stopped on ${ended.map(([name]) => name).join(", ")}; opening the site there turns them on again` } : { state };
+  const were = had ? `${devices(had)} had them on before the sending key was lost or changed` : "";
+  if (were && stopped) return { state: `${state}, though ${were}`, short: "alerts are stopped on purpose, as SURFACE_ALERTS_STOPPED says" };
+  if (!answer.key) return were ? { state: `${state}, though ${were}`, broken: `${were}, and there is none now (as it should be only if it was deleted on purpose)` } : { state };
+  if (were || ended.length) return { state: `${state}${were ? `, though ${were}` : ""}`, broken: `no device has them on${were ? `, though ${were}` : " any more"}: the site has to be opened on each` };
+  return { state: `${state}: nobody has turned them on, which is no fault` };
+}
+
+// The owner's GET /counts: how many screens he opened in the last 7 days, and on which devices the site opened with no
+// signal, or what is wrong.
+export async function countsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
+  const bytes = res && (await readCapped(res, 4096).catch(() => null));
+  const a = bytes && (parseJson(bytes)?.value as { v?: unknown; days?: unknown; total?: unknown; noSignal?: Record<string, unknown> } | null | undefined);
+  const kept = DEVICES.flatMap((d) => (isCount(a?.noSignal?.[d]) ? [`${a.noSignal[d]} on ${d}`] : [])).join(", ");
+  if (res?.status === 200 && a?.v === 1 && a.days === 7 && isCount(a.total)) return { state: `${a.total} screens opened in the last 7 days${kept && `; opened with no signal: ${kept}`}` };
+  return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /counts?)` };
+}
+
 async function api<T>(fetchFn: Fetch, s: Settings, path: string): Promise<{ result: T; info?: Rule } | string> {
   try {
     const res = await fetchFn(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(s.account)}${path}`, {
@@ -301,10 +363,24 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   const og = await outagesState(await ask(fetchFn, `${app}/outages`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
   line("problem" in og ? `GET ${app}/outages as the owner: ${og.problem}` : null, `GET ${app}/outages as the owner: ${"state" in og ? og.state : ""}`);
 
+  const al = await alertsState(await ask(fetchFn, `${app}/alerts`, { "cf-access-token": s.ownerAccessToken }, 4, wait), s.alertsStopped);
+  line("problem" in al ? `GET ${app}/alerts as the owner: ${al.problem}` : null, `GET ${app}/alerts as the owner: ${"state" in al ? al.state : ""}`);
+  if ("state" in al) Object.assign(lines.at(-1)!, al.broken ? { ok: false, alerts: al.broken } : al.short ? { alerts: al.short } : {});
+
+  const uc = await countsState(await ask(fetchFn, `${app}/counts`, { "cf-access-token": s.ownerAccessToken }, 4, wait));
+  line("problem" in uc ? `GET ${app}/counts as the owner: ${uc.problem}` : null, `GET ${app}/counts as the owner: ${"state" in uc ? uc.state : ""}`);
+
+  // The two applications, read by id (GET only): their policies are checked in step 4, and each one's own tag is
+  // what a refusal on its hostname must carry.
+  const read = { app: await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(s.appAccessId)}`), ingest: await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(s.ingestAccessId)}`) };
+  const audOf = (r: (typeof read)["app"]) => (typeof r !== "string" && typeof r.result.aud === "string" && r.result.aud ? r.result.aud : null);
+  const refused = (res: Response | null, url: string) =>
+    url.startsWith(`${ingest}/`) ? refusalProblem(res, s.team, false, s.ingestHost, audOf(read.ingest)) : refusalProblem(res, s.team, true, s.appHost, audOf(read.app));
+
   // 2. The data routes, anonymous: refused by Access, never cached.
-  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
+  for (const url of [`${app}/snapshot`, `${app}/snapshot?x`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, `${app}/counts`, `${ingest}/snapshot`, `${ingest}/snapshot/digest`, `${ingest}/answers?after=0`]) {
     const res = await ask(fetchFn, url, {}, 4, wait);
-    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
+    const why = refused(res, url);
     const cache = res?.headers.get("cache-control") ?? "";
     await res?.body?.cancel();
     line(
@@ -314,9 +390,9 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   }
 
   // 2b. The answer routes that take a POST, anonymous, with the inert body: refused by Access, never cached.
-  for (const url of [`${app}/answers`, `${app}/devices`, `${ingest}/answers/ack`]) {
+  for (const url of [`${app}/answers`, `${app}/devices`, `${app}/alerts`, `${app}/counts`, `${ingest}/answers/ack`]) {
     const res = await poke(fetchFn, url, 4, wait);
-    const why = refusalProblem(res, s.team, !url.startsWith(`${ingest}/`));
+    const why = refused(res, url);
     const cache = res?.headers.get("cache-control") ?? "";
     await res?.body?.cancel();
     line(
@@ -346,7 +422,7 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
   for (const [host, kind] of pagesHosts(s.pagesProject)) {
     const url = `https://${host}/build-id.txt`;
     const res = await ask(fetchFn, url, {}, 4, wait);
-    const p = pagesProblem(res, s.team, kind);
+    const p = pagesProblem(res, s.team, kind, host);
     await res?.body?.cancel();
     line(p.problem, `${url}: ${p.okText}`);
   }
@@ -378,11 +454,11 @@ export async function checkLive(s: Settings, fetchFn: Fetch = fetch, wait?: (ms:
     line(coverageProblem(all, s.appHost, s.appAccessId, "app"), `exactly one Access application covers ${s.appHost}, on the whole hostname`);
     line(coverageProblem(all, s.ingestHost, s.ingestAccessId, "ingest"), `exactly one Access application covers ${s.ingestHost}, on the whole hostname`);
   }
-  for (const [id, label, check, okText] of [
-    [s.appAccessId, "app", (a: App) => ownerPolicyProblem(a, s.owner), "the app hostname's Access policy: allow, the owner's email only"],
-    [s.ingestAccessId, "ingest", (a: App) => servicePolicyProblem(a, s.exporterTokenId), "the ingest hostname's Access policy: Service Auth, the exporter's service token only"],
+  for (const [label, check, okText] of [
+    ["app", (a: App) => ownerPolicyProblem(a, s.owner), "the app hostname's Access policy: allow, the owner's email only"],
+    ["ingest", (a: App) => servicePolicyProblem(a, s.exporterTokenId), "the ingest hostname's Access policy: Service Auth, the exporter's service token only"],
   ] as const) {
-    const r = await api<App>(fetchFn, s, `/access/apps/${encodeURIComponent(id)}`);
+    const r = read[label];
     line(typeof r === "string" ? `the ${label} Access application could not be read (${r})` : check(r.result), okText);
   }
   return lines;
@@ -404,11 +480,12 @@ export function pagesHosts(project: string): [string, PagesKind][] {
 // the production one and every alias alike (one Access application, the owner's email only, on
 // <project>.pages.dev and *.<project>.pages.dev). Anything else, the app served, a 404 or a redirect
 // elsewhere included, fails.
-export function pagesProblem(res: Response | null, team: string, kind: PagesKind): { problem: string | null; okText: string } {
+export function pagesProblem(res: Response | null, team: string, kind: PagesKind, asked: string): { problem: string | null; okText: string } {
   const host = kind === "production" ? "the production pages.dev hostname" : kind === "branch" ? "the main branch's pages.dev alias" : "a preview pages.dev hostname";
   const fix = "put the owner-only Access application on <project>.pages.dev and *.<project>.pages.dev (surface/README.md, One-time setup)";
   if (!res) return { problem: `${host} gave no answer, so whether pages.dev is open is unknown`, okText: "" };
-  if (!refusalProblem(res, team)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
+  // Its application is not one this check reads by id, so only the hostname is compared.
+  if (!refusalProblem(res, team, true, asked)) return { problem: null, okText: `pages.dev is closed: ${host} is refused by Access` };
   const served = res.status >= 200 && res.status < 300;
   return { problem: `pages.dev is ${served ? "open" : "not behind Access"}: ${host} answered ${res.status} without Access${served ? " (the app itself)" : ""}; ${fix}`, okText: "" };
 }
@@ -437,6 +514,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
   for (const n of ["SURFACE_APP_HOST", "SURFACE_INGEST_HOST"]) if (v(n) && !HOST.test(v(n).toLowerCase())) bad.push(`${n} (not a plain hostname)`);
   if (v("SURFACE_PAGES_PROJECT") && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(v("SURFACE_PAGES_PROJECT"))) bad.push("SURFACE_PAGES_PROJECT (not a Pages project name)");
   if (v("SURFACE_APP_HOST") && v("SURFACE_APP_HOST").toLowerCase() === v("SURFACE_INGEST_HOST").toLowerCase()) bad.push("SURFACE_INGEST_HOST (the same as SURFACE_APP_HOST)");
+  if (!["", "1"].includes(v("SURFACE_ALERTS_STOPPED"))) bad.push("SURFACE_ALERTS_STOPPED (1, or left out)");
   if (bad.length) return bad;
   return {
     appHost: v("SURFACE_APP_HOST").toLowerCase(),
@@ -452,15 +530,20 @@ export function settingsFromEnv(env: Record<string, string | undefined>): Settin
     pagesProject: v("SURFACE_PAGES_PROJECT"),
     apiToken: v("SURFACE_CHECK_API_TOKEN"),
     account: v("CLOUDFLARE_ACCOUNT_ID"),
+    alertsStopped: v("SURFACE_ALERTS_STOPPED") === "1",
   };
 }
 
 // The printed report: one line per check, then the verdict; exit code 1 on any failure.
 export function report(lines: Line[]): { text: string[]; code: number } {
   const text = lines.map((l) => `${l.ok ? "ok  " : "FAIL"} ${l.text}`);
-  const failed = lines.some((l) => !l.ok);
-  text.push(failed ? `FAIL the live surface is not as it should be. ${ROLLBACK}` : "ok   every check passed");
-  return { text, code: failed ? 1 : 0 };
+  const failed = lines.filter((l) => !l.ok);
+  const said = lines.find((l) => l.alerts);
+  // Alerts that are broken are named here, and never with a rollback, which can lose their key.
+  const alerts = !said ? "" : said.ok ? `, but ${said.alerts}` : ` Alerts are broken: ${said.alerts}. Don't roll back for that (surface/README.md, Alerts).`;
+  if (failed.some((l) => !l.alerts)) text.push(`FAIL the live surface is not as it should be. ${ROLLBACK}${alerts && !said!.ok ? alerts : ""}`);
+  else text.push(failed.length ? `FAIL the site itself is as it should be.${alerts}` : `ok   every check passed${alerts}`);
+  return { text, code: failed.length ? 1 : 0 };
 }
 
 if (import.meta.main) {
