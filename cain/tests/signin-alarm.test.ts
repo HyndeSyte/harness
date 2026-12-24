@@ -665,6 +665,16 @@ describe("the sign-in follow-ups (0.35.8)", () => {
     await w.run(T + 60 * MIN, T + 70 * MIN);
     expect(w.said).toEqual([TOLD, OVER]);
   });
+  test("0.35.11. while the App itself holds his session, nothing is said of his sign-in ending soon; it is once he is back", async () => {
+    const w = world(), signinEnds = () => T + 5 * 86400;
+    mark(w.dir, "c1", "check-held", true);
+    for (let i = 0; i < 3; i++) await w.pass(T + i * 5 * MIN, { signinEnds });
+    expect(w.said).toEqual([]);
+    mark(w.dir, "c1", "check-held", false);
+    w.session(T + 14 * MIN);
+    await w.pass(T + 15 * MIN, { signinEnds });
+    expect(w.said).toEqual(["tell signin-ends"]);
+  });
   test("round 1, 1. a mark left behind while his session runs again silences nothing: told, and cleared once he works", async () => {
     for (const [where, f] of [["c1", "check-held"], ["c1run", "check-failed"]] as const) {
       const w = world();
@@ -742,7 +752,7 @@ describe("the sign-in follow-ups (0.35.8)", () => {
     expect([r.rc, s.lines("bot"), s.lines("ha")]).toEqual([0, [], ["post"]]);
     expect(s.lines("habody").map((l) => JSON.parse(l).message)).toEqual([EASED]);
     expect(r.err).toContain("[cain] warning: alarm 'needs-signin': its end was going to his bot at ");
-    expect(r.err).toContain("at most once");
+    expect(r.err).toContain("it isn't said again, and Home Assistant's notification stays up");
     expect(readFileSync(f, "utf8")).toContain("over unsure\n");
     s.run("tick");                                                          // the tick takes nothing down either
     expect([existsSync(f), s.lines("bot").filter((l) => l.includes(WORKS)), s.lines("habody").filter((l) => !l.includes('"state":"test"')).length]).toEqual([true, [], 1]);
@@ -833,14 +843,23 @@ describe("review round 2 of the sign-in follow-ups (0.35.8)", () => {
     rmSync(join(s.d, "down"));
     expect([s.run("clear", "login"), existsSync(f), s.lines("bot").filter((l) => l.includes(WORKS)).length, posts(s).map((b) => b.message)]).toEqual([0, false, 1, [EASED, WORKS]]);
   });
-  test("4. maybe never said, it stays a day in plain words, then the tick lets it go", () => {
-    for (const [ago, eased, kept, n] of [[60, "1", true, 0], [86_400 + 60, "1", false, 0], [86_400 + 60, "0", false, 1], [60, "0", true, 1]] as const) {
+  test("4. maybe never said, it stays a day in plain words, then the tick takes the notification down with the usual all-clear", () => {
+    for (const [ago, eased, kept, said] of [[60, "1", true, []], [86_400 + 60, "1", false, [WORKS]], [86_400 + 60, "0", false, [WORKS]], [60, "0", true, [EASED]]] as [number, string, boolean, string[]][]) {
       const s = sender(true);
       const f = state(s, "login", { clear: "1", shown: "1", sent: String(T), over: "unsure", overat: String(NOW() - ago), eased });
       s.run("tick");
       const bot = s.lines("bot").filter((l) => l.includes("sign-in"));
-      expect([ago, eased, existsSync(f), posts(s).map((b) => b.message), bot]).toEqual([ago, eased, kept, Array(n).fill(EASED), []]);
+      expect([ago, eased, existsSync(f), posts(s).map((b) => [b.state, b.message]), bot]).toEqual([ago, eased, kept, said.map((m) => ["clear", m]), []]);
     }
+  });
+  test("0.35.11. a day on with Home Assistant down, its state stays until the notification came down", () => {
+    const s = sender(true), f = state(s, "login", { clear: "1", shown: "1", sent: String(T), over: "unsure", overat: String(NOW() - 86_400 - 60), eased: "1" });
+    writeFileSync(join(s.d, "hadown"), "");
+    s.run("tick");
+    expect([existsSync(f), posts(s)]).toEqual([true, []]);
+    rmSync(join(s.d, "hadown"));
+    s.run("tick"); s.run("tick");
+    expect([existsSync(f), posts(s).map((b) => b.message)]).toEqual([false, [WORKS]]);
   });
   test("5. every caller of notice.sh clear takes 7 as it takes 5, and the usage says what 5, 6 and 7 mean", () => {
     const root = join(import.meta.dir, "..", "rootfs");
