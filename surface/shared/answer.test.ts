@@ -104,6 +104,22 @@ describe("answer envelopes", () => {
   });
 });
 
+describe("a strong envelope", () => {
+  test("carries the device's signature and the passkey's assertion over one answer; neither may be missing", async () => {
+    const d = await device(), pass = await device();
+    const a = answer(d.id);
+    const env = { kind: "strong", answer: a, sig: await signWithDevice(d.pair.privateKey, bytesOf(a)), assertion: await assertionFor(pass.pair, a) };
+    expect(envelopeProblem(env)).toBeNull();
+    const { sig: _s, ...noSig } = env;
+    const { assertion: _a, ...noAssertion } = env;
+    expect(envelopeProblem(noSig)).toBe("not exactly a strong envelope"); // the passkey alone, as before
+    expect(envelopeProblem(noAssertion)).toBe("not exactly a strong envelope");
+    for (const sig of ["", "not base64!", null, 7, "A".repeat(101)]) expect(envelopeProblem({ ...env, sig })).toBe("sig: not base64");
+    expect(envelopeProblem({ ...env, assertion: { ...env.assertion, signature: "" } })).toBe("not base64 parts");
+    expect(envelopeProblem({ ...env, more: 1 })).toBe("not exactly a strong envelope");
+  });
+});
+
 describe("passkey assertions", () => {
   test("a good assertion verifies, and each check refuses its own fault", async () => {
     const pair = (await crypto.subtle.generateKey(P256, true, ["sign", "verify"])) as CryptoKeyPair;

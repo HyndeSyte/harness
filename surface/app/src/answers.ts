@@ -110,8 +110,9 @@ export interface AssertionCredential {
   response: { authenticatorData: ArrayBuffer; clientDataJSON: ArrayBuffer; signature: ArrayBuffer };
 }
 
-// The strong envelope from what the passkey returned, or null when it isn't an assertion's parts.
-export function strongEnvelope(a: Answer, got: Credential | AssertionCredential | null): Envelope | null {
+// The strong envelope from what the passkey returned, or null when it isn't an assertion's parts. The device key
+// signs the same answer only here, once he has confirmed, so a cancelled tap leaves nothing signed.
+export async function strongEnvelope(a: Answer, got: Credential | AssertionCredential | null, key: CryptoKey): Promise<Envelope | null> {
   const cred = got as Partial<AssertionCredential> | null;
   const r = cred?.response;
   if (!cred?.rawId || !r?.authenticatorData || !r.clientDataJSON || !r.signature) return null;
@@ -121,7 +122,7 @@ export function strongEnvelope(a: Answer, got: Credential | AssertionCredential 
     client_data: b64(r.clientDataJSON),
     signature: b64(r.signature),
   };
-  return { kind: "strong", answer: a, assertion };
+  return { kind: "strong", answer: a, sig: await signWithDevice(key, bytesOf(a)), assertion };
 }
 
 // --- Clear these --------------------------------------------------------------------------------

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.12
+
+- A tap on your site that needs Face ID or Windows Hello, like Ship, now proves two things: that it was you, and that it came from a device you added. Before, Face ID or Windows Hello alone was enough, and your passkey can be on other devices of yours too.
+- You tap as before. If either proof is missing or wrong, nothing happens, the card stays up in Discord, and the App log says which one failed.
+- Your site needs its matching update before it can send such a tap. Until then, answer those cards in Discord: such a tap on your site changes nothing, and after 15 minutes your site says it had no word from home and to check Discord. Your other answers work as before.
+
 ## 0.35.11
 
 - An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.

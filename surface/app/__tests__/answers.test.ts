@@ -230,15 +230,17 @@ describe("a strong answer", () => {
     expect(o.userVerification).toBe("required");
     expect(o.rpId).toBe(RP_ID);
   });
-  test("its envelope carries the assertion in the shapes the Worker checks", () => {
+  test("its envelope carries the device's signature and the assertion, in the shapes the Worker checks", async () => {
+    const d = await device();
     const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
-    const env = strongEnvelope(a, { rawId: buf("cred-1?"), response: { authenticatorData: buf("auth"), clientDataJSON: buf('{"type":"webauthn.get"}'), signature: buf("sig") } });
+    const env = await strongEnvelope(a, { rawId: buf("cred-1?"), response: { authenticatorData: buf("auth"), clientDataJSON: buf('{"type":"webauthn.get"}'), signature: buf("sig") } }, d.pair.privateKey);
     expect(envelopeProblem(env)).toBeNull();
     if (env?.kind !== "strong") throw new Error("not strong");
+    expect(await verifyDeviceSig(d.raw, bytesOf(a), env.sig)).toBe(true);
     expect(env.assertion.credential).toBe("Y3JlZC0xPw");
     expect(new TextDecoder().decode(fromBase64(env.assertion.client_data))).toBe('{"type":"webauthn.get"}');
-    expect(strongEnvelope(a, null)).toBeNull();
-    expect(strongEnvelope(a, like<Credential>({ rawId: buf("x"), response: {} }))).toBeNull();
+    expect(await strongEnvelope(a, null, d.pair.privateKey)).toBeNull();
+    expect(await strongEnvelope(a, like<Credential>({ rawId: buf("x"), response: {} }), d.pair.privateKey)).toBeNull();
   });
 });
 

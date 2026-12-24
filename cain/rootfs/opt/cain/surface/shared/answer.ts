@@ -5,8 +5,9 @@
 // Keys:
 // - device key: ECDSA P-256, made in the browser non-extractable, kept in IndexedDB. Signs ordinary answers,
 //   batches and the enrollment. Its id is the first 16 hex digits of the SHA-256 of its raw public key.
-// - passkey: a WebAuthn platform credential on RP_ID with user verification, ES256. Signs strong answers: the
-//   assertion's challenge is the SHA-256 of the answer's bytes.
+// - passkey: a WebAuthn platform credential on RP_ID with user verification, ES256. A strong answer carries both:
+//   the device key's signature over the answer's bytes, as an ordinary one, and the passkey's assertion, its
+//   challenge the SHA-256 of those same bytes. A passkey may be synced, so alone it never says which device.
 // The Worker only checks shapes (envelopeProblem). Only the Pi judges, and only a key he confirmed in Discord
 // (the enrollment card, matched by enrollCode) may answer.
 import { canonical, fromBase64, hex, isIsoTime, isLine, isPlainObject, toBase64 } from "./canonical";
@@ -78,7 +79,7 @@ export const ASSERTION_FIELDS = ["credential", "authenticator_data", "client_dat
 // What the site posts (POST /answers or POST /devices) and the Worker queues as is.
 export type Envelope =
   | { kind: "answer"; answer: Answer; sig: string } // ordinary: device key, base64 P1363 (r||s)
-  | { kind: "strong"; answer: Answer; assertion: Assertion } // strong: the passkey
+  | { kind: "strong"; answer: Answer; sig: string; assertion: Assertion } // strong: device key and passkey, over the one answer
   | { kind: "batch"; batch: Batch; sig: string } // several ordinary answers, one device signature
   | { kind: "enroll"; enroll: Enroll; sig: string } // a new device, signed by its own device key
   | { kind: "message"; message: Message; sig: string } // what he typed, sealed for the Pi (talk.ts), signed by the device key
@@ -142,8 +143,8 @@ export function envelopeProblem(b: unknown): string | null {
       if (!exactly(b, ["kind", "answer", "sig"])) return "not exactly an answer envelope";
       return answerProblem(b.answer) ?? (isB64(b.sig, 100) ? null : "sig: not base64");
     case "strong":
-      if (!exactly(b, ["kind", "answer", "assertion"])) return "not exactly a strong envelope";
-      return answerProblem(b.answer) ?? assertionProblem(b.assertion);
+      if (!exactly(b, ["kind", "answer", "sig", "assertion"])) return "not exactly a strong envelope";
+      return answerProblem(b.answer) ?? (isB64(b.sig, 100) ? assertionProblem(b.assertion) : "sig: not base64");
     case "batch": {
       if (!exactly(b, ["kind", "batch", "sig"])) return "not exactly a batch envelope";
       const t = b.batch;

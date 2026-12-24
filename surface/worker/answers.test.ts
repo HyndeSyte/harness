@@ -147,7 +147,7 @@ const answer = (choice = 0) => ({
 });
 const plain = (): Envelope => ({ kind: "answer", answer: answer(), sig: "AAAA" }) as Envelope;
 const strong = (): Envelope =>
-  ({ kind: "strong", answer: answer(1), assertion: { credential: "cred-id_1", authenticator_data: "AAAA", client_data: "AAAA", signature: "AAAA" } }) as Envelope;
+  ({ kind: "strong", answer: answer(1), sig: "AAAA", assertion: { credential: "cred-id_1", authenticator_data: "AAAA", client_data: "AAAA", signature: "AAAA" } }) as Envelope;
 const batch = (): Envelope => ({ kind: "batch", batch: { v: 1, purpose: "heycain-answers", device: DEVICE, answers: [answer(), answer()] }, sig: "AAAA" }) as Envelope;
 const enroll = (): Envelope =>
   ({
@@ -361,6 +361,8 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
       ["kind: not answer, strong, batch, enroll, message or box", "answers", { kind: "other" }],
       ["not exactly an answer envelope", "answers", { ...plain(), extra: 1 }],
       ["sig: not base64", "answers", { ...plain(), sig: "not base64!" }],
+      ["not exactly a strong envelope", "answers", { ...strong(), sig: undefined }],
+      ["sig: not base64", "answers", { ...strong(), sig: "" }],
       ["nonce: not 32 hex digits", "answers", { kind: "answer", answer: { ...answer(), nonce: "x" }, sig: "AAAA" }],
       ["batch: not 2 to 20 answers", "answers", { kind: "batch", batch: { v: 1, purpose: "heycain-answers", device: DEVICE, answers: [answer()] }, sig: "AAAA" }],
       ["POST /answers takes an answer, strong, batch, message or box envelope", "answers", enroll()],

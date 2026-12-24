@@ -292,8 +292,8 @@ describe("the real provider", () => {
     expect(screen.queryByTestId(`wait-${card(2)}-status`)).toBeNull();
   });
 
-  test("a strong tap he confirms posts the assertion for that very answer to /answers", async () => {
-    const d = await storedDevice();
+  test("a strong tap he confirms posts the device's signature and the assertion, both for that very answer, to /answers", async () => {
+    const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
     const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
     const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
     live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
@@ -304,6 +304,7 @@ describe("the real provider", () => {
     const env = JSON.parse(posts()[0][1].body as string);
     expect(env.kind).toBe("strong");
     expect(env.answer).toMatchObject({ card: card(2), choice: 0, label: "Ship it", device: d.id });
+    expect(await verifyDeviceSig(d.raw, bytesOf(env.answer), env.sig)).toBe(true);
     expect(env.assertion.credential).toBe("Y3JlZC0x");
     const challenge = like<[CredentialRequestOptions]>(get.mock.calls[0])[0].publicKey!.challenge as Uint8Array;
     expect(Array.from(challenge)).toEqual(Array.from(await challengeOf(env.answer)));
@@ -320,6 +321,25 @@ describe("the real provider", () => {
     expect(text(`wait-${card(2)}-status`)).toBe("Ship it · Not sent.");
     expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
     expect(posts().length).toBe(0);
+  });
+
+  test("a strong tap that can't be sent says so and points to Discord: a device key that can't sign, a site on another version (400)", async () => {
+    const d = await storedDevice();
+    const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+    const get = jest.fn(async () => like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } }));
+    const verifyOnly: StoredDevice = { ...d, pair: { publicKey: d.pair.publicKey, privateKey: d.pair.publicKey } };
+    for (const [stored, posted] of [[verifyOnly, 0], [d, 1]] as const) {
+      fetchMock.mockClear();
+      fetchMock.mockResolvedValue({ ok: false, status: 400, type: "basic", redirected: false });
+      const { unmount } = live({ credentials: like<CredentialsContainer>({ create: jest.fn(), get }), store: { load: async () => stored, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
+      await flush();
+      fireEvent.click(screen.getByTestId(`wait-${card(2)}-choice-0`));
+      await flush();
+      expect(posts().length).toBe(posted);
+      expect(text(`wait-${card(2)}-status`)).toBe("Ship it · It didn't send. Try again, or answer in Discord.");
+      expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
+      unmount();
+    }
   });
 
   test("a full queue (507) and too many (429) say so", async () => {
