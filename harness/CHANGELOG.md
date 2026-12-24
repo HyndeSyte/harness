@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.8
+
+- **A plain town is no longer asked about.** When an event's place is only a town and its state, like "Maple Hollow, VA", Harness finds the town on the map and works out the drive to it, instead of asking you where it is. If the state has two towns of that name, or the map doesn't know it, you're still asked. A place in a town, like "Mill House, Maple Hollow, VA", goes as before.
+
 ## 0.29.7
 
 - The answer to a change always names the first and last day of an event over more than one day, also when it's taken off or undone. If you changed one of several stays since, Undo leaves that one, names it by the days it has now, and takes back the rest.
