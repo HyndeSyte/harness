@@ -307,6 +307,13 @@ def render_page(app: SetupApp, user_id: str, user_name: str, flash: str = "") ->
                      f"<pre style='white-space:pre-wrap;font:inherit'>"
                      f"{_e(html.unescape(re.sub(r'</?[bi]>', '', last['text'])))}</pre>"
                      "</div>")
+    match = st.get("words_match") or {}
+    if match.get("asked"):
+        # Counts only (words_match.py): the cold read of his words against a change about to run with no card.
+        parts.append("<h2>Second read before a change with no card</h2><div class='card'>This month: asked "
+                     f"{_e(match.get('asked'))}, agreed {_e(match.get('agreed'))}, sent to a card "
+                     f"{_e(match.get('carded'))}, no answer {_e(match.get('unanswered'))} · "
+                     f"${_e(match.get('spent_usd', 0))} of ${_e(match.get('limit_usd', 0))}</div>")
     shadow = st.get("meaning_shadow")
     if shadow:
         # Template lines with cleaned titles (meaning.py), escaped again here.

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { boxBytes, messageBytes, makeBoxPair, newContentKey, openMessage, rawOf, sealEntry, type Entry, type Message, type Talk } from "../../shared/talk";
 import { deviceIdOf, verifyDeviceSig } from "../../shared/answer";
+import type { postEnvelope } from "../src/answers";
 import { AnsweringProvider, type WebEnv } from "../src/answering";
 import { BOX_NOTE_KEY, SENDING_MS, SENT_KEY, type Sent } from "../src/conversation";
 import type { BoardState } from "../src/data";
@@ -26,6 +27,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 const mockCopy = jest.fn(async () => ({ copied: true, told: "Copied. Paste it to Cain." }));
 jest.mock("../src/talk", () => ({ ...jest.requireActual("../src/talk"), send: (...a: unknown[]) => mockCopy(...(a as [])) }));
 
+import { unavailableLine } from "../src/components/Sheets";
 import { TalkBar } from "../src/components/TalkBar";
 import { SheetProvider, useSheet } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -454,6 +456,19 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
     }
   });
 
+  test("its time starts at the post itself, not at the small read before it", async () => {
+    let go = () => {};
+    const slow = like<typeof postEnvelope>(async (_: string, __: unknown, ___: unknown, handed = () => {}) => {
+      await new Promise((r) => setTimeout(r, 150));
+      handed();
+      return new Promise((r) => (go = () => r({ ok: true })));
+    });
+    const said = postTimed(slow, { kind: "box" } as never, 200);
+    await new Promise((r) => setTimeout(r, 260)); // past the time from the start, not from the post
+    go();
+    expect(await said).toEqual({ ok: true });
+  });
+
   test("with no signal it says it didn't send; once handed over it never does, though the phone still says there is none", async () => {
     const line = jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     try {
@@ -816,7 +831,9 @@ describe("review round 1, point 4: the box key registered with home", () => {
     await waitFor(() => expect(bodies().map((b) => b.kind)).toEqual(["box"]));
     await open();
     expect(ls.getItem(BOX_NOTE_KEY)).toBeNull();
-    expect(text("talk-unavailable-line")).toMatch(/^This device's message key didn't reach home\. Trying again in 1 second\./);
+    // A fault can come after it was taken, so it never says it didn't get there.
+    expect(text("talk-unavailable-line")).toMatch(/^Home hasn't confirmed this device's message key yet\. Trying again in 1 second\./);
+    expect(unavailableLine("copy", { kind: "failed", failure: "full", retryMs: 60_000 })).toMatch(/^This device's message key didn't reach home \(the queue is full\)/);
     await waitFor(() => expect(bodies().length).toBe(2), { timeout: 5_000 });
     await waitFor(() => expect(ls.getItem(BOX_NOTE_KEY)).not.toBeNull());
     expect(bodies()[1].kind).toBe("box");

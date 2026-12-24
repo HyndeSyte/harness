@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.29.11
+
+- **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.
+- **What you sent after it is read too.** If you wrote more before Cain handed the change over, that read also gets those messages (yours only, at most 10) and is asked whether any of them takes the request back or changes it. "what's for dinner" changes nothing; "actually never mind" makes it a card. If one of them can't be read as plain words (a picture, a forward, more than 10), it's a card.
+- **If the event changed while this was happening,** nothing is written and the change comes on a fresh card for your tap, with the event as it is now.
+- **Anything else comes to you as a card.** If that read says no, quotes something you didn't write, or doesn't answer within 8 seconds, the change waits for your tap, and the card says which it was. It can only add a card, never take one away.
+- **What leaves your Pi for this:** your words for that one request, your own messages after it up to the handover, the change, and the event it moves or removes. It goes to Anthropic only. Nothing of Cain's, no mail and no other event.
+- **Its cost has its own ceiling** of 5 dollars a month, and the settings page shows this month's count: asked, agreed, sent to a card, no answer.
+- Cards you tap, "undo that", dates from your mail and Family adds are not touched.
+
+## 0.29.10
+
+- **Nothing looks different yet.** This is groundwork for answering from your site: Harness now keeps its own list of the devices you added. Nothing uses it until the next updates.
+- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same characters your site shows under the message box as "This device's ID", in fours, so you can see they match.
+- **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
+- **The message leads with this device's ID.** The device's name in it is only what your site says, so the ID is what to compare. A device already on the list is never replaced by another key.
+- **A made-up device can't hold up one you approved.** Harness asks for a thumbs up at most once every 10 minutes for each device, and devices it has never listed share one turn. A device you gave a thumbs up before is asked again without waiting behind them.
+- **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
+
+## 0.29.9
+
+- **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
+- **The hours you have the kids are on your site's calendar.** When Harness has blocked your calendar because you have the kids during a Family event, the page lists "You have the kids" as a line of yours, with the hours that are blocked. It is listed only while that block is really on your calendar. A block Harness made because it couldn't tell what a Family event means is not listed.
+- **A calendar with an event that can't be placed says so at once.** When an event that repeats, runs over several days or names no day can't be read, that calendar counts as not read whole from the moment the event comes until it reads again. Before, the page could go up to 45 minutes without saying some of it may be missing.
+- **Work times: smaller fixes.** A health item that is open stays one item when the reason changes, with the new words in it, and closes when an answer comes. A question to Google is not given up early when the clock is set back, and one that never comes back counts as failing from when it was asked. The log says again that a work time couldn't be read if that comes back after a good answer. The hours of a drive, a school run or "You have the kids" are the ones really on your calendar, not a newer plan that isn't written yet, and a work time is taken for your own copy only against those. When the reason work's times can't be read changes, you are told once in the new words; a restart never tells you the same reason again. The log counts events left out only because they carry Harness's mark with no record of them, as a number and never a title.
+
 ## 0.29.8
 
 - **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.

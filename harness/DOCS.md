@@ -1925,10 +1925,10 @@ after Cain restarts it is there again within 15 minutes. Each event has its titl
 repeats or has other people on it (your own addresses never count as other people); each drive and school run names
 its event, and is listed only once it is really on your calendar. Left out: notes, who is on an event, links, mail
 addresses, events you declined, and everything Harness made itself, known by its own records and mark, never by a
-title. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
+title. A date or an appointment Harness wrote from your mail is yours and is listed (0.29.9). The hours Harness blocked because you have the kids are listed as "You have the kids", a line of yours with the blocked hours, while that block is on your calendar (0.29.9). The same event on both calendars is two events and is listed twice: nothing is joined by its title or its hours. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
 and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
 was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
-repeats, runs over several days, or has no day to be read makes its calendar count as not read whole; one whose single
+repeats, runs over several days, or has no day to be read makes its calendar count as not read whole from the moment it comes until it reads again; one whose single
 day is already past marks nothing. No day is sent that the sync didn't read. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
 starts; with a fixed number of repeats, or anything else in its rule, it stays unread. On Family that follows what
 Apple's phones and computers show; someone looking at Family in another program may see it every month. On a calendar

@@ -13,6 +13,8 @@ import {
   batchEnvelope,
   batchOf,
   buildAnswer,
+  DEVICES_PATH,
+  ENROLL_AGAIN_MS,
   enrollmentOf,
   FAST_FOR_MS,
   hurry,
@@ -85,6 +87,7 @@ export const FAST_READ_MS = 10_000;
 const HAD = "cain-answers-device";
 const SEEN = "cain-answers-enrolled";
 const TIP = "cain-answers-home-tip";
+const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
 const OLD_FLOOR = "cain-calendar-floor";
 const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
 // An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
@@ -100,7 +103,7 @@ const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   nopasskey: "This browser can't make a passkey here. Answer in Discord instead.",
   full: "The queue is full right now, so set-up didn't send. Try again in a while.",
   busy: "Too many at once. Wait a minute, then try again.",
-  waiting: "A device is already waiting for your OK in Discord.",
+  waiting: "An earlier set-up is still waiting for home, or for your OK in Discord. Try again in a few minutes.",
   fault: "Set-up didn't send. Try again.",
   signin: "Your sign-in ran out. Reload the page, then try again.",
   offline: "You're offline. Try again when you're back online.",
@@ -214,10 +217,25 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const removed = !!device && !enrolled && !!devices && flags.seen === device.id;
   const phase: Phase = !loaded ? "loading" : busy ? "busy" : !device || removed ? "none" : enrolled ? "ready" : "waiting";
   const note = phase !== "none" ? null : removed ? "removed" : flags.had ? "lost" : null;
-  const enrollment = phase === "waiting" && device ? enrollmentOf(device, board?.enrolling, ownSeen === device.id, now) : null;
+  const [sent, setSent] = useState(() => get(env.ls, SENT));
+  const unsure = !!device?.enroll && sent !== device.id;
+  const enrollment = phase === "waiting" && device ? enrollmentOf(device, board?.enrolling, ownSeen === device.id, now, unsure) : null;
   useEffect(() => {
-    if (enrollment === "yours" && device && ownSeen !== device.id) setOwnSeen(device.id);
-  }, [enrollment, device, ownSeen]);
+    if (enrollment === "yours" && device) (setOwnSeen(device.id), setSent(device.id));
+  }, [enrollment, device]);
+  useEffect(() => put(env.ls, SENT, sent), [env, sent]);
+  // The same signed enrollment again until the site has it or home names it: home takes one id once.
+  const resend = enrollment === "unsure" ? device : null;
+  useEffect(() => {
+    if (!resend?.enroll) return;
+    let live = true;
+    const again = () => void postEnvelope(DEVICES_PATH, resend.enroll!).then((p) => live && p.ok && setSent(resend.id));
+    const t = setInterval(again, ENROLL_AGAIN_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [resend]);
   const fast = hurry(pending, board?.answers, now) || (phase === "waiting" && !!device && now.getTime() - Date.parse(device.made) < FAST_FOR_MS);
   useEffect(() => {
     if (!fast) return;

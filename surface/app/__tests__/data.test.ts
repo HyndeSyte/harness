@@ -89,20 +89,18 @@ test("a save there is no room for is tried once more without his calendar, never
   const p = makePersister();
   const full = () => jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("QuotaExceededError"));
   await AsyncStorage.setItem("cain-app-cache", "days dropped since");
-  let room = full();
+  full(); // for one try: the double's own store takes the rest
   p.persistClient(cacheOf("board", "calendar"));
   await saving();
   expect(JSON.parse((await disk())!).clientState.queries.map((q: { queryKey: string[] }) => q.queryKey[0])).toEqual(["board"]);
-  room.mockRestore();
   let fail = (_: Error) => {};
-  room = jest.spyOn(AsyncStorage, "setItem").mockImplementationOnce(() => new Promise((_, no) => void (fail = no)));
+  jest.spyOn(AsyncStorage, "setItem").mockImplementationOnce(() => new Promise((_, no) => void (fail = no)));
   p.persistClient(cacheOf("board", "calendar"));
   await saving();
   await p.removeClient();
   fail(new Error("QuotaExceededError"));
   await saving();
   expect(await disk()).toBeNull();
-  room.mockRestore();
 });
 
 // A device he has taken off his list hears it from the next answer, so coming back to the page always asks for one.

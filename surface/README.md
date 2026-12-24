@@ -494,8 +494,12 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."; once it holds this device's id and the code this device worked out, the six-digit code and "Check
   Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
   code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
-  Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
-  minutes have passed, "This set-up ended without your OK in Discord. Start over to try again." The buttons
+  Start over; and once this device's own enrollment has left `pending` without being added (his No), or
+  home hasn't named it 12 minutes on (home takes none over 10 minutes old), "This set-up ended without your OK in
+  Discord. Start over to try again." When its post got no answer, or there was no signal, the signed enrollment stays with the device and the
+  same one goes again every 30 seconds until the site has it or home names it (home takes an id once): "Not confirmed yet: this set-up may
+  not have reached home. It's sent again by itself, so there's no need to start over.", and after those 12 minutes "No
+  word from home about this set-up, so it may never have got there. Start over to try again." The buttons
   appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
@@ -1153,18 +1157,22 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. The mark comes
   off as the page starts (`app/entry.ts`, before the router reads the address), so a later reload waits 4 seconds
   again. With no kept page and no network, a plain page says there's no signal.
+- **Until the app draws, the page says "Opening…"**, from its own HTML (`app/public/index.html`), also while the
+  fonts come (`app/src/app/_layout.tsx` draws nothing before them): a first open on a slow line takes seconds, and was blank for all of them. After 20 seconds with
+  nothing drawn it says "The page hasn't opened yet." with "Open again". Styles alone do that, so it holds when the app's code never comes or fails to start.
+  A fault later on says "The page stopped working." with "Open again" (`ErrorBoundary` there).
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it
   (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
-- **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
+- **Nothing is sent later**, but a device's own set-up (above). With no connection, a message or an answer says "You're offline, so it didn't
   send", and only his tap sends it again. It says that only when nothing was handed over (`postEnvelope`,
   `app/src/answers.ts`). Once a post went out, only the Worker's own refusal (its `{"error"}`, on a 4xx or a full
   queue's 507) or a sign-in that ran out says it wasn't taken. No answer, a gateway's, or a 5xx means it may have reached home, whatever the browser says of
   a signal: a message is "Not confirmed yet" with Send again under the same id (home takes an id once), an answer to a card is "Not confirmed yet" with its
-  buttons back after 3 minutes (home takes the first answer to a card and refuses the next), and a device being added is kept.
+  buttons back after 3 minutes, its line keeping the first choice (home takes the first answer to a card and refuses the next), and a device being added is kept.
 - **The phone's word that it has no signal is a hint.** A Home Screen app can go on saying so once it is back. So a
-  tap then asks the site with a small read first (5 seconds at most) and sends when that gets through, and "You're offline." or
+  tap then asks the site with a small read first (`/snapshot/digest`, which `sw.js` never answers; 5 seconds at most) and sends when that gets through, and "You're offline." or
   "No signal." shows only until a read gets through (`useNoSignal`, `app/src/data.ts`), which is asked for as soon as the phone says it.
 - **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
   opens offline until he signs in again. Signing out anywhere else, or on another device, doesn't, and nor does an
