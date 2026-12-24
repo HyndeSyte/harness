@@ -459,7 +459,7 @@ def test_words_the_link_changed_after_the_device_signed_them_change_nothing(m, s
         else:
             del said["salt"]                                              # or says the page didn't sign at all
         out = m.handover(paired=OWNER, message=copy, change=built(MOVE_PT))
-        assert out["status"] == "refused" and "reload his site and send it again" in out["said"], (change, out)
+        assert out["status"] == "refused" and "once the page is reloaded" in out["said"], (change, out)
         assert not out.get("buttons") and m.gmail_times("pt20261111") != ("11:30", "12:30")
     # An undo never rests on unsigned words either.
     copy = site.types("undo that")
