@@ -231,9 +231,9 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const add = useCallback((entries: Pending[]) => setPending((list) => [...entries, ...list]), []);
   const settle = useCallback((nonces: string[], posted: Posted) => {
     setPending((list) =>
-      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok ? { ...p, state: "sent", failure: undefined } : { ...p, state: "failed", failure: posted.failure }) : p)),
+      list.map((p) => (nonces.includes(p.nonce) ? (posted.ok || posted.failure === "unconfirmed" ? { ...p, state: "sent", failure: undefined, unconfirmed: !posted.ok } : { ...p, state: "failed", failure: posted.failure }) : p)),
     );
-    if (posted.ok) void q.refetch();
+    if (posted.ok || posted.failure === "unconfirmed") void q.refetch();
   }, [q.refetch]);
 
   const setUp = useCallback(() => {

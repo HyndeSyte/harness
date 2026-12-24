@@ -157,15 +157,22 @@ export function batchGroups(rows: Row[]): Group[] {
 // his OK (409, set-up only), the Worker's store had a fault (503), the sign-in ran out, no network, he
 // cancelled Face ID or Windows Hello, or any other refusal (403, 413, 415, 400 and the rest).
 export type Failure = "full" | "busy" | "waiting" | "fault" | "signin" | "offline" | "cancelled" | "other";
-export type Posted = { ok: true } | { ok: false; failure: Failure };
+// unconfirmed: it was handed over and nothing says it wasn't taken, so it may have reached home.
+export type Posted = { ok: true } | { ok: false; failure: Failure | "unconfirmed" };
 
-type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean }>;
+type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; json?: () => Promise<unknown> }>;
 
 // One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
 // followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
+// While the browser says there is no signal, a small read goes first, since that can be wrong: offline is when it fails.
+export const ASK_MS = 5000;
 export async function postEnvelope(path: string, env: Envelope, fetchImpl: FetchLike = (u, init) => fetch(u, init)): Promise<Posted> {
   const body = JSON.stringify(env);
   if (new TextEncoder().encode(body).length > BODY_MAX) return { ok: false, failure: "other" };
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    const read = fetchImpl("/manifest.webmanifest", { credentials: "same-origin", redirect: "manual", cache: "no-store" }).then(() => true, () => false);
+    if (!(await Promise.race([read, new Promise((done) => setTimeout(() => done(false), ASK_MS))]))) return { ok: false, failure: "offline" };
+  }
   let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchImpl(path, {
@@ -177,14 +184,14 @@ export async function postEnvelope(path: string, env: Envelope, fetchImpl: Fetch
       body,
     });
   } catch {
-    return { ok: false, failure: "offline" };
+    return { ok: false, failure: "unconfirmed" };
   }
   if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || (res.status >= 300 && res.status < 400)) return { ok: false, failure: "signin" };
-  if (res.status === 507) return { ok: false, failure: "full" };
-  if (res.status === 429) return { ok: false, failure: "busy" };
-  if (res.status === 409) return { ok: false, failure: "waiting" };
-  if (res.status === 503) return { ok: false, failure: "fault" };
-  return res.status === 202 ? { ok: true } : { ok: false, failure: "other" };
+  if (res.status === 202) return { ok: true };
+  // Not taken only when the Worker says so in its own words. A gateway's answer, or a fault (its 503 too), can come after it was.
+  const said = res.status < 500 || res.status === 507 ? await res.json?.().catch(() => null) : null;
+  if (typeof (said as { error?: unknown } | null)?.error !== "string") return { ok: false, failure: "unconfirmed" };
+  return { ok: false, failure: res.status === 507 ? "full" : res.status === 429 ? "busy" : res.status === 409 ? "waiting" : "other" };
 }
 
 // --- what each answer's line says ---------------------------------------------------------------
@@ -198,6 +205,7 @@ export interface Pending {
   sent: string; // ISO, when he tapped
   state: "sending" | "sent" | "failed";
   failure?: Failure;
+  unconfirmed?: boolean; // sent, with no answer from the site: it may not have gone
 }
 
 export const WAIT_ALARM_MS = 3 * 60_000; // past this, "Home hasn't picked this up"
@@ -268,6 +276,8 @@ export function statusOf(p: Pending, results: readonly AnswerResult[] | undefine
   if (p.state === "sending") return { text: "Sent", done: false, open: false, waiting: true };
   const age = now.getTime() - Date.parse(p.sent);
   if (age >= GIVE_BACK_MS) return { text: "No word from home on it. Check Discord before you answer again.", done: false, open: true, waiting: false };
+  if (p.unconfirmed && age < WAIT_ALARM_MS) return { text: "Not confirmed yet. Checking with home.", done: false, open: false, waiting: true };
+  if (p.unconfirmed) return { text: "No word from home, so it may not have gone. You can answer again.", done: false, open: true, waiting: false };
   if (age >= WAIT_ALARM_MS) return { text: `Home hasn't picked this up. Sent at ${clock(p.sent)}.`, done: false, open: false, waiting: true };
   return { text: `Sent, waiting for home since ${clock(p.sent)}`, done: false, open: false, waiting: true };
 }

@@ -158,11 +158,11 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def assertion(email: str, pem: str, now: datetime) -> str:
-    """The signed token Google trades for an hour's access."""
+def assertion(email: str, pem: str, now: datetime, scope: str = SCOPE) -> str:
+    """The signed token Google trades for an hour's access. `scope`: work_busy.py asks for its own, in its own token."""
     at = int(now.timestamp())
     head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    claims = _b64(json.dumps({"iss": email, "scope": SCOPE, "aud": TOKEN_URL,
+    claims = _b64(json.dumps({"iss": email, "scope": scope, "aud": TOKEN_URL,
                               "iat": at, "exp": at + 3600}).encode())
     return f"{head}.{claims}.{_b64(sign(pem, f'{head}.{claims}'.encode()))}"
 
