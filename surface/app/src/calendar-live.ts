@@ -3,10 +3,13 @@
 // answers /calendar.
 import { createContext, useContext, useMemo } from "react";
 import { CALENDAR, openCalendar, type DaysAhead, type Parcel } from "../../shared/calendar";
+import { config } from "./config";
+import { useNow } from "./data";
+import type { Kept as Held } from "./sealed-keep";
+import { fetchSealed, useSealedLive, type Floor, type Live, type LiveArgs } from "./sealed-live";
 import type { loadJson } from "./snapshot";
-import { fetchSealed, useSealedLive, type Floor, type Kept as Held, type Live, type LiveArgs } from "./sealed-live";
 
-export { SOON_MS, type Floor } from "./sealed-live";
+export { SOON_MS, type Floor, type Trouble } from "./sealed-live";
 // Kept under this and the device's id, so one device's copy is never held against another's.
 export const CALENDAR_KEY = ["calendar"] as const;
 export const CALENDAR_PATH = CALENDAR.path;
@@ -17,7 +20,16 @@ export interface Calendar extends Omit<Live<DaysAhead>, "body"> {
 export const CALENDAR_OFF: Calendar = { state: "off", days: null, reason: null, offline: false, busy: false, refresh: async () => {} };
 export const CalendarContext = createContext<Calendar>(CALENDAR_OFF);
 
-export const useCalendar = (): Calendar => useContext(CalendarContext);
+export function useCalendar(): Calendar {
+  const live = useContext(CalendarContext);
+  const now = useNow();
+  return useMemo(() => {
+    if (!config.fixture) return live;
+    // Dev only, as fetchBoard's: made-up days.
+    const { makeDays } = require("./dev/fixture") as typeof import("./dev/fixture");
+    return { ...CALENDAR_OFF, state: "open", days: makeDays(now) };
+  }, [live, now]);
+}
 
 export type Kept = Held<typeof CALENDAR.purpose>;
 export const fetchParcel = (device: string, floor: Floor, kept: Kept | undefined, opens: (p: Parcel) => ReturnType<typeof openCalendar>, fetchImpl?: Parameters<typeof loadJson>[2]): Promise<Kept> =>

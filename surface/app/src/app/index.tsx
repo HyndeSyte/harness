@@ -3,6 +3,10 @@ import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { AnswerBlock } from "../components/Answer";
 import { QuietRow } from "../components/Owed";
+import { useAnswering } from "../answering";
+import { homeRow } from "../calendar";
+import { useCalendar } from "../calendar-live";
+import { AnswerBlock, settable } from "../components/Answer";
 import { Empty, ItemRow, LinkRow, List, NeedCard, Section, Tile, WaitCard } from "../components/Parts";
 import { Screen } from "../components/Screen";
 import { FontScale } from "../components/Text";
@@ -23,6 +27,8 @@ export default function Home() {
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const mail = useOwed();
+  const calendar = useCalendar();
+  const answering = useAnswering();
   const { width } = useWindowDimensions();
   // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
   // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
@@ -45,6 +51,7 @@ export default function Home() {
         const plan = roadmapLine(board, state.now);
         // The mail he owes: one row under what needs him, only on a device that holds the list or lost sight of it.
         const owes = mail.body ? homeRow(mail.body, state.now, mail.seen) : mail.state === "none" || mail.state === "stopped" ? AWAY : null;
+        const day = homeRow(calendar, state.now, answering.phase, settable(answering));
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>
@@ -80,6 +87,9 @@ export default function Home() {
                 ) : (
                   <Empty testID="mail-row">{owes.title}</Empty>
                 )}
+            {day ? (
+              <View style={styles.calendar}>
+                <LinkRow {...day} label={`Calendar. ${[day.title, day.strong].filter(Boolean).join(". ")}. ${day.line}`} onPress={() => router.push("/days")} testID="calendar-row" />
               </View>
             ) : null}
           </>
@@ -153,5 +163,6 @@ const styles = StyleSheet.create({
   split: { flexDirection: "row", alignItems: "flex-start", gap: SPLIT_GAP },
   cards: { gap: 12 },
   mail: { marginTop: 12 },
+  calendar: { marginTop: 12 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });
