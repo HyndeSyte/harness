@@ -96,6 +96,8 @@ def _clock(text, tz) -> str:
 
 
 def _day(text) -> str:
+    if "T" in str(text) or " " in str(text).strip():   # a time in an end date would be left out of what he signs
+        raise Unshown("detail")
     try:
         d = datetime.fromisoformat(str(text))
     except ValueError:

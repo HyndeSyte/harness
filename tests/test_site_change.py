@@ -271,6 +271,9 @@ def test_a_field_his_site_cant_show_means_no_offer_there_and_the_card_in_discord
         site_change._one({**SERIES, "colour": "red"}, HOME)
     with pytest.raises(site_change.Unshown):
         site_change._one({**SERIES, "every": 2}, HOME)           # nor a value that is no text
+    for odd in ("2027-03-03T18:00:00-05:00", "20270303T230000Z", "2027-03-03 18:00"):   # nor an end date with a time in it
+        with pytest.raises(site_change.Unshown):
+            site_change._one({**SERIES, "until": odd}, HOME)
     real = site_change._open
 
     def with_more(db, nonce, now):                               # the change as kept, with a made-up field in it
