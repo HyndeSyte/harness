@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.35.10
+## 0.35.11
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
 
 ## 0.35.9
 

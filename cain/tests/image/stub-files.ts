@@ -1,6 +1,6 @@
 // A stand-in for the Discord plugin's server in the CI image test of a reply's files (in.sh
 // attach_file), started by the real broker as the discord user. As the real server does, it stats and
-// opens each path a reply names; it makes /tmp/attach-opened (the broker's log never shows a plugin's text, Cain 0.35.10),
+// opens each path a reply names; it makes /tmp/attach-opened (the broker's log never shows a plugin's text, Cain 0.35.11),
 // holds its answer until /tmp/attach-go is there (20 seconds at most), and answers with who it is and what it read, or
 // with the error.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
