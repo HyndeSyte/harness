@@ -54,6 +54,8 @@ export function linkRoutes(d: RouteDeps) {
         case "/replay": return json(link.replay(b.days));
         case "/connector": return json(await link.connector({ item: b.item, text: b.text }));
         case "/decision": return json(await link.decision(b));
+        // Cain 0.35.7: root's feed asks for the card that turns a site dry run on, or retires it (root's socket only).
+        case "/feed-dry": return json(await link.feedCard(b.id, b.n, b.retire, b.mixed === true));
         // Keeper 0.1.13: Cain asks for the drill card (keeper.sh drill-arm); only the owner's tap on it sets the flag
         case "/drill-arm": return json(await link.drillCard(b.mode, b.version));
         case "/review-grant": return json(await link.reviewGrant({ item: b.item, change: b.change, rounds: b.rounds, text: b.text, asked: b.asked, replyTo: b.reply_to, from: b.from }));
