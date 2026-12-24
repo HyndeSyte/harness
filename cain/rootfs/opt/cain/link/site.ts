@@ -15,7 +15,8 @@
 // not lapsed; the answer's time within CLOCK_SKEW_MS; its nonce unused; then, in the
 // link under the card's tap key: the card open, rev, the choice and its label, a strong choice with the passkey, and
 // no Stop or Turn back on since the answer was made. Device and signature failures are logged only; every other
-// refusal goes on the answers list with a plain why, and a card still up gets one quiet line in Discord.
+// refusal goes on the answers list with a plain why, and a card still up gets one quiet line in Discord. So does a strong
+// answer from a page out of date, with no device signature, if its passkey's part holds (older): it is never applied.
 //
 // Talking to Cain on the site (Cain 0.29.0, talk-on-site-spec.md and its review round 1; files in talk.ts): a `message`
 // envelope is what he typed, sealed for the Pi's inbox key and signed by his device key; a `box` envelope is a device's
@@ -195,13 +196,15 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", reload: "Answer in Discord, or reload and tap again" } as const;
+export const OUTDATED = "the page it came from is out of date; answer here, or reload it and tap again";
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
+  if (detail === OUTDATED) return SITE_WHYS.reload;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -368,6 +371,7 @@ export class SiteAnswers {
   async settle(entry: QueueEntry): Promise<"done" | "retry"> {
     const b = entry?.body as any;
     const problem = envelopeProblem(b);
+    if (problem && (await this.older(b))) return "done";
     if (problem) { this.log(`entry ${entry?.seq} isn't a well-formed answer (${problem}); dropped`); return "done"; }
     if (b.kind === "enroll") return this.settleEnroll(b.enroll as Enroll, b.sig);
     // 0.29.0: a message or a box note, before the line below takes any other kind for an answer. Review round 1: one
@@ -432,7 +436,20 @@ export class SiteAnswers {
     return out;
   }
 
-  private async one(a: Answer, strong: boolean): Promise<"done" | "retry"> {
+  // A strong answer with everything but the device's signature: a page from before 0.35.18 sends these. Never applied, but
+  // he hears why, if an added device's passkey made it: else it is dropped with a log line, so nobody else can have Cain
+  // write to him. A synced passkey can make one on any device, so it doesn't count as this device's use (no touch).
+  private async older(b: any): Promise<boolean> {
+    if (b?.kind !== "strong" || "sig" in b || envelopeProblem({ ...b, sig: "AAAA" })) return false;
+    const dev = this.d.store.devices().find((x) => x.id === b.answer.device);
+    if (!dev || !(await verifyAssertion(dev.passkey, b.answer, b.assertion, dev.count)).ok) return false;
+    if (this.recheck(dev.id, { device_key: dev.device_key, passkey: dev.passkey.key }) !== "ok") return false;
+    await this.one(b.answer, true, OUTDATED);
+    return true;
+  }
+
+  // `no`: why it is refused whatever its card says, once its time and nonce are checked; the card isn't asked.
+  private async one(a: Answer, strong: boolean, no?: string): Promise<"done" | "retry"> {
     const now = this.d.now();
     const at = Date.parse(a.at);
     const listed = this.listed(a.nonce);
@@ -456,7 +473,8 @@ export class SiteAnswers {
     this.d.store.saveState(st);
     const key = this.d.store.key();
     let v: SiteVerdict;
-    if (!key) v = { state: "refused", why: "home can't check its cards right now" };
+    if (no) v = { state: "refused", why: no, open: true };
+    else if (!key) v = { state: "refused", why: "home can't check its cards right now" };
     else {
       try {
         // Its time for the Stop comparison and a Ship's hold is never later than when it reached home: a device clock

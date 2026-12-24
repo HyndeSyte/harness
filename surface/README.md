@@ -502,10 +502,14 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   Windows Hello inside the tap itself (Safari needs that), its challenge the answer's own hash, and once he
   confirms, the device key signs that answer and the passkey's part together, named as strong. The Pi needs both, the device's signature first: a
   passkey may be synced to a device he never added. Neither is taken without the other, and there is no older
-  shape: the App updates first and the site is uploaded after it, and until then a strong answer is dropped unapplied,
-  the card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
+  shape: the App updates first and the site is uploaded after it, and until then a strong answer is never applied: if its
+  passkey's part holds for a device he added, the row says "Answer in Discord, or reload and tap again" and a quiet line goes
+  under the card, else only the App's log says so. The card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
   a tab left open over a site update, or the minutes before the Worker follows the app) says at once "It
-  didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. Each goes to
+  didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. When
+  the passkey gives nothing it says "Not sent." and what to do if Face ID or Windows Hello never asked (its passkey is
+  gone, which a browser doesn't tell apart from his cancel): answer in Discord, and ask Cain to remove the device, after
+  which this page offers set-up again. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
   `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
   Sent at once, then "Sent, waiting for home" with the time, then Done, or the Pi's own plain reason, once a
