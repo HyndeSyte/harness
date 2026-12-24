@@ -157,10 +157,10 @@ export function batchGroups(rows: Row[]): Group[] {
 // his OK (409, set-up only), the Worker's store had a fault (503), the sign-in ran out, no network, he
 // cancelled Face ID or Windows Hello, or any other refusal (403, 413, 415, 400 and the rest).
 export type Failure = "full" | "busy" | "waiting" | "fault" | "signin" | "offline" | "cancelled" | "other";
-// unconfirmed: it was handed over and no answer came back, so it may have reached home.
+// unconfirmed: it was handed over and nothing says it wasn't taken, so it may have reached home.
 export type Posted = { ok: true } | { ok: false; failure: Failure | "unconfirmed" };
 
-type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean }>;
+type FetchLike = (u: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; type?: string; redirected?: boolean; json?: () => Promise<unknown> }>;
 
 // One same-origin POST of one envelope. A redirect (Access sending an expired session to sign in) is never
 // followed. Only the Worker's 202 (queued) counts as sent: a 200 would be some other page answering.
@@ -187,11 +187,11 @@ export async function postEnvelope(path: string, env: Envelope, fetchImpl: Fetch
     return { ok: false, failure: "unconfirmed" };
   }
   if (res.type === "opaqueredirect" || res.redirected || res.status === 401 || (res.status >= 300 && res.status < 400)) return { ok: false, failure: "signin" };
-  if (res.status === 507) return { ok: false, failure: "full" };
-  if (res.status === 429) return { ok: false, failure: "busy" };
-  if (res.status === 409) return { ok: false, failure: "waiting" };
-  if (res.status === 503) return { ok: false, failure: "fault" };
-  return res.status === 202 ? { ok: true } : { ok: false, failure: "other" };
+  if (res.status === 202) return { ok: true };
+  // Not taken only when the Worker says so in its own words. A gateway's answer, or a fault (its 503 too), can come after it was.
+  const said = res.status < 500 || res.status === 507 ? await res.json?.().catch(() => null) : null;
+  if (typeof (said as { error?: unknown } | null)?.error !== "string") return { ok: false, failure: "unconfirmed" };
+  return { ok: false, failure: res.status === 507 ? "full" : res.status === 429 ? "busy" : res.status === 409 ? "waiting" : "other" };
 }
 
 // --- what each answer's line says ---------------------------------------------------------------

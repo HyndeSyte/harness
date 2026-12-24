@@ -280,7 +280,7 @@ describe("Clear these", () => {
 
 describe("posting an envelope", () => {
   const env = { kind: "answer", answer: buildAnswer(offer(1, [["Yes", false]]), 0, "0123456789abcdef"), sig: "AAAA" } as Envelope;
-  const reply = (status: number, over: Record<string, unknown> = {}) => jest.fn(async () => ({ ok: status >= 200 && status < 300, status, type: "basic", redirected: false, ...over }));
+  const reply = (status: number, over: Record<string, unknown> = {}) => jest.fn(async () => ({ ok: status >= 200 && status < 300, status, type: "basic", redirected: false, json: async () => ({ error: "no" }), ...over }));
   test("same origin, a POST of JSON to the bare path with the Worker's header naming the route, no redirect followed", async () => {
     const f = reply(202);
     expect(await postEnvelope("/answers", env, f)).toEqual({ ok: true });
@@ -300,18 +300,20 @@ describe("posting an envelope", () => {
     expect((dinit.headers as Record<string, string>)[WRITE_HEADER]).toBe("devices");
   });
   test("only the Worker's 202 is sent: a 200 is some other page answering", async () => {
-    expect(await postEnvelope("/answers", env, reply(200))).toEqual({ ok: false, failure: "other" });
+    expect(await postEnvelope("/answers", env, reply(200, { json: async () => JSON.parse("<") }))).toEqual({ ok: false, failure: "unconfirmed" });
   });
-  test("507 is a full queue, 429 too many, 409 a device already waiting, 503 a fault, a redirect or 401 a sign-in, no answer not confirmed, anything else didn't send", async () => {
+  test("507 is a full queue, 429 too many, 409 a device already waiting, a redirect or 401 a sign-in, no answer not confirmed, anything else didn't send", async () => {
     expect(await postEnvelope("/answers", env, reply(507))).toEqual({ ok: false, failure: "full" });
     expect(await postEnvelope("/answers", env, reply(429))).toEqual({ ok: false, failure: "busy" });
     expect(await postEnvelope("/devices", env, reply(409))).toEqual({ ok: false, failure: "waiting" });
-    expect(await postEnvelope("/answers", env, reply(503))).toEqual({ ok: false, failure: "fault" });
     for (const s of [400, 413, 415]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "other" });
     expect(await postEnvelope("/answers", env, reply(0, { type: "opaqueredirect" }))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(401))).toEqual({ ok: false, failure: "signin" });
     expect(await postEnvelope("/answers", env, reply(403))).toEqual({ ok: false, failure: "other" });
-    expect(await postEnvelope("/answers", env, reply(500))).toEqual({ ok: false, failure: "other" });
+    // A gateway's answer, or a fault of the Worker's own, can come after the post was taken.
+    for (const s of [500, 502, 503, 504]) expect(await postEnvelope("/answers", env, reply(s))).toEqual({ ok: false, failure: "unconfirmed" });
+    for (const json of [undefined, async () => JSON.parse("<html>"), async () => ({ title: "Error 429" }), async () => null])
+      for (const s of [403, 408, 429, 507]) expect(await postEnvelope("/answers", env, reply(s, { json }))).toEqual({ ok: false, failure: "unconfirmed" });
     expect(await postEnvelope("/answers", env, async () => { throw new TypeError("Failed to fetch"); })).toEqual({ ok: false, failure: "unconfirmed" });
   });
   test("while the browser says there is no signal: offline only when nothing was handed over; a post home took is never said not to have gone", async () => {

@@ -305,7 +305,7 @@ describe("on a device he added, with the conversation in the snapshot", () => {
     live({ store: store(d) }, boardOf({ devices: added(d), talk: await confirmedTalk(d) }));
     await flush();
     await open();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     type("Hello");
     fireEvent.click(screen.getByTestId("talk-send"));
     await flush();
@@ -474,7 +474,10 @@ describe("review round 1, point 2: unconfirmed is not failed", () => {
       const again = async () => (fireEvent.click(screen.getByTestId(`talk-sent-${nonce}-again`)), await flush(), [sent().length, text(`talk-sent-${nonce}-status`)]);
       fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockRejectedValueOnce(new TypeError("offline"));
       expect(await again()).toEqual([1, "Not confirmed yet"]);
-      expect(await again()).toEqual([2, "Sent. On its way to Cain."]);
+      // Taken again, and a gateway on the way answers for it. Home knows it by its id and takes it once.
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 200, type: "basic" }).mockResolvedValueOnce({ ok: false, status: 504, type: "basic", redirected: false });
+      expect(await again()).toEqual([2, "Not confirmed yet"]);
+      expect(await again()).toEqual([3, "Sent. On its way to Cain."]);
       expect(new Set(sent())).toEqual(new Set([nonce]));
     } finally {
       line.mockRestore();

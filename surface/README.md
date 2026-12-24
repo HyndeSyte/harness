@@ -1134,8 +1134,9 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
 - **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
   send", and only his tap sends it again. It says that only when nothing was handed over (`postEnvelope`,
-  `app/src/answers.ts`). Once a post went out, no answer back means it may have reached home, whatever the browser says of
-  a signal: a message is "Not confirmed yet" with Send again under the same id, an answer to a card is "Not confirmed yet" with its
+  `app/src/answers.ts`). Once a post went out, only the Worker's own refusal (its `{"error"}`, on a 4xx or a full
+  queue's 507) or a sign-in that ran out says it wasn't taken. No answer, a gateway's, or a 5xx means it may have reached home, whatever the browser says of
+  a signal: a message is "Not confirmed yet" with Send again under the same id (home takes an id once), an answer to a card is "Not confirmed yet" with its
   buttons back after 3 minutes (home takes the first answer to a card and refuses the next), and a device being added is kept.
 - **The phone's word that it has no signal is a hint.** A Home Screen app can go on saying so once it is back. So a
   tap then asks the site with a small read first (5 seconds at most) and sends when that gets through, and "You're offline." or

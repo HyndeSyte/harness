@@ -383,7 +383,7 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
         }
         const wait = TALK_TIMING.retryMs(boxTries.current++);
         retryAt.current = Date.now() + wait;
-        setBoxState({ kind: "failed", failure: p.failure === "unconfirmed" ? "offline" : p.failure, retryMs: wait });
+        setBoxState({ kind: "failed", failure: p.failure === "unconfirmed" ? "other" : p.failure, retryMs: wait });
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => setRetryTick((n) => n + 1), wait);
       });

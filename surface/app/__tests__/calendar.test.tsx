@@ -978,7 +978,7 @@ describe("this device's copy", () => {
     expect([text("heading"), y.asked.length]).toEqual(["Your calendar isn't here right now", 1]);
   });
 
-  test("another tab that took a newer one counts at once: the one here is hidden and the site is asked, each time", async () => {
+  test("a newer one another tab took counts from the next draw: the one here is hidden and the site is asked, each time", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
     const mine = `cain-calendar-floor:${ID}`;
     for (const n of [6, 7]) {
@@ -986,7 +986,7 @@ describe("this device's copy", () => {
       x.answer.now = await x.s.seal("Zebra run", n);
       await act(async () => {
         x.ls.setItem(mine, String(today.getTime() + n));
-        window.dispatchEvent(new StorageEvent("storage", { key: mine }));
+        x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: `${n}`.repeat(16), label: "Tablet" }] });
       });
       await flush();
       await waitFor(() => expect([shows("Zebra run"), x.asked.length]).toEqual([true, asked + 1]), { timeout: 4_000 });

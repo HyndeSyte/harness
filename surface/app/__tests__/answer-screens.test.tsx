@@ -352,11 +352,11 @@ describe("the real provider", () => {
     const d = await storedDevice();
     live({ store: { load: async () => d, save: async () => {}, clear: async () => {} } }, boardOf({ devices: [{ id: d.id, label: "Chrome on Windows" }] }));
     await flush();
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-0`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Yes · The answer queue is full, so it didn't send. Try again in a while.");
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 429, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     fireEvent.click(screen.getByTestId(`wait-${card(1)}-choice-1`));
     await flush();
     expect(text(`wait-${card(1)}-status`)).toBe("Not needed · Too many at once. Wait a minute, then try again.");
@@ -462,7 +462,7 @@ describe("the real provider", () => {
     const spki = await crypto.subtle.exportKey("spki", pk.publicKey);
     const create = jest.fn(async () => like<Credential>({ rawId: new Uint8Array([7]).buffer, response: { getPublicKey: () => spki } }));
     const save = jest.fn(async () => {});
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, type: "basic", redirected: false, json: async () => ({ error: "no" }) });
     live({ credentials: like<CredentialsContainer>({ create, get: jest.fn() }), store: { load: async () => null, save, clear: async () => {} } }, boardOf());
     await flush();
     fireEvent.click(screen.getByTestId("answer-setup-go"));
