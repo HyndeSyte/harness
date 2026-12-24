@@ -17,7 +17,9 @@ const days = (over: Partial<DaysAhead> = {}): DaysAhead => ({
   ],
   work: [], ...over,
 });
-const edit = (f: (d: any) => void) => { const d = structuredClone(days()) as any; f(d); return daysProblem(d); };
+// Days to break: JSON.parse gives them without a type.
+const loose = () => JSON.parse(JSON.stringify(days()));
+const edit = (f: (d: ReturnType<typeof loose>) => void) => { const d = loose(); f(d); return daysProblem(d); };
 async function set() {
   const pi = await makeBoxPair(), one = await makeBoxPair(), two = await makeBoxPair();
   return { pi, one, two, inbox: await rawOf(pi.publicKey), boxes: { [DEV]: await rawOf(one.publicKey), [DEV2]: await rawOf(two.publicKey) } };
@@ -27,7 +29,7 @@ describe("the days ahead", () => {
   test("a good body passes; each broken one is named by its place, never by its words", () => {
     expect(daysProblem(days())).toBeNull();
     expect(daysProblem(days({ read: { me: MADE, family: null, work: MADE }, work: [["2027-01-05T14:00:00Z", "2027-01-05T17:00:00Z"]] }))).toBeNull();
-    const bad: [string, (d: any) => void][] = [
+    const bad: [string, (d: ReturnType<typeof loose>) => void][] = [
       ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "2027-01-05T14:00:00.000Z")], ["made:", (d) => (d.made = "2027-02-30T14:00:00Z")],
       ["tz:", (d) => (d.tz = "")], ["from, to:", (d) => (d.to = "2027-01-04")], ["from, to:", (d) => (d.to = "2028-01-04")],
       ["read:", (d) => delete d.read.work], ["events[1]: a key", (d) => (d.events[1].k = "a1")], ["events[1]: not by s", (d) => d.events.reverse()],
@@ -42,7 +44,7 @@ describe("the days ahead", () => {
     }
   });
   test("a field nobody decided on doesn't stop a reader, and is never sealed", async () => {
-    const more = { ...days(), extra: "x" } as any;
+    const more = { ...loose(), extra: "x" };
     more.events = [{ ...more.events[2], notes: "private notes", guests: ["a"] }];
     expect(daysProblem(more)).toBeNull();
     expect(canonical(onlyKnown(more))).not.toMatch(/notes|guests|extra/);
