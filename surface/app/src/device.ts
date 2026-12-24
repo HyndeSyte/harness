@@ -37,6 +37,7 @@ export interface StoredDevice {
   // The box key pair (talk): what the Pi seals the conversation to for this device, and what seals his
   // messages to the Pi. Absent on a device set up before Cain 0.29.0 until withBox adds it.
   box?: CryptoKeyPair;
+  enroll?: Envelope; // kept when its post got no answer or couldn't go, to send it again
 }
 
 const DB = "cain-answers";
@@ -208,8 +209,8 @@ export async function setUp(env: SetUpEnv): Promise<StoredDevice> {
   if (envelopeProblem(envelope) !== null) throw new SetUpError("other");
   const posted = await (env.post ?? ((p, e) => postEnvelope(p, e)))(DEVICES_PATH, envelope);
   // With no answer home may have it: the device is kept, and its card says where that stands.
-  if (!posted.ok && posted.failure !== "unconfirmed") throw new SetUpError(posted.failure);
-  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box };
+  if (!posted.ok && posted.failure !== "unconfirmed" && posted.failure !== "offline") throw new SetUpError(posted.failure);
+  return { pair, id: await deviceIdOf(raw), credential: enroll.passkey.id, code: await enrollCode(enroll), made: enroll.at, box, ...(posted.ok ? {} : { enroll: envelope }) };
 }
 
 // --- a strong answer ----------------------------------------------------------------------------

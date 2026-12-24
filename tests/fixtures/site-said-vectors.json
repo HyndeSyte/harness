@@ -1,0 +1,59 @@
+{
+ "note": "What a device signs for its words. site_words.said_digest (Harness) and saidDigest (surface/shared/talk.ts) must both give `digest` for salt, head, about and text; a message that signs its words has `iv`, the digest's first 12 bytes in base64. digest_in_fours is the same digest written in groups of four, for a reader. The first and last examples differ only in the time in their head: the same words sent again give another iv.",
+ "vectors": [
+  {
+   "salt": "0000000000000000000000000000000000000000000000000000000000000000",
+   "head": "{\"at\":\"2026-12-09T15:00:00.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": null,
+   "text": "hello",
+   "digest": "e7369d94f3d0c7ee9a613943ee65ed7769728a4b2c45de8efbd563f8d170dd59",
+   "digest_in_fours": "e736 9d94 f3d0 c7ee 9a61 3943 ee65 ed77 6972 8a4b 2c45 de8e fbd5 63f8 d170 dd59",
+   "iv": "5zadlPPQx+6aYTlD"
+  },
+  {
+   "salt": "abababababababababababababababababababababababababababababababab",
+   "head": "{\"at\":\"2026-12-09T15:00:00.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": "Fence quote",
+   "text": "Call them Friday? \u00fcn\u00efc\u00f8d\u00e9 ok",
+   "digest": "b2dcda4011a4cbe06bebd4488e823e6747521531937c7ddff12c413ac449384e",
+   "digest_in_fours": "b2dc da40 11a4 cbe0 6beb d448 8e82 3e67 4752 1531 937c 7ddf f12c 413a c449 384e",
+   "iv": "stzaQBGky+Br69RI"
+  },
+  {
+   "salt": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+   "head": "{\"at\":\"2026-12-09T15:00:01.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": "",
+   "text": "move the dentist to 3:30",
+   "digest": "0e0869bb84f429d5f953b8e5388bc6c06adbfb4c8427a6ff5d5475fd1d989b80",
+   "digest_in_fours": "0e08 69bb 84f4 29d5 f953 b8e5 388b c6c0 6adb fb4c 8427 a6ff 5d54 75fd 1d98 9b80",
+   "iv": "Dghpu4T0KdX5U7jl"
+  },
+  {
+   "salt": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "head": "{\"at\":\"2026-12-24T09:30:00.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": "Cancel lunch Friday",
+   "text": "\u2014 \ud83d\udc4d\n second line",
+   "digest": "48b97f5a5693cce04022aab1c43cdbdfc7cc76626c540f0e79b2112930df2fb9",
+   "digest_in_fours": "48b9 7f5a 5693 cce0 4022 aab1 c43c dbdf c7cc 7662 6c54 0f0e 79b2 1129 30df 2fb9",
+   "iv": "SLl/WlaTzOBAIqqx"
+  },
+  {
+   "salt": "1111111111111111111111111111111111111111111111111111111111111111",
+   "head": "{\"at\":\"2026-12-24T09:30:00.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": null,
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "d197a3735e2898bd79fbfeacd6cc4563b853d658acb02f04feaff99125c009dd",
+   "digest_in_fours": "d197 a373 5e28 98bd 79fb feac d6cc 4563 b853 d658 acb0 2f04 feaf f991 25c0 09dd",
+   "iv": "0Zejc14omL15+/6s"
+  },
+  {
+   "salt": "0000000000000000000000000000000000000000000000000000000000000000",
+   "head": "{\"at\":\"2026-12-09T15:00:05.000Z\",\"box\":\"Ym94\",\"device\":\"71c35f4c9a02b7e1\",\"nonce\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"purpose\":\"heycain-message\",\"v\":1}",
+   "about": null,
+   "text": "hello",
+   "digest": "11475865af36bc88e84b8c174851c4858bb13cabda9d01e845b79ece0d631284",
+   "digest_in_fours": "1147 5865 af36 bc88 e84b 8c17 4851 c485 8bb1 3cab da9d 01e8 45b7 9ece 0d63 1284",
+   "iv": "EUdYZa82vIjoS4wX"
+  }
+ ]
+}

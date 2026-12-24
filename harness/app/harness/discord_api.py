@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .net import REDACT, HttpResponse, Transport, TransportError, UrllibTransport
 
@@ -180,6 +180,11 @@ class DiscordAPI:
 
     def history(self, channel_id: str, limit: int = 20) -> list[dict]:
         out = self._call("GET", f"/channels/{channel_id}/messages?limit={max(1, min(limit, 100))}")
+        return out if isinstance(out, list) else []
+
+    def reactors(self, channel_id: str, message_id: str, emoji: str) -> list[dict]:
+        """Who put that emoji on a message, as Discord says (site_words.Devices: his thumbs up, read here)."""
+        out = self._call("GET", f"/channels/{channel_id}/messages/{message_id}/reactions/{quote(emoji)}?limit=100")
         return out if isinstance(out, list) else []
 
     # -- interactions --------------------------------------------------------

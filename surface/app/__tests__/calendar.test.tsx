@@ -412,7 +412,7 @@ describe("Home's row", () => {
       ["none", "fault", "Your calendarSomething went wrong getting your calendar. It's tried again every few minutes."],
       ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
       ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
-      ["stopped", null, "Your calendarThis device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself."],
+      ["stopped", null, "Your calendarThe site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself."],
     ] as const) {
       cleanup();
       show(null, { state, reason }, now, <Home />);
@@ -1031,7 +1031,7 @@ describe("the page", () => {
     ["nokey", null, "Your calendar isn't on this device", "This device couldn't make the key that opens your calendar. It tries again each time the site opens.", null],
     ["nohome", null, "Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.", null],
     ["noboard", null, "Your calendar isn't here right now", "It shows here once the site has loaded.", null],
-    ["stopped", null, "Your calendar isn't here right now", "This device can't open your calendar yet. That's usual for a few minutes after a change to your devices. It's checked again by itself.", null],
+    ["stopped", null, "Your calendar isn't here right now", "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself.", null],
     ["none", null, "Your calendar isn't here right now", "It shows here as soon as it comes.", `Your calendar hasn't come yet. ${again}`],
     ["none", "slow", "Your calendar isn't here right now", "It shows here as soon as it comes.", `The site is taking too long to answer. ${again}`],
     ["none", "unverified", "Your calendar isn't here right now", "It shows here as soon as it comes.", `A new update came but couldn't be opened. ${again}`],
@@ -1323,7 +1323,7 @@ describe("this device's copy", () => {
       const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
       const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
       // `site`: the hour by the site's clock, when this device's is wrong. `on`: null, where this browser can't hold the keys.
-      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null, cache = "private, no-store" } = {}) => {
+      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null, cache = "private, no-store", then = async (_: QueryClient) => {} } = {}) => {
         cleanup();
         ahead = hours * HOUR;
         const at = new Date(today.getTime() + hours * HOUR);
@@ -1340,9 +1340,10 @@ describe("this device's copy", () => {
         await flush();
         await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
         await flush();
+        await then(client);
         // The board's own read, which every opening makes and this test's board doesn't, then past the moment the app waits
         // before it saves.
-        act(() => void client.setQueryData(BOARD_KEY, { ...board }));
+        act(() => void client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b }));
         await act(async () => void (await new Promise((r) => setTimeout(r, 500))));
         client.unmount();
         return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
@@ -1451,6 +1452,28 @@ describe("this device's copy", () => {
       expect(text("heading")).toBe(GONE);
       await w.open(73, w.parcel, <Days />, { site: 0 });
       expect(text("heading")).toBe(WRONG);
+    }, 60_000);
+
+    test("the board alone takes the days off a device he removed: gone in the draw that hears it, and out of storage, with the site never asked", async () => {
+      const w = await world();
+      const draws: string[] = [];
+      const Watch = () => (draws.push(`${useAnswering().phase} ${useCalendar().days ? "days" : "no days"}`), null);
+      let [asked, stored] = [-1, ""];
+      const then = async (client: QueryClient) => {
+        const calls = () => (globalThis.fetch as jest.Mock).mock.calls.filter(([u]) => u === "/calendar").length;
+        await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+        expect([draws.at(-1), (await AsyncStorage.getItem("cain-app-cache"))!.includes("heycain-calendar")]).toEqual(["ready days", true]);
+        const [before, from] = [calls(), draws.length];
+        await act(async () => void client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [] }));
+        await flush();
+        expect([...new Set(draws.slice(from))]).toEqual(["none no days"]);
+        expect(client.getQueryCache().findAll({ queryKey: CALENDAR_KEY }).filter((q) => q.state.data)).toEqual([]);
+        // Nothing else happens on the page: the drop itself is what saves.
+        await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+        [asked, stored] = [calls() - before, (await AsyncStorage.getItem("cain-app-cache"))!];
+      };
+      expect(await w.open(0, w.parcel, <><Watch /><Days /></>, { then })).toEqual({ shown: false, kept: false });
+      expect([asked, stored.includes("heycain-calendar"), stored.includes('"queryKey":["board"]')]).toEqual([0, false, true]);
     }, 60_000);
 
     test("one past its time is neither opened nor kept as it comes in", async () => {
