@@ -190,11 +190,11 @@ export function bandsOf(row: Cell[]): Band[] {
   }
   return out;
 }
-// Which piece of a trip's band says its name: the first with room for all of it, else the widest, where it wraps. The width
-// isn't known until the name has been drawn once.
-export function nameAt(rooms: number[], width: number | undefined): { at: number; wraps: boolean } {
+// Which piece of a trip's band says its name: the first with room for all of it, else the widest, with the name on a line
+// of its own under it. The width isn't known until the name has been drawn once.
+export function nameAt(rooms: number[], width: number | undefined): { at: number; under: boolean } {
   const fits = width === undefined ? -1 : rooms.findIndex((r) => r >= width);
-  return fits >= 0 ? { at: fits, wraps: false } : { at: rooms.indexOf(Math.max(...rooms)), wraps: width !== undefined };
+  return fits >= 0 ? { at: fits, under: false } : { at: rooms.indexOf(Math.max(...rooms)), under: width !== undefined };
 }
 export const fiveHeading = (days: Day[]) => countHeading(days, "in five weeks", "the five weeks");
 

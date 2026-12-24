@@ -1070,7 +1070,7 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow, or the seven days from today (Week), each day opening on its own. Home has one row for it, under Needs you, by the
+`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Home has one row for it, under Needs you, by the
 page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
@@ -1085,7 +1085,11 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - The week counts events, never work: a day's work is one quiet line. A day is "Busy" by what is his to be at. A week with
   nothing in it is one line, and it says plainly that there is nothing only when every calendar was read whole and lately.
-  On a desktop tomorrow sits beside today and the week's days side by side.
+  On a desktop the five weeks sit beside today and tomorrow, and the week's days side by side.
+- Five weeks start on this week's Sunday. Each day is its date and a dot for each event, never told apart; work is not a dot, and
+  the line under the grid says so. What lasts several days is a band, two deep at most (a third is counted as a dot). Its name is
+  said once, whole: in the first piece it fits (`nameAt`), else on a line of its own under the widest. A screen reader hears each
+  day in words, its trips named on every one. A day gone by, or one past the end of the copy, is only a date.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
   It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
   old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is

@@ -1,5 +1,5 @@
 // The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
-import { useContext, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance, type LayoutChangeEvent } from "react-native";
 import { bandsOf, cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, monthShort, nameAt, opens, over, spoken, things, times, weekday, whole, workLine, type Band, type Cell, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
@@ -219,7 +219,7 @@ const [CELL, BAND, BAND_PAD] = [62, 22, 4];
 export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[][]; today: string | null; now: Date | null; from: string | null; work: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
   const scale = useContext(FontScale);
-  // What only drawing tells: the grid's width, each trip's name on one line, and the height of one that wraps.
+  // What only drawing tells: the grid's width, each trip's name on one line, and the height of one under its band.
   const [size, setSize] = useState<Record<string, number>>({});
   const measure = (key: string, side: "width" | "height") => ({ nativeEvent: { layout } }: LayoutChangeEvent) =>
     setSize((was) => (Math.abs((was[key] ?? -1) - layout[side]) < 0.5 ? was : { ...was, [key]: layout[side] }));
@@ -228,11 +228,11 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
   const names = new Map(
     trips.map((e) => {
       const pieces = banded.flat().filter((b) => b.e === e);
-      const { at, wraps } = nameAt(pieces.map((b) => ((b.to - b.from + 1) * (size.grid ?? 7)) / 7 - 2 * BAND_PAD), size.grid ? size[e.k] : undefined);
-      return [pieces[at], wraps];
+      const { at, under } = nameAt(pieces.map((b) => ((b.to - b.from + 1) * (size.grid ?? 7)) / 7 - 2 * BAND_PAD), size.grid ? size[e.k] : undefined);
+      return [pieces[at], under];
     }),
   );
-  const tall = (b: Band) => (names.get(b) ? Math.max(BAND * scale, (size[`${b.e.k} wrapped`] ?? 0) + 6) : BAND * scale);
+  const under = (b: Band) => (names.get(b) ? (size[`${b.e.k} under`] ?? BAND * scale) : 0);
   return (
     <View testID="five" style={styles.five} onLayout={measure("grid", "width")}>
       <View {...unread} style={styles.ruler}>
@@ -246,14 +246,17 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
       </View>
       <View {...unread} style={styles.cells}>
         {rows[0].map((c) => (
-          <T key={c.date} variant="caption" color={theme.muted} style={styles.cellName}>
+          <T key={c.date} variant="footnote" color={theme.muted} style={styles.cellName}>
             {weekday(c.date, "short")}
           </T>
         ))}
       </View>
       {rows.map((row, r) => {
         const bands = banded[r];
-        const [one, two] = [0, 1].map((l) => Math.max(0, ...bands.filter((b) => b.lane === l).map(tall)));
+        // Each lane is as deep as its band and the names under it, one below the other.
+        const lane = (l: number) => bands.filter((b) => b.lane === l);
+        const [one, two] = [0, 1].map((l) => (lane(l).length ? BAND * scale + lane(l).reduce((n, b) => n + under(b), 0) : 0));
+        const top = (b: Band) => (CELL - 4) * scale + (b.lane ? one : 0);
         return (
           <View key={row[0].date} style={{ borderTopWidth: 1, borderColor: theme.line }}>
             <View style={styles.cells}>
@@ -262,15 +265,23 @@ export function FiveWeeks({ rows, today, now, from, work, onDay }: { rows: Cell[
               ))}
             </View>
             <View {...unread} style={styles.bands}>
-              {bands.map((b) => (
-                <View key={b.e.k} testID="band" style={[styles.band, { backgroundColor: theme.soft2, top: (CELL - 4) * scale + (b.lane ? one : 0), height: tall(b) - 3, left: `${(b.from * 100) / 7}%`, width: `${((b.to - b.from + 1) * 100) / 7}%` }]}>
-                  {names.has(b) ? (
-                    <T variant="footnote" onLayout={names.get(b) ? measure(`${b.e.k} wrapped`, "height") : undefined}>
-                      {b.e.title}
-                    </T>
-                  ) : null}
-                </View>
-              ))}
+              {bands.map((b) => {
+                const below = names.get(b);
+                const [left, right] = [(b.from * 100) / 7, ((6 - b.to) * 100) / 7];
+                const name = (
+                  <T variant="footnote" style={below && left > right ? { textAlign: "right" } : null} onLayout={measure(`${b.e.k} under`, "height")}>
+                    {b.e.title}
+                  </T>
+                );
+                const before = lane(b.lane).slice(0, lane(b.lane).indexOf(b)).reduce((n, x) => n + under(x), 0);
+                return (
+                  <Fragment key={b.e.k}>
+                    <View testID="band" style={[styles.band, { backgroundColor: theme.soft2, top: top(b), height: (BAND - 3) * scale, left: `${left}%`, right: `${right}%` }]}>{below === false ? name : null}</View>
+                    {/* From its band's own side, over the rest of the row. */}
+                    {below ? <View style={[styles.band, { top: top(b) + BAND * scale - 2 + before, left: left > right ? 0 : `${left}%`, right: left > right ? `${right}%` : 0 }]}>{name}</View> : null}
+                  </Fragment>
+                );
+              })}
             </View>
           </View>
         );
@@ -288,7 +299,8 @@ function DayCell({ cell: { date, day }, today, now, banded, height, focus, onDay
   const ref = useFocus(focus);
   const n = Number(date.slice(8));
   const number = (
-    <View {...unread} style={[styles.date, { minWidth: 28 * scale, height: 28 * scale }, today ? { backgroundColor: theme.ink } : null]}>
+    // "Feb 1" is wider than a day in large text, so it runs a little past its own on both sides.
+    <View {...unread} style={[styles.date, { width: (n === 1 ? 48 : 28) * scale, height: 28 * scale }, today ? { backgroundColor: theme.ink } : null]}>
       <T variant={today ? "subheadStrong" : "subhead"} color={today ? theme.app : day ? theme.ink : theme.faint} style={styles.digits}>
         {n === 1 ? `${monthShort(date)} 1` : String(n)}
       </T>
@@ -344,7 +356,7 @@ const styles = StyleSheet.create({
   cellName: { flex: 1, textAlign: "center", paddingVertical: 6 },
   cellBox: { flex: 1, minWidth: 0 },
   cell: { alignItems: "center", justifyContent: "flex-start", paddingTop: 6, gap: 4, borderRadius: 0, paddingHorizontal: 0 },
-  date: { alignItems: "center", justifyContent: "center", borderRadius: RADII.pill, paddingHorizontal: 4 },
+  date: { alignItems: "center", justifyContent: "center", borderRadius: RADII.pill },
   dots: { flexDirection: "row", alignItems: "center", gap: 3, height: 14 },
   dot: { width: 5, height: 5, borderRadius: 3 },
   bands: { ...StyleSheet.absoluteFill, pointerEvents: "none" },

@@ -53,6 +53,7 @@ const show = (days: DaysAhead | null, over: Partial<Calendar> = {}, at = now, el
 };
 beforeEach(() => {
   mockWidth = 390;
+  window.dispatchEvent(new Event("resize"));
   window.location.hash = "";
   mockPush.mockClear();
   mockParams = {};
@@ -517,15 +518,15 @@ describe("the page", () => {
     expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-07"));
   });
 
-  test("a trip's name goes where all of it fits first, else it wraps in the widest piece", () => {
+  test("a trip's name goes where all of it fits first, else under the widest piece", () => {
     expect([nameAt([42, 92], 60), nameAt([92, 340], 60), nameAt([42], 60), nameAt([42, 42], 60), nameAt([92, 142, 142], 200), nameAt([42, 92], undefined)]).toEqual([
-      { at: 1, wraps: false }, { at: 0, wraps: false }, { at: 0, wraps: true }, { at: 0, wraps: true }, { at: 1, wraps: true }, { at: 1, wraps: false },
+      { at: 1, under: false }, { at: 0, under: false }, { at: 0, under: true }, { at: 0, under: true }, { at: 1, under: true }, { at: 1, under: false },
     ]);
   });
 
   test("five weeks start on this week's Sunday, over a month's end, a year's end and the clocks changing", () => {
     const span = (today: string) => {
-      const d = daysOf([], { from: today, to: plusDays(today, 40) });
+      const d: DaysAhead = { ...daysOf([]), from: today, to: plusDays(today, 40) };
       const rows = fiveWeeks(d, [], today, now);
       const all = rows.flat();
       return [rows.map((r) => r.length).join(""), all[0].date, all[34].date, new Set(all.map((c) => c.date)).size, all.findIndex((c) => c.day)];
