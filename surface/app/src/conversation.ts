@@ -22,8 +22,7 @@ export interface Sent {
   // The post's answer never came (no network answer, or it timed out): it may have reached home, so it is not
   // confirmed yet, never failed, and Send again reuses its nonce.
   unconfirmed?: boolean;
-  // His tap on a thing his talk offers (shared/tap.ts), as this device signed it: it goes with the message, and again
-  // with Send again.
+  // His tap on an offer in his talk (shared/tap.ts), as signed: it goes with the message, and with Send again.
   tap?: SignedTap;
 }
 
@@ -120,9 +119,8 @@ export type Line =
 
 // opened: each thread entry's id with what this device opened (null: no key for it, or it doesn't open), in
 // thread order; an entry still being opened is left out until it is.
-// Whether a tap of his on this offer is out: sent from this device (kept with its message, so a reload knows it too),
-// not failed, and not yet answered by home (his entry for it says got once home has said what came of it). While one
-// is out there is no second tap on that card.
+// Whether a tap of his on this offer is out: sent from this device (kept with its message, so a reload knows), not
+// failed, and home hasn't said what came of it (his entry's got). While one is out, no second tap on that card.
 export function tapOut(offer: Offer, sends: readonly Sent[], opened: readonly { open: Opened | null }[]): boolean {
   const told = new Set(opened.flatMap((e) => (e.open?.from === "you" && e.open.got && e.open.nonce ? [e.open.nonce] : [])));
   return sends.some((s) => s.tap?.t.kind === offer.kind && s.tap.t.id === offer.id && s.state !== "failed" && !told.has(s.nonce));
@@ -143,7 +141,12 @@ export function linesOf(
     }
     const o = e.open;
     if (o.from === "you" && o.nonce) arrived.add(o.nonce);
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}), ...(o.offer ? { offer: o.offer, ...(tapOut(o.offer, sends, opened) ? { tapped: true as const } : {}) } : {}) });
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}), });
+    const last = out[out.length - 1];
+    if (o.offer && last.kind === "entry") {
+      last.offer = o.offer;
+      if (tapOut(o.offer, sends, opened)) last.tapped = true;
+    }
   }
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)

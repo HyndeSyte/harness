@@ -40,7 +40,7 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
-import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerProblem, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
@@ -1119,8 +1119,8 @@ export class SiteAnswers {
   private openOffers(): Map<string, Offer> {
     const open = new Map<string, Offer>();
     for (const o of this.d.link.siteOffers?.() ?? []) {
-      const why = offerProblem(o.offer);
-      if (why === null) open.set(o.message, o.offer); else this.log(`a card's offer for his site isn't one (${why}); left out`);
+      const offer = offerOf(o.offer);
+      if (offer) open.set(o.message, offer); else this.log("a card's offer for his site isn't one; left out");
     }
     return open;
   }

@@ -79,25 +79,18 @@ export interface Offer {
   strings: string[];
   answers: Record<string, string>;
 }
-export function offerProblem(o: unknown): string | null {
-  if (!isPlainObject(o) || !exactly(o, ["kind", "id", "strings", "answers"])) return "not an offer";
-  if (typeof o.kind !== "string" || !/^[a-z]{1,16}$/.test(o.kind) || typeof o.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(o.id)) return "kind or id: not one";
-  const line = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
-  if (!Array.isArray(o.strings) || !o.strings.length || o.strings.length > 40 || !o.strings.every((x) => line(x, 600))) return "strings: not lines";
-  const a = isPlainObject(o.answers) ? Object.entries(o.answers) : [];
-  if (!a.length || a.length > 4 || !a.every(([k, v]) => /^[a-z]{1,16}$/.test(k) && line(v, 40))) return "answers: not words and labels";
-  return null;
-}
-// The offer read out of something sealed: each part checked for what it is and copied, or null. Never taken on trust.
+// The offer read out of something sealed or sent: each part checked for what it is and copied, or null. The one rule
+// for it, on the link and on his page.
 export function offerOf(o: unknown): Offer | null {
-  if (!isPlainObject(o) || offerProblem(o) !== null) return null;
+  if (!isPlainObject(o) || !exactly(o, ["kind", "id", "strings", "answers"])) return null;
   const { kind, id, strings, answers } = o;
-  if (typeof kind !== "string" || typeof id !== "string" || !Array.isArray(strings) || !isPlainObject(answers)) return null;
-  const lines = strings.filter((x): x is string => typeof x === "string");
+  if (typeof kind !== "string" || !/^[a-z]{1,16}$/.test(kind) || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+  if (!Array.isArray(strings) || !strings.length || strings.length > 40 || !isPlainObject(answers)) return null;
+  const lines = strings.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 600);
   const labels: Record<string, string> = {};
-  for (const [word, label] of Object.entries(answers)) if (typeof label === "string") labels[word] = label;
-  if (lines.length !== strings.length || Object.keys(labels).length !== Object.keys(answers).length) return null;
-  return { kind, id, strings: lines, answers: labels };
+  for (const [w, l] of Object.entries(answers)) if (/^[a-z]{1,16}$/.test(w) && typeof l === "string" && l.length > 0 && l.length <= 40) labels[w] = l;
+  const n = Object.keys(answers).length;
+  return lines.length === strings.length && n > 0 && n <= 4 && Object.keys(labels).length === n ? { kind, id, strings: lines, answers: labels } : null;
 }
 
 // One thread entry as it goes into site.json and the signed snapshot.
@@ -348,10 +341,11 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
     const late = isPlainObject(body) && Object.hasOwn(body, "late");
-    const offer = isPlainObject(body) && Object.hasOwn(body, "offer");
-    const offered = offer ? offerOf(body.offer) : null;
-    if (!isPlainObject(body) || !exactly(body, ["from", "about", "text", "nonce", "got", ...(late ? ["late"] : []), ...(offer ? ["offer"] : [])]) || (body.from !== "you" && body.from !== "cain")) return null;
-    if (offer && (body.from !== "cain" || !offered)) return null;
+    // Cain's entry may carry an offer: read out by its one rule and taken off, so the rest is checked as ever.
+    const offered = isPlainObject(body) && Object.hasOwn(body, "offer") ? offerOf(body.offer) : undefined;
+    if (offered === null || (offered && isPlainObject(body) && body.from !== "cain")) return null;
+    if (offered && isPlainObject(body)) delete body.offer;
+    if (!isPlainObject(body) || !exactly(body, late ? ["from", "about", "text", "nonce", "got", "late"] : ["from", "about", "text", "nonce", "got"]) || (body.from !== "you" && body.from !== "cain")) return null;
     if (late && (body.late !== true || body.from !== "you" || body.got !== true)) return null;
     if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX)) return null;
     if (body.nonce !== null && !isNonce(body.nonce)) return null;

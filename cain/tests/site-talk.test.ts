@@ -1811,10 +1811,21 @@ describe("a card he can answer on his site with a signed tap", () => {
       await t.site.talkRefresh();
       expect([t.thread().map((e) => e.offer), talkFileProblem(t.store.talk.read())]).toEqual([[undefined], null]);
     }
-    expect(t.logs.filter((l) => l.includes("isn't one")).length).toBe(4);
+    expect(t.logs.filter((l) => l.includes("isn't one; left out")).length).toBe(4);
     (t.site as any).d.link.siteOffers = () => [{ message: id, offer: good }];
     await t.site.talkRefresh();
     expect(t.thread()[0].offer).toEqual(good);
+  });
+
+  test("a kept talk file with an offer that isn't one loses that offer only: the thread still loads, with the entry as words", async () => {
+    const { t, id } = await offered();
+    const f = JSON.parse(readFileSync(t.store.talk.path, "utf8"));
+    f.entries[0].offer = { ...f.entries[0].offer, id: "a.b" };
+    writeFileSync(t.store.talk.path, JSON.stringify(f));
+    (t.site as any).d.link.siteOffers = () => [];
+    expect(t.thread().map((e) => [e.id, e.text, e.offer])).toEqual([[id, SITE.strings[0], undefined]]);
+    await t.site.talkRefresh();
+    expect([t.alarms.raised, talkFileProblem(t.store.talk.read())]).toEqual([[], null]);
   });
 
   test("a card that comes, and one answered in Discord, changes his talk by itself: no wait for the next poll", async () => {

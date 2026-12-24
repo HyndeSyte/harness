@@ -46,8 +46,7 @@ export interface Talking {
   busy: boolean;
   lines: Line[];
   send: (about: string | null, text: string) => SendOutcome;
-  // His answer to a thing his talk offers: this device signs the offer's id, the answer and the very strings shown, and
-  // it goes as a message saying the answer's label.
+  // His answer to an offer in his talk: signed here with the very strings shown, sent as a message of the answer's label.
   tap: (offer: Offer, answer: string) => Promise<SendOutcome>;
   // Sends a kept message again: under the same id unless home refused it (conversation.ts againNonce).
   again: (nonce: string) => SendOutcome;
@@ -298,7 +297,8 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       const said = { about: aboutOf(about), text: text.trim() };
       if (saidProblem(said) !== null) return { ok: false, why: "invalid" };
       const at = new Date();
-      const s: Sent = { nonce: newNonce(), about: said.about, text: said.text, sent: at.toISOString(), state: "sending", ...(tap ? { tap } : {}) };
+      const s: Sent = { nonce: newNonce(), about: said.about, text: said.text, sent: at.toISOString(), state: "sending" };
+      if (tap) s.tap = tap;
       // No post without a saved copy: when the record can't be written, nothing goes and his words stay.
       const kept = putOut(ls, s);
       if (!kept.kept) return { ok: false, why: "unsaved", told: kept.told };
@@ -338,7 +338,8 @@ export function useTalkingLive({ ls, device, phase, talk, results, refetch, now,
       if (modeRef.current !== "ready" || !d || !t) return { ok: false, why: "unavailable" };
       if (flying.current.size) return { ok: false, why: "busy" };
       const at = new Date();
-      const s: Sent = { nonce: againNonce(old, resultsRef.current, newNonce), about: old.about, text: old.text, sent: at.toISOString(), state: "sending", ...(old.tap ? { tap: old.tap } : {}) };
+      const s: Sent = { nonce: againNonce(old, resultsRef.current, newNonce), about: old.about, text: old.text, sent: at.toISOString(), state: "sending" };
+      if (old.tap) s.tap = old.tap;
       const kept = putOut(ls, s);
       if (s.nonce !== old.nonce) {
         // A fresh id (home refused the old one): its record is written and kept before anything is posted or the

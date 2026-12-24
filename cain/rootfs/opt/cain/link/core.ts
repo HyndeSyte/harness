@@ -241,7 +241,7 @@ export function siteChoices(s: State, msgId: string, now: number): SiteOffer | n
   if (m.kind !== "card" || typeof m.card !== "number" || m.question === "stop") return null;
   const c = s.cards[String(m.card)];
   if (!c || c.shown !== msgId || !asksChoice(m.labels, m.role, m.roled)) return null;
-  if (c.site) return null;                             // answered on his site only by his signed tap (siteOffers)
+  if (c.site) return null;   // answered on his site only by his signed tap (siteOffers)
   // Review round 3: only a card from a specialist that takes presses from his site (it sent its ordinary list).
   if (!Array.isArray(c.ordinary)) return null;
   const own = (c.rows ?? []).flatMap((r: any) => r?.components ?? []).filter((b: any) => !TOGGLE_IDS(b?.custom_id));
@@ -636,9 +636,8 @@ export function excerpt(text: string, n = 150): string {
 // carry, never the toggle row. Anything else, or nothing, leaves every button strong. Review round 3: a list, even
 // empty, is kept as it is: a specialist that takes presses from his site always sends one (Harness 0.27.2), and only a
 // card that has it is offered there (siteChoices), so an older specialist's card never takes an answer it can't report.
-// What the calendar App sent with a card for his site to show (Harness site_change.py): its kind, its own id, the
-// strings his device signs with his answer, and for each answer word the label of the card's own button for it (for a
-// change: the App's ids for its two buttons). Checked by the one rule his page reads it by (offerOf), or not kept at all.
+// What the calendar App sent with a card for his site (Harness site_change.py), with the label of the card's own button
+// for each answer word (a change: the App's two button ids). Kept only if it passes the page's own rule (offerOf).
 const SITE_BUTTON: Record<string, Record<string, string>> = { change: { do: "a", not: "d" } };
 function siteOf(v: any, comps: any[]): Offer | undefined {
   if (!v || typeof v !== "object" || !Array.isArray(v.answers)) return undefined;
@@ -1788,9 +1787,10 @@ export class Link {
     }
     const role = cardRole(c.role);
     const ordinary = ordinaryOf(c.ordinary, comps);
+    s.cards[String(id)] = { text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
     const forSite = siteOf(c.site, comps);
     if (c.site != null && !forSite) this.log("a card came with something for his site that isn't an offer; the card goes without it");
-    s.cards[String(id)] = { ...(forSite ? { site: forSite } : {}), text, rows: comps, kind, created: now, shown: null, expires, due, ...(c.req ? { req: c.req } : {}), ...(announce ? { announce } : {}), ...(after !== undefined ? { after } : {}), ...(role ? { role } : {}), ...(ordinary ? { ordinary } : {}) };
+    if (forSite) s.cards[String(id)].site = forSite;
     for (const [k, v] of Object.entries(s.cards)) if (v.created + REMEMBER_MS <= now) delete s.cards[k];
     this.d.save(s);
     if (DIRECT_KINDS.has(kind)) await this.deliverDirect(id, kind);

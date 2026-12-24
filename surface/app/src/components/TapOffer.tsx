@@ -1,28 +1,27 @@
-// A thing he can answer with a tap (shared/talk.ts Offer): the calendar App's own lines for it, shown exactly as sent,
-// and one button for each answer. His device signs those very lines with the answer (shared/tap.ts), so what is drawn
-// here is what he signs. For a change he typed, and for anything else that arrives as strings and answers.
+// A thing he can answer with a tap (shared/talk.ts Offer): the calendar App's lines exactly as sent, and a button for
+// each answer. His device signs those very lines with the answer (shared/tap.ts): what is drawn is what he signs.
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import type { Offer } from "../../../shared/talk";
+import { useTalking } from "../talking";
 import { useTheme } from "../theme";
 import { Press } from "./Press";
 import { T } from "./Text";
 
-export function TapOffer({ offer, out, disabled, onAnswer, testID }: {
+export function TapOffer({ offer, out, disabled, testID }: {
   offer: Offer;
   // A tap of his on this offer is out (conversation.ts tapOut): no second one until home has said what came of it.
   out: boolean;
   disabled?: boolean;
-  // Signs and sends his answer; ok false: it didn't go.
-  onAnswer: (offer: Offer, answer: string) => Promise<{ ok: boolean }>;
   testID: string;
 }) {
   const theme = useTheme();
+  const { tap: send } = useTalking();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const tap = (answer: string) => {
     setBusy(true);
-    void onAnswer(offer, answer)
+    void send(offer, answer)
       .then((r) => setFailed(!r.ok), () => setFailed(true))
       .finally(() => setBusy(false));
   };
@@ -36,7 +35,7 @@ export function TapOffer({ offer, out, disabled, onAnswer, testID }: {
       ))}
       <View style={styles.row}>
         {Object.entries(offer.answers).map(([word, label]) => (
-          <Press key={word} onPress={() => tap(word)} disabled={disabled || out || busy} label={label} hint="Signs this answer on this device and sends it to your calendar" testID={`${testID}-${word}`} style={[styles.btn, { backgroundColor: theme.soft }]}>
+          <Press key={word} onPress={() => tap(word)} disabled={disabled || out || busy} label={label} hint="Signs and sends this answer" testID={`${testID}-${word}`} style={[styles.btn, { backgroundColor: theme.soft }]}>
             <T variant="subheadStrong">{label}</T>
           </Press>
         ))}

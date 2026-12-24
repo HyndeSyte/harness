@@ -213,7 +213,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
         </T>
       )}
       {(mode === "ready" || mode === "registering") && talking.lines.length ? (
-        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} onTap={talking.tap} />
+        <Thread lines={talking.lines} onAgain={again} canAgain={mode === "ready" && !talking.busy} />
       ) : null}
       <T variant="subhead" color={theme.muted} nativeID="talk-label" style={{ marginBottom: 6 }}>
         Your message
@@ -320,18 +320,17 @@ export function unavailableLine(mode: TalkMode, box: BoxState | null): string {
 // The conversation, oldest first: his lines on the right, Cain's on the left, each named for a screen reader;
 // a line this device can't open says so; a message on its way says where it stands, with Send again when it
 // didn't arrive.
-type OnTap = ReturnType<typeof useTalking>["tap"];
-function Thread({ lines, onAgain, canAgain, onTap }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean; onTap: OnTap }) {
+function Thread({ lines, onAgain, canAgain }: { lines: Line[]; onAgain: (nonce: string) => void; canAgain: boolean }) {
   return (
     <View role="list" aria-label="Your conversation with Cain" testID="talk-thread" style={styles.thread}>
       {lines.map((l) => (
-        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} onTap={onTap} />
+        <ThreadLine key={l.kind === "sent" ? `sent-${l.sent.nonce}` : l.id} line={l} onAgain={onAgain} canAgain={canAgain} />
       ))}
     </View>
   );
 }
 
-function ThreadLine({ line, onAgain, canAgain, onTap }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean; onTap: OnTap }) {
+function ThreadLine({ line, onAgain, canAgain }: { line: Line; onAgain: (nonce: string) => void; canAgain: boolean }) {
   const theme = useTheme();
   if (line.kind === "closed") {
     return (
@@ -376,7 +375,7 @@ function ThreadLine({ line, onAgain, canAgain, onTap }: { line: Line; onAgain: (
           {status}
         </T>
       ) : null}
-      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} out={!!line.tapped} disabled={!canAgain} onAnswer={onTap} testID={`${id}-offer`} /> : null}
+      {line.kind === "entry" && line.offer ? <TapOffer offer={line.offer} out={!!line.tapped} disabled={!canAgain} testID={`${id}-offer`} /> : null}
       {line.kind === "sent" && line.status.again ? (
         <Press onPress={() => onAgain(line.sent.nonce)} disabled={!canAgain} label="Send again" hint="Sends this message to Cain again" testID={`${id}-again`} style={[styles.again, { backgroundColor: theme.soft }]}>
           <T variant="subheadStrong">Send again</T>
