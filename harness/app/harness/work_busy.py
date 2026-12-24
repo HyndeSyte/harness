@@ -183,7 +183,8 @@ class WorkBusy:
                     self._going = now            # the clock went back: the ask is counted from here, never given up for that
                 out = self._going is not None and now - self._going < DEAD
                 if self._going is not None and not out:
-                    said, self._going = self._heard("failed", now), None     # given up on: a failure like any other
+                    # Given up on: a failure like any other, going on since the ask began.
+                    said, self._going = self._heard("failed", now, self._going), None
                 moved = not covers(self._held and self._held[2]) and not covers(self._asked)
                 ask = not out and (moved or self._next is None or not timedelta(0) < self._next - now <= DAILY)
                 if ask:
@@ -206,10 +207,10 @@ class WorkBusy:
             log.warning("work's busy times: %s", type(e).__name__)
         return None, []
 
-    def _heard(self, kind: str, now: datetime) -> bool:
+    def _heard(self, kind: str, now: datetime, began: datetime | None = None) -> bool:
         """Under the lock: what the last try was. A failure's time starts again when its kind changes. True when the
         kind is new, for one log line."""
-        self._since = None if kind == "ok" else (kind, self._since[1] if self._since and self._since[0] == kind else now)
+        self._since = None if kind == "ok" else (kind, self._since[1] if self._since and self._since[0] == kind else began or now)
         self._next = now + (EVERY if kind == "ok" else AGAIN if kind == "failed" else DAILY)
         new, self._kind = kind != self._kind, kind
         return new

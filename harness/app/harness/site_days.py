@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from . import google_cal, scrub, sync_engine, work_busy
 from .cain_relay import LinkError
-from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
+from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
 from .sync_store import ACTIVE, SHADOW
 
 log = logging.getLogger("harness.site_days")
@@ -42,7 +42,8 @@ BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_M
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
 UNSHOWN = "Something here couldn't be shown"
 NAMES = {PERSONAL: "me", FAMILY: "family"}
-BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
+BLOCKS = {KIDS: ("me", "You have the kids"),      # his own blocked hours; "maybe" (the App can't tell) is not listed
+          DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
 # What a line can't hold: controls and line ends, a byte order mark (blank to the page), half a character.
 _BREAKS = re.compile("[\x00-\x1f\x7f\u2028\u2029\ufeff\ud800-\udfff]+")
@@ -61,11 +62,6 @@ def _line(text: str, most: int) -> str:
 
 def _name(key: str) -> str:
     return hashlib.sha256(f"site-days\n{key}".encode()).hexdigest()[:24]
-
-
-def change_id(key: str, calendar: str) -> str:
-    """The fixed id of an add he asked for (calendar_change._uid): a Google id, or a Family uid."""
-    return ("hm-" if calendar == "family" else "cm") + hashlib.sha256(f"calendar_change:{key}".encode()).hexdigest()[:32]
 
 
 def _moment(t: datetime) -> str:
@@ -230,7 +226,7 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
 
 def planned_only(wants: dict, live: set) -> int:
-    """How many drives and school runs are planned and not on his calendar: those aren't listed."""
+    """How many of the blocks the page lists are planned and not on his calendar: those aren't listed."""
     return sum(1 for key, want in wants.items() if want.role in BLOCKS and key not in live)
 
 
@@ -322,10 +318,10 @@ class SiteDays:
         live = {k for c in CALENDARS for k in store.owned_in(c, live_only=True)}
         off = planned_only(plan.wants, live)
         if off != self._off:
-            log.info("his days ahead: %d drives or school runs are planned and not on his calendar, so not listed", off)
+            log.info("his days ahead: %d drives, school runs or hours with the kids are planned and not on his calendar, so not listed", off)
             self._off = off
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
-                          mine=self._mine(sources), me=self._me(), on=live.__contains__, days=days,
+                          mine=self._mine(), me=self._me(), on=live.__contains__, days=days,
                           work=work, guest=self.work.address() if self.work else "",
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
         same = json.dumps({**body, "made": "", "read": [v if type(v) is int else v is not None for v in body["read"].values()]})
@@ -369,12 +365,11 @@ class SiteDays:
         A read that fails changes nothing here: the events that can't be read are the ones the sync last found."""
         return {cal: None if cal in nowhere else at for cal, at in read.items()}
 
-    def _mine(self, sources: dict) -> Callable:
+    def _mine(self) -> Callable:
         """Whether an event is one the App made from another: the blocks this sync owns, the old copiers' own rows, a
         copy he made by hand that they follow among them, or the App's mark on it. A date or an appointment the App
         wrote from his mail is his own and is shown: it has a block's kind of id, so it is known by the App's record
-        of it or by its own mark, never by the id. An event he asked for on both calendars in one ask is shown once,
-        as his: its Family half counts as made from the other while both are there with the same hours."""
+        of it or by its own mark, never by the id."""
         db = self.sync.ledger.db
         notes = {r["event_id"] for r in db.execute("SELECT event_id FROM mail_dates WHERE event_id!=''")}
         raws = self.sync.store.source(PERSONAL)
@@ -389,41 +384,9 @@ class SiteDays:
                 return private.get("harness") == google_cal.NOTE_MARK["harness"]
             except (KeyError, ValueError, TypeError, AttributeError):
                 return False
-        twins = self._twins(sources)
         ids = {r.ext_id for c in CALENDARS for r in self.sync.store.owned_in(c, live_only=True).values()}
         ids |= {r["event_id"] for r in db.execute("SELECT event_id FROM family_gmail WHERE state='live'")}
         uids = {r["uid"] for r in db.execute("SELECT uid FROM family_copies WHERE state='live' AND uid!=''")}
         asked = {r["uid"] for r in db.execute("SELECT uid FROM family_adds")}
-        return lambda s: (s.ext_id in ids or (s.cal == FAMILY and s.uid in uids) or s.key in twins
+        return lambda s: (s.ext_id in ids or (s.cal == FAMILY and s.uid in uids)
                           or (s.ours and not note(s) and not (s.cal == FAMILY and s.uid in asked)))
-
-    def _twins(self, sources: dict) -> set[str]:
-        """The Family half of each event he asked for on both calendars: two adds of one ask (calendar_changes) with
-        the same start and end as asked, both on the calendars now and still at the same hours. Never by a title."""
-        his = {s.ext_id: s for s in sources.values() if s.cal == PERSONAL and not s.inst}
-        theirs = {s.uid: s for s in sources.values() if s.cal == FAMILY and not s.inst}
-        out: set[str] = set()
-        if not his or not theirs:
-            return out
-        db = self.sync.ledger.db
-        for r in db.execute("SELECT c.proposal_id AS pid, p.params_json AS params FROM calendar_changes c"
-                            " JOIN proposals p ON p.id=c.proposal_id"):
-            try:
-                changes = json.loads(r["params"])["changes"]
-                keys = json.loads(self.sync.ledger.get_meta(f"calendar_change_keys:{r['pid']}") or "[]")
-                adds = [(c, change_id(keys[i] if i < len(keys) else f"{r['pid']}:{i}", c["calendar"]))
-                        for i, c in enumerate(changes) if c.get("op") == "add" and c.get("calendar") in ("gmail", "family")]
-            except (KeyError, ValueError, TypeError, AttributeError):
-                continue
-            for a, mine in adds:
-                x = his.get(mine)
-                if a["calendar"] != "gmail" or x is None:
-                    continue
-                for b, fam in adds:
-                    y = theirs.get(fam)
-                    if b["calendar"] == "family" and y is not None and y.key not in out \
-                            and (a.get("start"), a.get("end")) == (b.get("start"), b.get("end")) \
-                            and (x.start, x.end) == (y.start, y.end):
-                        out.add(y.key)
-                        break
-        return out

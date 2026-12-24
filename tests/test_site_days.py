@@ -13,7 +13,7 @@ import pytest
 from harness import caldav, calendar_change, google_cal, mail_dates, site_days, sync_engine, sync_write
 from harness.cain_relay import CainLink, LinkError
 from harness.site_days import UNSHOWN
-from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, Src, Want,
+from harness.sync_model import (ATTEND, COPY, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, MAYBE, PERSONAL, SCHOOL_DROP, Src, Want,
                                 want_key)
 from fake_caldav import FAMILY_PATH
 from test_sync_engine import ADDRESS, TOMORROW, activate, at, fam_ics, settle, store, tick, timed, w  # noqa: F401
@@ -208,25 +208,13 @@ def _row(w, table, **given):
         db.execute(f"INSERT INTO {table}({','.join(vals)}) VALUES({','.join('?' * len(vals))})", list(vals.values()))
 
 
-def _ask(w, pid, *adds):
-    """One ask of his with these adds, as calendar_change records it: the ids each add was written under."""
-    changes = [{"op": "add", "calendar": cal, "title": title, "start": s.isoformat(), "end": e.isoformat()} for cal, title, s, e in adds]
-    _row(w, "proposals", id=pid, params_json=json.dumps({"changes": changes}))
-    _row(w, "calendar_changes", proposal_id=pid, state="done")
-    return [site_days.change_id(f"{pid}:{i}", cal) for i, (cal, *_) in enumerate(adds)]
-
-
-def test_the_id_of_an_add_he_asked_for_is_calendar_changes_own():
-    for prefix, cal in (("cm", "gmail"), ("hm-", "family")):
-        assert site_days.change_id("p9:1", cal) == calendar_change.CalendarChange._uid(None, "p9:1", prefix)
-
-
 def test_every_kind_of_thing_the_app_writes_is_shown_folded_or_left_out(site, monkeypatch):
     """Each with the id and the mark the code really gives it. Shown: what is his. Left out: what the App made from
-    something else, which is on the page already as that something. Folded: the Family half of one ask for both."""
+    something else, which is on the page already as that something. Nothing is folded into another line by its title
+    or its hours: an event he asked for on both calendars is two events, and both show."""
     w = site
     monkeypatch.setattr(sync_engine.sync_classes, "classes", lambda ledger, family, raw, tz, name="": {
-        s.key: "attend" if s.title == "Recital" else "none" for s in family})
+        s.key: "attend" if s.title == "Recital" else "kids" if s.title == "Her class" else "none" for s in family})
     day, hour = TOMORROW, lambda h: (at(TOMORROW, h), at(TOMORROW, h + 1))
     g, fam = w.g.put, lambda uid, title, h: w.ic.seed(FAMILY_PATH + uid + ".ics", fam_ics(uid, title, *hour(h)))
     block = {"extendedProperties": {"private": dict(google_cal.MARK)}}
@@ -244,8 +232,8 @@ def test_every_kind_of_thing_the_app_writes_is_shown_folded_or_left_out(site, mo
     g(timed(old_lost, "Busy (old copier, no record)", *hour(11), **block))
     g(timed(sync_write.google_id("made-up", 1), "Busy (drive there)", *hour(12),               # a block of the sync's, no record
             extendedProperties={"private": {"harness": "onesync"}}))
-    alone, = _ask(w, "p1", ("gmail", "Asked, mine only", *hour(13)))
-    g(timed(alone, "Asked, mine only", *hour(13)))
+    ask = lambda n, cal: calendar_change.CalendarChange._uid(None, f"p{n}:0", "hm-" if cal == "family" else "cm")   # noqa: E731
+    g(timed(ask(1, "gmail"), "Asked, mine only", *hour(13)))                                    # an add he asked for
     # -- on Family
     fam("fam1", "Family's own", 8)
     fam("rec1", "Recital", 18)                                                                  # one he goes to: the sync blocks his hour
@@ -256,32 +244,23 @@ def test_every_kind_of_thing_the_app_writes_is_shown_folded_or_left_out(site, mo
     added = caldav.uid_for("made-up")
     fam(added, "Added to Family", 11)                                                           # family_add: his ask
     _row(w, "family_adds", proposal_id="pf", job_id="j1", uid=added, state="added")
-    only, = _ask(w, "p2", ("family", "Asked, Family only", *hour(14)))
-    fam(only, "Asked, Family only", 14)
-    # -- one ask for both calendars; one ask for two things at different hours; two asks at the same hours
-    mine, theirs = _ask(w, "p3", ("gmail", "Both: mine", *hour(15)), ("family", "Both: Family", *hour(15)))
-    g(timed(mine, "Both: mine", *hour(15))), fam(theirs, "Both: Family", 15)
-    a, b = _ask(w, "p4", ("gmail", "Two things: mine", *hour(16)), ("family", "Two things: Family", *hour(17)))
-    g(timed(a, "Two things: mine", *hour(16))), fam(b, "Two things: Family", 17)
-    c, = _ask(w, "p5", ("gmail", "Two asks: mine", *hour(19)))
-    d, = _ask(w, "p6", ("family", "Two asks: Family", *hour(19)))
-    g(timed(c, "Two asks: mine", *hour(19))), fam(d, "Two asks: Family", 19)
+    fam(ask(2, "family"), "Asked, Family only", 14)
+    fam("class1", "Her class", 13)                                                              # he has the kids meanwhile
+    # -- the same thing asked for on both calendars: two events, and both lines stay, alike in every field or not
+    g(timed(ask(3, "gmail"), "On both", *hour(15))), fam(ask(3, "family"), "On both", 15)
     activate(w)
     settle(w, 20)
     made = {r.role for cal in (PERSONAL, FAMILY) for r in store(w).owned_in(cal, live_only=True).values()}
-    assert ATTEND in made                                              # the sync's own block for the recital is really there
-    got = {e["t"]: e["c"] for e in w.sent[-1]["events"]}
-    assert len(got) == len(w.sent[-1]["events"])                       # each title once
-    assert got == {
-        "His own": "me", "Due: Library books": "me", "Appt: Eye exam": "me", "Last day: Return a parcel": "me",
-        "Asked, mine only": "me", "Family's own": "family", "Recital": "family", "Added to Family": "family",
-        "Asked, Family only": "family", "Both: mine": "me",
-        "Two things: mine": "me", "Two things: Family": "family", "Two asks: mine": "me", "Two asks: Family": "family"}
-    # He moves his half: the two are different things now, and both show.
-    w.g.edit(mine, start={"dateTime": at(day, 20).isoformat(), "timeZone": "America/Chicago"},
-             end={"dateTime": at(day, 21).isoformat(), "timeZone": "America/Chicago"})
-    settle(w, 20)
-    assert {"Both: mine", "Both: Family"} <= {e["t"] for e in w.sent[-1]["events"]}
+    assert {ATTEND, KIDS} <= made                                      # the sync's own blocks are really there
+    got = sorted((e["t"], e["c"]) for e in w.sent[-1]["events"])
+    assert got == sorted([
+        ("His own", "me"), ("Due: Library books", "me"), ("Appt: Eye exam", "me"), ("Last day: Return a parcel", "me"),
+        ("Asked, mine only", "me"), ("Family's own", "family"), ("Recital", "family"), ("Added to Family", "family"),
+        ("Asked, Family only", "family"), ("Her class", "family"), ("You have the kids", "me"),
+        ("On both", "me"), ("On both", "family")])
+    # The hours he has the kids are a line of his, with his blocked hours, naming the Family event it is for.
+    kids, hers = (next(e for e in w.sent[-1]["events"] if e["t"] == t) for t in ("You have the kids", "Her class"))
+    assert kids["o"] == hers["k"] and "p" not in kids and len(kids["s"]) > 10
 
 
 def test_sent_on_a_change_and_every_fifteen_minutes_and_not_between(site):
@@ -462,6 +441,14 @@ def test_a_block_only_planned_is_not_listed_and_one_on_the_calendar_is():
     key, block = want(DRIVE_THERE, visit, u(6, 14, 30), u(6, 15))
     assert [e["t"] for e in build([visit], [(key, block)], on=lambda k: False)[0]["events"]] == ["Dentist"]
     assert [e["t"] for e in build([visit], [(key, block)], on={key}.__contains__)[0]["events"]] == ["Drive there", "Dentist"]
+    # The hour he has the kids: a line of his with the block's own hours, only when it is there; "maybe" never is.
+    hers = src("c1", "Her class", u(6, 14), u(6, 17), cal=FAMILY)
+    (kk, kids), (mk, maybe) = want(KIDS, hers, u(6, 14), u(6, 15, 30)), want(MAYBE, hers, u(6, 14), u(6, 15, 30))
+    assert [e["t"] for e in build([hers], [(kk, kids), (mk, maybe)], on=lambda k: k == mk)[0]["events"]] == ["Her class"]
+    got = events(build([hers], [(kk, kids), (mk, maybe)])[0])
+    assert {t: (e["c"], e["s"], e["e"], e.get("o")) for t, e in got.items()} == {
+        "Her class": ("family", "2027-01-06T14:00:00Z", "2027-01-06T17:00:00Z", None),
+        "You have the kids": ("me", "2027-01-06T14:00:00Z", "2027-01-06T15:30:00Z", got["Her class"]["k"])}
 
 
 def test_the_days_sent_are_inside_what_the_sync_reads():

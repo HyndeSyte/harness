@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -328,6 +329,7 @@ def test_an_ask_that_never_came_back_is_given_up_and_its_late_answer_is_dropped(
     gave_up = NOW + work_busy.DEAD
     r.latest(gave_up, TZ, 42)
     assert len(jobs) == 1 and r._kind == "failed"                             # given up on: a failure like any other
+    assert r._since == ("failed", NOW)                                        # going on since the ask began, not since now
     later = gave_up + work_busy.AGAIN
     r.latest(later, TZ, 42)
     assert len(jobs) == 2                                                     # and asked again after a failure's wait
@@ -466,6 +468,35 @@ def test_the_days_an_answer_stands_for_are_days_at_home_through_the_23_hour_day(
     jobs.pop()()
     assert r._held[2] == (date(2027, 3, 14), date(2027, 3, 18))
     assert asked(r.transport)[-1] == ("2027-03-14T05:00:00Z", "2027-03-19T04:00:00Z")     # five days, one of 23 hours
+
+
+def test_in_the_sync_work_counts_as_read_only_when_the_answer_covers_the_pages_own_first_and_last_days(world):
+    """A night passes between the answer and the message: the answer was asked for yesterday's days, the page lists
+    today's. The sender asks the reader with the same now and day count it builds the page from, so the reader's own
+    check is against the page's window; this pins that from the message's `from` and `to`."""
+    world.sent = []
+    world.e.site = site_days.SiteDays(world.e, lambda body: world.sent.append(json.loads(json.dumps(body))), spawn=lambda job: job())
+    home = ZoneInfo(world.e.tz)
+    night = (world.clock().astimezone(home) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    g = Google(answer={"busy": [{"start": moment(night + timedelta(hours=34)), "end": moment(night + timedelta(hours=35))}]})
+    r = world.e.site.work = reader(g)
+    activate(world)
+    while world.clock() < night - timedelta(minutes=10):                      # answers through the evening
+        tick(world, 300)
+    before, g.down = world.sent[-1], True
+    while world.clock() < night + timedelta(minutes=10):                      # and none over midnight
+        tick(world, 60)
+    after = world.sent[-1]
+    days = lambda b: (date.fromisoformat(b["from"]), date.fromisoformat(b["to"]))   # noqa: E731
+    assert days(after)[0] == days(before)[0] + timedelta(days=1) and after["read"]["work"] and after["work"]
+    first, last = r._held[2]
+    assert first <= days(after)[0] and days(after)[1] <= last                 # yesterday's answer covers today's page
+    # The same answer, had it been asked for a day less: the page's last day is outside it, so work isn't read.
+    r._held, r._asked = (*r._held[:2], (first, days(after)[1] - timedelta(days=1))), None
+    world.clock.advance(seconds=60)
+    world.e.tick()
+    assert world.sent[-1] is not after and world.sent[-1]["read"]["work"] is None and world.sent[-1]["work"] == []
+    assert days(world.sent[-1]) == days(after)
 
 
 def test_a_clock_set_back_while_an_ask_is_out_never_gives_it_up():
