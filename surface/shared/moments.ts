@@ -25,8 +25,11 @@ export const SHOWN_PATH = "/alerts/shown";
 const SIGNED_AS = "heycain-moments-upload v1\n";
 
 // off: reminders are not switched on; the list is empty and nothing is counted. dry: the Worker counts what it
-// would have sent and sends nothing. on: it sends.
-export const STATES = ["off", "dry", "on"] as const;
+// would have sent and sends nothing. on: it sends, each pair when its minute comes. Those three are the standing
+// list, which a Worker that holds one (HELD in the PUT's answer) keeps in place of the last. now: not a list to
+// keep but an order, "these are due, alert the devices at once", which the link sends at a reminder's minute to a
+// Worker that holds no list; nothing of it is kept.
+export const STATES = ["off", "dry", "on", "now"] as const;
 export type Moment = [at: number, start: number]; // minutes since 1970: the alert, and its event's start
 export interface Moments {
   v: typeof MOMENTS_V;
@@ -48,16 +51,18 @@ export function momentsProblem(d: unknown): string | null {
   if (!isPlainObject(d) || Object.keys(d).sort().join() !== "made,moments,state,v") return "not exactly a moments list's fields";
   if (d.v !== MOMENTS_V) return "v: not version 1";
   if (!isMoment(d.made)) return "made: not a moment";
-  if (!STATES.some((s) => s === d.state)) return "state: not off, dry or on";
+  if (!STATES.some((s) => s === d.state)) return "state: not off, dry, on or now";
   if (!Array.isArray(d.moments) || d.moments.length > MOMENTS_MAX) return `moments: not at most ${MOMENTS_MAX}`;
   if (d.state === "off" && d.moments.length) return "moments: not empty while off";
   const made = minuteOf(Date.parse(d.made));
+  if (d.state === "now" && !d.moments.length) return "moments: none to alert about now";
   let last = 0;
   for (const [i, p] of d.moments.entries()) {
     if (!Array.isArray(p) || p.length !== 2 || !isMinute(p[0]) || !isMinute(p[1])) return `moments[${i}]: not a pair of minutes`;
     if (p[0] <= last) return `moments[${i}]: not after the one before`;
     if (p[1] < p[0] || p[1] - p[0] > LEAD_MAX_MIN) return `moments[${i}]: not an alert up to four weeks before its start`;
     if (p[0] > made + MOMENTS_AHEAD_MIN) return `moments[${i}]: more than 7 days ahead`;
+    if (d.state === "now" && p[0] > made) return `moments[${i}]: not due yet, in an order to alert now`;
     last = p[0];
   }
   return null;
@@ -79,6 +84,15 @@ export interface ShownRow {
   at: number; // when the Worker took it, in milliseconds
 }
 export const SHOWN_MAX = 200;
+// The PUT's answer, 200: whether the Worker holds a standing list (false: it took nothing, and the link sends an
+// order at each reminder's minute), and for an order how many devices alerts are on for and how many of their push
+// services took it. With taken below devices the link may send the order again, at 1 and at 5 minutes and not once
+// the event has started: a phone shows one reminder once however many pushes bring it.
+export interface MomentsAnswer {
+  held: boolean;
+  devices?: number;
+  taken?: number;
+}
 export function shownProblem(d: unknown): string | null {
   if (!isPlainObject(d) || Object.keys(d).sort().join() !== "device,late,m") return "not exactly a shown word's fields";
   if (!isDeviceId(d.device)) return "device: not a device's id";

@@ -52,6 +52,21 @@
      30036360
     ]
    ]
+  },
+  {
+   "v": 1,
+   "made": "2027-01-05T14:00:00Z",
+   "state": "now",
+   "moments": [
+    [
+     29985958,
+     29985968
+    ],
+    [
+     29985960,
+     29985960
+    ]
+   ]
   }
  ],
  "bad": [
@@ -1943,6 +1958,29 @@
   {
    "says": "not exactly",
    "list": null
+  },
+  {
+   "says": "moments: none to alert about now",
+   "list": {
+    "v": 1,
+    "made": "2027-01-05T14:00:00Z",
+    "state": "now",
+    "moments": []
+   }
+  },
+  {
+   "says": "moments[0]: not due yet",
+   "list": {
+    "v": 1,
+    "made": "2027-01-05T14:00:00Z",
+    "state": "now",
+    "moments": [
+     [
+      29985961,
+      29985970
+     ]
+    ]
+   }
   }
  ],
  "signed": {
