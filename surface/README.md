@@ -1078,7 +1078,8 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
-  day goes by its date, never as today or tomorrow. What he leaves for on a day is on that day too.
+  day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
+  time whose own date isn't the day it is listed under carries that date.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
 - One rule for every line that says nothing, only or next (`Read`): it speaks only for the calendars read whole and lately

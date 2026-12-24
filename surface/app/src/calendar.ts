@@ -113,20 +113,25 @@ export const whole = (e: Entry, d: Day) => e.allDay || (e.from <= d.from && e.to
 export const over = (e: Entry, now: Date) => e.to <= now.getTime();
 
 const full = (ms: number) => clock(new Date(ms).toISOString());
-// Its end: a date when that is a day away or more.
-const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : new Date(e.to - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }));
-const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${full(e.to)}` : full(e.from));
+const dated = (ms: number) => `${full(ms)}, ${new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+// A time under a day's name, with its own date when that is another one on this device's clock.
+function stamp(ms: number, d: Day): string {
+  const t = new Date(ms);
+  return Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) === utcOf(d.day) ? full(ms) : dated(ms);
+}
+// Its end, with a date when that is a day away or more.
+const till = (e: Entry, d: Day) => (e.to - Math.max(e.from, d.from) < 24 * HOUR ? full(e.to) : dated(e.to));
+const from = (e: Entry, d: Day) => (e.title === UNSHOWN ? "Time not known" : whole(e, d) ? "All day" : e.from < d.from ? `Until ${stamp(e.to, d)}` : stamp(e.from, d));
 // A time and an end, "10:30 AM" and "to 11:15": the half of the day is said again only when it changes.
 export function times(e: Entry, d: Day): [string, string | null] {
   const [a, b] = [full(e.from), till(e, d)];
-  if (e.from >= d.to) return [a, "the next day"];
   if (whole(e, d) || e.from < d.from || e.from === e.to) return [from(e, d), null];
-  return [a, `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
+  return [from(e, d), `to ${a.slice(-2) === b.slice(-2) && e.to - e.from < 12 * HOUR ? b.slice(0, -3) : b}`];
 }
 // When to leave, still true once it has passed, gone once the event has begun. An old copy (no `now`) says what was planned.
 export function leaveLine(e: Entry, now: Date | null, d?: Day): string | null {
   if (e.leave === null || (now && e.from <= now.getTime())) return null;
-  return `${!now ? "Planned to leave by" : e.leave <= now.getTime() ? "Time to leave was" : "Leave by"} ${full(e.leave)}${d && e.leave < d.from ? " the day before" : ""}`;
+  return `${!now ? "Planned to leave by" : e.leave <= now.getTime() ? "Time to leave was" : "Leave by"} ${d ? stamp(e.leave, d) : full(e.leave)}`;
 }
 // Two things he can't both be at, said on the later one. Only among what is his to be at: the family's own often overlap.
 export function clash(e: Entry, d: Day): string | null {
@@ -160,13 +165,13 @@ const things = (n: number) => (n === 1 ? "one thing" : `${word(n)} things`);
 // That a day has nothing (else), said only of the calendars that were read.
 export function nothing({ read }: Day, when: string, more = false): string {
   const on = [read.me && "your own calendar", read.family && "Family", read.work && "your work calendar"].filter(Boolean);
-  return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when} may be missing`;
+  return on.length ? `Nothing${more ? " else" : ""} on ${on.length > 2 ? "your calendar" : on.join(" or ")} ${when}` : `Some of ${when.replace(/^on /, "")} may be missing`;
 }
 
 // `when`: "today", or its date where this device's today may be another day.
 export function dayHeading(day: Day, when: string, now: Date): string {
   const next = nextOf(day, now);
-  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${full(next.from)}` : `${cut(next.title)} until ${till(next, day)}`;
+  if (next) return next.from > now.getTime() ? `${cut(next.title)} at ${stamp(next.from, day)}` : `${cut(next.title)} until ${till(next, day)}`;
   const [on, timed] = [day.list.filter((e) => whole(e, day)), day.list.filter((e) => !whole(e, day))];
   if (timed.some((e) => !over(e, now))) return `${day.read.me && day.read.work && !on.some((e) => e.his) ? "Only " : ""}Family events left ${when}`;
   if (on.some((e) => e.title === UNSHOWN)) return UNSHOWN;
