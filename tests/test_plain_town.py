@@ -22,6 +22,9 @@ TOWN = {"addresstype": "town", "name": "Maple Hollow", "lat": "38.4", "lon": "-7
         "address": {"town": "Maple Hollow", "ISO3166-2-lvl4": "US-VA", "state": "Virginia", "country_code": "us"}}
 
 
+AREA = {**TOWN, "osm_type": "relation", "lat": "38.43", "boundingbox": ["38.35", "38.45", "-78.5", "-78.3"]}
+
+
 def moved(lat, **other):
     return {**TOWN, "lat": lat, **other}
 
@@ -59,7 +62,9 @@ def test_a_town_far_from_home_is_found_too(tmp_path):
 
 @pytest.mark.parametrize("answer", [
     [], [TOWN, moved("36.7")],                                                 # none, or two in the state
-    [TOWN, moved("38.41")],                                                    # two near each other are still two
+    [TOWN, moved("38.41")],                                                    # two points near each other are still two
+    [TOWN, {**AREA, "boundingbox": ["36.6", "36.8", "-78.5", "-78.3"]}],       # and so are a town and another's area
+    [TOWN, {**AREA, "boundingbox": None}], [AREA, {**AREA, "lat": "36.7"}],
     [TOWN, moved("")],                                                         # a second one with no point
     [TOWN] + [moved("36.7", name=f"Maple Hollow {n}") for n in "abcdefghijklmnopqrstuvwxyz" * 2][:39],   # cut short
     [moved("38.4", addresstype="road")], [moved("38.4", name="Maple Hollow Heights")],
@@ -70,6 +75,39 @@ def test_no_town_or_more_than_one_it_could_be_is_asked_about(tmp_path, answer):
 
 def test_the_same_town_given_twice_is_one(tmp_path):
     assert looked_up(tmp_path, "Maple Hollow, VA", [TOWN, TOWN])[0] == HERE
+
+
+@pytest.mark.parametrize("answer", [
+    [TOWN, AREA], [AREA, TOWN], [{**TOWN, "osm_type": "node"}, {**AREA, "name": "Town of Maple Hollow", "addresstype": "city"}]])
+def test_a_towns_point_and_its_area_are_one_town_at_its_point(tmp_path, answer):
+    assert looked_up(tmp_path, "Maple Hollow, VA", answer) == (HERE, 1)
+
+
+@pytest.mark.parametrize("kind", ["locality", "neighbourhood", "quarter", "city_district", "isolated_dwelling", "railway", None])
+def test_another_place_of_that_name_in_the_state_is_asked_about_whatever_its_kind(tmp_path, kind):
+    """It was dropped before the count, so the one town left was taken for it, and kept."""
+    twin = moved("36.7", addresstype=kind)
+    for n, answer in enumerate(([TOWN, twin], [twin, TOWN], [twin], [TOWN, {**twin, "name": "Village of Maple Hollow"}])):
+        (tmp_path / f"{n}").mkdir()
+        assert looked_up(tmp_path / f"{n}", "Maple Hollow, VA", answer) == (drive.NO_ADDRESS, 1)
+
+
+def test_a_second_town_under_its_legal_name_is_asked_about(tmp_path):
+    assert looked_up(tmp_path, "Maple Hollow, VA", [TOWN, moved("36.7", name="Town of Maple Hollow")])[0] == drive.NO_ADDRESS
+
+
+@pytest.mark.parametrize("other", [
+    {"addresstype": "road"}, {"addresstype": "shop"}, {"addresstype": "highway"}, {"addresstype": "yes", "category": "shop"},
+    {"addresstype": "county", "name": "Maple Hollow County"}, {"addresstype": "locality", "address": {"state": "Ohio"}}])
+def test_a_road_a_shop_or_another_name_or_state_is_no_second_place(tmp_path, other):
+    assert looked_up(tmp_path, "Maple Hollow, VA", [TOWN, moved("36.7", **other)]) == (HERE, 1)
+
+
+@pytest.mark.parametrize("text, state, asked", [
+    ("Elm Park NE", "NE", 0), ("Elm Park CT", "CT", 0), ("Elm Park St", "ST", 0), ("Elm Park, NE", "NE", 1), ("Elm Park WV", "WV", 1)])
+def test_two_letters_with_no_comma_are_a_state_only_when_they_can_be_nothing_else(tmp_path, text, state, asked):
+    there = moved("38.4", name="Elm Park", address={"ISO3166-2-lvl4": f"US-{state}"})
+    assert looked_up(tmp_path, text, [there]) == (HERE if asked else drive.NO_ADDRESS, asked)
 
 
 @pytest.mark.parametrize("short, whole", [("Mt", "Mount"), ("Mt.", "Mount"), ("St.", "Saint"), ("Ft", "Fort")])

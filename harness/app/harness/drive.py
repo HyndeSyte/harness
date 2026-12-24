@@ -18,7 +18,8 @@ out once. The block then carries the place's name and street address, so Maps op
 
 A place that is only a town and its state ("Maple Hollow, VA") is looked up once more, as a town
 (find_where), and is that town's own point: he wrote which one, so how far it is doesn't matter,
-as with a street address. Two towns it could be, or a list cut short, and he's asked as before.
+as with a street address. Another place of that name in the state, whatever kind, or a list cut
+short, and he's asked as before.
 """
 from __future__ import annotations
 
@@ -80,6 +81,12 @@ _TOWN_STATE = re.compile(r"\s*,\s*(?:([A-Za-z][A-Za-z .'-]{1,40}?)\s*,\s*)?([A-Z
 
 # What the map calls a result that is a town, whatever its size (a street or a shop is another kind).
 _TOWNS = frozenset({"city", "town", "village", "hamlet", "municipality", "census", "township", "borough", "suburb"})
+# What a place's name may be on the map without being a place he'd go to by that name alone.
+_NO_PLACE = frozenset({"road", "highway", "shop"})
+# The state and territory codes that end a town with no comma ("Maple Hollow VA"). Not NE and CT: at the end of a
+# street they are Northeast and Court ("Elm Park NE"), so those take a comma.
+_STATES = frozenset("AL AK AZ AR CA CO DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NV NH NJ NM NY NC ND OH OK "
+                    "OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC PR GU VI AS MP".split())
 # After a town and its state: a zip code, the country.
 _AFTER_STATE = re.compile(r"(?:[\s,]+\d{5}(?:-\d{4})?)?(?:[\s,]+(?:usa?|united states))?[\s,.]*$", re.I)
 
@@ -89,18 +96,43 @@ _FIRST_WORD = {"mt": "mount", "st": "saint", "ft": "fort"}
 
 
 def _said(text: str) -> list[str]:
-    """A town's words in one spelling."""
+    """A town's words in one spelling, without the "Town of" of its legal name."""
     words = re.findall(r"[^\W_]+", re.sub(r"['\u2019`.]", "", text.casefold()))
+    words = words[2:] if len(words) > 2 and words[1] == "of" and words[0] in ("village", "town", "city") else words
     return [_FIRST_WORD.get(w, w) for w in words[:1]] + words[1:]
 
 
-def _is_town(text: str, result) -> bool:
-    """A map result is a town, and its name and its state (either way it's written) are all the text says."""
-    if not isinstance(result, dict) or result.get("addresstype") not in _TOWNS:
+def _named(text: str, result) -> bool:
+    """A map result of any kind but a road or a shop, whose name and state (either way it's written) are all the text says."""
+    if not isinstance(result, dict) or {result.get("addresstype"), result.get("category")} & _NO_PLACE:
         return False
     address = result.get("address") if isinstance(result.get("address"), dict) else {}
     states = str(address.get("ISO3166-2-lvl4") or "").removeprefix("US-"), str(address.get("state") or "")
     return any(s and _said(text) == _said(f"{result.get('name')} {s}") for s in states)
+
+
+def _one_town(text: str, answer: list) -> str:
+    """"lat, lon" of the one town the text can mean, or "". Anything else by that name in the state may be what he
+    meant, a neighborhood of a city too, so then it's "". A town's own point and the area it lies in are one."""
+    named = [r for r in answer if _named(text, r)]
+    if any(r.get("addresstype") not in _TOWNS for r in named):
+        return ""
+    areas = [r for r in named if r.get("osm_type") in ("way", "relation")]
+    own = [r for r in named if r not in areas]
+    points = {point_text(f"{r.get('lat')}, {r.get('lon')}") for r in own or areas}
+    if len(points) != 1:
+        return ""
+    [point] = points
+    return point if not own or all(_inside(point, r.get("boundingbox")) for r in areas) else ""
+
+
+def _inside(point: str, box) -> bool:
+    """Whether a point lies in an area's box, as the map gives it: south, north, west, east."""
+    try:
+        (lat, lon), (south, north, west, east) = map(float, point.split(",")), map(float, box)
+    except (TypeError, ValueError):
+        return False
+    return south <= lat <= north and west <= lon <= east
 
 
 def is_online(place: str) -> bool:
@@ -436,7 +468,8 @@ class Drives:
         one it could be; else NO_ADDRESS (he's asked), or FAILED (ask again at the next read)."""
         text = _AFTER_STATE.sub("", " ".join((text or "").split()))
         if len(text) > MAX_NAME_TEXT or is_online(text) or not self.home_on() \
-                or not re.fullmatch(r"\D+(?:,\D+|\s[A-Za-z]{2})", text):
+                or not re.fullmatch(r"\D+(?:,\D+|\s[A-Za-z]{2})", text) \
+                or "," not in text and text[-2:].upper() not in _STATES:
             return NO_ADDRESS
         key = "drive_town:" + _hash(" ".join(_said(text)))
         found = self._kept(key)
@@ -446,8 +479,7 @@ class Drives:
                 "countrycodes": "us", "dedupe": "0"}))
             if not isinstance(answer, list):
                 return FAILED
-            points = {point_text(f"{r.get('lat')}, {r.get('lon')}") for r in answer if _is_town(text, r)}
-            found = points.pop() if len(points) == 1 and len(answer) < TOWN_RESULTS else ""
+            found = _one_town(text, answer) if len(answer) < TOWN_RESULTS else ""
             with self.ledger.tx() as db:
                 self._keep(key, found or "none", db)
         return NO_ADDRESS if found in ("none", "") else found
