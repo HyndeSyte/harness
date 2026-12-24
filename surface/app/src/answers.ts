@@ -24,7 +24,6 @@ import {
 } from "../../shared/answer";
 import { hex, toBase64 } from "../../shared/canonical";
 import type { AnswerResult, Offer, Pending as Enrolling } from "../../shared/v6";
-import type { Answering } from "./answering";
 import type { Row } from "./snapshot";
 import { clock } from "./time";
 
@@ -237,11 +236,6 @@ export function enrollmentOf(
   }
   return seenOwn || age >= ENROLL_OPEN_MS ? "ended" : "home";
 }
-
-export type Setup = Pick<Answering, "phase" | "enrollment">;
-// Whether the set-up card (components/Answer.tsx) has anything to show: it has nothing on a device that is added, or while
-// that is still being read.
-export const settable = (a: Setup) => a.phase === "none" || a.phase === "busy" || (a.phase === "waiting" && !!a.enrollment);
 
 export interface Status {
   text: string;

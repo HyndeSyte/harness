@@ -3,7 +3,7 @@
 // talking, with the same keys and board; the screens read it with useCalendar. The page itself is at /days: on the
 // site's own host the Worker answers /calendar.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DEVICE_HEADER, openCalendar, parcelProblem, replaces, type DaysAhead, type Parcel } from "../../shared/calendar";
 import type { Phase } from "./answering";
 import { CALENDAR_KEY, clockWrong, dropSpent, goneWhy, spent, type Kept } from "./calendar-keep";
@@ -13,14 +13,15 @@ import { loadJson, type Reason } from "./snapshot";
 
 export const CALENDAR_PATH = "/calendar";
 export const SOON_MS = 30_000;
+const JOIN_MS = 3_600_000; // how long after its set-up a device counts as just added
 // off: this browser can't hold the keys. add: not a device he added (removed: not any more). nokey: it has no box key.
 // nohome: the board names no key of home's.
 // opening: the keys or the parcel are still being read. waiting: on its way, since home hasn't sealed one for this
 // device yet. old: the copy here was over three days old, so it is gone. clock: this device's clock is wrong, so a copy
-// just made looks too old or not made yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
+// just made looks too old or not made yet. joining: just added, and home hasn't sealed one for it yet. stopped: the Worker says it isn't one of the devices. none: it couldn't be fetched
 // or opened. open: days.
 export interface Calendar {
-  state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "old" | "clock" | "stopped" | "open";
+  state: "off" | "add" | "removed" | "nokey" | "nohome" | "opening" | "none" | "waiting" | "old" | "clock" | "joining" | "stopped" | "open";
   days: DaysAhead | null;
   reason: Reason | null;
   offline: boolean;
@@ -57,7 +58,11 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
     { 404: { ok: true, kept: same(!!kept?.stopped) }, 410: { ok: true, kept: same(true) } },
   );
   if (!got.ok) throw new LoadError(got.reason);
-  if (got.kept.stopped && held) floor.raise(held.n + 1);
+  const notFor = () => {
+    if (held) floor.raise(held.n + 1);
+    return same(true);
+  };
+  if (got.kept.stopped) return notFor();
   const next = got.kept.parcel;
   if (!next || next === held) return got.kept;
   // Never an older one over a newer (the same one again is the usual answer), nor one that doesn't open over a good one.
@@ -65,7 +70,10 @@ export async function fetchParcel(device: string, floor: Floor, kept: Kept | und
   // Past its time by this clock: never opened or kept, and what is held is no newer. If the site's clock says
   // another time, it is this one that is wrong, and the page says that.
   if (spent(next.at)) return { parcel: null, stopped: false, gone: { at: next.at, clock: clockWrong(site) } };
-  if (typeof (await opens(next)) === "string") throw new LoadError("unverified");
+  const came = await opens(next);
+  // Sealed for his other devices only: not a broken one, and the same as the Worker saying so.
+  if (came === "not-for-this-device") return notFor();
+  if (came === "unreadable") throw new LoadError("unverified");
   floor.raise(next.n);
   return got.kept;
 }
@@ -80,8 +88,8 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
     queryKey: key,
     queryFn: () => fetchParcel(id!, floor, client.getQueryData<Kept>(key), (p) => openCalendar(box!, inbox!, id!, p)),
     enabled: ready,
-    // On its way: it asks again by itself, so there is nothing to tap.
-    refetchInterval: ({ state: { data } }) => (data && (data.stopped || !data.parcel) ? SOON_MS : 5 * 60_000),
+    // On its way: it asks again by itself, so there is nothing to tap. Every few seconds for the first two minutes.
+    refetchInterval: ({ state: { data, dataUpdateCount, errorUpdateCount } }) => (data?.parcel && !data.stopped ? 5 * 60_000 : dataUpdateCount + errorUpdateCount < 24 ? 5_000 : SOON_MS),
   });
   const offline = useNoSignal(q.dataUpdatedAt);
   const kept = q.data && dropSpent(q.data);
@@ -133,6 +141,15 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
   // The last one opened stays up while a newer one opens, and only for the keys it was opened with.
   const got = ready && parcel && opened?.box === box ? opened.got : null;
   const days = got && typeof got === "object" ? got : null;
+  // A kept one that can't be shown is no fresh answer, however lately it came, so the site is asked at once, once. One is
+  // under the lowest number when the app was closed before its cache took the last one.
+  const useless = ready && (under || !!kept?.gone || typeof got === "string");
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!useless || asked.current) return;
+    asked.current = true;
+    void refetch({ cancelRefetch: false });
+  }, [useless, refetch]);
   const state: Calendar["state"] =
     phase === "off" ? "off"
     : phase === "loading" ? "opening"
@@ -141,7 +158,7 @@ export function useCalendarLive({ device, phase, removed, floor, board, inbox, n
     : !box ? "nokey"
     : !inbox ? "nohome"
     : days ? "open"
-    : stopped ? "stopped"
+    : stopped ? (!kept.parcel && !floor.get() && Date.now() - Date.parse(device.made) < JOIN_MS ? "joining" : "stopped")
     : kept && goneWhy(kept) ? goneWhy(kept)!
     : under || kept?.gone ? (q.isFetching ? "opening" : "none")
     : kept && !parcel ? "waiting"

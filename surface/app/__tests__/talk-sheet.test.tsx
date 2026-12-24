@@ -29,6 +29,7 @@ jest.mock("../src/talk", () => ({ ...jest.requireActual("../src/talk"), send: (.
 import { TalkBar } from "../src/components/TalkBar";
 import { SheetProvider, useSheet } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
+import { countCrypto, settle } from "./fixtures/settle";
 
 const like = <T,>(v: unknown): T => v as T;
 const OTHER = "fedcba9876543210";
@@ -91,7 +92,7 @@ function Opener() {
 
 function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, about = false) {
   mockState = { board, condition: "ready", reason: null, refreshing: false, now: new Date(), refresh: jest.fn(async () => {}) };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   client.setQueryData(BOARD_KEY, board);
   const full: WebEnv = {
     credentials: like<CredentialsContainer>({ create: jest.fn(), get: jest.fn() }),
@@ -124,10 +125,10 @@ function live(env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, a
   };
   return { ...utils, env: full, client, swap };
 }
-const flush = () =>
-  act(async () => {
-    for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0));
-  });
+// His words are sealed and signed before they are posted: a test looks only once that is done, so its post is its own.
+let last: QueryClient;
+const flush = () => settle(last);
+beforeAll(countCrypto);
 const store = (d: StoredDevice | null, addBox: (d: StoredDevice) => Promise<StoredDevice | null> = async () => null): WebEnv["store"] => ({
   load: async () => d,
   save: async () => {},
@@ -164,6 +165,8 @@ const open = async () => {
 };
 const type = (v: string) => fireEvent.change(screen.getByTestId("talk-input"), { target: { value: v } });
 
+// Far above any wait in here, as in calendar.test.tsx.
+jest.setTimeout(60_000);
 const fetchMock = jest.fn();
 const posts = () => (fetchMock.mock.calls as [string, RequestInit][]).filter(([u]) => u !== "/snapshot");
 const bodies = () => posts().map(([, init]) => JSON.parse(init.body as string));

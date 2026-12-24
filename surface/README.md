@@ -1077,9 +1077,12 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
 - 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
   comes for this device again; the copy is wiped once the signed device list no longer has it.
+- A device just added, while the parcel up there is sealed only for the others, says it was just added and the calendar is coming,
+  asks every 5 seconds for two minutes, then every 30. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
-  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id.
+  A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
+  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id.
 - A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing

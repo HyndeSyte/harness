@@ -15,6 +15,7 @@ import type { StoredDevice } from "../src/device";
 import { makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
 import { makeDays } from "./fixtures/days";
+import { countCrypto, settle } from "./fixtures/settle";
 
 // His calendar on the site: what a parcel becomes on the page and on Home, what each fault says, and that this
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
@@ -524,9 +525,15 @@ describe("the page", () => {
   });
 });
 
+// A test cut off half way leaves act open, and every test after it then fails too, with nothing said but the limit. So
+// the limit is far above any wait in here, and a wait that fails says what it was waiting for.
+jest.setTimeout(60_000);
+
 // The real parts together: this device's keys, the board's device list, the fetch, the sealed copy.
 describe("this device's copy", () => {
-  const flush = () => act(async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5)); });
+  let last: QueryClient;
+  const flush = () => settle(last);
+  beforeAll(countCrypto);
   const ID = "0123456789abcdef";
   const today = new Date();
   const real = globalThis.fetch;
@@ -543,11 +550,11 @@ describe("this device's copy", () => {
   afterEach(() => void (globalThis.fetch = real));
   const create = jest.fn(async () => null);
   beforeEach(() => void create.mockClear());
-  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown) {
+  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown, made = today) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } });
+    const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } }));
     client.setQueryData(BOARD_KEY, board(listed));
     const answer = { now: await first(s) };
     if (held) client.setQueryData([...CALENDAR_KEY, ID], held());
@@ -567,7 +574,7 @@ describe("this device's copy", () => {
       removeItem: (k) => void m.delete(k),
       clear: () => m.clear(),
     };
-    const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
+    const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: made.toISOString() };
     const none = async () => null;
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
@@ -577,6 +584,7 @@ describe("this device's copy", () => {
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
     await waitFor(() => expect(text("heading")).not.toBe("Calendar"), { timeout: 10_000 });
+    await flush();
     const again = async (a: unknown) => {
       answer.now = a;
       await act(async () => void (await client.refetchQueries({ queryKey: CALENDAR_KEY })));
@@ -775,7 +783,7 @@ describe("this device's copy", () => {
         ahead = hours * HOUR;
         const at = new Date(today.getTime() + hours * HOUR);
         setBoard(at, board);
-        const client = makeQueryClient();
+        const client = (last = makeQueryClient());
         client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retry: false } });
         client.setQueryData(BOARD_KEY, board);
         globalThis.fetch = jest.fn(async (url: string) => {
@@ -786,8 +794,9 @@ describe("this device's copy", () => {
         render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister: makePersister() }}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
         await flush();
         await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
-        // Past the second the app waits between saves.
-        await act(async () => void (await new Promise((r) => setTimeout(r, 1_400))));
+        await flush();
+        // Past the moment the app waits before it saves.
+        await act(async () => void (await new Promise((r) => setTimeout(r, 500))));
         client.unmount();
         return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
       };
@@ -805,7 +814,7 @@ describe("this device's copy", () => {
       expect(text("calendar-row")).toBe(`${GONE}It comes back with the next update.${note ? ` ${note}` : ""}`);
       // The lowest number stays, so an older one is never taken; the next real one shows as usual.
       expect(w.ls.getItem(`cain-calendar-floor:${ID}`)).toBe(String(w.parcel.n));
-    }, 60_000);
+    });
 
     test("opened every day it still goes on the third, the same one again brings nothing back, and a new one does", async () => {
       const w = await world();
@@ -814,7 +823,7 @@ describe("this device's copy", () => {
       expect(await w.open(74, w.parcel)).toEqual({ shown: false, kept: false });
       expect(text("why")).toBe(WHY_OLD);
       expect(await w.open(75, await w.from(75))).toEqual({ shown: true, kept: true });
-    }, 60_000);
+    });
 
     test("one from the future by this clock isn't fresh either", async () => {
       const w = await world();
@@ -860,6 +869,29 @@ describe("this device's copy", () => {
       }
     }, 60_000);
 
+    test("opened on a copy older than the last one it showed, as when it was closed before that was saved, it asks at once", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      const next = await w.from(0.01);
+      w.ls.setItem(`cain-calendar-floor:${ID}`, String(next.n));
+      expect(await w.open(0.012, next)).toEqual({ shown: true, kept: true });
+    }, 60_000);
+
+    test("a kept one that can't be opened, or is past its time, is no fresh answer: the site is asked at once", async () => {
+      const w = await world();
+      const good = await w.from(0.01);
+      for (const n of [0, 1]) {
+        expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+        const saved = (await AsyncStorage.getItem("cain-app-cache"))!;
+        const kept = n ? saved.replace(`"at":"${w.parcel.at}"`, '"at":"2020-01-05T09:00:00Z"') : saved.replace(w.parcel.iv, good.iv);
+        expect(kept).not.toBe(saved);
+        await AsyncStorage.setItem("cain-app-cache", kept);
+        expect(await w.open(0.012, good)).toEqual({ shown: true, kept: true });
+        w.ls.removeItem(`cain-calendar-floor:${ID}`);
+        await AsyncStorage.clear();
+      }
+    }, 60_000);
+
     test("a clock a few minutes out is not called wrong when home has been silent for three days", async () => {
       const w = await world();
       await w.open(73, w.parcel, <Days />, { site: 72.9 });
@@ -890,11 +922,11 @@ describe("this device's copy", () => {
       await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: "feedfeedfeedfeed", label: "Tablet" }] }));
       await flush();
       expect([shows("Zebra walk"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
-    }, 60_000);
+    });
   });
 
   test("told it isn't a device with nothing held, it is never told it is added", async () => {
-    const x = await start(async () => ({ status: 410 }));
+    const x = await start(async () => ({ status: 410 }), true, true, true, {}, undefined, new Date(today.getTime() - 2 * 3_600_000));
     for (const a of [{ status: 410 }, { status: 404 }]) {
       await x.again(a);
       expect([text("heading"), /is added|on its way/.test(document.body.textContent!)]).toEqual(["Your calendar isn't here right now", false]);
@@ -902,6 +934,16 @@ describe("this device's copy", () => {
     await x.again(await x.s.seal("Zebra walk", 5));
     await waitFor(() => expect(shows("Zebra walk")).toBe(true), { timeout: 10_000 });
   });
+
+  test.each([["the site says so", { status: 410 }], ["it comes sealed for another device", null]])("just added while another device has days (%s): it says the calendar is coming, never that it couldn't be opened, asks again soon, and shows it", async (_, says) => {
+    const x = await start(async (s) => says ?? (await s.seal("Zebra walk", 5, 1, "feedfeedfeedfeed")));
+    expect([text("heading"), text("why"), screen.queryByTestId("notice")]).toEqual(["Your calendar isn't here yet", "This device was just added. Your calendar comes in a minute or two.", null]);
+    x.answer.now = await x.s.seal("Zebra run", 6);
+    await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 8_000 });
+    // One it opened, then one that isn't for it: that is not just added.
+    await x.again(await x.s.seal("Zebra trot", 7, 0, "feedfeedfeedfeed"));
+    expect([shows("Zebra run"), text("heading")]).toEqual([false, "Your calendar isn't here right now"]);
+  }, 60_000);
 
   test("a board with no key of home's asks for nothing, says it waits on home, and with no board it only isn't here", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5), true, true, false);

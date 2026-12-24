@@ -4,8 +4,7 @@
 // one calm line with one Retry.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo, { useNetInfo } from "@react-native-community/netinfo";
-import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
-import type { Persister } from "@tanstack/react-query-persist-client";
+import type { PersistedClient, Persister } from "@tanstack/react-query-persist-client";
 import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
@@ -63,30 +62,28 @@ export function makeQueryClient() {
   });
 }
 
-// The app's cache in the device's storage. A copy of his calendar past its time never comes back out of it, and is gone
-// from it at once, not at the next save. The library spaces its saves by the device's clock, so once that is set back it
-// would hold every save until the old time comes round: a new saver takes over then, and the one before saves nothing more.
+// The app's cache in the device's storage, saved a quarter second after a change. The library's own saver spaces its saves
+// by the device's clock, so once that is set back it holds every save until the old time comes round. A copy of his
+// calendar past its time never comes back out of it, and is gone from it then, not at the next change.
 export function makePersister(): Persister {
-  let turn = 0;
-  let last = 0;
-  const saver = () => {
-    const mine = ++turn;
-    return createAsyncStoragePersister({ storage: { ...AsyncStorage, setItem: async (k: string, v: string) => (mine === turn ? AsyncStorage.setItem(k, v) : undefined) }, key: "cain-app-cache" });
+  const at = "cain-app-cache";
+  let next: PersistedClient | null = null;
+  const save = () => {
+    const c = JSON.stringify(next);
+    next = null;
+    void AsyncStorage.setItem(at, c).catch(() => {}); // full or refused: the next change tries again
   };
-  let cache = saver();
-  const persistClient: Persister["persistClient"] = (c) => {
-    const now = Date.now();
-    if (now < last) cache = saver();
-    last = now;
-    return cache.persistClient(c);
+  const persistClient = (c: PersistedClient) => {
+    if (!next) setTimeout(save, 250);
+    next = c;
   };
   const restoreClient = async () => {
-    const had = await cache.restoreClient();
+    const had = JSON.parse((await AsyncStorage.getItem(at)) ?? "null") as PersistedClient | null;
     const left = had && cacheWithoutSpent(had);
-    if (left && left !== had) void persistClient(left);
-    return left;
+    if (left && left !== had) persistClient(left);
+    return left ?? undefined;
   };
-  return { persistClient, restoreClient, removeClient: () => cache.removeClient() };
+  return { persistClient, restoreClient, removeClient: () => AsyncStorage.removeItem(at) };
 }
 export const persister = makePersister();
 // Only a query holding a board is saved: a refresh that fails leaves its error on the query, and saving
@@ -128,7 +125,7 @@ export function useNoSignal(readAt: number): boolean {
   useEffect(() => {
     if (lost) void client.refetchQueries({ type: "active" }, { cancelRefetch: false });
   }, [lost, client]);
-  return lost && !(lostAt !== null && readAt > lostAt);
+  return lost && !(lostAt !== null && (readAt > lostAt || Date.now() < lostAt)); // or the clock was set back since
 }
 
 // The minute clock, for "Updated", the date and every "N days ago". It also ticks the moment the app

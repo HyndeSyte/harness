@@ -54,10 +54,10 @@ test("once this device's clock is set back, a read made ahead of it is asked aga
     const p = makePersister();
     save(p, "first");
     await wait(50);
-    save(p, "held"); // waits its second out, by the fast clock
+    save(p, "held");
     at(0);
     save(p, "last");
-    await wait(1_200);
+    await wait(500);
     expect(await saved()).toBe("last");
   } finally {
     Date.now = real;
