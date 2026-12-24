@@ -1214,6 +1214,13 @@ nothing else: no area, item, words, address or time of day. The Worker takes onl
 itself (home's day), and with each count drops the days past 90; reading them changes nothing. Coming back after 5 minutes away counts as opening the screen again.
 The page sends it a moment after the screen shows, waits for nothing, and drops one that fails.
 
+An opening with no signal can't be sent, so the device notes it: when a page that loaded with no signal shows what it had
+kept, once a day at most. The note is that day and how many are still to be counted, nothing of what was on the page. After
+the next count that goes through, the page sends each as `no-signal`, and lets go of it only once the Worker has taken it.
+Its day there is the day the signal came back. GET `/counts` gives them by device in `noSignal`, apart from the screens. It
+can show that the kept app opened, never that it failed to: a phone that has dropped the site notes nothing. Nor is
+every such opening noted: one where the phone reports a signal but has none (Wi-Fi with no internet) is missed.
+
 The last 7 days' total is GET `/counts`, for the owner only; the live check prints it ("12 screens opened in the
 last 7 days"). To go live it needs only the usual deploy:
 until the Worker is up, a count is dropped. Counts are kept in the same Durable Object as the snapshot, never in a
@@ -1635,7 +1642,7 @@ key, 507 with 10 devices already on.
 
 **The counts route.** POST `/counts` `{"screen":<a known screen>,"device":<a known kind>}` answers 202, with the same
 checks (`X-Surface-Reset: counts`); anything else in the body is 400, and 503 when it can't be written down. GET `/counts` answers `{"v":1,"days":7,
-"total":<n>,"screens":{...},"devices":{...}}`.
+"total":<n>,"screens":{...},"devices":{...}}`, with `"noSignal":{<device>:<n>}` when there were any (POST `screen` is then `no-signal`).
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same

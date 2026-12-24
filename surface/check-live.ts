@@ -33,6 +33,7 @@
 //   and SURFACE_ALERTS_STOPPED=1 only while the alerts' sending key is deleted on purpose.
 
 import { isIsoTime } from "./shared/canonical";
+import { DEVICES } from "./shared/visit";
 import { deviceName } from "./worker/src/alerts";
 import { isOutages } from "./worker/src/outages";
 import { parseJson, readCapped } from "./worker/src/worker";
@@ -296,11 +297,13 @@ export async function alertsState(res: Response | null, stopped = false): Promis
   return { state: `${state}: nobody has turned them on, which is no fault` };
 }
 
-// The owner's GET /counts: how many screens he opened in the last 7 days, or what is wrong.
+// The owner's GET /counts: how many screens he opened in the last 7 days, and on which devices the site opened with no
+// signal, or what is wrong.
 export async function countsState(res: Response | null): Promise<{ state: string } | { problem: string }> {
   const bytes = res && (await readCapped(res, 4096).catch(() => null));
-  const a = bytes && (parseJson(bytes)?.value as { v?: unknown; days?: unknown; total?: unknown } | null | undefined);
-  if (res?.status === 200 && a?.v === 1 && a.days === 7 && isCount(a.total)) return { state: `${a.total} screens opened in the last 7 days` };
+  const a = bytes && (parseJson(bytes)?.value as { v?: unknown; days?: unknown; total?: unknown; noSignal?: Record<string, unknown> } | null | undefined);
+  const kept = DEVICES.flatMap((d) => (isCount(a?.noSignal?.[d]) ? [`${a.noSignal[d]} on ${d}`] : [])).join(", ");
+  if (res?.status === 200 && a?.v === 1 && a.days === 7 && isCount(a.total)) return { state: `${a.total} screens opened in the last 7 days${kept && `; opened with no signal: ${kept}`}` };
   return { problem: `${res ? res.status : "no answer"}, not the Worker's answer (does its route take /counts?)` };
 }
 

@@ -61,6 +61,13 @@ test("a screen opened is one more for its kind of device that day; the week's to
   expect((await ask("GET"))[1].total).toBe(1);
 });
 
+test("openings with no signal are told by device beside the screens, never among them", async () => {
+  await ask("POST", HOME);
+  expect(await ask("POST", { screen: "no-signal", device: "iPhone" })).toEqual([202, { counted: true }]);
+  await ask("POST", { screen: "no-signal", device: "iPhone" });
+  expect((await ask("GET"))[1]).toEqual({ v: 1, days: 7, total: 1, screens: { home: 1 }, devices: { iPhone: 1 }, noSignal: { iPhone: 2 } });
+});
+
 test("only the owner, from the site, and only known names and nothing more", async () => {
   for (const [want, body, over, who] of [
     [403, HOME, {}, { email: "other@example.com" }],

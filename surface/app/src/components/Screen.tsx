@@ -15,6 +15,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { drawn } from "../counts";
 import type { BoardState } from "../data";
 import { notice, type NoticeAction } from "../model";
 import { signInAddress } from "../offline";
@@ -69,6 +70,9 @@ export function Screen({
   const { board, condition, reason, now, refresh, refreshing } = state;
   const note = notice(condition, reason, board?.madeAt ?? null, now);
   const pull = useWebPull(scrollY, refresh);
+  useEffect(() => {
+    if (board) void drawn();
+  }, [!board]);
   const wide = bordered(width, home);
 
   return (

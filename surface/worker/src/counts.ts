@@ -1,7 +1,7 @@
 // Use counts (surface/README.md, Use counts): how many times each screen was opened, by kind of device and by day,
 // so it can be seen whether the site is used. Known names only, so nothing else can ever be written here, and no
 // time of day: the Worker adds the day itself, home's time.
-import { DEVICES, SCREENS } from "../../shared/visit";
+import { DEVICES, NO_SIGNAL, SCREENS } from "../../shared/visit";
 import type { DOState } from "./worker";
 
 export const COUNTS = "counts";
@@ -15,7 +15,7 @@ export interface Visit {
 const known = (words: readonly unknown[], v: unknown) => words.includes(v);
 export const isVisit = (v: unknown): v is Visit => {
   const o = v as Partial<Record<string, unknown>> | null;
-  return !!o && typeof o === "object" && Object.keys(o).length === 2 && known(SCREENS, o.screen) && known(DEVICES, o.device);
+  return !!o && typeof o === "object" && Object.keys(o).length === 2 && known([...SCREENS, NO_SIGNAL], o.screen) && known(DEVICES, o.device);
 };
 
 const DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -29,6 +29,7 @@ export interface Week {
   total: number;
   screens: Record<string, number>;
   devices: Record<string, number>;
+  noSignal?: Record<string, number>; // by device, and in none of the others
 }
 
 // Adds a visit and drops the days past KEEP_DAYS, or with none only reads and writes nothing. Answers the last 7
@@ -54,6 +55,10 @@ async function add(state: DOState, visit: Visit | null, now: number): Promise<We
     for (const [key, n] of Object.entries(seen)) {
       const at = key.indexOf(" ");
       const screen = key.slice(0, at), device = key.slice(at + 1);
+      if (screen === NO_SIGNAL) {
+        (week.noSignal ??= {})[device] = (week.noSignal[device] ?? 0) + n;
+        continue;
+      }
       week.total += n;
       week.screens[screen] = (week.screens[screen] ?? 0) + n;
       week.devices[device] = (week.devices[device] ?? 0) + n;

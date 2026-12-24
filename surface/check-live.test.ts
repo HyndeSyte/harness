@@ -272,6 +272,9 @@ describe("the after-deploy check", () => {
   test("use counts: the last 7 days' total; Pages' page fails", async () => {
     const lines = await checkLive(S, cloudflare().f, noWait);
     expect(lines.find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`))).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days` });
+    const some = () => Response.json({ v: 1, days: 7, total: 12, noSignal: { iPhone: 2, Windows: 1, "private words": 4, iPad: "private" } });
+    const said = (await checkLive(S, cloudflare({ [`owner ${COUNTS}`]: some }).f, noWait)).find((l) => l.text.startsWith(`GET ${COUNTS} as the owner`));
+    expect(said).toEqual({ ok: true, text: `GET ${COUNTS} as the owner: 12 screens opened in the last 7 days; opened with no signal: 2 on iPhone, 1 on Windows` });
     for (const body of [() => new Response("<html>"), () => Response.json({ v: 1, days: 7, total: -1 })]) expect((await failures({ [`owner ${COUNTS}`]: body }))[0]).toMatch(/not the Worker's answer/);
   });
 
