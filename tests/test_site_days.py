@@ -273,6 +273,18 @@ def test_an_event_the_sync_cant_read_never_leaves_its_day_looking_free(site):
     assert not any("Secret" in json.dumps(b) for b in w.sent)
 
 
+def test_a_yearly_event_with_no_month_is_listed_and_its_calendar_read_whole(site):
+    w = site
+    yearly = fam_ics("y1", "Car papers", at(TOMORROW, 10), at(TOMORROW, 11)).replace(
+        "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={TOMORROW.day}\r\nSUMMARY:")
+    w.ic.seed(FAMILY_PATH + "y1.ics", yearly)
+    settle(w, 20)
+    first = w.sent[-1]["read"]["family"]
+    settle(w, 40)
+    assert [(e["t"], e.get("r")) for e in w.sent[-1]["events"]] == [("Car papers", True)]
+    assert first < w.sent[-1]["read"]["family"]                        # never held at an old time
+
+
 def test_a_clock_set_back_never_holds_a_send(site):
     w = site
     w.g.put(timed("dentist1", "Dentist", at(TOMORROW, 15), at(TOMORROW, 16)))

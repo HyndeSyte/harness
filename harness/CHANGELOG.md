@@ -6,6 +6,7 @@
 - **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
 - **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
 - **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If not even its day is known, that calendar counts as not read whole.
+- **A yearly event that names no month is read now,** so changes to it are no longer missed. Harness takes it as once a year, in the month it starts, and your next daily summary names it once.
 - **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly.
 
 ## 0.29.5
