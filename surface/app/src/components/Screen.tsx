@@ -38,9 +38,11 @@ export function reloadPage() {
 export function Screen({
   state,
   home,
+  wide: broad = home,
   barTitle,
   heading,
   sub,
+  note: own,
   emptyHeading = "Nothing to show yet.",
   children,
   testID,
@@ -48,9 +50,13 @@ export function Screen({
   state: BoardState;
   // Home's bar: the wordmark and when it was updated. Every other screen: Back, and its own title.
   home?: boolean;
+  // The wide column on a desktop, as Home has.
+  wide?: boolean;
   barTitle?: string;
   heading: (board: Board) => string;
   sub?: (board: Board) => string;
+  // The state of a page's own data, said in place of the board's. null: nothing is wrong with it. Left out: the board's.
+  note?: ReturnType<typeof notice>;
   emptyHeading?: string;
   children: (board: Board) => ReactNode;
   testID?: string;
@@ -64,13 +70,13 @@ export function Screen({
   });
   const barH = insets.top + BAR;
   const { board, condition, reason, now, refresh, refreshing } = state;
-  const note = notice(condition, reason, board?.madeAt ?? null, now);
+  const note = own || (own === null && board) ? own : notice(condition, reason, board?.madeAt ?? null, now);
   const pull = useWebPull(scrollY, refresh);
-  const wide = bordered(width, home);
+  const wide = bordered(width, broad);
 
   return (
     <View style={[styles.page, { backgroundColor: theme.bg }]} testID={testID}>
-      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, home), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
+      <View testID="column" style={[styles.column, { maxWidth: columnFor(width, broad), backgroundColor: theme.app }, wide ? { borderLeftWidth: 1, borderRightWidth: 1, borderColor: theme.line } : null]}>
         <Animated.ScrollView
           onScroll={onScroll}
           scrollEventThrottle={16}
@@ -196,7 +202,7 @@ function Notice({ text, action, onRetry, busy }: { text: string; action: "retry"
   const theme = useTheme();
   return (
     <View style={[styles.notice, { backgroundColor: theme.soft }]} testID="notice">
-      <T variant="subhead" color={theme.ink} style={{ flex: 1 }} testID="notice-text">
+      <T variant="subhead" color={theme.ink} role="status" aria-live="polite" accessibilityLiveRegion="polite" style={{ flex: 1 }} testID="notice-text">
         {text}
       </T>
       {action ? (
