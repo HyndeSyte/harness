@@ -198,11 +198,11 @@ class CainLink:
 
     def site_proof(self, message_id: str) -> dict | None:
         """The signed tap behind the link's copy of one (site_taps.py): {tap, sig, key, label, added}, `added` as it is
-        right now. None when that message is no such copy, or from a link that knows of none; LinkError when it can't say."""
+        right now. None when that message is no such copy; LinkError when it can't say, or is too old to know of any."""
         try:
             return self._call("GET", f"/site-proof?m={quote(str(message_id))}")
         except LinkError as e:
-            if e.code in (403, 404):
+            if e.code == 404:
                 return None
             raise
 
