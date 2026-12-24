@@ -191,6 +191,8 @@ function watch(o: { rc?: () => number; r?: ReturnType<typeof rig>; reactions?: (
       told.push(a);
       const rc = o.rc?.() ?? 0;
       if (rc === 0) { if (a[0] === "tell") writeFileSync(join(notices, a[1]), `kind ${a[1]}\ncause ${a[2]}\nclear 0\n`); else unlinkSync(join(notices, "unanswered")); }
+      // As notice.sh leaves it: 5 (not said yet) and 124 (stopped midway) are saved as over; 1, 2, 6 and 75 here saved nothing.
+      else if (a[0] === "clear" && [5, 7, 124].includes(rc)) writeFileSync(join(notices, "unanswered"), "kind unanswered\ncause x\nclear 1\n");
       return rc;
     },
     relay: (x: string) => r.link.relayLine(x), save: (b: string) => writeFileSync(paths.file, b), now: () => r.t.now, log: (l: string) => { logs.push(l); }, tz: "America/New_York", paths,
@@ -367,6 +369,39 @@ describe("the watch over his DM", () => {
     await w.pass(26 * 60);
     expect(w.told.map((x) => x.slice(0, 2))).toEqual([["tell", "unanswered"], ["clear", "unansweredold"]]);
   }, 30_000);
+  test("an all-clear that didn't go through is asked for again, in the same words, until it did, then never again", async () => {
+    for (const bad of [1, 2, 5, 6, 7, 75, 124]) for (const old of [false, true]) {
+      let rc = 0;
+      const w = watch({ rc: () => rc }), m = w.r.his("hello"), words = old ? "unansweredold" : "unanswered";
+      await w.pass(27); expect(w.told.length).toBe(1);
+      rc = bad;
+      if (old) { const f = w.kept(); f.open[m.id].nudged = w.r.t.now - 25 * HOUR; writeFileSync(w.paths.file, JSON.stringify(f)); w.restart(); (w.owed as any).f.open[m.id].nudged = w.r.t.now - 25 * HOUR; }
+      else await w.r.link.reply({ text: "Hi.", replyTo: m.id });
+      await w.pass(1); expect([bad, w.told.slice(1)]).toEqual([bad, [["clear", words]]]);
+      w.restart();                                                                      // still owed after a restart
+      rc = 0; await w.pass(30);
+      expect([bad, w.told.slice(1), w.kept().aged, w.kept().ending]).toEqual([bad, [["clear", words], ["clear", words]], undefined, undefined]);
+    }
+  }, 30_000);
+  test("1 with the alarm down is over: Home Assistant's part is notice.sh's own to finish", async () => {
+    let rc = 0;
+    const w = watch({ rc: () => { if (rc) writeFileSync(join(w.paths.notices, "unanswered"), "kind unanswered\ncause x\nclear 1\n"); return rc; } }), m = w.r.his("hello");
+    await w.pass(27); rc = 1;
+    await w.r.link.reply({ text: "Hi.", replyTo: m.id }); await w.pass(30);
+    expect(w.told.map((x) => x[0])).toEqual(["tell", "clear"]);
+  });
+  test("a new alarm replaces an all-clear still owed, and its own end is said once", async () => {
+    let rc = 0;
+    const w = watch({ rc: () => rc }), m = w.r.his("hello");
+    await w.pass(27); rc = 5;
+    await w.r.link.reply({ text: "Hi.", replyTo: m.id });
+    const n = w.r.his("and this?"); await w.pass(24); rc = 0;
+    const before = w.told.length; await w.pass(1);
+    expect([before > 1, w.told.slice(before).map((x) => x[0])]).toEqual([true, ["tell"]]);
+    await w.pass(20); expect(w.told.length).toBe(before + 1);
+    await w.r.link.reply({ text: "Yes.", replyTo: n.id }); await w.pass(20);
+    expect(w.told.slice(before).map((x) => x.slice(0, 2))).toEqual([["tell", "unanswered"], ["clear", "unanswered"]]);
+  });
   test("the alarm test: one line of the App's is taken as his, once, says it is a test, and a reply ends it", async () => {
     const w = watch(); await w.pass(1);
     const put = () => { const x = w.r.snowflake(); w.r.posted[x] = { id: x, content: "Alarm test, nothing for you to do", author: { id: BOT } }; return x; };

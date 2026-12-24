@@ -13,10 +13,10 @@ const DROP_MS = 24 * 3600_000, RETRY_MS = 3600_000, LINE_IDS = 12;   // a line t
 // link: a card or notice the link posted; app: a line of the App's (alert.sh).
 export interface Seen { id: string; at: number; who: "his" | "cain" | "link" | "app"; ref?: string; mine?: boolean; drill?: boolean }
 export interface Open { at: number; nudged?: number; again?: boolean; drill?: boolean }
-export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean }
-// told: an alarm that says he can't be reached stands, and it waits for its end. The others end at the message's age here,
-// and give Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (a day,
-// some of them, while he answers); a turn is at work, up to when the long-turn alarm tells of it (probe/core.ts TURN_LONG_S).
+export interface OwedFile { v: 1; from: string; looked: number; open: Record<string, Open>; aged?: boolean; ending?: boolean }
+// told: an alarm that he can't be reached stands: it waits for its end. The others end at the message's age here, and give
+// Cain his 15 minutes anew: the probe starts him fresh quietly; an alarm that he keeps restarting stands (some for a day,
+// while he answers); a turn is at work, until the long-turn alarm (probe/core.ts TURN_LONG_S).
 const HOLD_MS = { healing: 30 * 60_000, loop: 45 * 60_000, working: 120 * 60_000 };
 export type Hold = "" | "told" | keyof typeof HOLD_MS;
 // notice.sh's groups that explain a silence. tests/discord-owed.test.ts fails on a group of its that is in no list.
@@ -38,7 +38,7 @@ export function settle(f: OwedFile, seen: Seen[], o: { now: number; since: numbe
     else open[m.id] = r;
   }
   const newest = list.at(-1)?.id ?? f.from;
-  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: o.now, open, ...(aged ? { aged } : {}) };
+  return { v: 1, from: older(f.from, newest) ? newest : f.from, looked: o.now, open, ...(aged ? { aged } : {}), ...(f.ending ? { ending: true } : {}) };
 }
 // What is due now. Ages count to the last good look, so nothing is told on an old one.
 export function judge(f: OwedFile, o: { now: number; start: number; hold: Hold; up: Up }): { f: OwedFile; nudge: string[]; due: Open[]; raise?: "due" | "blind"; clear?: boolean } {
@@ -87,8 +87,7 @@ export function holdNow(p: { notices: string; stuck: string; hourly: string }, n
   const up = (groups: string[]) => groups.some((g) => standing(p.notices, g)), s = json(p.stuck), h = json(p.hourly);
   if (up(TOLD)) return "told";
   if (s?.raised !== undefined && s.told === false) return "healing";
-  // The probe's last pass (every 5 minutes) saw a turn at work. Whether one is frozen is the probe's to judge (stopJudge),
-  // a long tool call included: until it raises that, he is at work.
+  // The probe's last pass (every 5 minutes) saw a turn at work. Whether one is frozen is the probe's to judge (stopJudge).
   let at = 0;
   try { at = statSync(p.hourly).mtimeMs; } catch { /* no pass yet */ }
   if (h?.busy && Math.abs(now - at) < 11 * 60_000) return "working";
@@ -96,7 +95,7 @@ export function holdNow(p: { notices: string; stuck: string; hourly: string }, n
 }
 // When the session that runs now connected (discord/broker-main.ts); none runs: nothing counts as having reached it.
 export const sinceNow = (state: string): number => { const m = /^connected (\d+)$/.exec(read(state).trim()); return m ? Number(m[1]) * 1000 : Infinity; };
-// Whether a reaction by the bot is Cain's: not when the plugin puts one on every message (ackReaction), or that can't be read.
+// Whether the bot's reaction is Cain's: not if the plugin puts one on every message (ackReaction), or that can't be read.
 export function reactionsCount(access: string): boolean {
   const a = json(access);
   return !!a && typeof a === "object" && !Array.isArray(a) && !a.ackReaction;
@@ -184,14 +183,18 @@ export class Owed {
       d.log(`handed to Cain again, no answer after 10 minutes: ${j.nudge.join(", ")}`);
     }
     if (JSON.stringify(j.f) !== JSON.stringify(this.f)) { this.f = j.f; this.keep(); }
-    if (j.clear) {
-      if (await d.notice("clear", this.f.aged ? "unansweredold" : "unanswered") !== 75) { delete this.f.aged; this.keep(); }
+    // Over only on 0, or 1 with the alarm down (1 is also "not saved"). Else asked again next minute, in the same words, even if
+    // its file says over by then: notice.sh keeps what it said, so it is never said twice.
+    if (j.clear || (this.f.ending && !cause && !j.raise)) {
+      const rc = await d.notice("clear", this.f.aged ? "unansweredold" : "unanswered");
+      if (rc <= 1 && !standing(d.paths.notices, "unanswered")) { delete this.f.aged; delete this.f.ending; } else this.f.ending = true;
+      this.keep();
     }
     if (!j.raise) { this.tried = ""; return; }
     if (this.tried === j.raise && now < this.again) return;
     if (j.raise === "due") delete this.f.aged;
     const rc = await d.notice("tell", "unanswered", j.raise === "due" ? dueCause(j.due, now, d.tz) : BLIND);
-    // Its lock busy (75), nothing went: tried again in a minute. Any other failure may have gone out.
+    // 75, its lock busy: nothing went, again in a minute. Any other failure may have gone out.
     this.tried = j.raise; this.again = now + (rc === 75 ? 0 : RETRY_MS);
   }
 }
