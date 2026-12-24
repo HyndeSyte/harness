@@ -331,6 +331,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     surface-stale) T="Your site's record isn't fresh"
       M="Cain's App couldn't read your record from GitHub for a day${c}. Your site keeps its last snapshot with its time showing. The App keeps trying every few minutes, and this clears at the next good upload. $DETAILS" ;;
     surface-dropped) T="Your site held an upload"
+      # Cain 0.35.13: when rows that can't be read are the reason (feed/main.ts, lost), it says so.
+      [[ "${2:-}" = *"can't be read" ]] && M="$2, too many to leave off without a word, so the App held the upload. Your site keeps its last snapshot. The list is Cain's to keep, not yours to fix: the App reads it again at each change, and your site updates again by itself once enough of those rows can be read. To go on without them, turn on the dry run that follows. $DETAILS" ||
       M="Many more rows than before would be left off your site, or many new rows would reach it only through a word list${c}, so the App held the upload. Your site keeps its last snapshot. A new dry run line follows, at most one a day for new rows; the hold ends when the count is back down, or when you turn on that dry run. $DETAILS" ;;
     surface-empty) T="Your site held an empty list"
       M="Your open list would reach your site with nothing on it${c}, so the App held the upload. Your site keeps its last snapshot with its time showing, and this clears at the next good upload. $DETAILS" ;;

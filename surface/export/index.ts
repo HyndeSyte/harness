@@ -41,6 +41,7 @@ import {
   makePolicy,
   NAME_WORDS,
   parseRowSeen,
+  parseOverdue,
   parseWaiting,
   type WaitingInput,
   privateKey,
@@ -92,8 +93,8 @@ export const EXIT_UNKNOWN = 3;
 // Tenth round (follow-up 8): an outcome the read-back settled as not this snapshot: the store answered,
 // and what it holds is another snapshot (or none). Distinct from 3, where even the read-back failed.
 export const EXIT_UNRESOLVED = 4;
-// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that: rows the policy
-// blocks (a row warning, a word --strict refuses) or the gate's refusal (an oversize line among them). The feed waits for
+// Cain 0.27.1: the unattended check's own refusal, these bytes can't be uploaded, and only that: a word
+// --strict refuses or the gate's refusal, never a row left out alone. The feed waits for
 // the record's next change on this code alone. No approval for any other reason (no signing key, no report, no record
 // revision, an input that changed while it was read) is exit 1, and a crash (exit 1 from the handler below), a usage,
 // config, key or report error (2) or anything else is the machine, not the record: the feed retries those.
@@ -118,6 +119,7 @@ const USAGE = `usage:
       [--added-terms <file>] [--history-reset]   (Cain's App's feed: rows with a word off the lists left out; README, Unattended)
       [--waiting <file>]   (Cain's App's feed: what waits on his tap in Discord; builds version 5, or version 6
       when the file carries the link's site file as its "site" field; README, Needs you)
+      [--overdue <file>]   (with --waiting: the overdue promises, for version 8; README, Version 8)
   bun run surface/export --verify <file> --pub <public key: PEM, raw base64 or a key list>
   bun run surface/export --key-match --key <private key PEM> --pub <file or key list>
   bun run surface/export --keygen <dir>`;
@@ -496,6 +498,8 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   // (the link's site file, lib.ts parseSite), version 6, with the enrollment waiting on his tap signed in it. Cain
   // 0.29.0: with the site file's sealed talk set, version 7.
   const waitingFile = flagValue(args, "--waiting");
+  const overdueFile = flagValue(args, "--overdue");
+  if (overdueFile !== undefined && waitingFile === undefined) return (console.error("--overdue goes only with --waiting; nothing written.\n" + USAGE), 2);
   const putUrl = arg(args, "--put");
   const dryRun = args.includes("--dry-run");
   const reportFlag = flagValue(args, "--report");
@@ -606,6 +610,7 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
     try {
       if (!waitingFile) throw new Error("--waiting needs a file");
       waiting = parseWaiting(readFileSync(waitingFile, "utf8"));
+      if (overdueFile !== undefined) waiting.overdue = parseOverdue(() => readFileSync(overdueFile, "utf8"));
     } catch (e) {
       return (console.error(`${e instanceof Error && /waiting/.test(e.message) ? e.message : "the waiting file could not be read"}; nothing written.`), 2);
     }
@@ -677,7 +682,9 @@ export async function main(args: string[], io: IO = defaultIO): Promise<number> 
   if (still && putUrl) return (console.error(`--put: ${still}; upload: preflight rejection, nothing sent.`), EXIT_PREFLIGHT);
   if (still) console.error(`note: ${still}; there is no approval for these bytes.`);
   const s = built.snapshot;
-  const problems = strictProblems(built);
+  // Unattended, a row left out alone doesn't refuse the rest: its warning stands in the report, where the
+  // feed counts it (feed/core.ts unreadOf), tells of it once and holds many, or an empty list. Attended, it fails --strict as before.
+  const problems = { ...strictProblems(built), ...(unattended ? { warnings: [] } : {}) };
   if (strict && (problems.warnings.length || problems.leftovers.length || problems.unknown.length)) {
     for (const w of problems.warnings) console.error("warning: " + w);
     // The field and the row number only, never the word.
@@ -990,7 +997,7 @@ export function reportText(b: Pick<BuiltV4, "areas" | "warnings" | "leftovers" |
   if (bytesFile) lines.push(`the exact signed bytes (the approval digest is their SHA-256): ${bytesFile}`);
   lines.push("", `items per area: ${areaLine(b)}`, "");
   const total = b.warnings.length + b.leftovers.length + b.unknowns.length;
-  lines.push(`strict failures: ${total} (each fails --strict and --put; an unknown word also stops the signer)`, "");
+  lines.push(`strict failures: ${total} (each fails --strict and --put, but for row warnings in an unattended run; an unknown word also stops the signer)`, "");
   lines.push("row warnings (fix the row in the record):");
   for (const w of b.warnings) lines.push(w);
   lines.push("", "capitalised words the gate replaced (each with a suggested line on the next):");
