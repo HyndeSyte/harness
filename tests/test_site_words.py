@@ -132,7 +132,7 @@ def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
     assert not devices.cleared(s) and len(d.sent) == 1
     # The message shows the whole code of the key that signed, as the device shows it on his site.
     assert site_words.code(dev.id) in d.sent[0]["content"] and len(site_words.code(dev.id).replace(" ", "")) == 16
-    assert "Same code here?" in d.sent[0]["content"]
+    assert d.sent[0]["content"].startswith("Code " + site_words.code(dev.id) + ".") and "your site says it is Chrome on Windows" in d.sent[0]["content"]
     d.thumbs_up(who=BOT)
     d.thumbs_up(who="555", emoji=UP + "\U0001F3FD")
     assert not devices.cleared(s) and not devices.listed(dev.id) and len(d.sent) == 1
@@ -192,3 +192,70 @@ def test_the_same_key_written_another_way_is_the_same_key_and_a_new_events_title
     assert site_words.names("Dentist", "add the dentist 3 to 4", whole=True)
     assert not site_words.names("Dentist wire money", "add the dentist 3 to 4", whole=True)
     assert site_words.names("Lunch with Sam", "move lunch to 1") and not site_words.names("PT", "move it to 1")
+
+
+def test_the_digest_of_his_words_is_the_same_bytes_the_site_signs():
+    # The same vectors the site's own function is tested against (surface/shared/talk.test.ts).
+    from pathlib import Path
+    vectors = json.loads((Path(__file__).parent / "fixtures" / "site-said-vectors.json").read_text("utf-8"))["vectors"]
+    assert len(vectors) >= 5
+    for v in vectors:
+        assert site_words.said_digest(v["salt"], v["about"], v["text"]) == v["digest"], v["text"][:20]
+    # No about and an empty about are different messages, and a part can't slide from one field to the next.
+    assert site_words.said_digest("00" * 32, None, "a") != site_words.said_digest("00" * 32, "", "a")
+    assert site_words.said_digest("00" * 32, "ab", "c") != site_words.said_digest("00" * 32, "a", "bc")
+
+
+def test_words_count_as_signed_only_when_they_hash_to_what_the_device_signed():
+    dev = Device(0x1D0C5)
+    old = dev.proof()
+    assert site_words.read(old, NOW).bound is False                     # a page from before: read, not bound
+    salt = "5a" * 32
+    m = {**old["message"], "said": site_words.said_digest(salt, None, "add the dentist")}
+    signed = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+    new = {**old, "message": m, "sig": dev.sign(signed), "said": {"about": None, "text": "add the dentist", "salt": salt}}
+    assert site_words.read(new, NOW).bound is True
+    for said in ({"about": None, "text": "remove the dentist", "salt": salt}, {"about": "x", "text": "add the dentist", "salt": salt},
+                 {"about": None, "text": "add the dentist"}, {"about": None, "text": "add the dentist", "salt": "5b" * 32}):
+        with pytest.raises(site_words.NotHis):
+            site_words.read({**new, "said": said}, NOW)
+    with pytest.raises(site_words.NotHis):                              # the digest taken off a signed message
+        site_words.read({**new, "message": old["message"]}, NOW)
+
+
+def test_a_thumbs_up_taken_off_counts_at_the_next_message_and_a_listed_device_is_never_written_over(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = site_words.read(dev.proof(), NOW)
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s) and devices.cleared(s)
+    # Another key under the same device id (only a made-up row can show it): refused, and the row stays his.
+    other = site_words.Signed(s.device, Device(0xBAD).key, s.nonce, s.at, s.text, s.about, s.label)
+    assert not devices.cleared(other) and devices.listed(dev.id, dev.key) and len(d.sent) == 1
+    d.reacted.clear()                                                   # he takes it off
+    ledger.at = NOW + timedelta(minutes=11)
+    assert not devices.cleared(s) and not devices.listed(dev.id)
+    assert len(d.sent) == 2                                             # asked anew, as a device never seen
+
+
+def test_the_curve_is_the_published_one_and_odd_keys_and_signatures_are_refused():
+    assert p256.P == 2**256 - 2**224 + 2**192 + 2**96 - 1
+    assert p256.N == 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    x, y = p256.G
+    assert (y * y - (x * x * x - 3 * x + p256.B)) % p256.P == 0 and p256.times(p256.N, p256.G) is None
+    dev = Device(0x1D0C5)
+    data = b"signed bytes"
+    sig = base64.b64decode(dev.sign(data))
+    r, s = sig[:32], int.from_bytes(sig[32:], "big")
+    assert p256.verify(dev.raw, data, sig)
+    # The twin with the other s checks out too, on purpose: a message is told apart by its device and one-time
+    # id, never by its signature's bytes.
+    assert p256.verify(dev.raw, data, r + (p256.N - s).to_bytes(32, "big"))
+    zero, n = bytes(32), p256.N.to_bytes(32, "big")
+    for bad in (zero + sig[32:], n + sig[32:], r + zero, r + n, sig[:-1], sig + b"\x00"):
+        assert not p256.verify(dev.raw, data, bad)
+    off = dev.raw[:-1] + bytes([dev.raw[-1] ^ 1])                       # not on the curve
+    big = b"\x04" + p256.P.to_bytes(32, "big") + dev.raw[33:]           # x not below P
+    for key in (off, big, b"\x02" + dev.raw[1:], dev.raw[1:], dev.raw + b"\x00", b""):
+        assert not p256.verify(key, data, sig)

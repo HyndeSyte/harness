@@ -4,7 +4,9 @@
 
 - **Nothing looks different yet.** This is groundwork for changing your calendar from your site: Harness can now check for itself that a message was signed by a device you added. Nothing uses it until the next two updates.
 - **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same code the device shows on your site, so you can see they match.
-- **Taking your thumbs up off takes the device off the list.**
+- **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
+- **The message leads with the code.** The device's name in it is only what your site says, so the code is what to compare. A device already on the list is never replaced by another key.
+- **Your words can be signed too.** When your site's page signs what you typed along with the message, Harness checks they are the very words. A page that doesn't yet is still read; the next update gives its changes a card.
 
 ## 0.29.8
 
