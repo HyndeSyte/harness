@@ -216,4 +216,10 @@ cleanup_health; trap - EXIT
 ran=$((ran + 1))
 echo "the Supervisor's health check: /health 200 to the hassio network, 503 with the self-restart mark; /ready 503 without the gateway mark, 200 with it; 404 outside it and on any other path, each 404 noted"
 
+# (Cain 0.35.8) Claude Code's renewal notice, through renewal-drop.sh with the image's own sed and the locale the run
+# script sets (renewal.sh): no sign-out in any shape, a wrap anywhere included, and a real sign-out kept.
+docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -v "$T:/t:ro" "$IMG" /t/renewal.sh /opt/cain \
+  || die "renewal-drop.sh, in the image, read Claude Code's renewal notice wrong (above)"
+ran=$((ran + 1))
+
 echo "C1 image test: $ran cases passed"
