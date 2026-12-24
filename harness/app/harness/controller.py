@@ -508,7 +508,10 @@ class Controller:
                 self.calendar.read_soon()  # so Gmail and work follow in a minute, not half an hour
             self.calendar_change.touched = False
         if self.discord is not None and not self.ledger.fenced:
-            self.site_taps.tell(lambda text: self.discord.api.send(self.discord.dm(), text))
+            try:
+                self.site_taps.tell(lambda text: self.discord.api.send(self.discord.dm(), text))
+            except Exception as e:                       # noqa: BLE001: tried again next turn; the turn goes on
+                log.error("the lines about taps on his site couldn't be looked at: %s", type(e).__name__)
         self._announce_settings()
         self._beat()
         if self.calendar is not None:
@@ -3339,7 +3342,7 @@ class Controller:
         mine = [m for m in msgs if str((m.get("author") or {}).get("id")) == str(owner)]
         if h.message:
             m = next((x for x in msgs if str(x.get("id")) == h.message), None)
-            if m is not None and m not in mine and not (h.change or h.undo):
+            if not (h.change or h.undo) and (m is not None and m not in mine or self.site_taps.knows(h.message)):
                 # A copy the link posted of his signed tap on his site: checked and settled there, never as his words.
                 link = getattr(self.discord_chat, "link", None)
                 got = self.site_taps.handle(h.message, link.site_proof) if hasattr(link, "site_proof") else None

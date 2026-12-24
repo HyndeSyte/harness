@@ -148,6 +148,44 @@ def test_a_tap_taken_is_never_told_later_that_it_wasnt(r):
     assert r.hands(tap)["him"] == site_taps.TOO_OLD and r.kind.acts == 2        # kept two days: no guess after that
 
 
+def test_a_copy_further_back_than_the_dms_last_50_still_gets_its_word(r):
+    assert r.hands()["status"] == "sending"
+    taken = r.last
+    r.kind.strings = ("Something else",)
+    assert r.hands()["status"] == "nothing"
+    refused = r.last
+    r.kind.end = RuntimeError("cut off")
+    r.kind.strings = STRINGS
+    assert r.hands()["status"] == "unread"
+    halfway = r.last
+    r.m.d.hist.clear()
+    assert r.hands(copy=taken)["him"] == "On its way."
+    assert r.hands(copy=refused)["him"] == site_taps.NO_THING and r.hands(copy=halfway)["status"] == "unread"
+    assert "him" not in r.hands(copy="80099") and r.kind.acts == 2      # one never looked at is what it was before
+    out = r.m.handover(paired=OWNER, message=taken, change={"changes": [dict(DENTIST, every="", kind="")]})
+    assert out["status"] == "nothing" and "him" not in out
+
+
+def test_a_tap_told_as_not_taken_is_never_taken_later(r):
+    tap = r.tap()
+    r.kind.strings = ("Something else",)
+    assert r.hands(tap)["him"] == site_taps.NO_THING
+    r.kind.strings = STRINGS
+    assert r.hands(tap)["him"] == site_taps.NO_THING                    # as it was again, by another copy
+    early = r.tap(ago=-90)
+    assert r.hands(early)["him"] == site_taps.NOT_NOW
+    r.turn()
+    assert r.hands(early)["him"] == site_taps.NOT_NOW
+    gone = r.tap(added=False)
+    assert r.hands(gone)["him"] == site_taps.NOT_ADDED
+    r.turn(24 * 3600)
+    again = r.tap()
+    assert r.hands(again)["him"] == site_taps.NOT_CLEARED
+    r.d.thumbs_up(OWNER)
+    assert r.hands(again)["him"] == site_taps.NOT_CLEARED and r.hands({**gone, "added": True})["him"] == site_taps.NOT_ADDED
+    assert r.kind.claims == [] and r.hands()["status"] == "sending"     # a new tap is a new tap
+
+
 def test_a_copy_of_a_tap_still_not_known_is_kept_as_long_as_the_tap(r):
     r.kind.end = RuntimeError("cut off")
     tap = r.tap()
@@ -159,7 +197,32 @@ def test_a_copy_of_a_tap_still_not_known_is_kept_as_long_as_the_tap(r):
     del r.proofs[old]                                                   # the link has let go of it too
     assert r.hands(copy=old)["status"] == r.hands(tap)["status"] == "unread"
     r.kind.known = Word("done", "Done.")
+    r.m.clock.advance(seconds=30)
     assert r.hands(copy=old)["status"] == r.hands(tap)["status"] == "done"
+
+
+def test_what_became_of_a_tap_is_asked_for_at_most_every_30_seconds(r):
+    r.kind.end, asked = RuntimeError("cut off"), []
+    r.kind.found = lambda tap: asked.append(1)
+    r.hands()
+    for _ in range(10):
+        assert r.hands(copy=r.last)["status"] == "unread"
+        r.m.c.site_taps.tell(lambda text: None)
+        r.m.clock.advance(seconds=6)
+    assert len(asked) == 2
+
+
+def test_a_tap_whose_kind_is_gone_is_told_as_not_known_after_a_day(r):
+    r.kind.end = RuntimeError("cut off")
+    r.hands()
+    r.m.c.site_taps.kinds.clear()
+    r.turn(23 * 3600)
+    assert r.hands(copy=r.last)["status"] == "unread"
+    r.turn(3600)
+    out = r.hands(copy=r.last)
+    assert (out["status"], out["him"]) == ("error", site_taps.NOT_KNOWN)
+    r.turn()
+    assert r.told() == []
 
 
 def test_a_new_device_behind_another_ones_message_hears_when_its_own_can_come(road):
@@ -216,9 +279,9 @@ def test_with_a_change_a_copy_is_what_it_was_before_and_with_no_kind_a_tap_still
     assert r.hands()["him"] == site_taps.NO_THING
 
 
-def test_a_link_with_no_such_copy_or_none_at_all_says_none(monkeypatch):
+def test_only_a_link_that_says_so_has_no_such_copy(monkeypatch):
     link = CainLink(lambda: "t")
-    for code, got in ((403, None), (404, None), (500, LinkError), (0, LinkError)):
+    for code, got in ((404, None), (403, LinkError), (500, LinkError), (0, LinkError)):
         def call(*a, **kw):
             raise LinkError(code, "no")
         monkeypatch.setattr(link, "_call", call)
@@ -268,7 +331,7 @@ def test_what_cant_be_read_settles_nothing_and_the_same_tap_goes_through_later(r
     where = r if what == "link" else r.d
     where.down = True
     out = r.hands(p)
-    assert out["status"] == "unread" and "him" not in out and r.kind.claims == []
+    assert out["status"] == ("nothing" if what == "link" else "unread") and "him" not in out and r.kind.claims == []
     where.down = False
     assert r.hands(copy=r.last)["status"] == "sending"
 
@@ -315,8 +378,9 @@ def test_a_kind_cant_end_a_tap_with_an_unknown_word_or_refuse_without_a_reason(r
     for bad in (Word("sent", "x"), Word("refused")):
         r.kind.at_once = bad
         out = r.hands()
-        assert "him" not in out and out["status"] == "error"
-    assert not r.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap%'").fetchone()
+        assert "him" not in out and out["status"] == "unread"
+    assert not r.m.ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap%' AND value LIKE '%claimed%'").fetchone()
+    assert r.kind.acts == 0
 
 
 @pytest.mark.parametrize("word", ["same", "declined"])
@@ -349,6 +413,69 @@ def test_his_line_waits_for_discord_and_a_late_one_is_one_health_item(r):
     r.m.c._site_tap_late(True)
     r.m.c._site_tap_late(False)
     assert items == ["site|tap line"] * 2
+
+
+@pytest.mark.parametrize("where", ["find", "claim", "found"])
+def test_a_kinds_fault_is_unread_and_writes_nothing(r, monkeypatch, where):
+    if where == "found":
+        r.kind.end = RuntimeError("cut off")
+        r.hands()
+    rows = lambda: r.m.ledger.db.execute("SELECT key, value FROM meta WHERE key LIKE 'site_tap%'").fetchall()
+    before, tap = rows(), r.tap()
+
+    def broken(*a):
+        if where == "claim":
+            r.m.ledger.set_meta("site_tap_half", "written", a[1])
+        raise RuntimeError("broken")
+    monkeypatch.setattr(r.kind, where, broken)
+    r.m.clock.advance(seconds=31)
+    out = r.hands(copy=r.last) if where == "found" else r.hands(tap)
+    assert out["status"] == "unread" and "him" not in out and [tuple(x) for x in rows()] == [tuple(x) for x in before]
+    monkeypatch.undo()
+    if where != "found":
+        r.kind.end = Word("sending", "On its way.")
+        assert r.hands(copy=r.last)["status"] == "sending"              # it was never told as not taken
+
+
+def test_one_line_that_cant_go_out_stops_no_other_and_never_the_turn(r):
+    heard = []
+    r.m.c.site_taps.late = heard.append
+    r.kind.end = RuntimeError("cut off")
+    r.hands()
+    r.kind.end = Word("sending", "On its way.")
+    r.hands()
+    r.m.ledger.set_meta("site_tap_line:0", "not a line")
+
+    def broken(tap):
+        raise RuntimeError("broken")
+    r.kind.found = broken
+    r.turn()
+    assert len(r.told()) == 1 and heard == [True]                       # the good one; one that can't be read counts as late
+    beats = []
+    beat, r.m.c._beat = r.m.c._beat, lambda: beats.append(1) or beat()
+    r.turn()
+    whole = len(beats)
+    r.m.c.site_taps.tell = broken
+    r.turn()
+    assert len(beats) == 2 * whole
+
+
+def test_a_line_discord_took_isnt_sent_again_while_the_ledger_is_busy(r):
+    send, r.m.d.send = r.m.d.send, lambda *a, **kw: (_ for _ in ()).throw(DiscordError(0, "down"))
+    r.hands()
+    r.m.d.send = send
+    r.m.clock.advance(seconds=31)
+    ledger, tx, sent = r.m.ledger, r.m.ledger.tx, []
+
+    def busy():
+        raise LedgerBusy("busy")
+    ledger.tx = busy
+    r.m.c.site_taps.tell(sent.append)
+    r.m.c.site_taps.tell(sent.append)
+    ledger.tx = tx
+    r.m.c.site_taps.tell(sent.append)
+    r.m.c.site_taps.tell(sent.append)
+    assert len(sent) == 1 and not ledger.db.execute("SELECT 1 FROM meta WHERE key LIKE 'site_tap_line:%'").fetchone()
 
 
 def test_old_taps_are_forgotten_but_never_one_still_not_known(r):
