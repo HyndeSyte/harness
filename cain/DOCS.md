@@ -368,7 +368,26 @@ against the filter, the added terms and your enabled file on every use. The App 
 writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
 and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
 0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
-may still ask for a dry run. A failed check runs again at the next change of the record or the
+may still ask for a dry run. Since 0.35.7 what a carry protects is a row's words, not its number: for each row held
+back at your approval the App keeps a digest of the words of its line in `state/surface.md` (title, status, waits,
+done) as the dry run you approved read them, by root from the record itself, and adds the words of every later check that still held it. Under a
+carry such a row goes up only with words never held, as it would under your own approval, and the App log says
+so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
+out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
+Only a row whose first words were kept at your approval may go up reworded: each kept digest says whether it was
+taken at your approval or at a later check, and at most the newest 32 are kept a row (a row that loses its first
+one that way is refused from then on); a row closed in the record loses its words. **An install from before 0.35.7
+kept no words at your approval, so until your next approval of a dry run every rewording of a held row under a
+carry is refused and asks for a dry run, as before 0.35.7.** Your next Turn it on starts a baseline that keeps them.
+Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
+counts toward the jump in rows left out, when it was never on your site: new rows are added all day. A row that was
+on your site at the last upload, is still open and isn't up now (a truncated or badly merged `state/surface.md`) still counts,
+so that upload stops. When the App can't tell which rows were on your site (an upload from before 0.35.7 whose
+report doesn't match it), every row with no line counts, as before, and the upload that follows saves its count without
+them (none is on your site after it). Counts of rows left out saved before 0.35.7
+(the last upload's, a dry run's) counted those rows too: they are worked out again from that upload's or dry run's
+held rows (never higher than a count made now), and where they can't be, the next upload waits on a fresh dry run.
+A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried
@@ -400,14 +419,43 @@ variables that script reads.
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
    `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   (0.35.8: the enabled file names the dry run's id and its run's token. An id alone, written after the pending file
+   names that run, is bound by the feed to that run, and never turns on a later run of the same report.)
+   Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
+   way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
+   card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
+   stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
+   newest filter run can be turned on: when the filter changes, or a newer dry run fails under any filter (a fresh dry
+   run follows when the filter goes back), the feed takes the pending
+   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. Each
+   dry run's card carries a token of its own, new at each run, named with the dry run's id in the pending file: a card
+   from an earlier run of the same filter, the same report again, turns nothing on (0.35.8), and a tap's approval counts
+   for its own run alone: a later run of the same report asks again. A dry run from before 0.35.8 whose counts come from
+   its message gives words and other reasons as one number on the card. While the App can't tell
+   which rows are on your site, a dry run's count of rows left out leaves out every row with no line yet, and the
+   upload after your tap counts a row that was up in that dry run and has lost its line, so rows that turn private
+   before your tap still stop it. His
+   tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
+   checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
+   goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
+   hour, the App tells Cain once, through the link's own relay, to open an item in his record, and once more when it
+   clears; it counts as told only once the link takes the line. A setup wait or the backoff after a failed dry run
+   doesn't start the half hour alone, but two in a row do, and a pause already running goes on through them, so a dry
+   run that keeps failing is told too (0.35.8). When a carried approval ends because a held row would go up, the line
+   says why. A tap the link can't check against the pending file (it can't be read) says so and keeps the button; only
+   a pending file that is gone or names another run makes the card stale. The feed alike: a pending file it can't read
+   keeps the card, logged once, and is read again next tick. An exporter from before 0.35.8, whose report doesn't list
+   its rows with no line, has those rows counted as left out in the saved count, said in one log line.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
-"Your site's feed stopped running" (its
-status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
-again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+"Your site isn't being updated" (the feed's
+status over 15 minutes old, or missing 15 minutes after the App started; or a feed that
+runs while your site stays behind your list for 2 hours, a site that never uploaded included; when it waits on an OK of yours, a day, for you were asked).
+That one pushes, comes once an outage and only from 9 AM to 9 PM, not in the App's first 15 minutes nor for a site
+behind while the feed's own stop, lock or setup alarm stands (one not yet through stays back too, and gives way to the stop alarm if the feed stops); one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -1203,8 +1251,37 @@ back anything, it has no Supervisor access, and no switch.
   session: his Discord plugin is running, his session is there, the App's own Discord connection is
   up and acknowledged in the last 3 minutes, and something the App typed reached his session since
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
-  its all-clear when a pass goes through. A sign-in on his screen alarms "Cain needs sign-in", and
-  the model's API errors on his screen "The model's API isn't answering", instead of a failure.
+  its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
+  isn't answering" instead of a failure.
+- **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
+  has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
+  his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
+  started, by the id it gave it, and only what it wrote since that session started), and his sign-in
+  file holding no sign-in any more (`c1/signin-facts.ts state`). Two show that it works: a reply of the
+  model's in that transcript, and a liveness check he answered. The newest one counts, and a tie counts as
+  refused. Seen refused or gone, he is asked again at once and at the next 5-minute pass, and you are told
+  once it has stood for 10 minutes with no newer success, so within about 15 minutes of the refusal. A restart of
+  his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
+  is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
+  after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
+  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
+  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
+  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
+  save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
+  notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
+  his bot answers, so the App counts it as not taken and says it again. A sign-in file seen gone counts only until his next success, and is looked at
+  afresh after each one: while his replies or checks succeed you are not told. While the App is stopped nothing of this is
+  told or cleared, and its waits start again once it is back. This alarm
+  is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
+  error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
+  App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
+  with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
+- **When his sign-in ends.** Every 5 minutes the App looks at when it ends and tells you once, when 7 days or fewer
+  are left, with the date and the steps; one that comes due at night waits for 9 AM. Signing in again brings it down with one line.
+  The date is the one Claude Code keeps, its own count when Claude's service gives none, so it says "about"; one that
+  can't be read says nothing. Once he is refused, "Cain needs sign-in" takes its place, and its end is the one you hear.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
@@ -1223,10 +1300,14 @@ back anything, it has no Supervisor access, and no switch.
   run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
   his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
   against) and writes a taken marker before it ends the run. The fresh start counts only once the
-  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  replacement run's own start is recorded, and the hour runs from that start; only an
   answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
-  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
-  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
+  step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); one line says when he
+  answers. While another alarm tells of the same outage (his parts down, a sign-in, the App's own stop) this one is held,
+  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm from before
+  the freeze stands, for an hour from the freeze at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
+  on time; after the clock jumped, or the App didn't look for 30 minutes, he gets his fresh start first. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
   he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
@@ -1364,13 +1445,21 @@ back anything, it has no Supervisor access, and no switch.
   that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
   every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
   One install's start once sent four messages at once.
+- **The week's plan usage:** every 5 minutes the probe reads the week's figure Claude Code reports (the plan reading,
+  above) and tells you once when 80 percent of the week's allowance is used, with the day and time it resets. It comes only
+  from 9 AM to 9 PM; one reached at night waits for the morning, and is dropped if the week was reset meanwhile. A figure
+  that is missing, over 2 hours old or past its reset says nothing. Running out is the usage limit's own alarm, at any
+  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped). After the 80 percent notice, one
+  quiet line comes at the reset, and at an early one, whether or not the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
+  once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the
+  App never repeats it.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
   the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
-  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  troubles (dropped, empty, lock). The restart counts that can mean Cain keeps crashing push, on his
   bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
   update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot

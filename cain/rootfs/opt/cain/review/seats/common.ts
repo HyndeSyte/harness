@@ -31,7 +31,10 @@ export async function postJson(fetcher: Fetch, url: string, headers: Record<stri
   let r: Response;
   try {
     r = await fetcher(url, { method: "POST", headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body), signal, redirect: "error" });
+      body: JSON.stringify(body), signal, redirect: "error",
+      // Bun gives up on a connection silent for 5 minutes; a long answer sends nothing until it's done (Cain 0.35.9).
+      // The seat's own deadline (signal) is the limit.
+      timeout: false } as RequestInit);
   } catch (e) {
     if (signal.aborted) throw new SeatError("timeout", "no answer before the seat's deadline");
     throw new SeatError("transient", scrub(`network: ${(e as Error).message}`, secrets));

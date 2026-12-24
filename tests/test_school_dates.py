@@ -24,9 +24,9 @@ OFFICE = "office@maple.example"
 TEACHER = "r.lane@maple.example"
 
 
-def item(what, day, time="", *, kind="event", school=True, sure=True, moved=False, cancelled=False, was=""):
+def item(what, day, time="", *, kind="event", school=True, sure=True, moved=False, cancelled=False, was="", settled=True):
     return {"what": what, "date": day, "kind": kind, "time": time, "rescheduled": moved, "address": "", "school": school,
-            "sure": sure, "cancelled": cancelled, "was": was}
+            "sure": sure, "cancelled": cancelled, "was": was, "settled": settled}
 
 
 def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain"):
@@ -226,7 +226,7 @@ def test_dates_one_to_a_line_all_go_on(s, text, items, kind):
     assert len(family(s)) == len(items) and [b for _, b in told(s)] == [["Undo these"]]
 
 
-@pytest.mark.parametrize("text, items, kind, on_, card", [       # 0.29.5: a sentence that pins its date goes on (plain)
+@pytest.mark.parametrize("text, items, kind, on_, card", [       # 0.29.13: a sentence that pins its date goes on (plain)
     (PARAGRAPH, IN_PARAGRAPH, "plain", 2, 0), (f"<div>{PARAGRAPH}</div>", IN_PARAGRAPH, "html", 2, 0),
     (NEWSLETTER, TEN, "plain", 1, 1),                           # "Picture day: Mon, Nov 2." alone has its weekday
     (CONCERT_TEXT, [CONCERT], "plain", 1, 0), (CONCERT_TEXT[:-1], [CONCERT], "plain", 1, 0),
@@ -673,8 +673,9 @@ def test_changes_in_one_email_are_one_message_for_each_kind_beside_its_new_dates
     get(s, "Maple School changes", "The play is Nov 9. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
         "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True),
         item("Hat day", "2026-11-17", moved=True), concert(cancelled=True))
-    assert family(s) == ["20261109 On: Play", *PUT]
+    assert family(s) == PUT                                         # 0.29.13: a mail with a change in it adds nothing by itself
     said = told(s)
+    assert sum("Play" in t and b == ["Apply", "Leave it"] for t, b in said) == 1
     assert len(said) == 3 and sum("Gala" in t and "Hat day" in t for t, _ in said) == 1
     assert sum("calls this off" in t for t, _ in said) == 1
 

@@ -2994,7 +2994,10 @@ def test_nothing_is_typed_into_a_session_before_its_check_passes():
     (at once the old way, which has none, as 0.11.0 ran)."""
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text(encoding="utf-8").replace("\r\n", "\n")
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
-    assert "while true" not in session and session.count("claude --permission-mode") == 1
+    assert "while true" not in session and session.count('claude "${sid[@]}" --permission-mode') == 1
+    assert session.count("--permission-mode") == 1
+    starts = [l for l in session.splitlines() if re.match(r"\s*(exec\s+)?claude\b", l)]
+    assert starts == ['claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official']
     assert "export SESSION_CHECKED=/run/cain/session-checked" in run
     for fn in ("start_his_session() {\n", "end_his_session() {\n"):
         assert run.split(fn, 1)[1].lstrip().startswith("unchecked\n"), fn
@@ -3047,7 +3050,7 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     # /pc-notice (the keeper runs as root, so being root is its key), and (Cain 0.16.0) the
     # review runner's decision card at the round cap, so Cain can't post it; and (its second round)
     # the usage guard's hold, which the link decides again before it writes root's guard log.
-    assert 'ROOT_ROUTES = new Set(["/sent", "/cards", "/check", "/reuse", "/pc-notice", "/decision", "/guard-hold"])' in auth
+    assert 'ROOT_ROUTES = new Set(["/sent", "/cards", "/check", "/reuse", "/pc-notice", "/decision", "/guard-hold", "/feed-dry", "/relay"])' in auth
     from harness import handover
     assert f'key("{handover.KEY_CONTEXT.decode()}")' in link
     assert 'toHarness("/press"' in (CAIN / "rootfs/opt/cain/link/core.ts").read_text(encoding="utf-8")

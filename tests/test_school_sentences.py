@@ -1,4 +1,4 @@
-"""0.29.5: a school date written in a plain sentence goes on Family with no tap, when that one sentence pins it; and one
+"""0.29.13: a school date written in a plain sentence goes on Family with no tap, when that one sentence pins it; and one
 called off, put off or not settled never does, whatever the reading says. On test_school_dates.py's rig; all mail is
 made up. Today is Wed Oct 21, 2026."""
 import json
@@ -66,7 +66,7 @@ TRAPS = [  # each as (text, the time read, subject), or just the text
     C + "\n\nThe fun run has been scrapped.", C + "\n\nClubs are suspended.", C + "\n\nThe trip is in doubt.", "Unconfirmed:\n" + C,
     "Provisional calendar\n\n" + C, C + "\n\nSports day, weather permitting, is in June.", C + "\n\nThe snow date is in January.",
     "The winter concert is on the eve of Thursday, Dec 10 at 6 PM.", "The winter concert is the evening prior to Thursday, Dec 10 at 6 PM.",
-    "The winter concert is the day following Thursday, Dec 10 at 6 PM.", C + " Grade 3 only.", C + " This is for Room 4.",
+    "The winter concert is the day following Thursday, Dec 10 at 6 PM.",
     # taken back anywhere in the mail
     C + "\n\nCorrection: it is on the 11th.", C + "\n\nSorry, that date is wrong.", C + " Please ignore the earlier note.",
     # a time that isn't the one read, or isn't clear
@@ -135,43 +135,88 @@ def test_the_modules_own_hard_cases_with_the_weekday_written_in():
     assert n > 30 and on_ == ["The play is Dec 11. Come early. Bring a friend. The book fair is Dec 7."]
 
 
-LIST = "Nov 2: Play\nJan 5: Winter Concert 6:00 PM%s\nNov 12: Hat day"
-IN_LIST = [item("Play", "2026-11-02"), item("Hat day", "2026-11-12"), item("Winter concert", "2027-01-05", "18:00")]
+ROWS = "Nov 2: Play\nNov 3: Fair\nDec 10: Winter Concert 6:00 PM%s\nNov 12: Hat day%s"
+IN_ROWS = [item("Play", "2026-11-02"), item("Fair", "2026-11-03"), item("Hat day", "2026-11-12"), *READ]
+ON_ITS_LINE = [" - CANCELLED", " - POSTPONED", " (TBD)", " - tentative", ", called off", " - not happening", " - to be confirmed",
+               " will not take place", " - won't take place", " - cannot go ahead", " - on hold", " is no longer on", " - OFF", " is off",
+               " - axed", ": postponement likely", " - moved, new date soon", " - rescheduled", " - replaced by a sing-along",
+               " - delayed", " - cancled", " - not yet confirmed", " - scrapped", " - suspended", " - in doubt", " - unconfirmed", " - provisional", " - date may change"]
+ELSEWHERE = ["CANCELLED", "Note: the winter concert is cancelled.", "We had to call it off.", "We are calling the concert off.",
+             "Correction: the concert is on the 17th, not the 10th.", "There will be no winter concert this year.", "The play has moved.",
+             "The fair will be a picnic instead.", "Sadly, it is cancelled.", "Unfortunately this has been postponed.",
+             "UPDATE: this event has been cancelled due to snow.", "Sorry, that date is wrong.", "Weather permitting!", "Snow date: TBD", "Update: concert is the 17th"]
+SUBJECTS = ["Winter concert off", "Concert moved", "Cancelled: winter events", "Postponed", "Correction", "No winter concert",
+            "Winter concert rescheduled", "Change of plan", "Tentative dates", "Schedule change", "Update: concert is the 17th"]
+PLAIN = ["Bring no snacks.", "No homework that night.", "No school Friday: a day off for all.", "We can't wait!", "Don't be late.",
+         "Drop off at the gym door, and kick things off with us.", "Not to be missed.", "Time off is well earned."]
 
 
-@pytest.mark.parametrize("tail, head, subject, ok", [
-    ("", "", "", True), ("", "Dates for your calendar:", "School news", True), (" - no homework", "", "", True),
-    (" - CANCELLED", "", "", False), (" - POSTPONED", "", "", False), (" (TBD)", "", "", False), (" - tentative", "", "", False),
-    (", called off", "", "", False), (" - not happening", "", "", False), (" - to be confirmed", "", "", False),
-    (" will not take place", "", "", False), (" - on hold", "", "", False), (" is no longer on", "", "", False),
-    ("", "The following events are CANCELLED:", "", False), ("", "Postponed", "", False), ("", "", "Cancelled: winter events", False)])
-def test_a_list_line_called_off_or_not_settled_asks_whatever_the_reading_says(tail, head, subject, ok):
-    """Fails on 0.29.4: only the reading's own flag kept these off Family."""
-    text = f"{head}\n{LIST % tail}".strip()
-    assert stated(text, date(2027, 1, 5), "18:00", TODAY, "Winter concert", IN_LIST, subject) is ok
+def both(text="", tail="", subject="", sep="\n\n"):
+    """What the list path and the sentence path make of the concert, and the list path of another line's date."""
+    rows = ROWS % (tail, sep + text if text else "")
+    return (stated(rows, DAY, "18:00", TODAY, "Winter concert", IN_ROWS, subject), stated(rows, date(2026, 11, 2), "", TODAY, "Play", IN_ROWS, subject),
+            bool(plain(f"{C[:-1]}{tail}.{sep}{text}", DAY, "18:00", TODAY, "Winter concert", READ, subject)))
 
 
-@pytest.mark.parametrize("under", ["CANCELLED", "Postponed until spring", "(tentative)", "This one is delayed.", "Snow date: TBD"])
-def test_a_list_line_with_a_called_off_line_under_it_asks(under):
-    """Fails at 4da727c2: three dated lines in a row made the list, and the line under was never read."""
-    rows, read = "Nov 2: Play\nNov 3: Fair\nJan 5: Winter Concert 6:00 PM\n%sNov 12: Hat day", [*IN_LIST, item("Fair", "2026-11-03")]
-    assert stated(rows % "", date(2027, 1, 5), "18:00", TODAY, "Winter concert", read)
-    assert not stated(rows % f"{under}\n", date(2027, 1, 5), "18:00", TODAY, "Winter concert", read)
+def test_any_sign_of_a_change_anywhere_and_every_date_in_the_mail_asks():
+    """One test for the whole mail, subject included (doubt), on both paths. Fails before it: on 0.29.4 nothing but the
+    reading's own flag kept " - CANCELLED" off Family, and the wordings after it came through one by one."""
+    assert both() == (True, True, True)
+    assert [x for x in ON_ITS_LINE if any(both(tail=x))] == []
+    assert [x for x in ELSEWHERE if any(both(x)) or any(both(x, sep="\n")) or any(both(x.upper()))] == []
+    assert [x for x in SUBJECTS if any(both(subject=x))] == []
+    assert stated(f"Cancelled events\n{ROWS % ('', '')}", DAY, "18:00", TODAY, "Winter concert", IN_ROWS) is False
+    assert [x for x in PLAIN if not all(both(x))] == [] and both(tail=" - no homework")[:2] == (True, True)
+    no_school = "Nov 2: Play\nNov 3: Fair\nDec 10: No school\nNov 12: Hat day"
+    assert stated(no_school, DAY, "", TODAY, "No school", [*IN_ROWS[:3], item("No school", "2026-12-10")])
 
 
 @pytest.mark.parametrize("text", [CONCERT_TEXT + " Sadly, it is cancelled.", CONCERT_TEXT + " Unfortunately this has been postponed.",
                                   "CANCELLED\n" + CONCERT_TEXT, "Cancelled events\n" + CONCERT_TEXT, "Tentative dates\n" + CONCERT_TEXT,
-                                  CONCERT_TEXT + "\n\nSee you there.\n\nUPDATE: this event has been cancelled due to snow."])
+                                  CONCERT_TEXT + "\n\nSee you there.\n\nUPDATE: this event has been cancelled due to snow.",
+                                  CONCERT_TEXT + "\n\nWe are calling the bake sale off."])
 def test_a_sentence_in_a_mail_that_calls_anything_off_gets_a_card(s, text):
-    """Fails at 4da727c2: the reading missed the cancellation, and the concert went on Family with no tap."""
     get(s, "Maple School news", text, CONCERT, running=True)
     assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
-def test_a_cancelled_line_the_reading_missed_gets_a_card(s):
-    get(s, "School news", LIST % " - CANCELLED", *IN_LIST)
-    assert family(s) == ["20261102 On: Play", "20261112 On: Hat day"]
-    assert sorted(b for _, b in told(s)) == [["Apply", "Leave it"], ["Undo these"]]
+@pytest.mark.parametrize("tail, subject", [(" - CANCELLED", "School news"), (" - OFF", "School news"), ("", "Hat day moved")])
+def test_a_list_in_a_mail_that_calls_anything_off_adds_nothing_without_a_tap(s, tail, subject):
+    rows = "Nov 2: Play\nJan 5: Winter Concert 6:00 PM%s\nNov 12: Hat day" % tail
+    get(s, subject, rows, item("Play", "2026-11-02"), item("Hat day", "2026-11-12"), item("Winter concert", "2027-01-05", "18:00"))
+    assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
+
+
+HTML = "<html><head>%s</head><body><p>Nov 2: Play</p><p>Nov 3: Fair</p><p>%s</p><p>Nov 12: Hat day</p></body></html>"
+ROW, IN_HTML = "Dec 10: Winter Concert 6:30 PM", [item("Play", "2026-11-02"), item("Fair", "2026-11-03"), item("Hat day", "2026-11-12")]
+
+
+@pytest.mark.parametrize("head, row, on_", [
+    ("", ROW, 4), ("<style>.old { text-decoration: line-through }</style>", ROW, 0),      # a sheet that only names it asks too
+    ("<style>.x{text-decoration:line-through}</style>", f"<span class='x'>{ROW}</span>", 0),
+    ("", f"<s>{ROW}</s>", 0), ("", f"<S class='x'>{ROW}</S>", 0), ("", f"<strike>{ROW}</strike>", 0), ("", f"<del>{ROW}</del>", 0),
+    ("", f"<span style='color:red; text-decoration: line-through'>{ROW}</span>", 0),
+    ("", f'{ROW} <span STYLE="text-decoration:line-through">Nov 30: Art show</span>', 0)])
+def test_a_mail_with_anything_struck_through_adds_nothing_without_a_tap(s, head, row, on_):
+    """The tags are dropped before the mail is read, so a struck date reads as a live one. Fails before 0.29.13's last fix."""
+    get(s, "Maple School news", HTML % (head, row), *IN_HTML, CONCERT, kind="html")
+    assert len(family(s)) == on_ and {tuple(b) for _, b in told(s)} == {("Undo these",) if on_ else ("Apply", "Leave it")}
+
+
+@pytest.mark.parametrize("settled, on_", [(True, 1), (False, 0), (None, 0), ("true", 0), ("missing", 0)])
+def test_the_reading_must_say_the_date_is_settled_too(s, settled, on_):
+    read = {k: v for k, v in item("Winter concert", "2026-12-10", "18:30", settled=settled).items() if settled != "missing" or k != "settled"}
+    get(s, "Maple School news", CONCERT_TEXT, read, running=True)
+    assert len(family(s)) == on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
+
+
+def test_a_date_the_reading_limits_to_another_class_gets_a_card(s):
+    """The reader is told a date for another grade, class or school isn't settled; one it marks so asks."""
+    from harness.mail_dates import SYSTEM, output_schema
+    assert "limits it to a grade, class or school that isn't clearly the children's own" in SYSTEM
+    assert "settled" in output_schema()["properties"]["output"]["properties"]["items"]["items"]["required"]
+    get(s, "Maple School news", CONCERT_TEXT + " Grade 3 only.", item("Winter concert", "2026-12-10", "18:30", settled=False), running=True)
+    assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
 def test_a_sentence_goes_on_with_one_line_and_an_undo(s):
@@ -201,9 +246,9 @@ def test_a_date_an_earlier_mail_put_on_is_not_put_on_twice(s):
 
 @pytest.mark.parametrize("frm, senders, direct", [
     ("office@oakschool.example", "oakschool.example", True),                 # a school's own domain
-    ("oak@parentsquare.com", "parentsquare.com, maple@parentsquare.com", False),    # a platform many schools send from
-    ("oak@mail.parentsquare.com", "parentsquare.com, mail.parentsquare.com", False),
-    ("oak@parentsquare.com", "oak@parentsquare.com", True)])
+    ("oak@parentsquare.example", "parentsquare.example, maple@parentsquare.example", False),    # a platform many schools send from
+    ("oak@mail.parentsquare.example", "parentsquare.example, mail.parentsquare.example", False),
+    ("oak@parentsquare.example", "oak@parentsquare.example", True)])
 def test_a_shared_platform_address_adds_nothing_without_a_tap_unless_it_is_listed_exactly(s, frm, senders, direct):
     (s.data / "options.json").write_text(json.dumps({"school_senders": senders}))
     get(s, "Oak School news", CONCERT_TEXT, CONCERT, frm=frm, running=True)

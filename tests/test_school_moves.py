@@ -1,4 +1,4 @@
-"""0.29.5: a school's own mail that moves or calls off a date on Family gets one card, and one tap does it.
+"""0.29.13: a school's own mail that moves or calls off a date on Family gets one card, and one tap does it.
 On test_school_dates.py's rig, with calendar_change.py really writing and undoing (Cain in front, as shipped)."""
 import json
 
@@ -177,7 +177,7 @@ def put(h, frm, *more):
 
 @pytest.mark.parametrize("ok, first, frm, when", [
     (0, TEACHER, "k.moss@maple.example", ""), (1, TEACHER, "k.moss@maple.example", " on Nov 20"), (1, TEACHER, TEACHER, ""),
-    (0, "r.lane@gmail.com", "k.moss@gmail.com", " on Nov 20"), (1, "r.lane@gmail.com", "r.lane@gmail.com", "")])
+    (0, "r.lane@gmail.example", "k.moss@gmail.example", " on Nov 20"), (1, "r.lane@gmail.example", "r.lane@gmail.example", "")])
 def test_another_address_needs_the_schools_own_domain_and_the_day_written(h, ok, first, frm, when):
     put(h, first, "tapped")
     assert (KEPT not in news(h, f"Our farm trip{when} is cancelled.", item("Farm trip", "2026-11-20", cancelled=True), frm=frm)[0]) == ok

@@ -12,6 +12,7 @@
 // a pipe, too big, unreadable) gets a fixed line, and the start goes on.
 //   bun signin-facts.ts     prints the line; exits 0, or 3 with its fixed failure line (FAILED), which
 //                           the run script logs as its warning
+//   bun signin-facts.ts state <config folder>   prints signinState of the file there, for the probe
 import { closeSync, constants as C, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
@@ -103,6 +104,27 @@ export function signinFacts(env: Record<string, string | undefined>, now = Date.
   return parts.join("; ");
 }
 
+// Whether the file holds a sign-in that can still work (probe/core.ts signedOut): "ok" it does; "out" it doesn't: no file,
+// no tokens in it, or every time in it past; "unread" it couldn't be read, or isn't whole JSON (perhaps caught half
+// written): nothing is known. A renewal with no limit given renews itself.
+export type SigninState = "ok" | "out" | "unread";
+export function signinState(dir: string, now = Date.now(), read: (f: string) => Got = (f) => readSignin(f)): SigninState {
+  const got = read(join(dir, SIGNIN_FILE));
+  if (!got.ok) return got.why === "missing" ? "out" : "unread";
+  let o: any;
+  try { o = JSON.parse(got.raw.toString("utf8"))?.claudeAiOauth; } catch { return "unread"; }
+  const works = (token: unknown, end: unknown) => !!token && (ms(end) ?? Infinity) > now;
+  return works(o?.accessToken, o?.expiresAt) || works(o?.refreshToken, o?.refreshTokenExpiresAt) ? "ok" : "out";
+}
+
+// When that sign-in ends (epoch seconds): its renewal's end, else the access's. 0: not known.
+export function signinEnd(dir: string, read: (f: string) => Got = (f) => readSignin(f)): number {
+  try {
+    const got = read(join(dir, SIGNIN_FILE)), o = got.ok ? JSON.parse(got.raw.toString("utf8")).claudeAiOauth : {};
+    return Math.floor((ms(o.refreshToken ? o.refreshTokenExpiresAt : o.expiresAt) ?? 0) / 1000);
+  } catch { return 0; }
+}
+
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).
 export const FAILED = "his sign-in at this start: couldn't be looked at";
 
@@ -114,4 +136,6 @@ export function factsMain(env: Record<string, string | undefined>, print: (l: st
   return rc;
 }
 
+if (import.meta.main && process.argv[2] === "state") { console.log(signinState(process.argv[3] ?? "")); process.exit(0); }
+if (import.meta.main && process.argv[2] === "end") { console.log(signinEnd(process.argv[3] ?? "")); process.exit(0); }
 if (import.meta.main) process.exit(factsMain(process.env));

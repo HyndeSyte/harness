@@ -173,8 +173,7 @@ def _list(parts: list[tuple[str, bool]], i: int) -> int:
 
 def _accounted(part: str, day: date, what: str, others, loose: bool = False) -> bool:
     """Whether each day here is `day`, or one of the `others` read from the email, named without this one. A
-    weekday, month or number left over, or a range or count, is nobody's. `loose` (plain, a sentence by the date's own):
-    this day's own weekday and month are fine, and so are "week" and a plural like "Thursdays"."""
+    weekday, month or number left over, or a range or count, is nobody's. `loose`: its own are fine."""
     names, days = mail_dates._names, [day] * loose
     mine, words = names(what), names(part)
     hits = list(_DATE.finditer(part))
@@ -201,17 +200,16 @@ def stated(text: str, day: date, at: str, today: date, what: str = "", others=()
     line with its words and its time (or, on a line with no time, none)."""
     parts = [(" ".join(_undotted(subject).split()), None)] * bool(subject) + _parts(text)
     dated, names, hits = [i for i, (p, _) in enumerate(parts) if _DATE.search(p)], mail_dates._names, []
+    if doubt(subject, text, what, others):
+        return False
     for i in dated:
         part, row = parts[i]
         own = [m for m in _DATE.finditer(part) if _is(m, day)]
         if not own:
             continue
-        head = next((p for p, _ in reversed(parts[:i]) if p and not _DATE.search(p)), "")      # the line over its list
         if row is False or row and _list(parts, i) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
             return False
         a, b = max((j for j in dated if j < i), default=0), min((j for j in dated if j > i), default=len(parts))
-        if _NOT_ON.search(" ".join([subject, head, *(p for p, _ in parts[i:b])])):    # 0.29.5: called off there, or on the
-            return False                                                             # lines under it, whatever the reading says
         if any(_OPEN.search(part[:m.start()]) for m in own) or not all(
                 _accounted(p, day, what, others) for j, (p, _) in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
             return False
@@ -229,7 +227,7 @@ def listed(option, sender: str) -> tuple[bool, int]:
 
 
 def shown(m, what: str, day: date, at: str, today: date, others) -> bool | str:
-    """Everything the email itself must show: true, or "day" when only its day is shown (plain)."""
+    """Everything the email itself must show; "day" when only its day is (plain)."""
     args = m.lines, day, at, today, what, others, m.subject
     return bool(m.proven and m.proven == mail_dates.sender_of(m.sender) and not _PASSED_ON.match(m.subject)
                 and not m.cut and not _QUOTED.search(m.text) and not _ODD_TITLE.search(what)) and (
@@ -239,9 +237,6 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool | str:
 # A change is told of one thing only in words listed here: any other may narrow it ("for Room 4", "rehearsal", "if").
 _OFF = r"(?:cancell?(?:ed|ing|ation)?|postponed?|called off|on hold|put off)\b"
 _CHANGE = rf"(?:(?:moved?(?: up)?|moving|changed|rescheduled?|switched|pushed(?: back)?|shifted|bumped|now|instead)\b|{_OFF})"
-# 0.29.5: called off, put off or not settled, whatever the reading says: never on with no tap (stated, plain).
-_NOT_ON = re.compile(rf"(?i)\b(?:{_OFF}|tentative\w*|tb[adc]\b|to be (?:decided|determined|confirmed|announced)|delayed|"
-                     r"scrapped|suspended|in doubt|unconfirmed|provisional\w*|weather (?:allowing|permitting)|snow date|no longer|(?:not|n['\u2019]t|never) (?:be )?(?:happen|tak|go|meet|held|on\b))")
 _NEARBY = rf"(?:today|tonight|tomorrow|{_WEEKDAY[:-2]})\b"
 _KNOWN = (rf"(?:{_CHANGE}|{_NEARBY}|(?:qn|qq|the|an?|our|this|that|to|for|of|on|by|from|at|in|and|is|are|was|were|will|be|been|"
           r"has|have|had|must|we|its?|originally|previously|scheduled|planned|set|held|due|because|snow|storm|ice|weather|"
@@ -294,12 +289,35 @@ def _on(m, day: str) -> bool:
     return _is(m, day) and (not m[1] or m[1].lower()[:3] == f"{day:%a}".lower())
 
 
-# 0.29.5, a date in a sentence. What leaves it unsure; what is no word (a link, a star, the dot of "St."); a bullet's
-# wrapped line; and a start that only its end gives a half ("2 to 3pm").
-_UNSURE = re.compile(rf"(?i)\b(?:no|not|never|nor|if|unless|whether|or|may|might|maybe|could|should|would|hop\w+ to|"
-                     rf"tb[adc]|tentative\w*|probably|possibly|likely|rain|make[- ]?up|confirm\w*|was|were|except|but|"
-                     rf"originally|previously|off|chang\w+|pending|provid\w+|assuming|permitting|depend\w+|subject to|think|expect\w*|"
-                     rf"plan\w*|aim\w*|hopefully|{_CHANGE})\b|n['\u2019]t\b|\?")
+# 0.29.13: any sign in a mail of a date off, moved, corrected or open. The net under the reading: wide on purpose.
+_DOUBT = re.compile(
+    r"(?i)(?:\b(?:not|never|cannot)|n['\u2019]t) (?:be |yet )?(?:tak\w+ place|happen|held|go(?:ing)? ahead|going|meet|run|confirmed|on\b|"
+    r"this year)|\b(?:update:|(?:canc|postpon|reschedul|replac|revis|suspend|tentative|provisional)\w*|(?:moved?|moving|changed|"
+    r"chang\w+ (?:of |the |in )?(?:date|day|time|plan)|(?:date|day|time|plan|schedule)s? (?:\w+ )?chang\w+|switched|pushed|shifted|bumped|instead|off|on hold|axed|nixed|scrapped|shelved|deferred|withdrawn|abandoned|"
+    r"delay(?:ed|s)?|typo|tb[adc]|pending|unconfirmed|in doubt|new date|should read|snow date|no longer|"
+    r"to be (?:decided|determined|confirmed|announced)|weather (?:allowing|permitting))\b)")
+_NOT_OFF = (r"(?i)\b(?:days?|time|(?:drop|kick|pick)\w*(?: \w+)?|\d+%?)[ -]off\b|"
+            r"\boff[ -](?:campus|site|to|of|from|limits)\b|\b(?:(?:make|test|quiz|homework) corrections|(?:is|are) on (?!hold))\b")
+
+
+def doubt(subject: str, text: str, what: str = "", others=()) -> bool:
+    """Whether anything in the mail says a date is off, moved, corrected or open, or that there is "no" event it reads."""
+    names, mail = mail_dates._names, re.sub(_NOT_OFF, " ", " ".join(f"{subject} . {text}".split()))
+    read = [n for x in [what, *(str(x.get("what")) for x in others if isinstance(x, dict))] if x[:3].lower() != "no " and (n := names(x))]
+    return bool(_DOUBT.search(mail) or _TAKEN_BACK.search(mail)) or any(
+        n <= names(m[1]) for m in re.finditer(r"(?i)\bno((?: \w+){1,4})", mail) for n in read)
+
+
+def struck(raw: bytes) -> bool:
+    """Whether its HTML strikes anything through: text_of drops the tags, so the mail asks."""
+    return any(p.get_content_type() == "text/html" and re.search(
+        rb"(?i)<(?:s|strike|del)\b|line-through", p.get_payload(decode=True) or b"")
+        for p in (imip._read(raw) or ()) and imip._read(raw).walk())
+
+
+_UNSURE = re.compile(r"(?i)\b(?:no|not|never|nor|if|unless|whether|or|may|might|maybe|could|should|would|hop\w+ to|"
+                     r"probably|possibly|likely|rain|make[- ]?up|confirm\w*|was|were|except|but|originally|previously|"
+                     r"provid\w+|assuming|depend\w+|subject to|think|expect\w*|plan\w*|aim\w*|hopefully|now)\b|n['\u2019]t\b|\?")
 _NO_WORD = re.compile(r"<?https?://[^\s>]+>?(?:[ \t]*\n)?|(?<=\S)\*+|\*+(?=\S)|"
                       r"(?<=\b[A-Z][a-z])\.(?= )|(?<=\b[A-Z][a-z]{2})\.(?= )")
 _WRAPPED = re.compile(r"(?<=\S)[ \t]*\n[ \t]+(?![-*\u2022]\s|\d{1,2}[.)]\s)(?=\S)")
@@ -307,15 +325,10 @@ _HALF = re.compile(r"(?i)(?<![\w:/.$#])(\d{1,2})(?= ?(?:[-\u2013]|to) ?\d{1,2}(?
 
 
 def plain(text: str, day: date, at: str, today: date, what: str, others=(), subject: str = "") -> str:
-    """A date in a sentence (DOCS.md has the whole rule): "time" when exactly one sentence writes this day (with no year
-    it's near) as its one date, the right weekday beside it, with the item's words and none of another's, its time the
-    earliest there (or none there and none read), and nothing unsure, open or left over, in it, in a line that reads
-    on into it or in the heading over it; no other sentence that names it has another day or a change; and what comes
-    after it, to the next date or its paragraph's end, gives no other day and no doubt of when. "day": all that, but
-    its time isn't in the sentence."""
+    """A date that exactly one sentence pins (DOCS.md has the rule): "time", or "day" when its time isn't in it."""
     names, hits = mail_dates._names, []
     mine = names(what)
-    if not mine or (_NOT_ON.search(f"{subject}\n{text}") or _TAKEN_BACK.search(f"{subject}\n{text}")):   # anywhere in it
+    if not mine or doubt(subject, text, what, others):
         return ""
     text = _HALF.sub(r"\1:00", _WRAPPED.sub(" ", _NO_WORD.sub("", text)))
     parts = [" ".join(_undotted(subject).split()), "", *_sentences(text)]
@@ -323,14 +336,14 @@ def plain(text: str, day: date, at: str, today: date, what: str, others=(), subj
     def rest(p):
         return " ".join(w for w in _DATE.sub(" ", p).split() if not names(w) & mine)
 
-    def on(a, b):                              # a line with no stop may read on into the next, unless that's a bullet
+    def on(a, b):
         return a[-1:] not in ".!?" and not re.match(r"[-*\u2022] ", b)
     for i, p in enumerate(parts):
         dates = list(_DATE.finditer(p))
         own = [m for m in dates if _is(m, day)]
         if not mine <= names(p):
             continue
-        if len(own) < len(dates) or re.search(rf"(?i)\b{_CHANGE}", rest(p)):
+        if len(own) < len(dates) or re.search(r"(?i)\bnow\b", rest(p)):
             return ""
         if not own or not i:
             if not _accounted(p, day, what, others, True) or re.search("(?i)" + _SPANS, rest(p)):
@@ -349,14 +362,13 @@ def plain(text: str, day: date, at: str, today: date, what: str, others=(), subj
             return ""
         for k, q in enumerate(parts[i + 1:]):
             if not q:
-                if _GOES_ON.match(next(filter(None, parts[i + 2 + k:]), "")):      # the next paragraph says more of it
+                if _GOES_ON.match(next(filter(None, parts[i + 2 + k:]), "")):
                     continue
                 break
             refers = q[:1].islower() or _GOES_ON.match(q) or mine <= names(q)
             when = re.search(rf"(?i)\b(?:{_WEEKDAY}|(?:time|date)\b)", q) or _CLOCK.search(q) or not k and on(p, q)
-            loose = not refers and len(q.split()) > 4            # a few words alone say more of it: "Open all week."
-            if not _accounted(q, day, what, others, loose) or (refers or when) and _UNSURE.search(q) or re.search(
-                    r"(?i)\bonly\b|\bfor (?:room|grade|class|year)s?\b", q):          # narrowed to some of them
+            loose = not refers and len(q.split()) > 4
+            if not _accounted(q, day, what, others, loose) or (refers or when) and _UNSURE.search(q):
                 return ""
             if _DATE.search(q):
                 break
@@ -521,7 +533,7 @@ class SchoolDates:
                 "This address isn't in school_senders. Apply puts these dates on Family and trusts no one. A school's "
                 "dates go on by themselves once its address is in the list; any other sender asks every time")
         with self.ledger.tx() as db:
-            for row in rows if go else []:              # with only its day shown (plain), it goes on with no time
+            for row in rows if go else []:
                 day = {"told": "school_day", "at": ""} if row["shown"] == "day" else {"told": "school_added"}
                 self._set(row["key"], db, state="fam_add", batch=mail, told_batch=mail, wrote_at=iso(now), **day)
             for row in ask:
@@ -645,7 +657,7 @@ class SchoolDates:
                 "same": moved and day == new and row["at"] in (None, "", at)}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
-        """0.29.5: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
+        """0.29.13: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
         with its receipt and Undo. The rest, to be said."""
         family = self._family() if self.change and any(r["shown"].get("says") for r in rows) else []
         left, done, now = [], set(), self.ledger.now()

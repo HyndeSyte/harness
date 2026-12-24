@@ -608,6 +608,15 @@ export const BACKOFF_S = [60, 300, 1_500];
 export function retryLimit(kind: ErrorKind): number {
   return kind === "transient" || kind === "timeout" ? BACKOFF_S.length : kind === "bad_output" || kind === "quota" ? 1 : 0;
 }
+// Cain 0.35.9: how many calls of one seat may cost money for nothing (timed out, unusable, cut off): the first and the
+// three retries above. One the service refused isn't counted; a server error after a minute is.
+export const PAID_TRIES = BACKOFF_S.length + 1;
+export const outOfTries = (s: Pick<SeatRun, "paid_tries">) => (s.paid_tries ?? 0) >= PAID_TRIES;
+// An outside judge that didn't answer and has no try left: a consequential review can't get its two any more.
+export const judgeOut = (r: Pick<Review, "seats">) => r.seats.some((s) => JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && outOfTries(s));
+export function mayCost(err: { kind: ErrorKind; message: string }, tookS: number): boolean {
+  return !/^HTTP [1-4]/.test(err.message) && (err.kind === "timeout" || err.kind === "bad_output" || tookS >= 60);
+}
 export function backoffMs(attempt: number, rand = Math.random): number {
   const s = BACKOFF_S[Math.min(attempt - 1, BACKOFF_S.length - 1)];
   return Math.round(s * 1000 * (0.8 + 0.4 * rand()));
@@ -631,6 +640,7 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
   if (kind === "cap") return detail.includes("per-review") ? "over the per-review cost limit; shorten the brief or raise review_limit_usd" : `the monthly cap for ${LABEL[seat]} is reached; raise ${seat === "claude" ? "anthropic" : seat}_monthly_usd in the add-on's options if wanted`;
   if (kind === "quota") return "rate limited; it is retried on its own";
   if (kind === "bad_output") return "answered in the wrong shape twice; retried next time, logged for a build session if it repeats";
+  if (kind === "timeout") return `no answer in time; tried again on its own, ${PAID_TRIES} times at most`;
   if (kind === "refused") return "the request was refused as malformed; logged for a build session";
   return "a network or service error; retried on its own";
 }
@@ -678,6 +688,8 @@ export type SeatRun = {
   model?: string; attempts: number; next_at?: string; started_at?: string; finished_at?: string;
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
+  // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
+  tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
 };
 export type ReviewStatus = "queued" | "running" | "waiting for seats" | "done" | "incomplete" | "blocked: privacy";
 export type Review = {
@@ -685,6 +697,7 @@ export type Review = {
   status: ReviewStatus; consequential: boolean; needs_facts: boolean; topic: string;
   seats: SeatRun[]; cost_usd: number; wait_until?: string; finished_at?: string;
   blocked_why?: string[]; record_dir?: string; recorded?: boolean; relayed?: boolean; id_private?: boolean;
+  wait_told?: string;                // Cain 0.35.9: when Cain was told it still waits (waitLine)
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
@@ -852,6 +865,7 @@ export function resultJson(r: Review): string {
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
       provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, attempts: s.attempts,
+      tries: s.tries,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
   };
@@ -881,6 +895,37 @@ export function recordRequest(r: Review): { id: string; from: "cain"; kind: "cha
   };
 }
 
+const CHOICES = "Your choices, by his review rule: act on the answers there are and send the next round if one is left (it counts), or leave the change held. A stand-in never makes up the missing seat.";
+// Cain 0.35.9: the one line he hears when a review still has no full answer (runner.ts WAIT_TELL_MS). Fixed words only.
+// Round 1 of its review: a time zone that can't be read gives UTC, named, instead of throwing (RangeError).
+export function clockTime(at: string, tz: string): string {
+  const d = new Date(at), o = { hour: "numeric", minute: "2-digit" } as const;
+  try { return d.toLocaleTimeString("en-US", { ...o, timeZone: tz }); } catch { return `${d.toLocaleTimeString("en-US", { ...o, timeZone: "UTC" })} UTC`; }
+}
+// Round 2 of its review: held maps each seat a cost limit holds now (by key) to its fix, as the runner's own check before a
+// send finds it (runner.ts heldByCap); with none given, a seat whose last error was a cost limit counts.
+export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, string>): string {
+  const time = (at: string) => clockTime(at, tz);
+  const capped = held ?? new Map(r.seats.filter((s) => s.error?.kind === "cap").map((s) => [s.key, s.error!.fix]));
+  const waits = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
+  const say = (s: SeatRun) => {
+    const fix = capped.get(s.key) ?? s.error?.fix;
+    return `${seatName(s)} (${capped.has(s.key) ? "cap" : s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${fix ? `: ${fix}` : ""}`;
+  };
+  const hold = waits.filter((s) => capped.has(s.key)), rest = waits.filter((s) => !capped.has(s.key));
+  const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
+  const again = "Don't send it again under a new id: that spends a round.";
+  const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
+  // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
+  if (hold.length && !rest.length)
+    return `Review ${shownId(r)} is held by a cost limit, as set: ${hold.map(say).join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
+  const which = rest.length ? `It waits on ${rest.map(say).join("; ")}.` : "No seat can be named as the one it waits on; the App's log says why.";
+  // Round 2: some seats held by a cost limit and some not: the held ones are said as held, and the fix-it choice is the others'.
+  if (hold.length)
+    return `Review ${shownId(r)} still has no full answer. ${which} Held by a cost limit, as set: ${hold.map(say).join("; ")}; that goes on by itself once the limit allows. Your choices for ${rest.map(seatName).join(" and ")}: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his or he wants the limit raised.`;
+  return `Review ${shownId(r)} still has no full answer. ${which} Your choices: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his.`;
+}
+
 // The line Cain hears. Built from a template: ids, counts, seat names, states and
 // fixed fix texts only; no model text ever goes into it. A review that's done ends with the
 // Reviewed line he says as it is when he reports the work (the gate refuses any other).
@@ -894,11 +939,11 @@ export function relayLine(r: Review): string {
     .filter(([, n]) => n > 0).map(([v, n]) => `${n} ${human(v)}`).join(", ");
   const who = done.map((s) => (s.stands_in_for ? `Claude for ${LABEL[s.stands_in_for]} (substituted)` : LABEL[s.seat])).join(", ");
   const down = r.seats.filter((s) => (s.state === "failed" || s.state === "substituted" || s.state === "blocked") && s.error)
-    .map((s) => `${seatName(s)} ${s.state === "substituted" ? "was down" : "failed"} (${s.error!.kind}): ${s.error!.fix}`);
+    .map((s) => `${seatName(s)} ${s.state === "substituted" ? "was down" : "failed"} (${s.error!.kind})${s.attempts > 1 ? ` after ${s.attempts} tries` : ""}: ${s.error!.fix}`);
   const where = `Verdicts in reviews/${recordDir(r)}/verdicts.md.`;
   const head = r.status === "incomplete"
     ? (r.consequential
-      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} within a day, so the decision waits.`
+      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
       : `Review ${shownId(r)} incomplete: no seat answered.`)
     : `Review ${shownId(r)} done: ${tally || "no verdicts"}${who ? ` (${who})` : ""}.`;
   const line = sayLine(r);
@@ -916,9 +961,9 @@ export function roundLine(r: Review): string | null {
   const g = grantedNote(r);
   const of = r.cap ? ` of ${r.cap}${g ? `, ${g},` : ""}` : "";
   const kind = r.round_kind === "fixes" ? "fix-only" : "full";
-  // Round 2: a round that ended with no seat answering is lost, and still counts.
-  if (r.status === "incomplete" && !r.seats.some((s) => s.state === "done"))
-    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: no seat answered, so it has no result. It still counts.`;
+  // Round 2: a round that ended incomplete is lost, and still counts.
+  if (r.status === "incomplete")
+    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: ${r.seats.some((s) => s.state === "done") ? "it didn't get both outside answers" : "no seat answered"}, so it has no result. It still counts.`;
   if (r.round_kind !== "fixes") return `Round ${r.round}${of} for ${r.change} (${kind}).`;
   const n = seriousLeft(r).length;
   return `Round ${r.round}${of} for ${r.change} (${kind}): ${n} serious finding${n === 1 ? "" : "s"} left.`;

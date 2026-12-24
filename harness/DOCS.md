@@ -1549,7 +1549,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   with no sentence end (. ! ?) in it, one of at least three dated lines of the same list, side by side in one list
   or one table (blank lines between them are fine; any other line between them ends the list, a heading or a
   line of a paragraph included; the subject line doesn't count). A date in a sentence goes by the sentence rule
-  below (0.29.5), and asks when the list has it too. A line that reads on asks: one ending in a comma, "and", "the" or a word like "in", or with
+  below (0.29.13), and asks when the list has it too. A line that reads on asks: one ending in a comma, "and", "the" or a word like "in", or with
   a word that spans days ("open", "close", "run", "end", "begin" and "start", with or without an "s", "kicks off",
   "on display", "comes down", "last day", "through", "until"); it's read with the line after it as running text,
   however long it is. A dated line is running text too when the line before it has no date and reads on into it
@@ -1560,12 +1560,23 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   named there. A day nobody accounts for, a weekday, month or number that isn't that day's, or a range or count of
   days there ("all week", "three days", "through Friday", "daily") asks. So do a day after "from", "after" or
   "now", "every Monday", and a date with no year more than 180 days off.
-- From 0.29.5 a list line never goes on when it, the line over its list or the subject says the date is called
-  off, put off or not settled ("cancelled", "postponed", "called off", "on hold", "tentative", "TBD", "to be
-  confirmed", "no longer", "not happening", "delayed", "scrapped", "suspended", "in doubt", "unconfirmed",
-  "provisional", "weather permitting", "snow date"), whatever the reading says of it. Lines with no date under
-  it, down to the next dated line, count as its own. It gets its card.
-- Or (0.29.5) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
+- From 0.29.13 no date in an email goes on by itself when anything in that email, its subject included, is a sign
+  that a date is off, moved, corrected or not settled, whatever the reading says and whichever event it is about.
+  Every date in it gets its card. The signs: cancel, postpone, reschedule, replace, revise, suspend, delay,
+  tentative, provisional (any ending); moved, changed, a date, day, time or plan changing, switched, pushed,
+  shifted, bumped, instead; "off" (but not day off, time off, drop off, kick off, off campus, off to and the
+  like); on hold, axed, nixed, scrapped, shelved, deferred, withdrawn, abandoned; "not", "won't", "never" or
+  "cannot" before take place, happen, be held, go ahead, run, confirmed or "this year"; no longer, TBD, pending,
+  unconfirmed, in doubt, to be confirmed, new date, should read, typo, snow date, weather permitting; a word
+  that takes something back (correction, wrong, mistake, ignore, after all, still on); and "no" before the name
+  of an event the email has ("no winter concert"). "No homework", "no school" and "bring no snacks" are fine.
+  A heading "Update:" counts too.
+- The reading has to agree: it marks each date as settled only when nothing in the email calls it off, moves,
+  strikes out, corrects or leaves it open, or limits it to a grade, class or school that isn't clearly the
+  children's own. A date it doesn't mark so asks, and so does one the words above catch.
+- An email with any words struck through (HTML `<s>`, `<strike>`, `<del>`, or "line-through" anywhere in its styles)
+  adds nothing by itself: the strike is lost when the email is read as text.
+- Or (0.29.13) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
   with the weekday written beside it and right for that date ("Thursday, December 10"; a date with no weekday
   asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
   writes, with AM or PM or as "2 to 3pm" (when the event has no time, the sentence has none); and it has no
@@ -1579,9 +1590,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   paragraph (and into the next paragraph when that starts with "It", "This" or "They"), give no other date,
   weekday, month or "the 12th", no "daily", "through" or the like, and no doubt in one that speaks of a time, a
   date or a weekday. A link doesn't count as words, and a bullet's wrapped lines are read as one. Exactly one
-  sentence may do all this, and no sentence after it narrows it ("Grade 3 only.", "for Room 4"). One of the
-  called-off words above anywhere in the email or its subject, about this event or any other, and every sentence
-  date in it asks. Anything else asks, as before.
+  sentence may do all this. The rule above on signs of a change holds for a sentence too. Anything else asks, as before.
 - When such a sentence has the day but not the time, and the time is somewhere else in the email, the event goes
   on for the whole day with no time, and its line says "for the whole day, as its time wasn't clear". A card for
   the same date (an unlisted sender, or over the caps) still shows the time that was read.
