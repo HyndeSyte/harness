@@ -26,7 +26,7 @@ from .discord_api import DiscordAPI, DiscordTransport
 from .cain_relay import CainLink
 from .discord_chat import LinkChat
 from .discord_keeper import DiscordKeeper, KeeperStore
-from . import commands, handover, inputs, outward, report, scrub, watch
+from . import commands, handover, inputs, outward, report, scrub, watch, words_match
 from .engines import AnthropicEngine, OpenAIEngine
 from .family_add import FamilyAdd
 from .family_copy import AHEAD_DAYS, FamilyCopy, name_from_options
@@ -216,6 +216,14 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: mail_engine, on_fn=lambda: mail_judge_on(data_dir),
                                 tz=base.timezone, budget_ok=lambda provider: controller._budget_ok(provider)))
+    # The cold read before a change runs with no card (words_match.py): the pinned Opus, a short answer, its own
+    # worker, so its 8 seconds never wait behind another call.
+    controller.words_match = words_match.Reader(
+        ledger, ThreadPoolExecutor(max_workers=2, thread_name_prefix="words-match"),
+        lambda: AnthropicEngine(words_match.SPEC, lambda: vault.get("anthropic_api_key"), transport,
+                                effort=words_match.EFFORT))
+    if controller.runner is not None:
+        controller.runner.words_match = controller.words_match
     # An input that stops is told: what only he can fix at once, anything else after six hours,
     # and the digest names each one down. Only what's set up is watched: mail once its password is
     # in (whatever the feeds say today), and the sorting of Family events only when its judgments

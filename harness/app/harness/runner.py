@@ -158,6 +158,7 @@ class Runner:
                  calendar_change=None):
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.calendar_change = calendar_change   # calendar_change.CalendarChange, or None
+        self.words_match = None            # words_match.Reader: the cold read before a no-card change, or None
         self.ledger = ledger
         self.config = config
         self.engines = engines
@@ -371,6 +372,16 @@ class Runner:
         if not run and not decide:
             cc.refuse_in_words(job, receipt, "there was nothing left to change")
             return
+        match_why = ""
+        if run and seen is not None and self.words_match is not None and cc.asked(job["id"]) \
+                and not receipt.get("tapped"):
+            # About to run with no card on his words: a second model reads cold only those words and the change's
+            # own lines (words_match.py). Not a plain yes with his own words quoted: his card instead.
+            sent = datetime.fromisoformat(job["created_at"]).astimezone(ZoneInfo(self.config.timezone))
+            match_why = self.words_match.ask(
+                his, [render.plain(x) for x in seen.lines], run, sent, seen.bound)
+            if match_why:
+                decide, run = run + decide, []
         card_job = job
         if run:
             if decide:
@@ -385,7 +396,8 @@ class Runner:
         if decide:
             sub = {"changes": decide}
             shown = cc.preview_quiet(card_job, sub)
-            why = ("an event like it is already at that time, so it's your choice whether to add a second one."
+            why = (match_why if match_why else
+                   "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
                    "week\u201d or \u201cfrom now on\u201d, so it's your choice.")
