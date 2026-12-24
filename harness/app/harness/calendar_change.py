@@ -60,7 +60,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import (caldav, choices, commands, effects, family_copy, family_rules, google_cal, ical, ics_edit,
-               net, provenance, render, school_rule, scrub)
+               net, provenance, render, school_rule, scrub, sync_store)
 from .scrub import scrub_owner as owner_scrubbed   # twenty-seventh round: his own words, known secrets only
 from .canonical import canonical_hash
 from .family_add import GAVE_UP_WORDS, _looks_pasted, gave_up, read_due
@@ -1873,8 +1873,8 @@ class CalendarChange:
             for cal in (m.group(1).split(" and ") if m else []):
                 if cal not in cals:
                     cals.append(cal)
-        if past and all(part.reached for part in parts):         # every date of the set reached it
-            cals = ["Gmail", "Family"]
+        if past and parts and all(part.reached for part in parts):       # every date of the set reached it
+            cals = sorted({*cals, *(name for part in parts for name in part.reached)}, key=lambda c: (c != "Gmail", c))
         where = f", {' and '.join(cals)}" if cals else ""
         name = first.name or _safe(str(c.get("title", "")))
         # Round 2: the length the events have now, when the set changes it, so the line shows both.
@@ -6465,34 +6465,59 @@ class CalendarChange:
 
     def _reach(self, results: list) -> None:
         """What a change did on the other calendar through the one sync (a Family event's block on Gmail, a Gmail
-        event's copy on Family): the sync runs now, and the line names that calendar only when the sync's journal has
-        a write there for this very event, made since and read back. Otherwise it names what the change itself wrote."""
+        event's copy on Family): the sync runs now, and the line names that calendar only when all the part was for is
+        written there, made since and read back. Otherwise it names what the change itself wrote."""
         done = [part for part, landed, s, _ in results if s is None and landed]
         if not done or self.follow is None:
             return
         try:
             since = self.ledger.db.execute("SELECT COALESCE(MAX(id), 0) FROM sync_journal").fetchone()[0]
-            self.follow()
-            wrote = [(r["cal"], json.loads(r["after"] or r["before"] or "{}").get("source", ""))
-                     for r in self.ledger.db.execute("SELECT cal, before, after FROM sync_journal WHERE id>? AND"
-                                                     " state='readback'", (since,)).fetchall()]
+            if self.follow() is False:                      # it didn't get through: some may still be to come
+                return
+            wrote, blocks = self._followed(since)
         except Exception as e:  # noqa: BLE001  (never at the cost of the answer to a change that is in)
             log.warning("what followed a change couldn't be read: %s", type(e).__name__)
             return
         for part in done:
-            for e in part.expect:
-                here, there, name = ("personal", "family", "Family") if e["calendar"] == "gmail" else \
-                    ("family", "personal", "Gmail")
-                uid, day = e.get("series") or e.get("id") or "", e.get("instance") or ""
-                if here == "personal":                      # the sync knows a Google event by its iCalUID
-                    day = day.removeprefix(uid).removeprefix("_")
-                    uid += "@google.com"
-                source = f"{here}|{uid}|"
-                series = e["kind"] == "ended" or e.get("repeats")       # any day of it; else that day alone
-                if uid and any(cal == there and (src.startswith(source) if series else src == source + day)
-                               for cal, src in wrote):
-                    part.reached = [name]
-                    part.done = re.sub(r" \((?:Gmail|Family)[^()]*\)$", " (Gmail and Family)", part.done)
+            if len({e["calendar"] for e in part.expect}) == 1 \
+                    and all(self._reached(e, wrote, blocks) for e in part.expect):
+                part.reached = ["Family" if part.expect[0]["calendar"] == "gmail" else "Gmail"]
+                part.done = re.sub(r" \((?:Gmail|Family)[^()]*\)$", " (Gmail and Family)", part.done)
+
+    def _followed(self, since: int) -> tuple[list[tuple], list[tuple]]:
+        """The sync's last word on each block it wrote since, or hasn't settled from before: (calendar, source, day,
+        read back); and the blocks it keeps now: (calendar, source, day)."""
+        last = {}
+        marks = ",".join("?" * len(sync_store.UNRESOLVED))
+        for r in self.ledger.db.execute("SELECT key, cal, state, before, after FROM sync_journal WHERE id>? OR state IN"
+                                        f" ({marks}) ORDER BY id", (since, *sync_store.UNRESOLVED)):
+            block = json.loads(r["after"] or r["before"] or "{}")
+            last[r["key"]] = (r["cal"], block.get("source", ""), block.get("day", ""),
+                              r["state"] == sync_store.READBACK)
+        return list(last.values()), [tuple(r) for r in self.ledger.db.execute(
+            "SELECT cal, source, day FROM sync_owned WHERE state=?", (sync_store.LIVE,))]
+
+    @staticmethod
+    def _reached(e: dict, wrote: list[tuple], blocks: list[tuple]) -> bool:
+        """Whether what `e` expects is on the other calendar too: a write there for its own day read back (for a series
+        ended, any day from then on), no write for that event failed or open, and what was to come off is off."""
+        here, there = ("personal", "family") if e["calendar"] == "gmail" else ("family", "personal")
+        uid, day = e.get("series") or e.get("id") or "", e.get("instance") or ""
+        if not uid:
+            return False
+        if here == "personal":                              # the sync knows a Google event by its iCalUID
+            day = day.removeprefix(uid).removeprefix("_")
+            uid += "@google.com"
+        if e.get("repeats"):                                # a series added: its first day, as the sync names it
+            day = ical._key(_when(e["start"]))
+        event = f"{here}|{uid}|"
+
+        def its(source: str, on: str) -> bool:
+            return source.startswith(event) and on >= e["day"] if e["kind"] == "ended" else source == event + day
+        mine = [(source, on, ok) for cal, source, on, ok in wrote if cal == there and source.startswith(event)]
+        if e["kind"] in ("ended", "gone") and any(cal == there and its(source, on) for cal, source, on in blocks):
+            return False
+        return all(ok for *_, ok in mine) and any(its(source, on) for source, on, _ in mine)
 
     def _read_back(self, results: list, notes: list[str]) -> tuple[list, list[str]]:
         """Before any change is called done, the days it touched are read again, the way he'd see

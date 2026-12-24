@@ -1,16 +1,16 @@
 """An all-day event ends on the last day he says, on both calendars and in the answer, and the answer names another
 calendar only for what was written there and read back. All names and places are invented."""
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
-from harness import effects, google_cal, ical
+from harness import effects, google_cal, ical, sync_engine
 from harness.calendar_change import CalendarChange, Part, Step
 from fake_caldav import FAMILY_PATH, no_network  # noqa: F401  (autouse)
 from test_discord_keeper import OWNER
 from test_plain_commands import MOVE_PT, Morning, change, plain_prompt  # noqa: F401
-from test_sync_engine import TOMORROW, activate, classify, fam_ics, w  # noqa: F401
+from test_sync_engine import TOMORROW, activate, classify, fam_ics, settle, w  # noqa: F401
 from test_sync_engine import TZ as SYNC_TZ, at as sync_at
 
 pytestmark = pytest.mark.cain_builds
@@ -61,7 +61,8 @@ def test_a_move_ends_on_its_last_day_too(m):
 def test_an_end_that_could_be_the_day_after_writes_nothing_and_the_same_message_can_go_again(m):
     """`end` is what calendars give, the day after; his last day is `last_day`. His words need not name a date."""
     mid, out = says(m, "booked", days("gmail", "add", "Pine Lodge", "2027-01-10", end="2027-01-17"))
-    assert out["status"] == "refused" and "last_day" in out["said"] and "Nothing changed" in out["said"], out
+    assert out["status"] == "refused" and out["code"] == "last_day" and "last_day" in out["fix"], out
+    assert out["said"] == "I couldn't tell which day that ends, so nothing changed."      # his, if it comes to that
     assert not on_gmail(m, "Pine Lodge")
     _, out = says(m, "", days("gmail", "add", "Pine Lodge", "2027-01-10", "2027-01-16"), mid=mid)
     assert out["status"] == "executed" and on_gmail(m, "Pine Lodge")== [("2027-01-10", "2027-01-17")], out
@@ -91,6 +92,15 @@ def test_the_shape_of_what_cain_hands_over():
         assert effects.from_cain(odd) == odd
 
 
+@pytest.mark.parametrize("odd", [
+    dict(change("family", "add_series", "Camp", "", "2027-01-11", ""), days="MO"),       # a series has hours
+    change("gmail", "move", "Trip", "2027-01-10"), change("gmail", "remove", "Trip", "2027-01-10"),
+    change("gmail", "add", "Trip", "", "2027-01-10T09:00:00-05:00", "2027-01-10T10:00:00-05:00")])
+def test_a_last_day_where_it_does_not_fit_is_turned_back_in_words_cain_can_act_on(odd):
+    with pytest.raises(effects.LastDay, match="only with an all-day add or move, beside its first day in start"):
+        effects.from_cain({"changes": [dict(odd, last_day="2027-01-16")]})
+
+
 def test_the_day_after_is_worked_out_in_one_place():
     assert ical.day_after(date(2027, 2, 28)) == date(2027, 3, 1) and ical.last_day(date(2027, 3, 1)) == date(2027, 2, 28)
     assert google_cal.note_span(date(2027, 2, 28))["end"] == {"date": "2027-03-01"}
@@ -111,6 +121,7 @@ def test_an_add_the_calendar_shows_with_another_last_day_is_not_called_done(m):
 def test_cain_is_told_to_give_the_last_day():
     text = (Path(__file__).parent.parent / "cain/rootfs/opt/cain/CLAUDE.md").read_text(encoding="utf-8")
     assert "`last_day`" in text and "check-out day" in " ".join(text.split())
+    assert '"code"' in text and '"fix"' in text
 
 
 # -- the calendars it names ----------------------------------------------------------------------------
@@ -132,12 +143,19 @@ def s(w, monkeypatch):  # noqa: F811
     return w
 
 
-def answer(s, op, title, hour=None):
-    """The change made on Family, and its part of the answer."""
-    times = [sync_at(TOMORROW, h).isoformat() for h in (hour, hour + 1)] if hour else ["", ""]
-    (part,), _ = s.change._plan(change("family", op, title, TOMORROW.isoformat(), *times), "k:0")
+def written(s, op, title, hour=None, day=TOMORROW, **more):
+    """The change made on Family, and nothing after it yet."""
+    times = [sync_at(day, h).isoformat() for h in (hour, hour + 1)] if hour else ["", ""]
+    c = dict(change("family", op, title, "" if op.startswith("add") else day.isoformat(), *times), **more)
+    (part,), _ = s.change._plan(c, f"{op}:{day}")
     for step in part.steps:
         step.run()
+    return part
+
+
+def answer(s, *a, **k):
+    """The change made on Family, and its part of the answer."""
+    part = written(s, *a, **k)
     s.change._reach([(part, part.steps, None, None)])
     return part.done
 
@@ -164,6 +182,92 @@ def test_a_block_that_did_not_move_is_not_named(s):
     s.errors.clear()
 
 
+def week(n):
+    return TOMORROW + timedelta(days=7 * n)
+
+
+@pytest.fixture
+def weekly(s, monkeypatch):
+    """A Family class on four Fridays, with his Gmail block for each."""
+    classify(s, monkeypatch, {"Swim class": "kids"})
+    ics = fam_ics("swim1", "Swim class", sync_at(TOMORROW, 16), sync_at(TOMORROW, 17))
+    s.ic.seed(FAMILY_PATH + "swim1.ics", ics.replace("SUMMARY:", "RRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:"))
+    settle(s)
+    assert sorted(blocks(s)) == [week(n).isoformat() + "T16" for n in range(4)]
+    return s
+
+
+def blocks(s):
+    return {e["start"]["dateTime"][:13]: i for i, e in s.g.ours().items()}
+
+
+def test_one_day_of_a_series_names_gmail_once_that_day_has_moved(weekly):
+    assert answer(weekly, "move", "Swim class", 14, week(1)).endswith("(Gmail and Family)")
+    assert week(1).isoformat() + "T14" in blocks(weekly)
+
+
+def test_another_day_the_same_sync_wrote_is_not_taken_for_the_day_he_moved(weekly):
+    """His block for that day is off by his own hand, so nothing is written there; another day's is."""
+    weekly.g.cancel(blocks(weekly)[week(1).isoformat() + "T16"])
+    settle(weekly)
+    written(weekly, "move", "Swim class", 13, week(2))                      # still to be followed
+    assert answer(weekly, "move", "Swim class", 14, week(1)).endswith("(Family)")
+    assert week(2).isoformat() + "T13" in blocks(weekly) and week(1).isoformat() + "T14" not in blocks(weekly)
+
+
+@pytest.mark.parametrize("stuck, where", [("", "(Gmail and Family)"), ("refused", "(Family)"), ("held", "(Family)")])
+def test_a_series_ended_names_gmail_only_when_every_block_is_off(weekly, stuck, where):
+    """One block stays: Google refuses it, or the sync holds it back and its journal has no word of it."""
+    keep, real, guard = blocks(weekly)[week(2).isoformat() + "T16"], weekly.gc.drop, weekly.e._guard_deletes
+    if stuck == "refused":
+        weekly.gc.drop = lambda address, eid, etag: (google_cal.Outcome("refused") if eid == keep
+                                                     else real(address, eid, etag))
+    elif stuck:
+        weekly.e._guard_deletes = lambda *a: [op for op in guard(*a) if op.row is None or op.row.ext_id != keep]
+    assert answer(weekly, "end_series", "Swim class", day=week(1)).endswith(where)
+    assert len(blocks(weekly)) == (2 if stuck else 1)
+
+
+def test_a_new_series_names_gmail_when_its_days_are_there(weekly, monkeypatch):
+    classify(weekly, monkeypatch, {"Swim class": "kids", "Piano": "kids"})
+    said = answer(weekly, "add_series", "Piano", 12, days="FR", until=week(2).isoformat())
+    assert said.endswith("(Gmail and Family)") and sum(k.endswith("T12") for k in blocks(weekly)) == 3
+
+
+def test_a_sync_cut_short_names_nothing_and_the_rest_is_written_next_time(weekly, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(sync_engine, "monotonic", lambda: now[0])
+    real = weekly.gc.drop
+
+    def slow(*a):
+        now[0] += 5
+        return real(*a)
+    weekly.gc.drop = slow
+
+    def follow():
+        weekly.e.poke()
+        return weekly.e.tick(budget=8)
+    weekly.change.follow = follow
+    assert answer(weekly, "end_series", "Swim class", day=week(1)).endswith("(Family)")
+    assert len(blocks(weekly)) == 2, "two were taken off in the time there was"
+    settle(weekly, 1)
+    assert len(blocks(weekly)) == 1
+
+
+def test_a_calendar_slow_to_read_is_not_waited_for(s, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(sync_engine, "monotonic", lambda: now[0])
+    real, read = sync_engine.sync_read.read_personal, []
+
+    def slow(*a, **k):
+        now[0] += 20
+        return real(*a, **k)
+    monkeypatch.setattr(sync_engine.sync_read, "read_personal", slow)
+    monkeypatch.setattr(sync_engine.sync_read, "read_family", lambda *a, **k: read.append(1))
+    s.e.poke()
+    assert s.e.tick(budget=8) is False and not read
+
+
 def test_no_sync_or_one_that_fails_never_costs_the_answer(s):
     s.change.follow = None
     assert answer(s, "move", "Pottery class", 14).endswith("(Family)")
@@ -180,10 +284,13 @@ def part_for(calendar, **expect):
                 expect=[dict({"kind": "moved", "calendar": calendar, "id": "x", "title": "X"}, **expect)])
 
 
-def journal(s, cal, source, state="readback"):
+def journal(s, cal, source, state="readback", day="2026-12-03"):
     store = s.e.store
-    jid = store.plan("k|" + source, cal, "update", "hs1", 0, None, {"source": source}, store.fence())
+    jid = store.plan("k|" + source, cal, "update", "hs1", 0, None, {"source": source, "day": day}, store.fence())
     store.mark(jid, state)
+
+
+NEW_SERIES = {"kind": "there", "repeats": True, "start": "2026-12-10"}
 
 
 @pytest.mark.parametrize("calendar, expect, cal, source, state, named", [
@@ -191,7 +298,10 @@ def journal(s, cal, source, state="readback"):
     ("family", {"series": "x", "instance": "20261203"}, "personal", "family|x|20261210", "readback", False),
     ("family", {"series": "x", "instance": ""}, "personal", "family|xy|", "readback", False),
     ("family", {"series": "x", "instance": ""}, "personal", "family|x|", "unknown", False),
-    ("family", {"kind": "there", "repeats": True}, "personal", "family|x|20261210", "readback", True),
+    ("family", dict(NEW_SERIES), "personal", "family|x|20261210", "readback", True),
+    ("family", dict(NEW_SERIES), "personal", "family|x|20261217", "readback", False),
+    ("family", {"kind": "ended", "series": "x", "day": "2026-12-03"}, "personal", "family|x|1", "readback", True),
+    ("family", {"kind": "ended", "series": "x", "day": "2026-12-04"}, "personal", "family|x|1", "readback", False),
     ("gmail", {"series": "x", "instance": "x"}, "family", "personal|x@google.com|", "readback", True),
     ("gmail", {"series": "x", "instance": "x_20261203T170000Z"}, "family", "personal|x@google.com|20261203T170000Z",
      "readback", True),
@@ -206,6 +316,37 @@ def test_only_a_write_for_this_very_event_read_back_on_the_other_calendar_is_nam
     s.change.follow = lambda: journal(s, cal, source, state)
     s.change._reach([(part, part.steps, None, None)])
     assert part.done.endswith("(Gmail and Family)") is named, part.done
+
+
+def test_a_write_left_open_for_the_same_event_names_one_calendar(s):
+    """The one for his day is read back; another of the series failed, or is still not settled from before."""
+    part = part_for("family", series="x", instance="20261203")
+    for state, before in (("failed", False), ("unknown", False), ("unknown", True)):
+        if before:
+            journal(s, "personal", "family|x|20261210", state)
+        s.change.follow = lambda: (journal(s, "personal", "family|x|20261203"),
+                                   before or journal(s, "personal", "family|x|20261210", state))
+        s.change._reach([(part, part.steps, None, None)])
+        assert part.done.endswith("X (Family)"), (state, before, part.done)
+        s.ledger.db.execute("DELETE FROM sync_journal")
+
+
+def test_a_part_over_two_days_needs_both_read_back(s):
+    part = part_for("family", series="x", instance="20261203")
+    part.expect.append(dict(part.expect[0], instance="20261210"))
+    s.change.follow = lambda: journal(s, "personal", "family|x|20261203")
+    s.change._reach([(part, part.steps, None, None)])
+    assert part.done.endswith("X (Family)")
+    s.change.follow = lambda: [journal(s, "personal", f"family|x|202612{d}") for d in ("03", "10")]
+    s.change._reach([(part, part.steps, None, None)])
+    assert part.done.endswith("(Gmail and Family)")
+
+
+def test_the_sync_runs_outside_any_open_write_of_the_answer(m):
+    seen = []
+    m.c.calendar_change.follow = lambda: seen.append(m.ledger.db.in_transaction)
+    _, out = says(m, "Field day", days("gmail", "add", "Field day", "2026-11-20", end="2026-11-20"))
+    assert out["status"] == "executed" and seen == [False], (out, seen)
 
 
 def test_a_set_of_dates_names_the_other_calendar_only_when_every_date_reached_it(s):
@@ -232,8 +373,9 @@ def test_the_receipt_runs_the_sync_first_and_names_what_it_wrote(m, on):
         def poke(self):
             self.ran += 1
 
-        def tick(self):
+        def tick(self, budget=None):
             if self.ran == 1:
+                assert budget and budget < 25, "a hand-over waits 25 seconds"
                 self.ran = 2
                 with m.ledger.tx() as db:
                     db.execute("INSERT INTO sync_journal(key, cal, op, ext_id, state, after, at, fence) VALUES('k', "

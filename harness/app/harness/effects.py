@@ -41,6 +41,10 @@ class ChangeRefusal(PlainRefusal):
     """The same, about a calendar change."""
 
 
+class LastDay(ChangeRefusal):
+    """Cain gave an all-day event's last day the wrong way (from_cain). Its words are for Cain to act on."""
+
+
 @dataclass(frozen=True)
 class Param:
     kind: str                                # "datetime" | "int" | "str"
@@ -321,13 +325,15 @@ def from_cain(params: dict) -> dict:
         c = dict(c) if isinstance(c, dict) else c
         if isinstance(c, dict) and c.get("last_day") == "":
             del c["last_day"]
-        if isinstance(c, dict) and c.get("op") in ("add", "move"):
-            start, end = str(c.get("start")), str(c.get("end"))
+        if isinstance(c, dict):
+            start, end, fits = str(c.get("start")), str(c.get("end")), c.get("op") in ("add", "move")
             if "last_day" in c:
+                if not (fits and _change_date(start)):
+                    raise LastDay("last_day goes only with an all-day add or move, beside its first day in start")
                 c["end"] = c.pop("last_day")
-            elif _change_date(start) and _change_date(end) and start != end:
-                raise ChangeRefusal("an all-day event over more than one day needs last_day, the last day itself (a "
-                                    "stay's check-out day), not end, which calendars give as the day after")
+            elif fits and _change_date(start) and _change_date(end) and start != end:
+                raise LastDay("an all-day event over more than one day needs last_day, the last day itself (a "
+                              "stay's check-out day), not end, which calendars give as the day after")
         out.append(c)
     return {**params, "changes": out}
 

@@ -51,6 +51,7 @@ SETTINGS_TTL_S = 15 * 60
 FRESH_S = 120              # a handed-over message must be this new, or the handover itself
 NAMED_FRESH_S = 30 * 60    # a message Cain names, or one his suggestion rests on, this new
 DIGEST_WAIT_S = 40 * 60    # Cain has this long to fold the digest into his morning update
+SYNC_NOW_S = 8             # an answer waits this long for the one sync, and a request already sent (_sync_now)
 PROBE_S = 5                # the watch's check of Cain and its message: short, never a stuck loop
 HEARD_FLOOR_S = 1_420_070_400   # 2015-01-01: an older "last heard from Discord" is nonsense
 # 0.24.0, fourth round: the fast path's re-check measures his message's age from the time inside its
@@ -3312,6 +3313,10 @@ class Controller:
                 return
             try:
                 params = effects.REGISTRY[effects.CALENDAR_CHANGE].validate(effects.from_cain(h.change))
+            except effects.LastDay as e:           # Cain corrects it by "fix"; "said" is for the owner if that fails too
+                h.finish("refused", "I couldn't tell which day that ends, so nothing changed.", code="last_day",
+                         fix=str(e))
+                return
             except effects.ParamError as e:
                 h.finish("refused", f"That change doesn't fit: {scrub.scrub(e)[:200]}. Nothing changed.")
                 return
@@ -3926,12 +3931,14 @@ class Controller:
                                    markers=cfg.work_markers)
         return f"work content ({hit.kind})" if hit else None
 
-    def _sync_now(self) -> None:
+    def _sync_now(self) -> bool:
         """The one sync, run at once after a change he asked for, while it is on: what it writes on the other calendar
-        is then in the answer (CalendarChange._reach), and doesn't wait for its next read."""
-        if self.sync is not None and self.sync.holds_old() and not commands.is_paused(self.ledger):
-            self.sync.poke()
-            self.sync.tick()
+        is then in the answer (CalendarChange._reach), and doesn't wait for its next read. False when it didn't get
+        through in SYNC_NOW_S: the loop's own tick does the rest."""
+        if self.sync is None or not self.sync.holds_old() or commands.is_paused(self.ledger):
+            return False
+        self.sync.poke()
+        return self.sync.tick(budget=SYNC_NOW_S) is not False
 
     def _proactive_ok(self) -> bool:
         local = self.ledger.now().astimezone(ZoneInfo(self.config.timezone)).date()

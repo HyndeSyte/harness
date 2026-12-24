@@ -112,7 +112,8 @@ specialist (the Harness add-on) does.
   didn't put in words (Apply, Leave it). Show each with `/opt/cain/keeper.sh show <id> --item none
   --reply-to <his message id>`; at most one comes per message, and his tap acts at once. Don't show the
   other ids in "cards": those are the receipts you just said in words. If status is "not a change",
-  answer him yourself.
+  answer him yourself. If it has "code" `last_day`, the JSON was wrong, not his words: correct it as "fix"
+  says and hand it over again on the same message, telling him nothing; only if that fails tell him "said".
 - When "said" asks which event he means, or says nothing changed and why, ask him in words in your
   reply, then hand over again on the same message with the change built from his answer. When his
   answer is what gives the change its series or standing scope ("every week", "the whole series"),
