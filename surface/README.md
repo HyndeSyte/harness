@@ -1074,7 +1074,7 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow. Home has one row for it, under Needs you, by the
+`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Home has one row for it, under Needs you, by the
 page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
@@ -1087,9 +1087,31 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   and asks every 5 seconds. That is for three minutes by the page's own time, and only when this page saw home's list take the device; any other
   "not one of the devices" is said as that and asked about every 30 seconds. Only a parcel sealed for it that won't open is said to be one.
 - A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
+- The week counts events, never work: a day's work is one quiet line. A day is "Busy" by what is his to be at. A week with
+  nothing in it is one line, and it says plainly that there is nothing only when every calendar was read whole and lately.
+  When the copy ends before the seventh day, or before the end of the five weeks, the title says "through Thursday" or
+  "through January 7". A day that holds only work still says what may be missing on it.
+  On a desktop the five weeks sit beside today and tomorrow, and the week's days side by side.
+- Five weeks start on this week's Sunday. Each day is its date and a dot for each event, never told apart; work is not a dot, and
+  the line under the grid says so. What lasts several days is a band, two deep at most (a third is counted as a dot). Its name is
+  said once, whole: in the first piece it fits (`nameAt`), else on a line of its own under the widest. A screen reader hears each
+  day in words, every trip named on each of its days, the third too. A day gone by, or one past the end of the copy, is only a
+  date, and a screen reader is told which. The line under the grid says when his own calendar or Family wasn't read.
+- An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
+  It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
+  old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is
+  given the place alone, never this site's address.
+- One event's address is `/days#event=<its k>`: the page opens with that event's sheet up, once, and takes the `#` off. What
+  follows it never leaves the device.
+- A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
+  (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
   A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
-  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id.
+  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise. Another tab
+  raising it is seen at once.
+- Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
+  retry promised.
 - A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
@@ -1101,11 +1123,14 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   an hour away. With no answer, a clock days ahead can't be told from an old copy, so it says too old.
 - The Worker sends `/calendar` `no-store`, as it does every answer; the page asks for it the same way, and the service worker never handles that request.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
-- "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
+  A whole day at home that it covers says "Work calendar blocked" and no more, since a holiday reads the same: it isn't in the
+  day's list or any count, and a day with nothing else says so over that line. The hours either side of such days stay work.
+- "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
+  One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
   day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
-  time whose own date isn't the day it is listed under carries that date.
+  time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
   Home's row names nothing.
 - Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and

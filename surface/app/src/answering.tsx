@@ -5,7 +5,7 @@
 // the site (src/talking.tsx) runs here too, with the same keys and board; the Talk sheet reads it with
 // useTalking, and with no provider Send copies and opens Discord as before.
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import {
   ANSWERS_PATH,
@@ -90,6 +90,13 @@ const TIP = "cain-answers-home-tip";
 const SENT = "cain-answers-enroll-sent"; // the device whose kept enrollment has gone
 const OLD_FLOOR = "cain-calendar-floor";
 const floorOf = (id: string | undefined) => `${OLD_FLOOR}:${id}`;
+// An earlier version kept one number for the whole browser. Parcels are numbered by home's clock, the same for every device
+// and only rising, so it holds for whichever device is here. Moved once, before the calendar is asked for.
+function moveFloor(ls: Storage | null, id: string) {
+  const old = Number(get(ls, OLD_FLOOR)) || 0;
+  if (old > (Number(get(ls, floorOf(id))) || 0)) put(ls, floorOf(id), String(old));
+  if ((Number(get(ls, floorOf(id))) || 0) >= old) put(ls, OLD_FLOOR, null);
+}
 
 const SETUP_FAILED: Record<Failure | "nopasskey", string> = {
   cancelled: "Set-up was cancelled. Tap Answer from here to try again.",
@@ -180,6 +187,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
       // and the Talk sheet says sealed sending isn't available on it (talking.tsx, nobox).
       const full = d && !d.box ? ((await (env.store.addBox?.(d) ?? Promise.resolve(null)).catch(() => null)) ?? d) : d;
       if (!live) return;
+      if (full) moveFloor(env.ls, full.id);
       setDevice(full);
       setLoaded(true);
     });
@@ -266,6 +274,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
 
   const startOver = useCallback(() => {
     put(env.ls, floorOf(deviceRef.current?.id), null);
+    put(env.ls, OLD_FLOOR, null);
     setDevice(null);
     setError(null);
     setOwnSeen(null);
@@ -342,14 +351,16 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
     const key = floorOf(device?.id);
     const read = () => Number(get(env.ls, key)) || 0;
     const raise = (n: number) => (n > read() ? put(env.ls, key, String(n)) : undefined);
-    // An earlier version kept one for the whole browser.
-    const old = device && get(env.ls, OLD_FLOOR);
-    if (old) {
-      raise(Number(old) || 0);
-      if (read() >= (Number(old) || 0)) put(env.ls, OLD_FLOOR, null);
-    }
     return { get: read, raise };
   }, [env, device?.id]);
+  // Another tab raised it: read again now, not at the next tick of the clock.
+  const [, look] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const on = (e: StorageEvent) => (e.key === floorOf(device?.id) ? look() : undefined);
+    window.addEventListener("storage", on);
+    return () => window.removeEventListener("storage", on);
+  }, [device?.id]);
   const calendar = useCalendarLive({ device, phase, removed, floor, board: !!board, inbox: board?.talk?.inbox, now });
   return (
     <AnsweringContext.Provider value={value}>
