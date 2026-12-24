@@ -7,6 +7,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { pinProblem } from "./pin";
+import { ran } from "../due";
 import { appendGate } from "../gate/log";
 import { checkAccess, ownerDm } from "../hooks/discord-read";
 import { SentSpool } from "./spool";
@@ -292,6 +293,7 @@ if (import.meta.main) {
   if (env.CAIN_BROKER_SMOKE !== "1") { setInterval(probeAsk, 5_000); setInterval(siteLook, SITE_IN_MS); }
   // Notes a crash left unsent go now, and any the link didn't take every 30 seconds after.
   if (env.CAIN_BROKER_SMOKE !== "1") { void spool.flush(); setInterval(() => void spool.flush(), 30_000); }
+  setInterval(() => { if (server.listening) ran(); }, 30_000);
   mkdirSync(OUTBOX, { recursive: true, mode: 0o750 });
   try { chownSync(OUTBOX, 0, DISCORD_GID); } catch (e) { log(`couldn't hand the outbox to discord: ${String(e).slice(0, 80)}`); }
   if (existsSync(SOCK)) rmSync(SOCK, { force: true });

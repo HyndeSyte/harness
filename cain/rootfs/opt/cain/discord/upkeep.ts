@@ -9,6 +9,7 @@ import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { accessHere, checkAccess, pinCheckHere } from "../hooks/discord-read.ts";
 import { pinProblem } from "./pin.ts";
+import { ran } from "../due.ts";
 
 // The new way (C1, /run/cain/mode "own") runs the plugin from the image's seed and its server
 // copy; the old way from what 0.11.0 installed into /data/.claude.
@@ -49,6 +50,7 @@ if (import.meta.main) {
   const sweep = () => {
     const r = sweepInbox(INBOX, Date.now());
     if (r.removed) log(`inbox: removed ${r.removed} file(s), ${r.kept} left (${(r.bytes / 1048576).toFixed(1)} MB)`);
+    ran();
   };
   sweep();
   setInterval(sweep, DAY_MS);

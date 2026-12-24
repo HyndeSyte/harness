@@ -1258,6 +1258,14 @@ back anything, it has no Supervisor access, and no switch.
   90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
   one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set
   aside as `late.json.bad`, a new one started, and Cain told. A job Cain never wrote a file for isn't seen.
+- **Late jobs of the App itself** (0.35.13). Each part that runs again and again leaves a mark when it finishes
+  well: `/run/cain/due/<job>` says how long it may take, the time of `/data/due/<job>.ran` when it last did. One
+  past its time is started again, and once more by force 5 minutes later. Still late 5 minutes after that, Cain
+  hears once; 2 hours later you do, once, between 7 AM and 10 PM, only when its mark says what stops for you.
+  Each who heard hears once when it runs again. After the clock is set, nothing is late until the
+  job has had its whole time again. A part switched off (no key for it) has no mark. The
+  link isn't among them: the liveness check above looks at it. The probe can't tell of itself: its own outside
+  heartbeat (`probe_heartbeat_url`) goes quiet. What was said is kept in `/data/probe/due.json`.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App

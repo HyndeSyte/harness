@@ -17,6 +17,7 @@ import { parseRequest, plan, stallMark, STALL, STALL_ID, MARK_WINDOW_MS, hygiene
   COMMITMENTS_PATH, PENDING_PATH, parseCommitments, overdue, areasOf, migrationDryRun, storeWhy,
   type Downtime, type Holds, type LinkRecords, type Outcome, type Overdue, type Plan, type Request, type StoreSeen, type Tree } from "./core.ts";
 import { linkRead } from "../feed/core.ts";
+import { off, ran } from "../due.ts";
 import { SURFACE_FILE } from "../surface/export/lib.ts";
 
 export type Config = {
@@ -758,7 +759,7 @@ export async function keep(cfg: Config, o: {
   while (!o.stop?.()) {
     if (clock() >= due || (!paused && queued(cfg))) {
       let ok = false;
-      try { ok = run(cfg).ok; } catch (e) { log(`cycle error: ${e}`); }
+      try { ok = run(cfg).ok; if (ok) ran(); } catch (e) { log(`cycle error: ${e}`); }
       due = clock() + fullMs;
       paused = !ok;
     }
@@ -769,7 +770,7 @@ export async function keep(cfg: Config, o: {
       // At most one try an hour if it fails, so a broken check doesn't spam.
       if (hm >= cfg.hygieneAt && lastNight !== day && Date.now() - lastTry > 3_600_000) {
         lastTry = Date.now();
-        if (nightly(cfg)) lastNight = day;
+        if (nightly(cfg)) { lastNight = day; ran("record-nightly"); }
       }
     }
     await sleep(pollMs);
@@ -862,6 +863,7 @@ if (import.meta.main) {
   delete process.env.RECORD_TOKEN;   // kept only in cfg, handed to git per call
   if (!cfg.token) {
     log("no GitHub token in the add-on's options yet; the record keeper is waiting");
+    off("record-nightly");
     while (true) await Bun.sleep(3_600_000);
   }
   startStallKey(cfg);

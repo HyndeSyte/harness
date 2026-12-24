@@ -11,8 +11,8 @@ const MIN = 60_000;
 export const BUILD_MS = 240 * MIN;    // the longest real one took 229 minutes, his part included
 export const INSTALL_MS = 90 * MIN;   // the longest real one took 54
 export const OWNER_MS = 120 * MIN;    // Cain's time to deal with it before the owner hears
-const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
-const DAY = [7, 22];                  // the owner's hours
+export const GAP_MS = 60 * MIN;              // between two lines to the owner: what is owed meanwhile joins the next
+export const DAY = [7, 22];                  // the owner's hours
 
 // cain: when he was told. owner: how many sends to the owner may have gone; at 2 it is over. said: the last send.
 // guess: the start is only when it was first seen, as the file's own time was ahead of the clock then.
@@ -39,7 +39,7 @@ export interface LateDeps {
   log: (m: string) => void;
 }
 
-const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
+export const NOT_SENT = [1, 126, 127];   // 126 and 127: notice.sh itself couldn't be run
 
 // An install's file starts with "ship". One that can't be read counts as a Build: told later, never not at all.
 function isInstall(path: string): boolean {

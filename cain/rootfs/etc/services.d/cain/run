@@ -309,8 +309,39 @@ export TMUX_CMD
 # files are read (the readback is his).
 # The daily upkeep of /data (data-upkeep.ts) is looked at beside each tick and runs once a day by its own mark: in the
 # background, last in line for the processor and bounded, so it never holds up an alarm, and however it ends is no matter here.
+# Every part of the App that runs again and again starts through job() (0.35.13), so none can hang, fail or die unheard
+# (probe/due.ts; a test fails on a loop begun any other way):
+#   job <name> <seconds> <pause> "<what stops for Dane without it, or nothing>" <command...>
+# runs the command for ever, pause seconds after each end, whatever the end. After <seconds> without finishing well it is
+# late. Ending with 0 is finishing well; a program that stays up says so itself (due.ts ran). mark() alone is for a daily
+# step inside another job. A mark that can't be written stops nothing.
+DUE=/run/cain/due DUE_KEPT=/data/due
+rm -rf "$DUE" 2>/dev/null || true
+mkdir -p -m 700 "$DUE" "$DUE_KEPT" 2>/dev/null || true
+mark() {   # mark <name> <seconds> <its loop's pid, or 0> <words>
+  local now last first
+  now=$(date +%s); first=$((now + $2))
+  # One that ran before is late when it was to be, but no sooner than 4 hours from now: restarts hide no job that fails.
+  if last=$(stat -c %Y "$DUE_KEPT/$1.ran" 2>/dev/null) && [ $((last + $2)) -lt "$first" ]; then
+    first=$((last + $2)); if [ "$first" -lt $((now + 14400)) ]; then first=$((now + ($2 < 14400 ? $2 : 14400))); fi
+  fi
+  { printf '%s %s %s %s %s\n' "$2" "$first" "$3" "$$" "$4" > "$DUE/$1.tmp" && mv -f "$DUE/$1.tmp" "$DUE/$1"; } 2>/dev/null \
+    || bashio::log.warning "The job $1 has no mark: nobody hears if it is late"
+}
+job() {
+  local name="$1" pause="$3" at=""
+  mark "$1" "$2" "$BASHPID" "$4"
+  export CAIN_JOB="$name"
+  shift 4
+  while true; do
+    if "$@" 2>&1 && [ "$at" != $((SECONDS / 60)) ]; then at=$((SECONDS / 60)); touch "$DUE_KEPT/$name.ran" 2>/dev/null || true; fi
+    sleep "$pause" || true
+  done
+}
+turn() { local rc=0; "$@" || rc=$?; [ "$rc" -lt 126 ]; }   # a script's turn is done whatever it answers, unless it couldn't run or was stopped
 data_upkeep() { ( timeout -k 10 3600 nice -n 19 bun "$OPT/data-upkeep.ts" 2>&1 || true ) & }
-( sleep 60; while true; do "$OPT/notice.sh" tick 2>&1 || true; data_upkeep; sleep 600; done ) &
+tick() { local rc=0; turn "$OPT/notice.sh" tick || rc=1; data_upkeep; return "$rc"; }
+( sleep 60; job alarms 3600 600 "repeating the alarms you haven't seen" tick ) &
 # The Supervisor's health check answered 404 (Cain 0.15.0, third round): nginx notes the address of
 # each /health request it refused (nginx.conf, health-miss.log), and this says so in the App's log at
 # most once a minute, with each address and how often, then empties the file. With the Watchdog switch
@@ -339,7 +370,8 @@ health_ok_trim() {
 # link refreshes it every 30 seconds while its Discord gateway is connected), so a stopped link reads 503.
 GATEWAY_MARK=/run/cain-web/www/health-gateway
 gateway_stale() { [ -z "$(find "$GATEWAY_MARK" -mmin +2 2>/dev/null)" ] || rm -f "$GATEWAY_MARK" 2>/dev/null || true; }
-( while true; do sleep 60; health_misses || true; health_ok_trim || true; gateway_stale || true; done ) &
+health_turn() { health_misses || true; health_ok_trim || true; gateway_stale || true; }
+( sleep 60; job health 3600 60 "" health_turn ) &
 
 if [ "$mode" = old ]; then
   # 0.11.0's start, unchanged: the rules copied in (c1/lock.sh old did, and checked them), the
@@ -358,11 +390,11 @@ fi
 
 # The Discord plugin's upkeep: a loud line if access.json isn't single-owner DM only, and its
 # inbox kept to 7 days and 200 MB.
-( while true; do bun "$OPT/discord/upkeep.ts" 2>&1; sleep 60; done ) &
+( job discord-upkeep 108000 60 "" bun "$OPT/discord/upkeep.ts" ) &
 
 # The broker (the new way only): the one way to the bot, the gate on every send.
 if [ "$mode" = own ]; then
-  ( while true; do bun "$OPT/discord/broker-main.ts" 2>&1; sleep 2; done ) &
+  ( job broker 3600 2 "" bun "$OPT/discord/broker-main.ts" ) &
 fi
 
 # Every tmux call is bounded: a hung tmux can't hold the start, or keep him running past a stop.
@@ -592,13 +624,14 @@ link_loop=$!
   RECORD_TOKEN="$(bashio::config 'github_token' 2>/dev/null || true)"
   [ "$RECORD_TOKEN" = "null" ] && RECORD_TOKEN=""
   export RECORD_TOKEN
-  while true; do bun "$OPT/record/main.ts" 2>&1; sleep 10; done
+  mark record-nightly 108000 0 ""
+  job record 7200 10 "saving changes to your list" bun "$OPT/record/main.ts"
 ) &
 # The surface feed (feed/main.ts, 0.21.0): fills Dane's site after each change to his open list, as root,
 # uploading as its own user (surface), never as cain. It reads its tokens itself from /data/options.json,
 # through one descriptor, root's 0600 only; nothing of them goes into this environment.
 (
-  while true; do bun "$OPT/feed/main.ts" 2>&1; sleep 10; done
+  job site-feed 3600 10 "" bun "$OPT/feed/main.ts"
 ) &
 # The PC job keeper (pcjobs/main.ts): the one writer of jobs to the PC job queue (its own
 # private repo), run on Dane's PC by the worker in a Chrome profile of its own
@@ -610,7 +643,7 @@ link_loop=$!
   PC_JOBS_REPO="$(bashio::config 'pc_jobs_repo' 2>/dev/null || true)"
   [ "$PC_JOBS_REPO" = "null" ] && PC_JOBS_REPO=""
   export PC_JOBS_TOKEN PC_JOBS_REPO
-  while true; do bun "$OPT/pcjobs/main.ts" 2>&1; sleep 10; done
+  job pc-jobs 7200 10 "sending Cain's jobs to your PC" bun "$OPT/pcjobs/main.ts"
 ) &
 # The review runner (review/main.ts): outside-model reviews. Its keys come from the App's
 # options and go only into its environment, under names no other tool reads. Never printed.
@@ -634,7 +667,8 @@ link_loop=$!
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
     REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
   mkdir -p -m 700 /data/codex
-  while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
+  mark seat-check 108000 0 ""
+  job reviews 14400 10 "" bun "$OPT/review/main.ts"
 ) &
 # The security watch (security/main.ts), root's: the outside heartbeat (a ping every 5 minutes to
 # heartbeat_url, when set) and the key record (/data/keys.json: when each key was first seen,
@@ -654,7 +688,7 @@ link_loop=$!
   CAIN_DISCORD_ENV="$TOKEN_FILE"
   HEARTBEAT_URL="$(opt heartbeat_url)"
   export HEARTBEAT_URL CAIN_DISCORD_ENV
-  while true; do bun /opt/cain/security/main.ts run 2>&1; sleep 10; done
+  job heartbeat 3600 10 "" bun /opt/cain/security/main.ts run
 ) &
 # The probe (probe/main.ts, Cain 0.14.0), root's, outside his session like watch.sh: every 5 minutes
 # with no model call (the plugin's process, his tmux session, the link's Discord gateway, typed
@@ -669,7 +703,7 @@ link_loop=$!
   v="$(bashio::config 'probe_heartbeat_url' 2>/dev/null || true)"; [ "$v" = "null" ] && v=""
   PROBE_PING_URL="$v"; unset v
   export PROBE_PING_URL
-  while true; do bun "$OPT/probe/main.ts" loop 2>&1; sleep 10; done
+  job probe 3600 10 "" bun "$OPT/probe/main.ts" loop
 ) &
 # Relayed taps, and check-ins at 7:10 AM, 12:30 PM and 5:30 PM. checkin.sh decides when, and
 # only types into an idle session (through as-cain, the new way). Started once, with his session.
@@ -685,15 +719,14 @@ checkins() {
     REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
     REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
     export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
-    while true; do "$OPT/checkin.sh" || true; sleep 5; done
+    job check-ins 3600 5 "" turn "$OPT/checkin.sh"
   ) &
 }
 if [ "$mode" != none ] && [ -z "$held" ]; then checkins; fi
 # The sign-in page and the yes/no status page, for the panel: root's, served by nginx only.
 printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>No sign-in link on screen yet. Type /login in the Cain page, then reload this.</p>' > /run/cain-web/www/signin.html \
   || bashio::log.error "Couldn't write the sign-in page"
-(
-  while true; do
+signin_page() {
     screen=$($TMUX_CMD -u capture-pane -p -J -t cain -S -400 2>/dev/null || true)
     url=$(printf '%s\n' "$screen" | "$OPT/signin-url.sh" || true)
     if ! printf '%s\n' "$screen" | tail -n 30 | grep -Eqi 'paste.*code|oauth/authorize'; then
@@ -749,10 +782,9 @@ printf '%s' '<!doctype html><meta name=viewport content="width=device-width"><p>
       safe=$(printf '%s' "$url" | sed 's/&/\&amp;/g; s/"/%22/g; s/</%3C/g')
       printf '<!doctype html><meta name=viewport content="width=device-width"><p><a href="%s" target="_blank" rel="noopener" style="font-size:1.4em">Sign in to Claude</a></p><p>Then paste the code it gives you into the Cain page.</p>' "$safe" > /run/cain-web/www/signin.tmp && mv /run/cain-web/www/signin.tmp /run/cain-web/www/signin.html || true
     fi
-    chgrp nogroup /run/cain-web/www/signin.html 2>/dev/null; chmod 0640 /run/cain-web/www/signin.html 2>/dev/null
-    sleep 2
-  done
-) &
+    chgrp nogroup /run/cain-web/www/signin.html 2>/dev/null; chmod 0640 /run/cain-web/www/signin.html 2>/dev/null || true
+}
+( job signin-page 3600 2 "" signin_page ) &
 
 # A stop or a hold the check of his own user recorded at an earlier start: in /data/c1, or, when
 # /data couldn't be written, in /run/cain for this container (c1/check.sh). Within a start, the

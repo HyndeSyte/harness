@@ -259,7 +259,7 @@ describe("who hears", () => {
 
 test("the run script's loop goes on after an upkeep that fails, and doesn't wait for one that hangs", () => {
   const run = readFileSync(join(import.meta.dir, "../rootfs/etc/services.d/cain/run"), "utf8").replaceAll("\r\n", "\n"), r = rig();
-  const [, fn, loop] = /\n(data_upkeep\(\) .+)\n\( (sleep 60; while true; do .+ done) \) &\n/.exec(run)!;
+  const fn = /\nmark\(\) \{[^]+?\ntick\(\) .+\n/.exec(run)![0], loop = `DUE=. DUE_KEPT=.; ${/\n\( (sleep 60; job alarms .+) \) &\n/.exec(run)![1]}`;
   for (const [f, body] of [["notice.sh", "echo tick >> log"], ["bun", 'echo "$1" >> ran; [ -e hang ] && sleep 5; exit 1']]) { writeFileSync(`${r.R}/${f}`, `#!/bin/sh\n${body}\n`); chmodSync(`${r.R}/${f}`, 0o755); }
   for (const hang of [false, true]) {
     if (hang) writeFileSync(`${r.R}/hang`, "");

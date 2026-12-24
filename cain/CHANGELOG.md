@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.13
+
+- A part of the App that hangs, keeps failing or stops is no longer silent: the check-ins, the record, your site's feed, the jobs for your PC, the reviews and the rest that run again and again. The App starts it again by itself, and Cain hears how that went.
+- If that doesn't help, Cain puts it on his list to fix. Two hours later you get one line, only between 7 AM and 10 PM and only when something of yours has stopped: saving changes to your list, sending jobs to your PC, or repeating alarms you haven't seen. One more line comes when it works again.
+- A part that crashed once could stay off until the App restarted. Now each is started again.
+
 ## 0.35.12
 
 - A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.

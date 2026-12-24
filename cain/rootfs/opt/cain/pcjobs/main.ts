@@ -24,6 +24,7 @@
 import { chmodSync, chownSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { off, ran } from "../due.ts";
 import { reuseOk, REUSE_SHAPE, unapprovedValues, normalUrl, reportValues, resultLines, ID, isReadOnly, jobFromAsk, jobText, listLine, newId, parseHeartbeat, parseJob, parseResult, resultText, stateAfter,
   DEFAULT_REPO, HEARTBEAT_INTERVAL_MS, QUEUE_ATTRIBUTES, SKEW_MS, TERMINAL, type Heartbeat, type Job, type OwnerReuse, type Result } from "./core.ts";
 
@@ -1429,7 +1430,7 @@ export async function keep(cfg: Config, pollMs = 2_000, fullMs = 60_000) {
   while (true) {
     const waiting = existsSync(cfg.queue) && readdirSync(cfg.queue).some((n) => n.endsWith(".json") && !n.startsWith("."));
     if (Date.now() >= due || waiting) {
-      round(cfg);
+      if (round(cfg).ok) ran();
       due = Date.now() + fullMs;
     }
     await Bun.sleep(pollMs);
@@ -1475,6 +1476,7 @@ if (import.meta.main) {
     delete process.env.PC_JOBS_TOKEN;   // kept only in cfg, handed to git per call
     if (!cfg.token) {
       log("no PC job queue token in the App's options; the PC job keeper is waiting");
+      off();
       while (true) await Bun.sleep(3_600_000);
     }
     log(`keeping the PC job queue (${cfg.remote.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "")})`);

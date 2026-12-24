@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { ran } from "../due.ts";
 import { heldLine, KEEPER_SENT, LINK_HELD, readAt } from "../gate/held.ts";
 import { configFromEnv } from "../review/config.ts";
 import { daysFileOf, type DayLedger, type Ledger } from "../review/runner.ts";
@@ -161,7 +162,7 @@ if (import.meta.main) {
         try { keepKeys(env, p, dayOf(new Date(), tz), log); } catch (e) { log(`couldn't keep the key record: ${(e as Error).name}`); }
         lastKeys = Date.now();
       };
-      await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version, between: keys });
+      await beatLoop(url, { fetch: fetch as unknown as Fetch, file: p.beat, log, sleep: (ms) => Bun.sleep(ms), version, between: () => { ran(); keys(); } });
       break;
     }
     case "fail":
