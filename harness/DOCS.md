@@ -1571,11 +1571,19 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   that takes something back (correction, wrong, mistake, ignore, after all, still on); and "no" before the name
   of an event the email has ("no winter concert"). "No homework", "no school" and "bring no snacks" are fine.
   A heading "Update:" counts too.
+- The same goes for anything in the email, before the date or after it and in any paragraph, that leaves something
+  open: "no", "not", "never", "if", "unless", "may", "might", "could", "perhaps", "likely", "rain date", "make-up",
+  "depends", "subject to", "hope to", "except", "unfortunately" and the like, or a word ending in "n't". What is said
+  about what you do is fine ("if you plan to come", "you may bring a friend", "don't forget", "hope to see you"). In
+  the subject, and in a sentence on the event, its day or its weekday, a question mark, "or", "should", "was", "but",
+  "closed", "skip", "earlier", "later", "before" and "after" count too.
 - The reading has to agree: it marks each date as settled only when nothing in the email calls it off, moves,
   strikes out, corrects or leaves it open, or limits it to a grade, class or school that isn't clearly the
   children's own. A date it doesn't mark so asks, and so does one the words above catch.
 - An email with any words struck through (HTML `<s>`, `<strike>`, `<del>`, or "line-through" anywhere in its styles)
-  adds nothing by itself: the strike is lost when the email is read as text.
+  adds nothing by itself: the strike is lost when the email is read as text. Nor does one that quotes or passes on
+  another mail (a quote block, a line that starts with ">", a "From: ... Sent:" or "On ... wrote:" head, a mail attached),
+  or that has a date in its signature (what follows a line of just "--", or what the mail app marks as one).
 - Or (0.29.9) the email writes the day in a sentence, and that one sentence pins it: it has one date and no other,
   with the weekday written beside it and right for that date ("Thursday, December 10"; a date with no weekday
   asks); it has every word of the event's name and no other event's; its time is the earliest time the sentence
@@ -1601,11 +1609,12 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
   never passed over: both go on from one email, and from two emails a card asks.
-- An email that gives another day, less than a week from one another email put on Family that is still ahead and
-  still there, asks too, as it may correct it. The card names both days: *Add this day too* keeps both, *Leave it*
-  adds nothing, and the card says to tell Cain when the earlier one should move or come off. That isn't asked when
-  the other email gave the thing more than one day, as with practices. A day a week or more off goes on, and its
-  line names the first one ("it's also on Thu Dec 10").
+- An email that gives an event another day than one it is already on for asks too, however far off, as it may
+  correct it. It counts whoever put it on Family, and also while another email's day for it waits on a card. One
+  name within the other is the same event ("Winter concert (Grades 3-5)"), and another number isn't ("Grade 2
+  play", "Grade 3 play"). The card names the other day, the nearest three when there are more: *Add this day too*
+  keeps both, *Leave it* adds nothing, and the card says to tell Cain when the earlier one should move or come off.
+  Something weekly asks each time a new email gives it a new day.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 
@@ -1631,7 +1640,10 @@ that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email too long to read whole always asks.
 
-A listed address's mail is always read, whatever its subject.
+Mail from an exact address in `school_senders` is read whatever its subject, once Gmail shows it really came from that
+address. Mail from a school listed by its whole domain, or that isn't proven, is read only when its subject or sender
+has one of the usual words, as all mail is. A private subject (nurse, IEP, grades, report card, conduct, health and the
+like) isn't read just for who sent it.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

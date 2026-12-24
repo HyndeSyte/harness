@@ -14,7 +14,7 @@ from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_discord_keeper import OWNER
 from test_plain_commands import TZ, Morning, change as ask_cain
-from test_school_dates import (CONCERT, CONCERT_TEXT, PUT, family, get, item, no_network, options, s, seed, tap, tick,  # noqa: F401
+from test_school_dates import (CONCERT, CONCERT_TEXT, PUT, TEACHER, family, get, item, no_network, options, s, seed, tap, tick,  # noqa: F401
                                told)
 
 TODAY, DAY = date(2026, 10, 21), date(2026, 12, 10)
@@ -148,11 +148,24 @@ ON_ITS_LINE = [" - CANCELLED", " - POSTPONED", " (TBD)", " - tentative", ", call
 ELSEWHERE = ["CANCELLED", "Note: the winter concert is cancelled.", "We had to call it off.", "We are calling the concert off.",
              "Correction: the concert is on the 17th, not the 10th.", "There will be no winter concert this year.", "The play has moved.",
              "The fair will be a picnic instead.", "Sadly, it is cancelled.", "Unfortunately this has been postponed.",
-             "UPDATE: this event has been cancelled due to snow.", "Sorry, that date is wrong.", "Weather permitting!", "Snow date: TBD", "Update: concert is the 17th"]
+             "UPDATE: this event has been cancelled due to snow.", "Sorry, that date is wrong.", "Weather permitting!", "Snow date: TBD", "Update: concert is the 17th",
+             # said without the event's whole name, in any sentence, before the date or after it
+             "If the gym roof isn't repaired, there will be no concert for the winter term.", "Unfortunately there will be no concert this year.",
+             "There won't be a winter concert.", "There will be no show.", "We might not have enough singers.", "We will not have the concert.",
+             "The winter concert may not take place.", "The winter concert is subject to the hall being free.", "The concert could run late.",
+             "Unless the hall is free we will sing outside.",
+             "Sadly the choir has the flu.", "There will be no school concert.",
+             "You may have heard there will not be one.", "If you were coming for the concert, it might not go on.",
+             "We will see you then unless you hear from us.", "Is the show in the gym?"]
+# These say something only of the event they are on, or its day: another event's date in that email still goes on.
+ON_IT = ["The winter concert for Grade 2 is one week earlier.", "We are skipping the concert this year.", "Is the concert on?",
+         "Was the concert last week?", "The hall is closed that Thursday.", "There is no school on Thursday."]
 SUBJECTS = ["Winter concert off", "Concert moved", "Cancelled: winter events", "Postponed", "Correction", "No winter concert",
-            "Winter concert rescheduled", "Change of plan", "Tentative dates", "Schedule change", "Update: concert is the 17th"]
+            "Winter concert Dec 10?", "Winter concert, if the hall is free", "Winter concert may change", "Winter concert rescheduled", "Change of plan", "Tentative dates", "Schedule change", "Update: concert is the 17th"]
 PLAIN = ["Bring no snacks.", "No homework that night.", "No school Friday: a day off for all.", "We can't wait!", "Don't be late.",
-         "Drop off at the gym door, and kick things off with us.", "Not to be missed.", "Time off is well earned."]
+         "Drop off at the gym door, and kick things off with us.", "Not to be missed.", "Time off is well earned.",
+         "If you plan to come, please tell us.", "Let me know if you have any questions!", "We hope to see you there!",
+         "Please sign up if you haven't already.", "You may bring a friend.", "Tea or juice is served.", "See you in May!"]
 
 
 def both(text="", tail="", subject="", sep="\n\n"):
@@ -168,6 +181,9 @@ def test_any_sign_of_a_change_anywhere_and_every_date_in_the_mail_asks():
     assert both() == (True, True, True)
     assert [x for x in ON_ITS_LINE if any(both(tail=x))] == []
     assert [x for x in ELSEWHERE if any(both(x)) or any(both(x, sep="\n")) or any(both(x.upper()))] == []
+    assert [x for x in ON_IT if both(x)[0] or both(x)[2] or not both(x)[1]] == []
+    assert [x for x in ELSEWHERE + ON_IT if plain(f"{x}\n\n{C}", DAY, "18:00", TODAY, "Winter concert", READ)
+            or plain(f"{C} Bring a friend.\n\nDear all,\n\n{x}", DAY, "18:00", TODAY, "Winter concert", READ)] == []
     assert [x for x in SUBJECTS if any(both(subject=x))] == []
     assert stated(f"Cancelled events\n{ROWS % ('', '')}", DAY, "18:00", TODAY, "Winter concert", IN_ROWS) is False
     assert [x for x in PLAIN if not all(both(x))] == [] and both(tail=" - no homework")[:2] == (True, True)
@@ -205,6 +221,54 @@ def test_a_mail_with_anything_struck_through_adds_nothing_without_a_tap(s, head,
     """The tags are dropped before the mail is read, so a struck date reads as a live one. Fails before 0.29.9's last fix."""
     get(s, "Maple School news", HTML % (head, row), *IN_HTML, CONCERT, kind="html")
     assert len(family(s)) == on_ and {tuple(b) for _, b in told(s)} == {("Undo these",) if on_ else ("Apply", "Leave it")}
+
+
+BODY = "Dear families,\n\nThank you for a lovely week."
+SAID = f"<p>{CONCERT_TEXT}</p>"
+
+
+@pytest.mark.parametrize("kind, text, extra, on_", [
+    ("plain", f"{CONCERT_TEXT}\n\nMs. Lane", "", 1),
+    ("plain", f"{BODY}\n\n> {CONCERT_TEXT}", "", 0),
+    ("plain", f"{BODY}\n\nBegin forwarded message:\n\n{CONCERT_TEXT}", "", 0),
+    ("plain", f"{BODY}\n\nFrom: Ms. Lane\nSent: Monday\nTo: families\nSubject: Concert\n\n{CONCERT_TEXT}", "", 0),
+    ("plain", f"{BODY}\n\n________________________________\nFrom: Ms. Lane\n\n{CONCERT_TEXT}", "", 0),
+    ("plain", f"{BODY}\n\n--\nMs. Lane\n{CONCERT_TEXT}", "", 0), ("plain", f"{CONCERT_TEXT}\n\n-- \nMs. Lane\nRoom 4", "", 1),
+    ("html", f"<div>{SAID}</div><div class='gmail_signature'>Ms. Lane<br>Room 4</div>", "", 1),
+    ("html", f"<p>Thanks!</p><blockquote>{SAID}</blockquote>", "", 0), ("html", f"<p>Thanks!</p><div class=\"gmail_quote\">{SAID}</div>", "", 0),
+    ("html", f"<p>Thanks!</p><div id='divRplyFwdMsg'></div>{SAID}", "", 0), ("html", f"<p>Thanks!</p><div type='cite'>{SAID}</div>", "", 0),
+    ("html", f"<p>Thanks!</p><div class='gmail_signature'>Ms. Lane<br>{SAID}</div>", "", 0)])
+def test_quoted_forwarded_or_signature_text_puts_no_date_on(s, kind, text, extra, on_):
+    """The tags and marks that set it apart are dropped before the mail is read, so it reads as the sender's own words."""
+    get(s, "Maple School news", text, CONCERT, running=True, kind=kind)
+    assert len(family(s)) == on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
+
+
+def test_a_mail_with_another_mail_attached_puts_no_date_on(s):
+    get(s, "Maple School news", "x", CONCERT, running=True, kind="html")
+    s.inbox.mail[2] = s.inbox.mail.pop(1).replace(b"<1@", b"<2@").replace(b"Content-Type: text/html; charset=utf-8\r\n\r\nx", (
+        "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\n" + CONCERT_TEXT +
+        "\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: Old\r\n\r\nOld news.\r\n--b--\r\n").encode())
+    told(s)
+    s.ledger.db.execute("DELETE FROM mail_dates")
+    s.clock.advance(minutes=6)
+    for _ in range(4):
+        tick(s, minutes=2)
+    assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
+
+
+@pytest.mark.parametrize("frm, name, senders, proven, read", [
+    ("r.lane@maple.example", "R Lane", "r.lane@maple.example", True, True),
+    ("r.lane@maple.example", "R Lane", "r.lane@maple.example", False, False),      # anyone can write that address
+    ("nurse@maple.example", "N Reed", "maple.example", True, False),               # the whole school's mail
+    ("x@other.example", "X", "r.lane@maple.example", True, False)])
+def test_only_proven_mail_from_an_address_he_listed_is_read_whatever_its_subject(s, frm, name, senders, proven, read):
+    options(s, school_senders=senders)
+    get(s, "Hello", CONCERT_TEXT, CONCERT, running=True, frm=frm, name=name, proven=proven)
+    assert s.engine.asked == ["Hello"] * read
+    options(s, school_senders=senders, school_dates=False)
+    get(s, "Hello again", CONCERT_TEXT, CONCERT, running=True, frm=frm, name=name, proven=proven)
+    assert s.engine.asked == ["Hello"] * read
 
 
 @pytest.mark.parametrize("settled, on_", [(True, 1), (False, 0), (None, 0), ("true", 0), ("missing", 0)])
@@ -259,7 +323,7 @@ def sentence(day, said):
     return f"The winter concert is {said}, December {day} at 6:30 PM.", [item("Winter concert", f"2026-12-{day:02}", "18:30")]
 
 
-SECOND = ("The earlier day stays on Family whatever you tap. Add this day too keeps both, and Leave it adds nothing. If the "
+SECOND = ("The earlier day stays on the calendar whatever you tap. Add this day too keeps both, and Leave it adds nothing. If the "
           "day changed, tap Leave it and tell Cain to move the earlier one to the new day, or to take it off.")
 
 
@@ -275,7 +339,7 @@ def test_a_second_mail_with_another_day_that_week_asks_and_names_both(s, first, 
     [(text, buttons)] = [m for m in told(s) if "Winter concert" in m[0]]
     old = "Thu Dec 17" if first == dates(17) else "Thu Dec 10"
     assert buttons == ["Add this day too", "Leave it"] and text.endswith(
-        f"Fri Dec 11 at 6:30 PM: On: Winter concert (an earlier email said {old})\nSent from: office@maple.example\n{SECOND}")
+        f"Fri Dec 11 at 6:30 PM: On: Winter concert (already on for {old})\nSent from: office@maple.example\n{SECOND}")
     assert [e for e in family(s) if "concert" in e] == [e for e in before if "concert" in e] != []
     assert tap(s, "Add this day too") == "Putting that on Family now. I'll say here how it went."
     [(text, buttons)] = told(s)
@@ -361,17 +425,77 @@ def test_a_first_day_still_on_its_way_to_family_counts(s, monkeypatch):
     assert ["Add this day too", "Leave it"] in [b for _, b in told(s)]
 
 
-@pytest.mark.parametrize("second", [dates(17), sentence(18, "Friday")])
-def test_a_new_day_a_week_or_more_off_goes_on_and_its_line_names_the_first(s, second):
+@pytest.mark.parametrize("second", [dates(17), sentence(18, "Friday"), sentence(31, "Thursday")])
+def test_a_new_day_any_distance_off_asks_and_names_the_first(s, second):
     text, buttons = two_mails(s, second)
-    assert buttons[0].startswith("Undo") and "On: Winter concert (it's also on Thu Dec 10)" in text
+    assert buttons == ["Add this day too", "Leave it"] and "On: Winter concert (already on for Thu Dec 10)" in text
+
+
+@pytest.mark.parametrize("name", ["Winter concert", "Winter concert (Grades 3-5)", "Concert"])
+def test_a_first_day_someone_put_on_by_hand_asks_too_a_longer_or_shorter_name_included(s, name):
+    seed(s, name, "DTSTART;VALUE=DATE:20261217", "DTEND;VALUE=DATE:20261218")
+    get(s, "Maple School news", CONCERT_TEXT, CONCERT, running=True)
+    [(text, buttons)] = told(s)
+    assert buttons == ["Add this day too", "Leave it"] and "(already on for Thu Dec 17)" in text and PUT[0] not in family(s)
+
+
+def test_a_day_still_waiting_on_a_card_asks_and_names_it(s):
+    """Else his Apply on the first card, later, leaves both days on, and nothing ever named the two."""
+    get(s, "Maple School news", "The winter concert is December 10 at 6:30 PM.", CONCERT, running=True)    # no weekday
+    [(_, buttons)] = told(s)
+    assert buttons == ["Apply", "Leave it"]
+    get(s, "More news", *second_sentence(), running=True)
+    [(text, buttons)] = told(s)
+    assert buttons == ["Add this day too", "Leave it"] and family(s) == []
+    assert "(another email says Thu Dec 10, not on yet)" in text and text.endswith(
+        "The other day has a card of its own. If the day changed, tap Leave it on that one.")
+
+
+def test_two_mails_read_together_with_two_days_both_ask(s):
+    n = len(s.inbox.mail)
+    for i, (text, *items) in enumerate([(sentence(10, "Thursday")[0], CONCERT), second_sentence()], 1):
+        s.inbox.mail[n + i] = t.raw(n + i, f"School news {i}", text)
+        s.engine.answers[f"School news {i}"] = items
+    s.clock.advance(minutes=6)
+    for _ in range(4):
+        tick(s, minutes=2)
+    assert family(s) == [] and [b for _, b in told(s)] == [["Add this day too", "Leave it"]] * 2
+
+
+def test_another_day_from_the_same_email_is_no_other_day(s):
+    get(s, "Maple School news", CONCERT_TEXT, CONCERT, running=True)
+    [row] = s.md.school._rows("what='Winter concert'")
+    row, there = {**row, "day": "2026-12-17"}, s.md.school._family()
+    assert s.md.school._others(row, there) == ([], [])
+    assert s.md.school._others({**row, "message_id": "<9@mail.example>"}, there) == (["2026-12-10"], [])
+
+
+def test_a_thing_on_every_week_names_only_the_nearest_days(s):
+    seed(s, "Winter concert", "DTSTART;VALUE=DATE:20261123", "DTEND;VALUE=DATE:20261124\r\nRRULE:FREQ=WEEKLY;COUNT=6")
+    get(s, "Maple School news", CONCERT_TEXT, CONCERT, running=True)
+    [(text, buttons)] = told(s)
+    assert "(already on for Mon Nov 30, Mon Dec 7, Mon Dec 14 and other days)" in text
+
+
+@pytest.mark.parametrize("subject", ["From the nurse", "IEP notes", "Grades", "Conduct today", "A private note"])
+def test_a_private_subject_is_not_read_just_for_who_sent_it(s, subject):
+    options(s, school_senders=TEACHER)
+    get(s, subject, CONCERT_TEXT, CONCERT, running=True, frm=TEACHER, name="R Lane")
+    assert s.engine.asked == []
+
+
+@pytest.mark.parametrize("grade", ["Grade 2 play", "Grade 3 play"])
+def test_another_grades_event_is_another_event(s, grade):
+    seed(s, "Grade 2 play", "DTSTART;VALUE=DATE:20261217", "DTEND;VALUE=DATE:20261218")
+    get(s, "Maple School news", f"The {grade} is Thursday, December 10 at 6:30 PM.", item(grade, "2026-12-10", "18:30"), running=True)
+    assert [b for _, b in told(s)] == [["Undo"] if "3" in grade else ["Add this day too", "Leave it"]]
 
 
 def test_a_second_day_from_an_unlisted_sender_names_both_and_says_the_first_stays(s):
     options(s, school_senders="office@maple.example")
     text, buttons = two_mails(s, sentence(11, "Friday"), frm="r.lane@maple.example")
-    assert buttons == ["Apply", "Leave it"] and "(an earlier email said Thu Dec 10)" in text and text.endswith(
-        "An earlier day stays on Family until you tell Cain to move it or take it off.")
+    assert buttons == ["Apply", "Leave it"] and "(already on for Thu Dec 10)" in text and text.endswith(
+        "An earlier day stays on the calendar until you tell Cain to move it or take it off.")
 
 
 def test_a_day_only_date_sent_back_to_a_card_has_its_time_again(s):
@@ -390,26 +514,25 @@ def test_a_day_only_date_sent_back_to_a_card_has_its_time_again(s):
     assert "Thu Dec 10 at 6:30 PM: On: Winter concert" in text and buttons == ["Apply", "Leave it"] and family(s) == []
 
 
-def test_a_weekly_thing_goes_on_with_no_question(s):
-    for day in (3, 10, 17):
+def test_a_weekly_thing_asks_each_week_a_new_mail_gives_it(s):
+    """A second day may be a correction, and nothing in the mail says which: one card, never a guess."""
+    for day in (3, 10):
         text, items = dates(day, what="Library day", at="")
         get(s, f"Maple School news {day}", text, *items, running=True)
-    assert all(b in (["Undo"], ["Undo these"]) for _, b in told(s))
-    assert [e for e in family(s) if "Library" in e] == [f"202612{d:02} On: Library day" for d in (3, 10, 17)]
+    assert told(s)[-1][1] == ["Add this day too", "Leave it"] and [e for e in family(s) if "Library" in e] == ["20261203 On: Library day"]
 
 
-def test_a_thing_an_earlier_mail_gave_every_few_days_goes_on_with_no_question(s):
-    """Two of a kind in one list ask as they did in 0.29.4, each for its own day; the next mail's day isn't a correction."""
+def test_a_thing_an_earlier_mail_gave_every_few_days_asks_too_and_names_the_days(s):
     text, items = dates(1, 3, what="Chess practice")
     get(s, "Maple School news", text, *items, running=True)
     cards = [t for t, b in told(s) if b == ["Apply", "Leave it"]]
-    assert len(cards) == 2 and "earlier email" not in str(cards)
+    assert len(cards) == 2 and "already on" not in str(cards)
     s.ledger.db.execute("UPDATE mail_dates SET state='family' WHERE what='Chess practice'")      # he applied both
-    for day in (1, 3):
-        seed(s, "On: Chess practice", f"DTSTART;VALUE=DATE:2026120{day}", f"DTEND;VALUE=DATE:2026120{day + 1}")
+    seed(s, "On: Chess practice", "DTSTART;VALUE=DATE:20261201", "DTEND;VALUE=DATE:20261202\r\nRRULE:FREQ=DAILY;INTERVAL=2;COUNT=2")
     text, items = dates(8, what="Chess practice")
     get(s, "More news", text, *items, running=True)
-    assert [b for _, b in told(s)] == [["Undo"]] and any("20261208T233000Z On: Chess practice" in e for e in family(s))
+    [(text, buttons)] = told(s)
+    assert buttons == ["Add this day too", "Leave it"] and "(already on for Tue Dec 1, Thu Dec 3)" in text
 
 
 @pytest.mark.parametrize("frm, senders, direct", [

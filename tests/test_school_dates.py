@@ -652,6 +652,8 @@ def test_spirit_days_a_wrong_old_day_moves_nothing(s):
     for n in ("06", "13"):
         get(s, f"Spirit day {n}", f"A spirit day is Nov {n}.", item("Spirit day", f"2026-11-{n}"))
     told(s)
+    tap(s, "Add this day too")                 # the second day asks (0.29.9)
+    told(s)
     get(s, "Spirit day change", "Spirit day has moved from Nov 6 to Nov 20.",
         item("Spirit day", "2026-11-20", moved=True, was="2026-11-13"))
     assert family(s) == ["20261106 On: Spirit day", "20261113 On: Spirit day"]

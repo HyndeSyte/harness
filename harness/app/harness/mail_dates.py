@@ -704,7 +704,7 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.proven, m.lines, m.cut = school_dates.proof(raw), text_of(raw, True), len(raw) >= MAX_BYTES
-        m.cut = m.cut or school_dates.struck(raw)
+        m.cut = m.cut or school_dates.set_apart(raw)
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1137,7 +1137,7 @@ class MailDates:
                 elif (rule := skipped_kind(m.sender, m.subject, kinds, body=lambda m=m: text_of(m))):
                     r.skipped += 1                     # he said no to this kind: never sent, never said
                     r.skipped_list.append({"sender": m.sender[:80], "subject": m.subject[:100], "rule": rule})
-                elif m.message_id not in seen and (picked(m.sender, m.subject) or self.school.reads(m.sender)):
+                elif m.message_id not in seen and (picked(m.sender, m.subject) or self.school.reads(m, text_of)):
                     if r.sent_to_engine >= MAX_TO_ENGINE:
                         r.more = True
                         break
