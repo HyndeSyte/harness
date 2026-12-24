@@ -164,7 +164,8 @@ export interface SignedParcel {
 }
 export const parcelBytes = (parcel: Parcel, key_id: string): Uint8Array => enc.encode(SIGNED_AS + canonical({ key_id, parcel }));
 // GET /calendar names the device that asks. One that isn't among the parcel's devices is told so (410, this error): it
-// was removed, or hasn't sent its box key yet, and the page wipes the copy it keeps.
+// was removed, or hasn't sent its box key yet, and the page hides its copy at once, wiping it when the
+// signed device list no longer has the device.
 export const DEVICE_HEADER = "x-surface-device";
 export const NOT_A_DEVICE = "not a device";
 

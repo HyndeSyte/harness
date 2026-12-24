@@ -1,5 +1,5 @@
 import { StyleSheet, View } from "react-native";
-import { WHY, awayLine, calendarNotice, dayHeading, dayOf, entries, failed, late, longDay, missing, nextOf, nothing, plusDays, todayAt } from "../calendar";
+import { WHY, awayLine, calendarNotice, dayHeading, dayName, dayOf, entries, failed, late, missing, nextOf, nothing, plusDays, todayAt, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard } from "../components/Answer";
 import { DayList } from "../components/Days";
@@ -25,9 +25,9 @@ export default function Days() {
 
   if (!days) {
     const { state: why } = calendar;
-    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : null;
+    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar is on its way" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "none" || why === "stopped" || why === "nohome" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (
           <View style={styles.why}>
             {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}
@@ -38,43 +38,45 @@ export default function Days() {
     );
   }
 
-  const all = entries(days);
-  const day = todayAt(days, now);
-  const today = dayOf(days, all, day);
-  const tomorrow = dayOf(days, all, plusDays(day, 1));
   // Past an hour old nothing in it is said as true now: the title is its age, and nothing is next or over.
   const live = late(days, now) ? null : now;
+  const all = entries(days);
+  const day = todayAt(days, now);
+  const today = dayOf(days, all, day, live);
+  const tomorrow = dayOf(days, all, plusDays(day, 1), live);
   const age = asOf(days.made, now);
   const next = today && live ? nextOf(today, live) : null;
-  const lines = [...missing(days), awayLine(days, now)].filter((l): l is string => !!l);
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
+  const away = awayLine(days, now);
+  const name = (d: string) => dayName(d, !!away);
+  const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
+  const section = (d: Day | null, word: string) =>
+    d && (d.list.length || !live || d !== today) ? (
+      <>
+        <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
+      </>
+    ) : null;
   return (
     <Screen
       state={state}
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
-      heading={() => (today && live ? dayHeading(days, today, tomorrow, live) : `Your calendar, ${age}`)}
-      sub={() => (live ? `${longDay(day)} · ${age}` : longDay(day))}
+      heading={() => (today && live ? dayHeading(today, on(today, "Today"), live) : `Your calendar, ${age}`)}
+      sub={() => (live ? `${name(day)} · ${age}` : name(day))}
       testID="days"
     >
       {() => (
         <>
-          {lines.map((l) => (
-            <Empty key={l} testID="missing">
-              {l}
-            </Empty>
-          ))}
-          {today?.list.length ? (
-            <>
-              <Section title="Today" testID="sec-today" />
-              <DayList day={today} now={live} next={next} onOpen={openEvent} />
-            </>
-          ) : null}
-          {tomorrow ? (
-            <>
-              <Section title="Tomorrow" testID="sec-tomorrow" />
-              {tomorrow.list.length ? <DayList day={tomorrow} now={live} next={null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(days, "tomorrow")}.` : "Nothing on it when this came."}</Empty>}
-            </>
-          ) : null}
+          {[...missing(days, live), away].map((l) =>
+            l ? (
+              <Empty key={l} testID="missing">
+                {l}
+              </Empty>
+            ) : null,
+          )}
+          {section(today, "Today")}
+          {section(tomorrow, "Tomorrow")}
           {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}
           <Press onPress={refresh} disabled={state.refreshing} label="Update now" testID="update" style={styles.update}>
             <T variant="subheadStrong">Update now</T>

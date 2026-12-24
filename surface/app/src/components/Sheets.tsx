@@ -4,8 +4,9 @@
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
 import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { useAnswering } from "../answering";
 import { TEXT_MAX } from "../../../shared/talk";
-import { directions, entries, eventWhen, full, isStreet, leaveLine, type Entry } from "../calendar";
+import { aged, directions, entries, eventDrive, eventWhen, isStreet, late, type Entry } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { useNow } from "../data";
 import { gotLine, textProblem, type Line } from "../conversation";
@@ -48,34 +49,43 @@ function Fact({ label, children, note }: { label: string; children: string; note
   );
 }
 
-// One event, as the newest copy has it. It only shows: Cain takes no calendar change from the site, so it offers none.
+// One event, only as the newest copy has it, so nothing here outlasts days the page has hidden. It only shows: Cain takes no
+// calendar change from the site, so it offers none.
 export function EventSheet({ event }: { event: Entry }) {
   const theme = useTheme();
   const { days } = useCalendar();
   const now = useNow();
-  const live = days && entries(days).find((e) => e.k === event.k);
-  const e = live || event;
-  const place = e.place;
-  const back = e.back !== null && e.back > now.getTime() ? `Back by ${full(e.back)}` : null;
-  const drive = [leaveLine(e, now), back].filter(Boolean).join(". ");
+  const e = days && entries(days).find((x) => x.k === event.k);
+  const old = !!days && late(days, now);
+  const drive = e && eventDrive(e, old ? null : now);
   return (
     <View testID="event-sheet">
       <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
-        {e.title}
+        {days ? (e ?? event).title : "Your calendar isn't here right now"}
       </T>
-      <T variant="subhead" color={theme.muted} testID="event-when">
-        {eventWhen(e)}
-      </T>
-      {days && !live ? <T variant="subhead" role="status">This isn't on your calendar any more.</T> : null}
-      <View style={[styles.facts, elevate(theme, 2)]}>
-        {drive ? <Fact label="The drive">{drive}</Fact> : null}
-        {place ? <Fact label="Where">{place}</Fact> : null}
-        <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
-          {e.family ? "Family" : "Yours"}
-        </Fact>
-      </View>
-      {isStreet(place) ? (
-        <Press role="link" onPress={() => void Linking.openURL(directions(place))} label={`Directions to ${place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
+      {days ? (
+        <T variant="subhead" color={theme.muted} testID="event-when" {...(e ? null : { role: "status" as const })}>
+          {e ? eventWhen(e) : "This isn't in the newest update of your calendar."}
+        </T>
+      ) : null}
+      {e && old ? (
+        <T variant="subhead" testID="event-age">
+          {aged(days, now)}
+        </T>
+      ) : null}
+      {e ? (
+        <View style={[styles.facts, elevate(theme, 2)]}>
+          {drive ? <Fact label="The drive">{drive}</Fact> : null}
+          {e.place ? <Fact label="Where">{e.place}</Fact> : null}
+          {e.trip ? null : (
+            <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
+              {e.family ? "Family" : "Yours"}
+            </Fact>
+          )}
+        </View>
+      ) : null}
+      {e && isStreet(e.place) ? (
+        <Press role="link" onPress={() => void Linking.openURL(directions(e.place!))} label={`Directions to ${e.place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
           <T variant="bodyStrong" color={theme.app}>
             Directions
           </T>
@@ -135,6 +145,7 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
   const theme = useTheme();
   const scale = useContext(FontScale);
   const talking = useTalking();
+  const { id } = useAnswering();
   const [text, setText] = useState(prefill ?? "");
   const [offer, setOffer] = useState(false);
   const [told, setTold] = useState<string | null>(null);
@@ -210,6 +221,12 @@ export function TalkSheet({ item, prefill, onSend }: { item: Item | null; prefil
           { color: theme.ink, backgroundColor: theme.raised, borderColor: theme.edge, fontSize: 17 * (Platform.OS === "web" ? scale : 1) },
         ]}
       />
+      {/* The same code is in Cain's Discord message when he asks about a change sent from this device. */}
+      {id ? (
+        <T variant="footnote" color={theme.muted} testID="talk-device-code" style={{ marginTop: 6 }}>
+          {`This device's code: ${id.match(/.{4}/g)?.join(" ")}`}
+        </T>
+      ) : null}
       {mode !== "copy" && problem === "long" ? (
         <T variant="footnote" color={theme.muted} role="alert" testID="talk-long" style={{ marginTop: 6 }}>
           {`That's more than one message holds (${TEXT_MAX.toLocaleString("en-US")} characters). Shorten it, or send the rest next.`}

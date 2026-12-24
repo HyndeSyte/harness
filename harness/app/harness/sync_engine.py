@@ -85,6 +85,7 @@ class SyncEngine:
         self.notify = notify or (lambda text: None)
         self.build_fn = build_fn
         self.proof = None                   # sync_proof.Proof, set by the caller
+        self.site = None                    # site_days.SiteDays, set by the caller
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -147,6 +148,8 @@ class SyncEngine:
                 log.exception("sync: its health couldn't be recorded")
         finally:
             self._busy = False
+        if self.site is not None:
+            self.site.look(now)             # his days ahead, to his site: it never raises and never waits
 
     def _tick(self, now: datetime) -> None:
         option = (self.option_fn() or "shadow").strip().lower()
