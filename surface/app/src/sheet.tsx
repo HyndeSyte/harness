@@ -8,7 +8,6 @@ import { Platform, StyleSheet, View, useWindowDimensions, type HostInstance } fr
 import { usePathname } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { Entry } from "./calendar";
 import { CloseButton, EventSheet, ItemSheet, SHEET_TITLE_ID, TalkSheet } from "./components/Sheets";
 import { useBoard } from "./data";
 import { tap } from "./haptics";
@@ -19,14 +18,14 @@ import { useToast } from "./toast";
 
 // An item opens with the board it was drawn from; once a board is loaded the sheet shows the item as the
 // current board has it, so a refresh under an open sheet never leaves it disagreeing with its row.
-export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; event: Entry };
+export type SheetState = { kind: "item"; item: Item; board: Board } | { kind: "talk"; item: Item | null; prefill?: string } | { kind: "event"; event: { k: string; title?: string } };
 
 interface SheetApi {
   // Whether the sheet is up: the talk bar steps aside while it is.
   open: boolean;
   openItem: (item: Item, board: Board) => void;
   openTalk: (item: Item | null, prefill?: string) => void;
-  openEvent: (event: Entry) => void;
+  openEvent: (event: { k: string; title?: string }) => void;
   close: () => void;
 }
 

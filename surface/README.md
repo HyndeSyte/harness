@@ -533,6 +533,11 @@ without one of those devices' box keys, so no word filter runs on it.
   device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
   entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
   `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
+- **This device's ID** stands under the message box on every device he added, whatever Send can do there: the device id
+  its messages are signed as (`shared/answer.ts` `deviceIdOf`: the first 16 hex digits of the SHA-256 of its own public
+  key), worked out on the device as its key is made and kept beside it, never read from the snapshot. The Discord message
+  that asks about a change sent from a device names the same ID. A device not added yet shows none. It is not the six-digit
+  code the set-up screen and the Add it card show before a device is added.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
@@ -1076,14 +1081,37 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
 - The week counts events, never work: a day's work is one quiet line. On a desktop tomorrow sits beside today and the
   week's days side by side.
 - An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
-- The highest parcel number a device opened is remembered apart from the copy, so a wipe never lets an older one back in.
+  It follows the newest copy: an event gone from it says so and offers no directions, one from an old copy says how old, and
+  with the days hidden the sheet shows none. Work and what couldn't be shown open nothing.
+- One event's address is `/days#event=<its k>` (`eventPath`): the page opens with that event's sheet up. What follows the `#`
+  never leaves the device.
+- A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
+  (`o`), and its start is when to leave.
+- The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
+  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise.
+- Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
+  retry promised.
+- A copy home made more than 3 days ago by the device's own clock (`KEEP_MS`) isn't drawn and is taken out of the app's cache,
+  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. Opening the app adds nothing to that, and
+  one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
+  is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
+  back defeats the limit.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
-- "Next" is what is his to be at: his own, work, or a Family event with a drive of his. Two such things that overlap say
-  so on the later one. Other Family events are listed, never raised.
-- A day is a day at home (the parcel's `tz`). Times are on the device's clock, and the page says how far home's is from it.
-- Past an hour old, the title is the copy's age and nothing in it is called next, on now or over. Home's row names nothing.
-- It never says he is free: an empty day has "nothing at a set time", and the page says when work isn't in it. It offers no
-  change to an event. "Family" is its only label: the data has no person's name.
+- "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
+  overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
+  One of his own marked free (`f`) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
+- A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
+  day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
+  time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.
+- Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
+  Home's row names nothing.
+- Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and
+  lately. Its times are told against this device's date. A device that is added is never told there to add itself.
+- One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
+  (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
+  never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
+- It offers no change to an event. "Family" is its only label: the data has no person's name.
 
 ### Opening with no signal
 
@@ -1518,7 +1546,8 @@ The routes:
   out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
-  key yet), and the page then wipes the copy it keeps; 400 without the header.
+  key yet), and the page then hides its copy at once, and wipes it when the signed device list no longer has the
+  device; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held

@@ -1,13 +1,14 @@
 // The calendar's pieces: the switch between its views, one day's lines, and the week's days. What is on now, next, clashing or Family is a word, never a look alone.
 import { useContext, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, type HostInstance } from "react-native";
-import { cap, clash, dayCount, eventsOf, leaveLine, longDay, mark, over, spoken, things, times, weekday, whole, workLine, type Day, type Entry } from "../calendar";
+import { cap, clash, dayCount, emptyDay, eventsOf, leaveLine, longDay, mark, opens, over, spoken, things, times, weekday, whole, workLine, type Day, type Entry } from "../calendar";
 import { RADII, SPACE, TAP, elevate, useTheme } from "../theme";
 import { Icon } from "./Icon";
 import { Press } from "./Press";
 import { FontScale, T } from "./Text";
 
-const unread = Platform.OS === "web" ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
+const web = Platform.OS === "web";
+const unread = web ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
 
 export type View_ = "today" | "week";
 const VIEWS: [View_, string][] = [["today", "Today"], ["week", "Week"]];
@@ -46,7 +47,7 @@ function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | 
   const theme = useTheme();
   const scale = useContext(FontScale);
   const [at, to] = times(e, day);
-  const [on, count, leave, both] = [mark(e, day, next, now), dayCount(e, day), leaveLine(e, now), clash(e, day)];
+  const [on, count, leave, both] = [mark(e, day, next, now), dayCount(e, day), leaveLine(e, now, day), clash(e, day)];
   const up = e === next;
   // With large text the time stands over the title, so neither is squeezed.
   const tall = scale > 1.2;
@@ -94,12 +95,17 @@ function Row({ e, day, next, now, onOpen }: { e: Entry; day: Day; next: Entry | 
       </View>
     </>
   );
-  // One stop and one line for a screen reader, none of the drawn pieces. Work is only a time, so there is nothing to open.
+  // One stop and one line for a screen reader, none of the drawn pieces. A line with nothing to open has it as text on the
+  // web, where a plain item's label isn't read reliably, and as its label in an app.
   return (
     <View role="listitem">
-      {e.work ? (
-        <View testID={`event-${e.k}`} style={look}>
-          <T style={styles.spoken}>{said}</T>
+      {!opens(e) ? (
+        <View {...(web ? null : { accessible: true, accessibilityLabel: said })} testID={`event-${e.k}`} style={look}>
+          {web ? (
+            <T style={styles.spoken} testID="spoken">
+              {said}
+            </T>
+          ) : null}
           {drawn}
         </View>
       ) : (
@@ -122,8 +128,8 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date | null
   return (
     <View testID="day">
       {done.length ? (
-        <Press onPress={() => setOpen(!open)} expanded={open} label={`${done.length} earlier today`} testID="done" style={styles.done}>
-          <T variant="subhead" color={theme.muted}>{`${done.length} earlier today`}</T>
+        <Press onPress={() => setOpen(!open)} expanded={open} label={`${done.length} earlier`} testID="done" style={styles.done}>
+          <T variant="subhead" color={theme.muted}>{`${done.length} earlier`}</T>
           <View style={{ transform: [{ rotate: open ? "-90deg" : "90deg" }] }}>
             <Icon name="chev" size={18} color={theme.muted} />
           </View>
@@ -137,13 +143,13 @@ export function DayList({ day, now, next, onOpen }: { day: Day; now: Date | null
   );
 }
 
-// Each day is one control that opens the day. On a phone the days run down the page; on a desktop they stand side by
+// `today`: the day called so, none away from home. Each day is one control that opens the day. On a phone the days run down the page; on a desktop they stand side by
 // side. `from`: the day he came back from, which takes the focus again.
-export function Week({ week, today, empty, columns, from, onDay }: { week: Day[]; today: string; empty: string; columns: boolean; from: string | null; onDay: (day: string) => void }) {
+export function Week({ week, today, now, columns, from, onDay }: { week: Day[]; today: string | null; now: Date | null; columns: boolean; from: string | null; onDay: (day: string) => void }) {
   return (
     <View style={columns ? styles.columns : null} testID="week">
       {week.map((d) => (
-        <WeekDay key={d.day} day={d} today={d.day === today} empty={empty} column={columns} focus={from === d.day} onDay={onDay} />
+        <WeekDay key={d.day} day={d} today={d.day === today} empty={emptyDay(d, now)} column={columns} focus={from === d.day} onDay={onDay} />
       ))}
     </View>
   );

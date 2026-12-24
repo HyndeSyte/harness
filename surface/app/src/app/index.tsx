@@ -1,6 +1,7 @@
 import { useRouter } from "expo-router";
 import { useContext } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
+import { useAnswering } from "../answering";
 import { homeRow } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { AnswerBlock } from "../components/Answer";
@@ -22,6 +23,7 @@ export default function Home() {
   const router = useRouter();
   const { openItem, openTalk } = useSheet();
   const calendar = useCalendar();
+  const answering = useAnswering();
   const { width } = useWindowDimensions();
   // On a desktop, two columns: what needs him and what Cain is doing down the left, his life on the right, so
   // neither column is left empty under one card. With more cards than a phone shows, the left is long enough
@@ -42,7 +44,7 @@ export default function Home() {
         const lateLine = overdueLine(board, state.now);
         const oldest = overdueOldest(board, state.now);
         const plan = roadmapLine(board, state.now);
-        const day = homeRow(calendar, state.now);
+        const day = homeRow(calendar, state.now, answering.phase);
         const cainAside = twoUp && total > CARDS_ON_HOME;
         const needs = (
           <>

@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
-import { WHY, awayLine, calendarNotice, cap, dayHeading, daySpan, dayOf, entries, failed, late, longDay, missing, nextOf, nothing, over, plusDays, things, todayAt, weekHeading, weekOf, whole } from "../calendar";
+import { useAnswering } from "../answering";
+import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, entries, eventAt, failed, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
-import { SetupCard } from "../components/Answer";
+import { SetupCard, settable } from "../components/Answer";
 import { AllWeek, DayList, Switch, Week, type View_ } from "../components/Days";
 import { Empty, Section } from "../components/Parts";
 import { Press } from "../components/Press";
@@ -19,47 +21,69 @@ export default function Days() {
   const board = useBoard();
   const calendar = useCalendar();
   const { openEvent } = useSheet();
+  const answering = useAnswering();
+  const { days, reason, offline, busy } = calendar;
+  const { now } = board;
   const [view, setView] = useState<View_>("today");
   const [picked, setPicked] = useState<string | null>(null); // a day opened from the week
   const [from, setFrom] = useState<string | null>(null); // the one he came back from
   const twoUp = useWindowDimensions().width >= WIDE_AT;
-  const { days, reason, offline, busy } = calendar;
-  const { now } = board;
+  // Its address can name one event (eventPath): its sheet opens once there are days, once; the same address opens it again.
+  const router = useRouter();
+  const wanted = eventAt(useLocalSearchParams<{ "#"?: string }>()["#"]);
+  const here = !!days;
+  useEffect(() => {
+    if (!wanted || !here) return;
+    openEvent({ k: wanted });
+    router.setParams({ "#": undefined });
+  }, [wanted, here, openEvent, router]);
   const refresh = async () => void (await Promise.all([board.refresh(), calendar.refresh()]));
   const state = { ...board, refresh, refreshing: board.refreshing || busy };
 
   if (!days) {
     const { state: why } = calendar;
-    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : null;
+    const unadded = why === "add" || why === "removed";
+    const card = unadded && settable(answering);
+    const line = WHY[why] ?? (unadded && !card ? (answering.phase === "ready" ? ADDED : CHECKING) : null);
+    const note = reason === "signin" ? { text: "Your sign-in ran out.", action: "signin" as const } : why === "none" ? { text: failed(calendar), action: "retry" as const } : undefined;
     return (
-      <Screen state={state} wide barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar is on its way" : why === "none" || why === "stopped" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
+      <Screen state={state} wide barTitle="Calendar" note={note} heading={() => (why === "opening" ? "Calendar" : why === "waiting" ? "Your calendar isn't here yet" : why === "old" ? TOO_OLD : why === "none" || why === "stopped" || why === "nohome" || why === "noboard" ? "Your calendar isn't here right now" : "Your calendar isn't on this device")} testID="days">
         {() => (
           <View style={styles.why}>
-            {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}
-            {why === "add" || why === "removed" ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" to="see your calendar here" /> : null}
+            {line ? <Empty testID="why">{line}</Empty> : null}
+            {card ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" to="see your calendar here" /> : null}
           </View>
         )}
       </Screen>
     );
   }
 
-  const all = entries(days);
-  const day = todayAt(days, now);
-  const today = dayOf(days, all, day);
-  const tomorrow = dayOf(days, all, plusDays(day, 1));
   // Past an hour old nothing in it is said as true now: the title is its age, and nothing is next or over.
   const live = late(days, now) ? null : now;
+  const all = entries(days);
+  const day = todayAt(days, now);
+  const today = dayOf(days, all, day, live);
+  const tomorrow = dayOf(days, all, plusDays(day, 1), live);
   const age = asOf(days.made, now);
   const next = today && live ? nextOf(today, live) : null;
-  const lines = [...missing(days), awayLine(days, now)].filter((l): l is string => !!l);
-  const week = weekOf(days, all, now);
-  const one = view === "week" && picked ? dayOf(days, all, picked) : null;
-  const left = today && live ? today.list.filter((e) => !whole(e, today) && !over(e, live)).length : 0;
-  const aged = `Your calendar, ${age}`;
+  // Away from home his today may be home's yesterday or tomorrow, so a day goes by its date and says it is home's.
+  const away = awayLine(days, now);
+  const name = (d: string) => dayName(d, !!away);
+  const on = (d: Day, word: string) => (away ? `on ${name(d.day)}` : word.toLowerCase());
+  const section = (d: Day | null, word: string) =>
+    d && (d.list.length || !live || d !== today) ? (
+      <View style={twoUp ? styles.half : null}>
+        <Section title={away ? name(d.day) : word} testID={`sec-${word.toLowerCase()}`} />
+        {d.list.length ? <DayList day={d} now={live} next={d === today ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(d, on(d, word))}.` : "This copy has nothing on this day."}</Empty>}
+      </View>
+    ) : null;
+  const week = weekOf(days, all, day, live);
+  const one = view === "week" && picked ? dayOf(days, all, picked, live) : null;
+  const old = `Your calendar, ${age}`;
   const [title, when] =
-    one ? [longDay(one.day), one.list.length ? cap(things(one.list.length)) : nothing(days, "").trim()]
-    : view === "week" && week.length ? [live ? weekHeading(days, week) : aged, daySpan(week[0].day, week[week.length - 1].day)]
-    : [today && live ? dayHeading(days, today, tomorrow, live) : aged, longDay(day)];
+    one ? [name(one.day), one.list.length ? cap(things(one.list.length)) : null]
+    : view === "week" && week.length ? [live ? weekHeading(week, !!away) : old, `${daySpan(week[0].day, week[week.length - 1].day)}${away ? ", home time" : ""}`]
+    : [today && live ? dayHeading(today, on(today, "Today"), live) : old, name(day)];
   const go = (v: View_) => {
     setView(v);
     setPicked(null);
@@ -74,17 +98,19 @@ export default function Days() {
       barTitle="Calendar"
       note={calendarNotice(days, reason, offline, now)}
       heading={() => title}
-      sub={() => (live ? `${when} · ${age}` : when)}
+      sub={() => [when, live && age].filter(Boolean).join(" · ")}
       testID="days"
     >
       {() => (
         <>
           <Switch view={view} onView={go} />
-          {lines.map((l) => (
-            <Empty key={l} testID="missing">
-              {l}
-            </Empty>
-          ))}
+          {[...missing(days, live), away].map((l) =>
+            l ? (
+              <Empty key={l} testID="missing">
+                {l}
+              </Empty>
+            ) : null,
+          )}
           {one ? (
             <>
               <AllWeek
@@ -93,24 +119,14 @@ export default function Days() {
                   setPicked(null);
                 }}
               />
-              <DayList day={one} now={live} next={one.day === day ? next : null} onOpen={openEvent} />
+              {one.list.length ? <DayList day={one} now={live} next={one.day === day ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(one, `on ${name(one.day)}`)}.` : "This copy has nothing on this day."}</Empty>}
             </>
           ) : view === "week" ? (
-            <Week week={week} today={day} empty={nothing(days, "").trim()} columns={twoUp} from={from} onDay={setPicked} />
+            <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
           ) : (
             <View style={twoUp ? styles.split : null}>
-              {today?.list.length ? (
-                <View style={twoUp ? styles.half : null}>
-                  <Section title="Today" right={left ? `${left} to come` : undefined} testID="sec-today" />
-                  <DayList day={today} now={live} next={next} onOpen={openEvent} />
-                </View>
-              ) : null}
-              {tomorrow ? (
-                <View style={twoUp ? styles.half : null}>
-                  <Section title="Tomorrow" testID="sec-tomorrow" />
-                  {tomorrow.list.length ? <DayList day={tomorrow} now={live} next={null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(days, "tomorrow")}.` : "Nothing on it when this came."}</Empty>}
-                </View>
-              ) : null}
+              {section(today, "Today")}
+              {section(tomorrow, "Tomorrow")}
             </View>
           )}
           {/* Pulling down does the same; a screen reader or a keyboard can't pull. */}

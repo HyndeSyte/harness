@@ -1916,6 +1916,29 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## Your days ahead, for your site (0.29.6)
+
+At its start, after a calendar sync that changed something, and every 15 minutes even when nothing did, Harness hands
+Cain's link the next 42 days from your Gmail and Family calendars in one signed message on the Pi's own App network.
+Cain locks it for your added devices; Harness keeps no copy and logs only counts. Cain holds it in memory only, so
+after Cain restarts it is there again within 15 minutes. Each event has its title, times and place, and whether it
+repeats or has other people on it (your own addresses never count as other people); each drive and school run names
+its event, and is listed only once it is really on your calendar. Left out: notes, who is on an event, links, mail
+addresses, events you declined, and everything Harness made itself, known by its own records and mark, never by a
+title. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
+and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
+was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
+repeats, runs over several days, began before today, or has no day to be read makes its calendar count as not read
+whole. A yearly event that names no month is one of those for now. Work times aren't in it yet. Over 64 KB, the farthest
+days are dropped and it says where it ends; if today alone is over, its latest events are left out and one line on
+today says so.
+
+If the link doesn't take it (Cain is off, or older than this), that is one line in the log and a new try every minute.
+After half an hour of that, it is an item in Harness's health, which clears when the days go again.
+It is put together after the sync's own turn and sent apart from it, so it can't hold up or stop the sync. While
+Harness is paused, or after the sync handed back to the old copiers, nothing is sent and the page shows how old its
+days are.
+
 ## What a new version must do before it is installed (0.29.5)
 
 The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
