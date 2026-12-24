@@ -717,7 +717,7 @@ describe("this device's copy", () => {
   describe("a copy over three days old by this device's clock", () => {
     const HOUR = 3_600_000;
     const GONE = "Your calendar here is too old to show";
-    const WHY_OLD = "This copy isn't from the last 3 days, so it was taken off this device. Your calendar comes back by itself with the next update.";
+    const WHY_OLD = "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.";
     // The app opened at a moment, on what its own storage held when it was last closed; then closed.
     async function world() {
       await AsyncStorage.clear();
@@ -766,7 +766,7 @@ describe("this device's copy", () => {
       expect(await w.open(73, answer)).toEqual({ shown: false, kept: false });
       expect([text("heading"), text("why"), screen.queryByTestId("notice-text")?.textContent ?? null]).toEqual([GONE, WHY_OLD, note]);
       await w.open(74, answer, <Home />);
-      expect(text("calendar-row")).toBe(`Your calendar${WHY_OLD}${note ? ` ${note}` : ""}`);
+      expect(text("calendar-row")).toBe(`${GONE}It comes back with the next update.${note ? ` ${note}` : ""}`);
       // The lowest number stays, so an older one is never taken; the next real one shows as usual.
       expect(w.ls.getItem(`cain-calendar-floor:${ID}`)).toBe(String(w.parcel.n));
     }, 60_000);

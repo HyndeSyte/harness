@@ -199,9 +199,10 @@ export const WHY: Record<Calendar["state"], string | null> = {
   opening: "Opening your calendar…",
   none: "It shows here as soon as it comes.",
   waiting: "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes.",
-  old: "This copy isn't from the last 3 days, so it was taken off this device. Your calendar comes back by itself with the next update.",
+  old: "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.",
   stopped: "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.",
 };
+export const TOO_OLD = "Your calendar here is too old to show";
 // Added, or being looked up, while the calendar's own state still says add: never told to add it again.
 export const ADDED = "This device is added. Your calendar shows here once it comes.";
 export const CHECKING = "Checking whether this device is added…";
@@ -214,7 +215,7 @@ export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline
   const row = (title: string, strong: string | null, ...line: (string | false | null | undefined)[]) => ({ title, strong, line: line.filter(Boolean).join(" ") });
   const { state, days } = c;
   if (state === "off" || state === "opening") return null;
-  if (!days) return row("Your calendar", null, state === "old" && WHY.old, state === "add" || state === "removed" ? (phase === "ready" ? ADDED : phase === "waiting" ? "Finish adding this device to see it here." : "Add this device to see it here.") : c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : state !== "old" && WHY[state]);
+  if (!days) return row(state === "old" ? TOO_OLD : "Your calendar", null, state === "old" && "It comes back with the next update.", state === "add" || state === "removed" ? (phase === "ready" ? ADDED : phase === "waiting" ? "Finish adding this device to see it here." : "Add this device to see it here.") : c.reason === "signin" ? "Your sign-in ran out." : state === "none" ? failed(c) : state !== "old" && WHY[state]);
   const age = `${cap(asOf(days.made, now))}.`;
   const [all, day, away] = [entries(days), todayAt(days, now), awayLine(days, now)];
   const [today, tomorrow] = [dayOf(days, all, day, now), dayOf(days, all, plusDays(day, 1), now)];
