@@ -100,6 +100,18 @@ def test_one_someone_else_put_on_makes_it_unclear(h, title, day):
     assert KEPT in news(h, *MOVED)[0]
 
 
+@pytest.mark.parametrize("text, it", [
+    ("The book fair has moved from Nov 20 to Dec 1.", item("Book fair", "2026-12-01", moved=True, was="2026-11-20")),
+    ("The book fair on Nov 20 is cancelled.", item("Book fair", "2026-11-20", cancelled=True))])
+def test_an_event_made_longer_than_a_day_is_only_said(h, text, it):
+    """A change names an event's last day too (0.29.7): a move would have cut it to one day, a removal was refused."""
+    get(h, "List", "Book fair is Nov 20.", item("Book fair", "2026-11-20"))
+    told(h)
+    path = next(p for p, e in h.icloud.events.items() if "Book fair" in str(e))
+    h.icloud.human_edit(path, "DTEND;VALUE=DATE:20261121", "DTEND;VALUE=DATE:20261123")
+    assert KEPT in news(h, text, it)[0] and "DTEND;VALUE=DATE:20261123" in str(h.icloud.events[path])
+
+
 def test_two_by_one_name_need_the_day_written(h):
     for day in ("20", "27"):
         get(h, f"List {day}", f"Spirit day is Nov {day}.", item("Spirit day", f"2026-11-{day}"))

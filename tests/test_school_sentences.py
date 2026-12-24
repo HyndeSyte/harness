@@ -244,6 +244,18 @@ def test_a_date_an_earlier_mail_put_on_is_not_put_on_twice(s):
     assert family(s) == PUT and told(s) == []
 
 
+@pytest.mark.parametrize("day, said, on_", [
+    ("2026-12-11", "Friday, December 11", 0), ("2026-12-09", "Wednesday, December 9", 0), ("2026-12-17", "Thursday, December 17", 1)])
+def test_a_second_mail_with_another_day_that_week_asks(s, day, said, on_):
+    """It may correct the first, with no word that says so: both days would have been on Family."""
+    get(s, "Maple School news", CONCERT_TEXT, CONCERT, running=True)
+    told(s)
+    get(s, "More news", f"The winter concert is {said} at 6:30 PM.", item("Winter concert", day, "18:30"), running=True)
+    [(text, buttons)] = told(s)
+    assert len(family(s)) == 1 + on_ and buttons == (["Undo"] if on_ else ["Apply", "Leave it"])
+    assert on_ or "One by that name is there at another time" in text
+
+
 @pytest.mark.parametrize("frm, senders, direct", [
     ("office@oakschool.example", "oakschool.example", True),                 # a school's own domain
     ("oak@parentsquare.example", "parentsquare.example, maple@parentsquare.example", False),    # a platform many schools send from

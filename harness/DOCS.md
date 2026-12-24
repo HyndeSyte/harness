@@ -1600,7 +1600,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
-  never passed over: both go on from one email, and from two emails a card asks.
+  never passed over: both go on from one email, and from two emails a card asks. A sentence that gives another day
+  less than a week from the one an earlier email put on asks too, as it may correct it.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
 
@@ -1630,7 +1631,8 @@ A move or cancellation in the school's own new mail (proven as above, listed or 
 *Take it off* in place of that message, when the email says it in plain words and only one event can be meant, one
 Harness put on Family from the same address's mail (or another at the school's own domain, when this email writes the
 event's day). A cancellation gets one only when the email says nothing else that could change it: a second date, a
-heading or a condition means only the message. Nothing is moved or taken off without that tap. A move is one write,
+heading or a condition means only the message. Nothing is moved or taken off without that tap. An event
+that runs over more than one day gets only the message. A move is one write,
 read back, so the event is never off both days, and one *Undo* puts either back. The card says so when someone has
 changed the event since; if it changes after the card, the tap leaves it alone. A listed address's mail is always read.
 

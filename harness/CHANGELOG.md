@@ -6,8 +6,9 @@
 - **It's offered only when it can mean just one event, put there from that sender's mail.** A cancellation also has to stand alone in the email, with no other date, heading or condition. Otherwise you get the message as before.
 - **A school date written in a plain sentence now goes on Family by itself too,** not only one in a list. The sentence has to give one full date with its weekday, and the weekday has to be right for that date ("Thursday, December 10 at 6 PM"), with the event's name and its time in the same sentence. Anything loose still asks: no weekday, two dates, a range, "if", "may", "moved", or a later sentence that gives another day. Only for addresses on your `school_senders` list, with the same one line and Undo.
 - **When the sentence gives the day but the time is somewhere else,** the event goes on for the whole day and the line says its time wasn't clear.
+- **A second email that gives the same event another day within a week asks first,** when it says so in a sentence. It may be a correction, and both days would have been on Family.
 - **Fixed: a list line marked cancelled could go on Family as a live event.** A line such as "Jan 5: Winter concert 6:00 PM - CANCELLED", or one under a heading like "The following events are cancelled:", went on by itself when the reading missed the word. Now, when anything in a school email or its subject says a date is cancelled, postponed, moved, corrected or not settled, every date in that email asks first. So does an email with anything struck through.
-- **If someone changed the event since, the card says so.** If that happens after the card, your tap leaves it alone.
+- **If someone changed the event since, the card says so.** If that happens after the card, your tap leaves it alone. An event someone made longer than a day gets only the message.
 - **Mail from a school on your `school_senders` list is always read**, and a cancelled date is no longer dropped when the email isn't clearly from the school.
 
 ## 0.29.8

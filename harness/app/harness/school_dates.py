@@ -17,6 +17,7 @@ from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
 from . import caldav, choices, ics_edit, imip, mail_dates, render
+from .family_copy import _last_day as last_day
 from .ledger import iso
 
 log = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool | str:
         stated(*args) or plain(*args))
 
 
-# A change is told of one thing only in words listed here: any other may narrow it ("for Room 4", "rehearsal", "if").
+# A change is told only in words listed here: any other may narrow it ("for Room 4", "if").
 _OFF = r"(?:cancell?(?:ed|ing|ation)?|postponed?|called off|on hold|put off)\b"
 _CHANGE = rf"(?:(?:moved?(?: up)?|moving|changed|rescheduled?|switched|pushed(?: back)?|shifted|bumped|now|instead)\b|{_OFF})"
 _NEARBY = rf"(?:today|tonight|tomorrow|{_WEEKDAY[:-2]})\b"
@@ -249,7 +250,7 @@ _TAKEN_BACK = re.compile(r"(?i)\b(?:ignore|disregard|accident\w*|mistake\w*|erro
 _PUT_OFF = re.compile(r"(?i)\b(?:postpon\w+|put off|on hold)\b")
 _HELLO = re.compile(r"(?i)\W*(?:dear|hi|hello|good (?:morning|afternoon|evening))(?: (?:all|our|school|famil(?:y|ies)|parents?|and|"
                     r"guardians|caregivers|students|friends|everyone|community))*\W*$")
-# Words that say something else may be off, or it may be on after all: in the sentence that calls it off, and in any other.
+# Words that say something else may be off, or it's on after all.
 _THING = r"(?:news|reminder|update|date|day|time|place|note)\b"
 _ELSE = r"(?:is|are|was|were|will|has|have|had|held|now|instead|same|set|planned|scheduled|moved?|moving|changed|rescheduled?|" \
         r"switched|pushed|shifted|bumped)\b"
@@ -269,8 +270,8 @@ def _sentences(text: str) -> list[str]:
 
 
 def _alone(parts: list[str]) -> bool:
-    """Whether a mail that calls the thing (qn) off says nothing else that could change that: no date or time but in that
-    sentence, no line above it but the subject, a greeting or a whole plain sentence, and only known words."""
+    """Whether a mail that calls the thing (qn) off says nothing else that could change that: no other date or time, no
+    heading above it, and only known words."""
     told = False
     for i, t in enumerate(parts):
         named = re.search(r"\bqn\b", t)
@@ -289,7 +290,7 @@ def _on(m, day: str) -> bool:
     return _is(m, day) and (not m[1] or m[1].lower()[:3] == f"{day:%a}".lower())
 
 
-# 0.29.9: any sign in a mail of a date off, moved, corrected or open. The net under the reading: wide on purpose.
+# Any sign in a mail of a date off, moved, corrected or open: wide on purpose.
 _DOUBT = re.compile(
     r"(?i)(?:\b(?:not|never|cannot)|n['\u2019]t) (?:be |yet )?(?:tak\w+ place|happen|held|go(?:ing)? ahead|going|meet|run|confirmed|on\b|"
     r"this year)|\b(?:update:|(?:canc|postpon|reschedul|replac|revis|suspend|tentative|provisional)\w*|(?:moved?|moving|changed|"
@@ -301,7 +302,7 @@ _NOT_OFF = (r"(?i)\b(?:days?|time|(?:drop|kick|pick)\w*(?: \w+)?|\d+%?)[ -]off\b
 
 
 def doubt(subject: str, text: str, what: str = "", others=()) -> bool:
-    """Whether anything in the mail says a date is off, moved, corrected or open, or that there is "no" event it reads."""
+    """Whether anything in the mail says so, or that there is "no" event it reads."""
     names, mail = mail_dates._names, re.sub(_NOT_OFF, " ", " ".join(f"{subject} . {text}".split()))
     read = [n for x in [what, *(str(x.get("what")) for x in others if isinstance(x, dict))] if x[:3].lower() != "no " and (n := names(x))]
     return bool(_DOUBT.search(mail) or _TAKEN_BACK.search(mail)) or any(
@@ -380,7 +381,7 @@ def plain(text: str, day: date, at: str, today: date, what: str, others=(), subj
 
 
 def says(text: str, what: str, off: bool = False) -> str:
-    """The sentences and list lines that say this very thing is moved or called off; "" when any may say something else."""
+    """The sentences that say this very thing is moved or called off; "" when any may say something else."""
     text, what = (re.sub(r"['\u2019]s\b", "", x) for x in (text, what))
     name = r"\W+".join(re.escape(mail_dates._stem(w)) + r"(?:e?s|e|y|ies|ing|ed)?" for w in re.findall(r"\w+", what.casefold()))
     out, last, parts = [], False, _sentences(text)      # last: the line before told it
@@ -404,7 +405,7 @@ def says(text: str, what: str, off: bool = False) -> str:
 
 
 def change(m, what: str, day: date, was: str, it: dict) -> str:
-    """What the email itself says of a move or a cancellation, kept with its row."""
+    """What the email itself says of a change, kept with its row."""
     off, sure = it.get("cancelled") is True, it.get("sure") is True
     own = it.get("school") is True and m.proven and m.proven == mail_dates.sender_of(m.sender)
     told = "" if not own or m.cut or _PASSED_ON.match(m.subject) or _QUOTED.search(m.text) else says(
@@ -450,7 +451,7 @@ class SchoolDates:
     change = None          # controller._mail_change
 
     def reads(self, header: str) -> bool:
-        """A listed school's mail is read whatever its subject says."""
+        """A listed school's mail is always read."""
         return self.option_on() and listed(self._option("school_senders"), mail_dates.sender_of(header))[0]
 
     def _trusted(self, sender: str) -> bool:
@@ -510,7 +511,10 @@ class SchoolDates:
             elif mail and _batch(row) != mail:
                 continue  # next tick
             elif (seen := self._seen(row | {"at": ""} if row["shown"] == "day" else row)) in ("clear", "close"):
-                (rows if seen == "clear" else close).append(row)
+                near = row["shown"] and any(self._names(r["what"]) == self._names(row["what"]) for r in self._rows(
+                    "state IN ('fam_add','fam_live','family') AND message_id<>? AND abs(julianday(day)-julianday(?))<7",
+                    row["message_id"], row["day"]))       # it may correct an earlier mail's
+                (close if near else rows if seen == "clear" else close).append(row)
                 mail = _batch(row)
             elif seen == "there":
                 self._set(row["key"], state="known")
@@ -614,7 +618,7 @@ class SchoolDates:
                     self._say(text + "If it's on Family, it's still there.", db)
 
     def _family(self) -> list | None:
-        """[(day, HH:MM or "", item)] on Family from today, a year on; None when it can't be read."""
+        """[(day, HH:MM or "", item)] on Family, a year on; None when it can't be read."""
         start, out = self.local.replace(hour=0, minute=0, second=0, microsecond=0), []
         read = self.md.family.items_between(start, start + mail_dates.AHEAD, self.md.tz)
         for item in read.items if read else []:
@@ -624,8 +628,7 @@ class SchoolDates:
         return out if read else None
 
     def _meant(self, row: dict, family: list) -> dict | None:
-        """The one event this change can only mean, put on by this code from the same address's mail, or from another at the
-        school's own domain when the email writes the event's day; or None."""
+        """The one event, of one day, this change can only mean (DOCS.md has the rule), or None."""
         e, new, text = row["shown"], row["day"], row["shown"].get("says") or ""
         near = re.search(rf"(?i)\b{_NEARBY}", _DATE.sub(" ", text))      # which day, only the reader says
         if not text or near and not e["old"]:
@@ -646,8 +649,8 @@ class SchoolDates:
         put = [r for r in self._rows("state IN ('fam_live','family')") if (
             r["sender"] == row["sender"] or dated and listed(r["sender"].rpartition("@")[2], row["sender"])[0]) and (
             "hm-" + r["key"] in uids or (r["state"], r["day"], _title(r)) == ("family", day, title))]
-        if not put or self._names(title) != mine or times and at and at not in times or (
-                not moved and not at and _CLOCK.search(text)):       # a time, for one with none
+        if not put or str(last_day(item.occ, self.local.tzinfo)) > day or self._names(title) != mine or (
+                times and at and at not in times or not moved and not at and _CLOCK.search(text)):   # a time, for one with none
             return None
         r, first = put[-1], date.fromisoformat(put[-1]["day"])
         start = self.md._start_at(r, first)
@@ -657,8 +660,7 @@ class SchoolDates:
                 "same": moved and day == new and row["at"] in (None, "", at)}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
-        """0.29.9: one card for each change that can only mean one event; his tap (fam_tap) hands it to calendar_change.py,
-        with its receipt and Undo. The rest, to be said."""
+        """One card for each change that can only mean one event; the rest are returned."""
         family = self._family() if self.change and any(r["shown"].get("says") for r in rows) else []
         left, done, now = [], set(), self.ledger.now()
         if family is None:                     # the next tick, or said if it can't be read for long
@@ -681,7 +683,6 @@ class SchoolDates:
         return left
 
     def _card(self, row: dict, got: dict, sign: str) -> None:
-        """The card, with the change as calendar_change.py takes it."""
         e, item, at, old = row["shown"], got["item"], row["at"] or got["at"], got["row"]
         title, quote, moved = render.escape(item.occ.summary), render.escape(e["says"][:300]), e["moved"]
         now = f"{_day(got['day'])}{mail_dates._clock(got['at'])}: {title}\n"
@@ -710,7 +711,7 @@ class SchoolDates:
                 ("Move it" if moved else "Take it off", "mail_dates_family"), ("Leave it", "mail_dates_skip")), db)
 
     def _tapped(self) -> None:
-        """A change he tapped goes on only if Family, read again, has the event as his card had it."""
+        """A tapped change goes on only if Family still has the event as his card had it."""
         rows = self._rows("state='fam_tap'")
         family = self._family() if rows else None
         for row in rows if family is not None else []:
