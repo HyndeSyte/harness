@@ -1,10 +1,14 @@
 # Changelog
 
-## 0.35.20
+## 0.35.21
 
 - Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
 - He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
 - An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, and at once if a device you removed can still open the last calendar sent. Before the site can take a calendar at all, he stays quiet.
+
+## 0.35.20
+
+- More groundwork for your calendar on your site: Cain has the shape of its days and the words of its alarm. Nothing uses either yet, so you won't notice a change.
 
 ## 0.35.19
 
