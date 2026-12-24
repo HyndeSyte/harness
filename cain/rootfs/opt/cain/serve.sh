@@ -93,7 +93,7 @@ running() { kill -0 "$1" 2>/dev/null && ! grep -qs '^State:[[:space:]]*[ZX]' "/p
 # part only while its parent is still the supervisor that started it ($1); otherwise it leaves.
 launch='[ "$PPID" = "$1" ] || exit 0; shift; exec "$@"'
 
-row=0; ends=(); day=0; told=""; raised=""; teller=""
+row=0; ends=(); day=0; told=""; raised=""; teller=""; stale=""
 while :; do
   rc="none: an earlier copy can't be ended, so it wasn't started"; t0="$(now)"
   if end_all left; then
@@ -107,7 +107,8 @@ while :; do
   t1="$(now)"; ran=$(( t1 - t0 ))
   end_all left || true
   # The tick took the alarm down (an hour with no end): the counts start over, and it may be raised again.
-  if [ -n "$raised" ] && [ ! -e "$bad" ]; then raised=""; told=""; row=0; ends=(); day=0; fi
+  # A send still in flight then was for the alarm taken down: its answer is not this one's.
+  if [ -n "$raised" ] && [ ! -e "$bad" ]; then raised=""; told=""; row=0; ends=(); day=0; [ -z "$teller" ] || stale=1; fi
   [ "$ran" -lt "$OK_S" ] || row=0
   [ "$ran" -lt "$DAY_S" ] || day=0   # a part that ends once a day after a long run is still counted here
   row=$(( row + 1 )); ends+=("$t1"); day=$(( day + 1 ))
@@ -118,8 +119,9 @@ while :; do
   say "ended (exit $rc) after $ran seconds, $row in a row, ${#ends[@]} in the last $(( WIN_S / 3600 )) hours, $day with no run of a day between; started again in $d seconds"
   # The last alarm sent, once it is done: kept, or tried again below.
   if [ -n "$teller" ] && ! running "$teller"; then
-    if wait "$teller"; then told=1; else say "the alarm couldn't be kept yet: raised again at its next end"; fi
-    teller=""
+    if wait "$teller"; then [ -n "$stale" ] || told=1
+    else [ -n "$stale" ] || say "the alarm couldn't be kept yet: raised again at its next end"; fi
+    teller=""; stale=""
   fi
   sleep "$d" 7<&- &
   nap=$!

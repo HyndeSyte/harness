@@ -24,7 +24,7 @@ function rig(extra: Record<string, string> = {}) {
     writeFileSync(join(w, "bin/prlimit"), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 });
     path = `${join(w, "bin")};${path}`;
   }
-  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\necho "\${PART_KEY:-no key} \${HOME:-no home}" >> "${d}/seen"\n[ ! -e "${d}/notice.hang" ] || { echo $$ >> "${d}/notice.pids"; exec sleep 30; }\nexit "$rc"\n`, { mode: 0o755 });
+  writeFileSync(join(w, "notice"), `#!/bin/bash\nrc="$(cat "${d}/notice.rc" 2>/dev/null || echo 0)"\necho "$*" >> "${d}/told"\necho "\${PART_KEY:-no key} \${HOME:-no home}" >> "${d}/seen"\n[ ! -e "${d}/notice.slow" ] || sleep 2\n[ ! -e "${d}/notice.hang" ] || { echo $$ >> "${d}/notice.pids"; exec sleep 30; }\nexit "$rc"\n`, { mode: 0o755 });
   // A part: notes any earlier copy alive at its start ("double"), its pid and its start, then does what $1 says.
   writeFileSync(join(w, "part"), `#!/bin/bash
 for p in $(cat "${d}/pids" 2>/dev/null); do ${UP("$p")} && echo "$p" >> "${d}/double"; done
@@ -82,7 +82,8 @@ describe("serve.sh", () => {
 
   test("long runs that keep ending are told by the window, at the fifth; the alarm taken down, the counts start over", async () => {
     const r = rig({ SERVE_OK_S: "0", SERVE_DAY_S: "0" });
-    const p = supervise(r, "a", "0", "die");
+    writeFileSync(join(r.w, "notice.slow"), "");   // still sending when the alarm is taken down: its answer is the old alarm's
+    const p = supervise(r, "a", "1", "die");   // a second's wait: the mark is taken down while the supervisor waits
     try {
       expect(await until(() => r.lines("told").length >= 1)).toBe(true);
       const log = () => r.lines("a.log");
