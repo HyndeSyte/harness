@@ -54,10 +54,11 @@ export default function AreaScreen() {
   );
 }
 
-// The area's ideas put off, none started; no section when it has none. A list that can't be read says so.
+// The area's ideas put off, none started; no section when it has none, or in an update from before the list (version 7
+// and older). A list that can't be read says so.
 function Saved({ board, area }: { board: Board; area: Area }) {
   const ideas = board.later?.list.filter((r) => r.area === area);
-  if (ideas && !ideas.length) return null;
+  if (board.later === undefined || (ideas && !ideas.length)) return null;
   return (
     <>
       <Section title="Saved for later" testID="sec-saved" />

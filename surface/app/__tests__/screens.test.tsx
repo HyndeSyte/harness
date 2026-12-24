@@ -751,7 +751,7 @@ describe("the other screens", () => {
     };
     const cant = (when: string) => [true, `Ideas saved for later that aren't on the open list can't be shown ${when}.`];
     for (const id of ["money", "dock"]) {
-      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([cant("yet"), cant("right now"), cant("right now")]);
+      expect([said(id), said(id, null), said(id, { list: [] })]).toEqual([[false, null], cant("right now"), cant("right now")]);
       expect([said(id, ideas([])), said(id, ideas([idea("Fix the gate", "farm")], { excluded: 2 }))]).toEqual([[false, null], [false, null]]);
       expect(said(id, ideas([idea("Something", id)]))).toEqual([true, null]);
     }

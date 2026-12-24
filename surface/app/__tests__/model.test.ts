@@ -370,6 +370,24 @@ describe("the follow-ups", () => {
     expect(stateLine({ ...fx, items: [row("K1", iso(H)), row("U1", "")] })).toBe("Nothing needs you. One can't be checked.");
   });
 
+  test("overdue promises are said on every branch, once, after what stands still, can't be checked or moves", () => {
+    const late = { overdue: { count: 2, list: [{ item: null, days: 9 }, { item: null, days: 1 }] } }, two = "Two promises are overdue.";
+    const [ask, moving, idle, unsure] = [fx.items[0], fx.items[1], row("K1", iso(4 * DAY)), row("U1", "")], parked = { ...row("L1", iso(4 * DAY)), move: "parked" as const };
+    const six = Array.from({ length: 6 }, (_, i) => ({ ...ask, id: `Q${i}` }));
+    const say = (items: typeof fx.items, o = {}) => stateLine({ ...fx, themes: [], items, ...late, ...o });
+    expect(say([idle])).toBe(`Nothing needs you. One hasn't moved in three days. ${two}`);
+    expect(say([unsure])).toBe(`Nothing needs you. One can't be checked. ${two}`);
+    expect(say([idle, unsure])).toBe(`Nothing needs you. One hasn't moved in three days. One can't be checked. ${two}`);
+    expect(say([moving])).toBe(`Nothing needs you. ${two}`);
+    expect(say([moving, parked])).toBe(`Nothing needs you. One is moving. ${two}`);
+    expect(say([parked])).toBe(`Nothing needs you. One is parked. ${two}`);
+    expect(say([], { unwritten: 2 })).toBe(`Nothing needs you. Two are being written up. ${two}`);
+    expect(say([ask, idle])).toBe(`One thing needs you. One hasn't moved in three days. ${two}`);
+    expect(say([ask])).toBe(`One thing needs you. ${two}`);
+    expect(say(six)).toBe(`Several things need you. The first is up top. ${two}`);
+    expect(say([...six, idle])).toBe(`Several things need you. The first is up top. One hasn't moved in three days. ${two}`);
+  });
+
   test("a parked item never counts as moving", () => {
     const held = { ...fx.items[6], last_moved: iso(H) };
     const b = { ...fx, items: [held] };
