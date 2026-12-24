@@ -6,7 +6,7 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine, notice } from "../src/model";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, waitLine, whenLine, stateLine, notice } from "../src/model";
 import { check, LOAD_LIMIT, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
@@ -142,10 +142,15 @@ describe("the board", () => {
       return whenLine(b.items[0], now, false);
     };
     for (const bad of ["garbage", "", 7, undefined]) {
-      expect(line({ asked: bad })).toBe("Outdoors · On the list 18 days");
+      // Text that names no day still says he asked; nothing there says he didn't.
+      const asked = bad === "garbage";
+      expect(line({ asked: bad })).toBe(asked ? "Outdoors · You asked · on the list 18 days" : "Outdoors · On the list 18 days");
       expect(line({ since: bad })).toBe("Outdoors · You asked 18 days ago");
-      expect(line({ asked: bad, since: bad })).toBe("Outdoors");
+      expect(line({ asked: bad, since: bad })).toBe(asked ? "Outdoors · You asked" : "Outdoors");
     }
+    // A day with no offset would be another day on another phone, so it is no day here either, in every line that says one.
+    const loose = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: "2026-11-15T00:00:00", since: "2026-11-15T00:00:00" }], themes: [] }).items[0];
+    expect([whenLine(loose, now, false), askLine(loose, now), waitLine("2026-12-03T10:00:00", now), waitLine("2026-12-03T10:00:00Z", now)]).toEqual(["Outdoors · You asked", "Outdoors · you asked", "In Discord", "In Discord · asked today"]);
     const none = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: null, since: "x", last_moved: "" }], themes: [] }).items[0];
     expect([whenLine(none, now), askLine(none, now)]).toEqual(["Outdoors · last move can't be checked", "Outdoors · last move can't be checked"]);
   });

@@ -158,6 +158,7 @@ class Runner:
                  calendar_change=None):
         self.family_add = family_add       # family_add.FamilyAdd, or None
         self.calendar_change = calendar_change   # calendar_change.CalendarChange, or None
+        self.words_match = None            # words_match.Reader: the cold read before a no-card change, or None
         self.ledger = ledger
         self.config = config
         self.engines = engines
@@ -174,6 +175,7 @@ class Runner:
             calendar_change.to_card = self.card_instead
             calendar_change.reoffer = self.reoffer
             calendar_change.recard = self.recard
+            calendar_change.fresh_asks = lambda: self.words_match is not None
             calendar_change.start_again = self.start_again
             calendar_change.script_card = self.script_card
 
@@ -376,6 +378,16 @@ class Runner:
         if not run and not decide:
             cc.refuse_in_words(job, receipt, "there was nothing left to change")
             return
+        match_why = ""
+        if run and seen is not None and self.words_match is not None and cc.asked(job["id"]) \
+                and not receipt.get("tapped"):
+            # About to run with no card on his words: a second model reads cold only those words and the change's
+            # own lines (words_match.py). Not a plain yes with his own words quoted: his card instead.
+            sent, later = self._sent_and_later(job)
+            match_why = self.words_match.ask(
+                his, [render.plain(x) for x in seen.lines], run, sent, seen.bound, later)
+            if match_why:
+                decide, run = run + decide, []
         card_job = job
         if run:
             if decide:
@@ -390,7 +402,8 @@ class Runner:
         if decide:
             sub = {"changes": decide}
             shown = cc.preview_quiet(card_job, sub)
-            why = ("an event like it is already at that time, so it's your choice whether to add a second one."
+            why = (match_why if match_why else
+                   "an event like it is already at that time, so it's your choice whether to add a second one."
                    if loose_labels else
                    "you typed this on your site, so it waits for your tap on the exact change." if site else
                    "this reaches past the day you named, and your message didn't say so in words like \u201cevery "
@@ -919,7 +932,23 @@ class Runner:
             return "Already on the calendar, so nothing to bring back." if found else "Nothing to bring back there."
         return f"Back on {n} new card{'s' * (n != 1)}, each waiting for your tap."
 
-    def recard(self, p, changes: list, why: str, keep_versions: bool = False, keys: list[str] | None = None) -> str:
+    def _sent_and_later(self, job) -> tuple[datetime | None, list[str] | None]:
+        """For the read before a no-card change: his message's own time from Discord (never the handover's; None
+        when there is none), and his own messages after it, oldest first (None when some can't be read)."""
+        root = self.ledger.get_meta(f"job_parent:{job['id']}") or job["id"]
+        try:
+            origin = json.loads(self.ledger.get_meta(f"job_origin:{job['id']}")
+                                or self.ledger.get_meta(f"job_origin:{root}") or "{}")
+            sent = datetime.fromisoformat(origin["sent_at"]).astimezone(ZoneInfo(self.config.timezone))
+        except (ValueError, TypeError, KeyError):
+            return None, None
+        later = origin.get("later") if origin.get("after") else []
+        ok = isinstance(later, list) and len(later) == int(origin.get("after") or 0) \
+            and all(isinstance(x, str) for x in later)
+        return sent, later if ok else None
+
+    def recard(self, p, changes: list, why: str, keep_versions: bool = False, keys: list[str] | None = None,
+               fresh: bool = False) -> str:
         """A change on a fresh card for the same message (sixth round): one the calendar refused for
         its version (calendar_change._finish), read anew so the card is bound to the event's version
         now, never to the old card's; or one that waited on a card while writes were paused
@@ -929,8 +958,12 @@ class Runner:
         old = self.ledger.job(p["job_id"])
         if old is None or not changes:
             return ""
+        # `fresh`: the event changed under a change that was read against it as it was (words_match.py), so
+        # this one is his to decide on its card, never written on the earlier read.
+        decide = ("Apply", "Leave it") if fresh and self.words_match is not None \
+            and self.calendar_change.asked(old["id"]) else None
         return self._offer_new(old, {"changes": list(changes)}, why, replaced=True if keep_versions else False,
-                               keep_versions=keep_versions, keys=keys)
+                               keep_versions=keep_versions, keys=keys, decide=decide)
 
     def script_card(self, chat_id: int, text: str, params: dict, own: Callable[[str, Any], None]) -> str:
         """A smoke run's step, from its own script (tenth round): a request the specialist makes itself
@@ -1342,7 +1375,8 @@ class Runner:
         return "The correction is on a new card." + (" That card is off." if won else "")
 
     def _offer_new(self, src, params: dict, why: str, *, replaced: bool, keep_versions: bool = True,
-                   new_family: bool = False, keys: list[str] | None = None) -> str:
+                   new_family: bool = False, keys: list[str] | None = None,
+                   decide: tuple[str, str] | None = None) -> str:
         """A change for the same message as `src` (its quote, flags and fixed ids kept), as a new
         request, on a card: never applied without his tap. Its request's id."""
         root = self.ledger.get_meta(f"job_parent:{src['id']}") or src["id"]
@@ -1360,7 +1394,7 @@ class Runner:
         warnings = [why] + (seen.checks if seen else [])
         self._offer(job, effects.REGISTRY[effects.CALENDAR_CHANGE], params, {"reason": "offered_again"}, warnings,
                     seen.lines if seen else None, seen=seen, replaced=replaced, keep_versions=keep_versions,
-                    new_family=new_family, keys=keys)
+                    new_family=new_family, keys=keys, decide=decide)
         return new
 
     def _newer_note(self, job, pids: list[str]) -> str:
