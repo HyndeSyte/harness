@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   dayName: { width: 52 },
   lines: { flex: 1, gap: 5 },
   line: { flexShrink: 1, fontVariant: ["tabular-nums"] },
-  columns: { flexDirection: "row", gap: SPACE.sm },
+  columns: { flexDirection: "row", gap: SPACE.sm, marginTop: SPACE.sm },
   column: { flex: 1, flexBasis: 0, minWidth: 0 },
   columnIn: { flex: 1, borderTopWidth: 1, paddingTop: SPACE.sm, gap: SPACE.sm },
   columnHead: { gap: 0 },

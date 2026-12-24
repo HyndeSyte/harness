@@ -46,7 +46,7 @@ export default function Days() {
         {() => (
           <View style={styles.why}>
             {WHY[why] ? <Empty testID="why">{WHY[why]}</Empty> : null}
-            <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" />
+            {why === "add" || why === "removed" ? <SetupCard rows={[]} force id="calendar" noneLine="Your calendar shows on devices you've added. Add this one to see it." go="Add this device" /> : null}
           </View>
         )}
       </Screen>
