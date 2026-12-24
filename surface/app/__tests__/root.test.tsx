@@ -11,6 +11,8 @@ const made = new Date(Date.now() - 5 * DAY);
 const mockBoard: Board = { ...toBoard(makeFixture(made)), asks: FIXTURE_ASKS };
 let mockClock: { shared: boolean } = { shared: false };
 
+let mockFonts = true;
+jest.mock("expo-font", () => ({ ...jest.requireActual("expo-font"), useFonts: () => [mockFonts, null] }));
 jest.mock("expo-router", () => {
   const { useNow, useBoard } = jest.requireActual("../src/data");
   const InMotion = jest.requireActual("../src/app/in-motion").default;
@@ -38,6 +40,15 @@ import Layout from "../src/app/_layout";
 
 beforeAll(() => {
   globalThis.fetch = jest.fn(() => new Promise<Response>(() => {}));
+});
+
+test("while the page's fonts are on their way it says it is opening, never a blank screen", async () => {
+  mockFonts = false;
+  const { container, unmount } = render(<Layout />);
+  await act(async () => {});
+  expect(container.textContent).toBe("Opening…");
+  unmount();
+  mockFonts = true;
 });
 
 test("the root, in its real order: one clock for the titles, the rows and the sheet", async () => {
