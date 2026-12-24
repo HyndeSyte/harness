@@ -5684,9 +5684,8 @@ class CalendarChange:
             if len(params.get("changes") or []) != 1:
                 raise Refuse("from your site I change one event at a time")
             if run:
-                # One signed message, one write: marked here, when the write is issued, with the change it is
-                # for. The same proposal goes on only with that same change (a write picked up again); any other
-                # proposal, or other params under this one, is refused.
+                # One signed message, one write: marked when the write is issued, with its change. The same
+                # proposal goes on only with that change (a write picked up again); anything else is refused.
                 key = f"site_wrote:{site.get('message', '')}"
                 mine = json.dumps({"proposal": pid, "change": hashlib.sha256(json.dumps(
                     params.get("changes"), sort_keys=True, default=str).encode()).hexdigest()}, sort_keys=True)

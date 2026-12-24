@@ -3488,9 +3488,8 @@ class Controller:
             return None
         devices = self._site_devices()
         if proof.get("added") is not True:
-            # Removing a device at his site is his defence for a lost one, and the link's later "added again" must
-            # never undo it: the row stays (so the key is still his) and is marked removed, and it counts for
-            # nothing until his thumbs up on a new message (Devices.cleared).
+            # Removing a device is his defence for a lost one; the link's later "added again" never undoes it:
+            # the row stays, marked removed, until his thumbs up on a new message (Devices.cleared).
             devices.removed(s.device)
             h.finish("refused", "That device isn't added to his site now, so nothing was done. Nothing changed.")
             return None
@@ -3505,9 +3504,8 @@ class Controller:
         if s.bound:
             devices.signs(s.device, seen=True)
         elif params is None or devices.signs(s.device):
-            # Words his device didn't sign. Nothing is written on them with no card: an undo never, and a change
-            # never once this device's page has signed its words (so this is a page still open from before, or
-            # words changed on the way). A device that never has gets what it got before: his card in Discord.
+            # Unsigned words write nothing with no card: an undo never; a change never once this device has signed
+            # (a page open from before, or changed words). A device that never has gets his card, as before.
             h.finish("refused", site_words.RELOAD if devices.signs(s.device) else site_words.NO_UNDO)
             return None
         if not site_words.once(self.ledger, s, str(m["id"])):
@@ -3668,8 +3666,7 @@ class Controller:
             if why:
                 h.finish("refused", f"Not undone: {why}. Nothing changed.")
                 return
-        # From his site: this App's own line about the undo is written down in the undo's own transaction
-        # (undo_by_words) and said once the undo has settled, as it went (_site_tell).
+        # From his site: the App's line about the undo is written in the undo's transaction (undo_by_words).
         status, words, pid = cc.undo_by_words(
             h.undo, self.config.owner_user_id, site_only=site is not None,
             site=None if site is None else {"device": site.device, "label": site.label, "text": site.text})
