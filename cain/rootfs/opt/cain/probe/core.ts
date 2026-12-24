@@ -806,6 +806,20 @@ export function allStarts(bootsText: string, startsText: string): AnyStart[] {
   }
   return out.sort((a, b) => a.at - b.at);
 }
+// An install is not a start that counts, and the count starts afresh there (Dec 24: a morning of installs was
+// told as "Cain's App keeps starting"). The lines of a boots or starts file that still count: those since the
+// last known change of version, and in the boots file (boots) not the install's own start either, the first one,
+// kept moments after it. The same version starting again always counts, so a loop on a bad new version alarms
+// at the same limits. Everything counts with no version known before (a record lost at every start can't hide
+// a loop), or with the clock behind the install.
+export const INSTALL_START_S = 60;
+export function sinceInstall(fileText: string, i: Install | null, now: number, boots: boolean): string {
+  if (!i || !i.previous || !(i.at > 0) || i.at > now) return fileText;
+  const at = (l: string) => Number(l.trim().split(/\s+/)[0]);
+  const rows = fileText.split("\n").filter((l) => l.trim() && at(l) >= i.at);
+  if (boots && rows.length && at(rows[0]) - i.at <= INSTALL_START_S) rows.shift();
+  return rows.join("\n");
+}
 export function tooManyAll(all: AnyStart[], now: number): boolean {
   const at = all.map((s) => s.at);
   return startsIn(at, now, 0, ALL_WINDOW_S) > ALL_MAX || startsIn(at, now, 0, ALL_DAY_S) > ALL_DAY_MAX;

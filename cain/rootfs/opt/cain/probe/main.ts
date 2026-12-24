@@ -62,7 +62,7 @@ import { chainVerdicts, checkFolder, FolderTampered, folderWhy } from "./folder"
 import {
   afterStart, alarmFor, askDue, bootKind, clockDue, endKind, END_KINDS, exitCause, failedWords, type Facts, hourlyState, type Hourly, type Install,
   inWindow, lastCode, lastSlot, logLine, longTurn, parseBoots, pass, type Pass, PASS_EVERY_S, PROBE_LINE, pruneStarts, parseSelf, parseStarts,
-  parseAsked, parseUnseen, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
+  parseAsked, parseUnseen, sinceInstall, type Screen, askStale, limitHint, limitInTranscript, limitOnScreen, stopExcused, stopJudge, FRESH_WAIT_S, toolLive, type Stuck, stopTold, healsLine, healsWhen, SAY_TRIES, type Said, sayId, tooManyAsked, askedCount, allStarts, allCount, tooManyAll, screenOf, shouldPing, SELF_WINDOW_S, START_ID, startsIn, STOP_MARK_S, tooManyBoots, tooManySelf, tooManyStarts, tooManyUnseen,
   unseenCount, updateCause, parseSelfRows, selfDecide, selfReport, selfWords, type SelfState, type Switch, SELF_KINDS, SELF_MARK_S,
 } from "./core";
 import { signedOut, SIGNIN_GAP_S, transcriptSays } from "./core";
@@ -1063,9 +1063,11 @@ export function checkStarts(p: Paths, now: number, notice: PassDeps["notice"]): 
 // Every start together, whatever its kind (eighth round): container starts (boot, asked, update) and his
 // session's restarts after an early exit, an unseen end or a late error exit, in one window. More than 8
 // in 60 minutes, or more than 12 in 24 hours: "Cain's App keeps starting", with the counts by kind, and
-// within a day of an install the update line; down once both are back under.
+// within a day of an install the update line; down once both are back under. An install's own start isn't
+// counted, and the count starts afresh there (core.ts sinceInstall).
 export function checkAll(p: Paths, now: number, notice: PassDeps["notice"]): void {
-  const all = allStarts(text(p.boots) ?? "", text(p.starts) ?? "");
+  const i = json<Install>(p.install);
+  const all = allStarts(sinceInstall(text(p.boots) ?? "", i, now, true), sinceInstall(text(p.starts) ?? "", i, now, false));
   const flag = flagOf(p, "all");
   if (tooManyAll(all, now)) {
     if (!flagged(notice, flag) && raise(notice, "start-loop", allCount(all, now), flag, now)) {
@@ -1113,12 +1115,13 @@ export function checkBoots(p: Paths, now: number, notice: PassDeps["notice"]): n
   }
   // Asked starts in their own windows (seventh round; the day window eighth): more than 6 in 60 minutes or
   // more than 12 in 24 hours is "Cain's App keeps being restarted", each stop requested; within a day of an
-  // install the update line too.
-  const asked = parseAsked(text(p.boots) ?? "");
+  // install the update line too. An install is a requested stop too: it isn't counted, and the count starts afresh there.
+  const counted = sinceInstall(text(p.boots) ?? "", json<Install>(p.install), now, true);
+  const asked = parseAsked(counted);
   const aflag = flagOf(p, "asked");
   if (tooManyAsked(asked, now)) {
     // The App's own restarts among them are named with their cause (Cain 0.15.0).
-    const own = (text(p.boots) ?? "").split("\n").map((l) => l.trim().split(/\s+/))
+    const own = counted.split("\n").map((l) => l.trim().split(/\s+/))
       .filter((f) => f[1] === "asked" && (f[2] ?? "").startsWith("self:") && now - Number(f[0]) < 24 * 3600).map((f) => f[2].slice(5));
     const ownWords = own.length ? `, ${own.length} of them the App's own restarts (for ${[...new Set(own)].map((k) => selfWords(k)).join(", ")})` : "";
     if (!flagged(notice, aflag) && raise(notice, "asked-loop", `${askedCount(asked, now)}${ownWords}`, aflag, now)) {
