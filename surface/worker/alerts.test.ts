@@ -233,6 +233,29 @@ const answered = async (n: number) => {
   return result;
 };
 
+test("a Ship tap settles its question's alert only with both proofs' parts, adds nothing to the counts, and one of the older shape still waiting blocks nothing", async () => {
+  await post(PHONE, true);
+  await upload([]);
+  const strong = (n: number) => ({
+    kind: "strong", sig: "AAAA", assertion: { credential: "cred-id_1", authenticator_data: "AAAA", client_data: "AAAA", signature: "AAAA" },
+    answer: { v: 1, purpose: "heycain-answer", card: q(n), rev: "fedcba9876543210", choice: 0, label: "Ship it", at: new Date(now).toISOString(), nonce: String(n).padStart(32, "0"), device: "0123456789abcdef" },
+  });
+  const send = async (body: object) => ((await (await say("/answers/append", { route: "answers", now, body })).json()) as { result: string }).result;
+  const { sig: _, ...older } = strong(1);
+  const counts = async () => (await say("/counts", { visit: null })).json();
+  const before = await counts();
+  await upload([1]);
+  expect([await send(older), await ring(), await last()]).toEqual(["failed", [PHONE], [q(1)]]);
+  await upload([2, 1]);
+  expect([await send(strong(2)), await send(strong(1)), await ring(), await ring(MORNING)]).toEqual(["queued", "queued", [], []]);
+  expect(await counts()).toEqual(before);
+  // Taken by the Worker before this one: Cain still gets it, and drops it, with the one after it.
+  const [first] = [...mem.keys()].filter((k) => k.startsWith("answers:entry:"));
+  mem.set(first, { ...(mem.get(first) as object), body: older });
+  const list = (await (await say("/answers/list", { after: 0, now })).json()) as { result: string; entries: { body: object }[] };
+  expect([list.result, list.entries.map((e) => "sig" in e.body)]).toEqual(["entries", [false, true]]);
+});
+
 test("one he saw on the site isn't told again at 7 AM, and one he answered there isn't told at all, before any new snapshot", async () => {
   await post(PHONE, true);
   await upload([]);

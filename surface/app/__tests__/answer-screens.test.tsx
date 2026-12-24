@@ -14,7 +14,7 @@ import { toBoard, type Board, type Row } from "../src/snapshot";
 
 // Answering from the site, as he sees it on Needs you and Home: set-up once, a row's buttons, its line,
 // Clear these, and the taps (a strong one asks for the passkey inside the tap itself).
-const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
+const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), canGoBack: jest.fn(() => true) };
 jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => ({}), usePathname: () => "/", Redirect: () => null }));
 let mockState: BoardState;
 // The board and the app's one clock (a row reads only the clock: useNow).
@@ -22,6 +22,7 @@ jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard
 
 import Home from "../src/app/index";
 import NeedsYou from "../src/app/needs-you";
+import Question from "../src/app/question";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -353,6 +354,52 @@ describe("the real provider", () => {
       expect(screen.getByTestId(`wait-${card(2)}-choices`)).toBeTruthy();
       unmount();
     }
+  });
+
+  // A tapped alert about a Ship question seen by no test before; the Worker says which it was, and can't be told he saw it.
+  const SHIP = [ROWS[0], row(9, "Ship Cain 0.29.0?", offer(9, [["Ship it", true], ["Not needed", false]]))];
+  const tapped = async (env: Partial<WebEnv> & { store: WebEnv["store"] }, board: Board, answers = 202) => {
+    const close = jest.fn();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => [{ close }] }) } });
+    fetchMock.mockImplementation(async (u: string, i?: RequestInit) => {
+      const status = u !== "/alerts" ? answers : i?.body ? 503 : 200;
+      return { ok: status < 300, status, type: "basic", redirected: false, headers: { get: () => "application/json" }, json: async () => ({ v: 1, last: [card(9)] }) };
+    });
+    const utils = live(env, board, <Question />);
+    await flush();
+    return { ...utils, close };
+  };
+  afterEach(() => void Reflect.deleteProperty(navigator, "serviceWorker"));
+
+  test("a tapped alert's Ship question: both proofs from its own page, and the alert goes only once the answer is taken", async () => {
+    const d = (await storedDevice()) as StoredDevice & { raw: Uint8Array };
+    const buf = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
+    const cred = like<Credential>({ rawId: buf("cred-1"), response: { authenticatorData: buf("auth"), clientDataJSON: buf("{}"), signature: buf("sig") } });
+    const store = { load: async () => d, save: async () => {}, clear: async () => {} };
+    for (const [got, answers, sent, line, closed] of [
+      [null, 202, 0, /^Ship it · Not sent\.$/, 0],
+      [cred, 400, 1, /^Ship it · It didn't send\. Reload the page, then try again, or answer in Discord\.$/, 0],
+      [cred, 202, 1, /^Ship it · Sent, waiting for home since /, 1],
+    ] as const) {
+      fetchMock.mockReset();
+      const { close, unmount } = await tapped({ credentials: like<CredentialsContainer>({ get: async () => got }), store }, boardOf({ waiting: SHIP, devices: [{ id: d.id, label: "Chrome on Windows" }] }), answers);
+      expect(screen.queryByTestId(`wait-${card(1)}`)).toBeNull();
+      fireEvent.click(screen.getByTestId(`wait-${card(9)}-choice-0`));
+      await flush();
+      expect([text(`wait-${card(9)}-status`), posts().length, close.mock.calls.length]).toEqual([expect.stringMatching(line), sent, closed]);
+      if (sent) {
+        const env = JSON.parse(posts()[0][1].body as string);
+        expect([env.kind, env.answer.card, await verifyDeviceSig(d.raw, strongBytes(env.answer, env.assertion), env.sig)]).toEqual(["strong", card(9), true]);
+      }
+      unmount();
+    }
+  });
+
+  test("a tapped alert's Ship question on a device that isn't set up: no Ship button, set-up offered, and its card in Discord", async () => {
+    await tapped({ store: { load: async () => null, save: async () => {}, clear: async () => {} } }, boardOf({ waiting: SHIP }));
+    expect(screen.queryAllByTestId(/choice/).length).toBe(0);
+    expect(screen.getByTestId("answer-setup-go")).toBeTruthy();
+    expect(text(`wait-${card(9)}`)).toContain("Open in Discord");
   });
 
   test("a full queue (507) and too many (429) say so", async () => {

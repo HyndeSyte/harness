@@ -504,7 +504,7 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   passkey may be synced to a device he never added. Neither is taken without the other, and there is no older
   shape: the App updates first and the site is uploaded after it, and until then a strong answer is dropped unapplied,
   the card stays up and he answers it in Discord. A shape the Worker refuses though the page's own check passes it (400,
-  a tab left open over a site update) says at once "It
+  a tab left open over a site update, or the minutes before the Worker follows the app) says at once "It
   didn't send. Reload the page, then try again, or answer in Discord."; one the App drops says the lines below. Each goes to
   `POST /answers` from the app's own origin, as JSON with `X-Surface-Reset: answers` (set-up's post carries
   `X-Surface-Reset: devices`; the browser adds the Origin). Only the Worker's 202 counts as sent. The row shows
@@ -1169,7 +1169,7 @@ nothing wrong.
 
 1. The change is on `main` and its checks passed.
 2. Deploy the app (Deploy by hand, below, steps 1, 2 and 4). Until the Worker follows, it says alerts aren't set up, and
-   use counts are dropped.
+   use counts are dropped, and a Ship tap on the site says it didn't send: that one is answered in Discord.
 3. Deploy the Worker (step 3 there): it brings the `/alerts` and `/counts` routes. The alerts line reads `not set up`.
 4. Make the sending key and hand it straight to Cloudflare, once. It is never shown and never on disk:
    `bun surface/worker/push-key.ts | "$W" secret put PUSH_KEY --config surface/worker/wrangler.deploy.toml`.
@@ -1707,7 +1707,7 @@ if this README names another). The Cloudflare token comes from the operator's ow
 Scripts: Edit, Cloudflare Pages: Edit and Workers Routes: Edit on the zone.
 
 **Order: the Worker first, then the app**, then the live check. (The Worker accepts the app's current
-and new builds alike; an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
+and new builds alike, all but a strong answer of the older shape (A tap, above); an app deployed before its Worker could ask for something the old Worker lacks.) Version 8
 needs no order (Overdue and put off, above), and alerts have their own (Alerts, above).
 
 **Snapshot version 6 with `pending` (Cain 0.28.0): the whole order, site first this once.** Deploy the site
