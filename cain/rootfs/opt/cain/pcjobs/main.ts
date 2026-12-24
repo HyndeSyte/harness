@@ -1424,7 +1424,7 @@ export function round(cfg: Config): { ok: boolean; queued: number; refused: numb
     return { ok: true, queued: made.filter((m) => m.job).length, refused };
   } catch (e) {
     log(`round didn't finish, will try again: ${(e as Error).message}`);
-    if (why === null && !(e instanceof ReuseUnsettled)) why = (e as Error).message;   // that one he hears of too
+    if (why === null) why = e instanceof ReuseUnsettled ? undefined : (e as Error).message;   // that one he hears of too
     return { ok: false, queued: 0, refused: 0 };
   }
 }

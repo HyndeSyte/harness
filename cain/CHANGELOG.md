@@ -3,7 +3,7 @@
 ## 0.35.13
 
 - A part of the App that crashed once could stay off until the App restarted: the record, the jobs for your PC, your site's feed, the reviews and others. Now each is started again, whatever ended it, with a longer pause after each quick failure, a minute at most.
-- When saving changes to your list, or the jobs for your PC, have failed for 2 hours (a key that ended, for one), Cain hears it once with the kind of cause, and once when it works again. The App doesn't restart them for that: it wouldn't help.
+- When saving changes to your list, or the jobs for your PC, have failed for 2 hours (a key that ended, for one), Cain hears it with the kind of cause, again each day while it lasts, and once when it works again. The App doesn't restart them for that: it wouldn't help.
 - Each of these parts now keeps a mark of when it last finished and when it is due again. The next version reads those marks and acts when one is late.
 
 ## 0.35.12

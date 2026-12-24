@@ -80,7 +80,7 @@ test("a mark whose times lie ahead of a clock set back gives the job its whole t
 // A keeper's own loop, in its own process, its minutes made short.
 function keeper(js: string) {
   const dir = mkdtempSync(join(tmpdir(), "job-")), queue = join(dir, "queue");
-  const p = Bun.spawnSync([process.execPath, "-e", `const dir = ${JSON.stringify(dir)}, OPT = ${JSON.stringify(OPT)}; let t = 0; performance.now = () => t;\n${js}`],
+  const p = Bun.spawnSync([process.execPath, "-e", `const dir = ${JSON.stringify(dir)}, OPT = ${JSON.stringify(OPT)}; let t = 0; performance.now = () => t; Date.now = () => 1741096800000 + t;   // 9 AM, a made-up day\n\n${js}`],
     { env: { ...process.env, CAIN_JOB: "a-job", DUE_DIR: dir, DUE_KEPT: dir, RELAY_QUEUE: queue } });
   return { out: p.stdout.toString() + p.stderr.toString(), ran: existsSync(join(dir, "a-job.ran")), failing: existsSync(join(dir, "a-job.failing")) ? readFileSync(join(dir, "a-job.failing"), "utf8") : "",
     cain: existsSync(queue) ? readFileSync(queue, "utf8").trim().split("\n").map((l) => JSON.parse(l).text as string) : [] };
@@ -91,7 +91,7 @@ const RECORD = (plan: string, rounds: number) => keeper(`const { keep } = await 
 test("the record keeper: rounds that fail are rounds done, so it is never late; Cain hears once after 2 hours, and once when it works", () => {
   const bad = '{ ok: false, why: "git fetch: fatal: Authentication failed for a made-up address" }';
   const short = RECORD(bad, 119);
-  expect([short.ran, short.cain, short.failing]).toEqual([true, [], "119"]);
+  expect([short.ran, short.cain, short.failing]).toEqual([true, [], "119 0"]);
   const long = RECORD(`n <= 300 ? ${bad} : { ok: true }`, 320);
   expect(long.cain.map((l) => l.split(":")[0].slice(0, 40))).toEqual(["The job a-job in your App runs, but has ", "The job a-job in your App works again, a"]);
   expect(long.cain[0]).toContain("GitHub refuses its key. It keeps trying by itself");
@@ -100,24 +100,34 @@ test("the record keeper: rounds that fail are rounds done, so it is never late; 
   expect(RECORD(`n % 100 ? ${bad} : { ok: true }`, 330).cain).toEqual([]);
 });
 
-test("a failing job's count outlives a new start, and it is told no second time", () => {
-  const r = keeper(`const { round } = await import(OPT + "/due.ts"); const { writeFileSync } = await import("node:fs"); writeFileSync(dir + "/a-job.failing", "119");
+test("a failing job's count outlives a new start; told again each day while it lasts, never at night", () => {
+  const r = keeper(`const { round } = await import(OPT + "/due.ts"); const { writeFileSync } = await import("node:fs"); writeFileSync(dir + "/a-job.failing", "119 0");
     for (let i = 0; i < 5; i++) { t += 60_000; round("x"); round("x"); }`);
-  expect([r.cain.length, r.failing]).toEqual([1, "120"]);
-  const again = keeper(`const { round } = await import(OPT + "/due.ts"); const { writeFileSync } = await import("node:fs"); writeFileSync(dir + "/a-job.failing", "120");
-    for (let i = 0; i < 200; i++) { t += 60_000; round("x"); }`);
-  expect(again.cain).toEqual([]);
+  expect([r.cain.length, r.failing]).toEqual([1, "120 1741096860000"]);
+  const again = keeper(`const { round } = await import(OPT + "/due.ts"); const { writeFileSync } = await import("node:fs"); writeFileSync(dir + "/a-job.failing", "120 1741096800000");
+    const { existsSync, readFileSync } = await import("node:fs"); let n = 0;
+    const lines = () => existsSync(dir + "/queue") ? readFileSync(dir + "/queue", "utf8").trim().split("\\n").length : 0;
+    for (let i = 0; i < 4 * 1440; i++) { t += 60_000; round("x"); if (lines() > n) { n = lines(); console.log(t / 3_600_000); } }`);
+  // Told at 9 AM on the first day, and 24 hours on each time.
+  expect(again.out.trim().split("\n").map(Number)).toEqual([24, 48, 72, 96]);
+  const night = keeper(`const { round } = await import(OPT + "/due.ts"); const { writeFileSync, existsSync } = await import("node:fs"); writeFileSync(dir + "/a-job.failing", "118 0"); t = 13 * 3_600_000;
+    for (let i = 0; i < 1000; i++) { t += 60_000; round("x"); if (existsSync(dir + "/queue")) { console.log(t / 3_600_000); break; } }`);
+  expect(night.out.trim()).toBe("22");   // counted full at 10:02 PM, told at 7 AM
 });
 
 test("the PC job keeper: a queue out of reach is told by its own notice, so only the round counts; another error is told as the record's is", () => {
-  const go = (cfg: string) => keeper(`const { keep } = await import(OPT + "/pcjobs/main.ts"); const { mkdirSync } = await import("node:fs"); mkdirSync(dir + "/q");
+  const go = (cfg: string, count = "") => keeper(`const { keep, ReuseUnsettled } = await import(OPT + "/pcjobs/main.ts"); const { mkdirSync, writeFileSync } = await import("node:fs"); mkdirSync(dir + "/q");
+    if (${JSON.stringify(count)}) writeFileSync(dir + "/a-job.failing", ${JSON.stringify(count)});
     Bun.spawnSync(["git", "init", "-q", "--bare", dir + "/r.git"]);
     const cfg = { remote: dir + "/r.git", dir: dir + "/copy", queue: dir + "/q", outcomes: dir + "/o", used: dir + "/used", branch: "main", ...${cfg} };
     setTimeout(() => process.exit(0), 4_000); setInterval(() => { t += 60_000; }, 20); void keep(cfg, 20, 0);`);
   const away = go('{ remote: dir + "/none" }');
   expect([away.ran, away.failing]).toEqual([true, ""]);
   const bad = go('{ now: () => { throw new Error("ENOSPC: no space left"); } }');
-  expect([bad.ran, Number(bad.failing) > 0]).toEqual([true, true]);
+  expect([bad.ran, parseInt(bad.failing) > 0]).toEqual([true, true]);
+  // One he hears of from its own notice is neither a failure to tell nor a round that worked: the count stands.
+  const own = go('{ now: () => { throw new ReuseUnsettled("a made-up reason"); } }', "77 0");
+  expect([own.ran, own.failing, own.cain]).toEqual([true, "77 0", []]);
 });
 
 test("an error's kind is named, never its words", () => {
