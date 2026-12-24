@@ -196,7 +196,43 @@ test("a Turn off that did nothing leaves the device on, at the next check too", 
   site = "down";
   expect(await turnOff(ready!)).toBe("failed");
   site = "up";
-  expect([(await look()).state, [...devices]]).toEqual(["on", [URL_HERE]]);
+  expect([(await look()).state, [...devices], await AsyncStorage.getItem(WANTED)]).toEqual(["on", [URL_HERE], URL_HERE]);
+});
+
+test("while Turn off waits for the Worker, a check in another tab finds alerts not wanted and doesn't put them back", async () => {
+  sub = subOf();
+  devices.add(URL_HERE);
+  await AsyncStorage.setItem(WANTED, URL_HERE);
+  const { ready } = await look();
+  const real = globalThis.fetch;
+  const wanted: (string | null)[] = [];
+  globalThis.fetch = jest.fn(async (path, init) => {
+    if (String(init?.body).includes('"on":false')) wanted.push(await AsyncStorage.getItem(WANTED));
+    return real(path, init);
+  });
+  expect([await turnOff(ready!), wanted]).toEqual(["off", [null]]);
+});
+
+test("an address the browser gives out again after a Turn off the Worker didn't hear stays on", async () => {
+  sub = subOf(undefined, `${URL_HERE}1`);
+  devices.add(`${URL_HERE}1`);
+  const { ready } = await look();
+  site = "down";
+  expect(await turnOff(ready!)).toBe("off");
+  site = "up";
+  expect([await turnOn(ready!), sub?.endpoint]).toEqual(["on", `${URL_HERE}1`]);
+  expect([(await look()).state, [...devices]]).toEqual(["on", [`${URL_HERE}1`]]);
+});
+
+test("a Turn off in another tab meanwhile keeps its own unheard address", async () => {
+  await AsyncStorage.setItem("cain-alerts-unheard", URL_HERE);
+  const real = globalThis.fetch;
+  globalThis.fetch = jest.fn(async (path, init) => {
+    if (String(init?.body).includes('"on":false')) await AsyncStorage.setItem("cain-alerts-unheard", `${URL_HERE}\n${PHONE_THERE}`);
+    return real(path, init);
+  });
+  await look();
+  expect(await AsyncStorage.getItem("cain-alerts-unheard")).toBe(PHONE_THERE);
 });
 
 // Holds up the answer to one ask of each kind named (or the read of what he was told), and notes every ask by its kind.

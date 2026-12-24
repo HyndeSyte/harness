@@ -60,12 +60,13 @@ const real = (a: Answer | string | null) => (typeof a === "string" ? null : a);
 // it would count a device that is off, and call it stopped once a push fails.
 const UNHEARD = "cain-alerts-unheard";
 const unheard = async () => ((await AsyncStorage.getItem(UNHEARD)) ?? "").split("\n").filter(Boolean);
-const keep = async (left: Set<string>, still = () => true) => void (still() && (await AsyncStorage.setItem(UNHEARD, [...left].join("\n"))));
-// Tells the Worker that these and the ones before are off. The ones it still hasn't heard of.
-async function letGo(urls: string[]): Promise<Set<string>> {
-  const left = new Set([...(await unheard()), ...urls]);
-  for (const url of left) if (real(await ask({ url, on: false, name: here() }))?.key) left.delete(url);
-  return left;
+// Read again just before it is written, so another tab's stay.
+const keep = async (heard: string[], more: string[] = []) => AsyncStorage.setItem(UNHEARD, [...new Set([...(await unheard()), ...more])].filter((u) => !heard.includes(u)).join("\n"));
+// Tells the Worker that these and the ones before are off. The ones it heard of.
+async function letGo(urls: string[]): Promise<string[]> {
+  const heard: string[] = [];
+  for (const url of new Set([...(await unheard()), ...urls])) if (real(await ask({ url, on: false, name: here() }))?.key) heard.push(url);
+  return heard;
 }
 
 const within = <T>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
@@ -93,7 +94,7 @@ export async function look(): Promise<Look> {
   const a = await ask();
   if (!a) return { state: "unknown" };
   if (typeof a === "string" || !a.key) return (await AsyncStorage.getItem(WANTED)) ? { state: "ended", elsewhere: {} } : { state: "notsetup" };
-  if ((await unheard()).length) await keep(await letGo([]), still);
+  if ((await unheard()).length) await keep(await letGo([]));
   return { ...(await lookHere(a.key, still)), elsewhere: Object.fromEntries(Object.entries(a.stopped).filter(([n]) => n !== here())) };
 }
 
@@ -194,6 +195,8 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
     if (old && (await within(30_000, old.unsubscribe())) === null) return "failed";
     sub ??= await within(30_000, reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
     if (!sub) return "failed";
+    stop.at = "";
+    await keep([sub.endpoint]); // the same address again: no check may still say it is off
     stop.at = "worker";
     const a = await ask({ url: sub.endpoint, on: true, name: here() });
     if (a === "full") return a;
@@ -210,16 +213,21 @@ async function putOn({ key, reg }: NonNullable<Look["ready"]>, anew?: () => bool
 // check). An address the browser lost before, which only WANTED still names, goes with it.
 export const turnOff = (ready: NonNullable<Look["ready"]>): Promise<"off" | "failed"> => his(async () => (await backOn, putOff(ready)));
 async function putOff({ reg }: NonNullable<Look["ready"]>): Promise<"off" | "failed"> {
+  const wanted = await AsyncStorage.getItem(WANTED).catch(() => null);
+  // Back as it was when nothing changed.
+  const failed = async () => (wanted && (await AsyncStorage.setItem(WANTED, wanted).catch(() => {})), "failed" as const);
   try {
-    const sub = await reg.pushManager.getSubscription();
-    const left = await letGo([sub?.endpoint, await AsyncStorage.getItem(WANTED)].filter((u) => !!u) as string[]);
-    const ended = !sub || (await within(30_000, sub.unsubscribe().catch(() => false)));
-    if (!ended && left.has(sub!.endpoint)) return "failed";
-    await keep(left);
+    // First, so a check in another tab doesn't turn them on again meanwhile.
     await AsyncStorage.removeItem(WANTED);
+    const sub = await reg.pushManager.getSubscription();
+    const urls = [sub?.endpoint, wanted].filter((u) => !!u) as string[];
+    const heard = await letGo(urls);
+    const ended = !sub || (await within(30_000, sub.unsubscribe().catch(() => false)));
+    if (!ended && !heard.includes(sub!.endpoint)) return failed();
+    await keep(heard, urls);
     return "off";
   } catch {
-    return "failed";
+    return failed();
   }
 }
 
