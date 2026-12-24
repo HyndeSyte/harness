@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, LATE_MIN, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, told, type Told, unheard, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, type Heard, type Held, isAnswer, type Known, LATE_MIN, makeList, minuteOf, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, unheard, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -27,18 +27,28 @@ function site(holds: boolean) {
 }
 // The house: its switch and its reminders, by a clock `off` from the site's, and a steady one that starts anywhere.
 // `gate`: nothing of the house's comes in, or what answers isn't the site; the site's own alarm still rings.
+// `disk` is all a restart finds; `full`: it takes no write. `dies`: the house stops at that point of its next list. `flight`
+// is each list that ever left, since any may land late, or again; `then` runs after each answer, before the next list.
+const POINTS = ["before the write", "between write and send", "after the send, taken", "after the send, on its way", "after the answer, before its write", "after the answer's write"] as const;
+class Dead extends Error {}
 function house(holds: boolean, off = 0) {
-  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, told: "off" as Told, since: 0, unheard: [] as string[] };
+  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, heard: null as Heard | null, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null, was: false }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), known: onStart(null, false) as Known, since: 0, unheard: [] as string[] };
   const steady = () => s.now - NOW + 4321.5;
   const make = () => makeList(h.state, h.due.map(([at, start]) => ({ at, start })), h.heard, steady());
+  const save = (word: string) => { if (word === h.disk.word) return true; if (!h.full) h.disk = { word, was: true }; return !h.full; };
+  const point = (p: (typeof POINTS)[number]) => { if (h.dies !== p) return; h.dies = ""; throw new Dead(); };
   // One try and what its answer asks for. `lost`: the site takes it, and the answer never comes.
   const hear = (l: Moments, tries = 1): boolean => {
     if (tries > 5) throw new Error("it goes round");
-    h.told = told(h.told, l);
+    const next = onSend(h.known, l); point("before the write");
+    if (!save(next.word) && l.state !== "off") return (h.holds = false);
+    h.known = next; point("between write and send");
+    h.flight.push(l); point("after the send, on its way");
     if (s.down || h.gate) return (h.holds = false);
-    const a = s.put(l);
+    const a = s.put(l); point("after the send, taken");
     if (h.lost) return (h.holds = false);
-    h.told = a.state;
+    const said = onAnswer(h.known, l, a); point("after the answer, before its write");
+    save(said.word); h.known = said; point("after the answer's write"); h.then?.();
     h.heard = { ...a, read: steady() }; h.holds = a.holds;
     if (skewed(a, s.now + h.off) && !h.health.includes("clock")) h.health.push("clock");
     if (!a.error) return true;
@@ -50,12 +60,12 @@ function house(holds: boolean, off = 0) {
     const now = h.heard ? siteNow(h.heard, steady()) : 0;
     const waits = !!h.heard && h.state === "on" && waiting(h.due.map(([at, start]) => ({ at, start })), h.heard, h.holds, now);
     if (h.fresh || s.now - h.sent >= AGAIN_MIN * MIN || (waits && s.now - h.sent >= MIN) || (waits && minuteOf(s.now) > minuteOf(h.sent))) send();
-    if (unheard(h.state, h.told, h.since, steady()) !== (h.unheard.length % 2 === 1)) h.unheard.push(`${minuteOf(s.now) - m}: ${switchSays(h.state, h.told)}`);
+    if (unheard(h.state, h.known, h.since, steady()) !== (h.unheard.length % 2 === 1)) h.unheard.push(`${minuteOf(s.now) - m}: ${switchSays(h.state, h.known)}`);
   };
   // To minute `to`, in steps of ten seconds: the site's alarm, then the house.
   const run = (to: number, each?: () => void) => { for (; s.now < to * MIN; s.now += 10_000) { each?.(); s.ring(); turn(); } };
-  // The link again, as after a change of the switch: all it knows is the word it keeps.
-  const restart = (state: State) => { h.heard = null; h.holds = false; h.since = steady(); h.state = state; h.fresh = true; };
+  // The link again, as after a change of the switch: all it knows is what the disk has.
+  const restart = (state: State) => { Object.assign(h, { heard: null, holds: false, sent: 0, since: steady(), state, fresh: true, dies: "", known: onStart(h.disk.word, h.disk.was) }); };
   return { s, h, make, hear, send, turn, run, restart };
 }
 const A: Moment = [m + 5, m + 35], B: Moment = [m + 5, m + 5];
@@ -240,32 +250,99 @@ describe("a switch the site hasn't heard of", () => {
   test("review 4: off while the site can't be reached: it goes on, so home says so after 2 minutes, never says Off, and ends it once the site is off", () => {
     for (const again of [false, true]) {
       const { s, h, send, run, restart } = house(true), late: Moment = [m + 60, m + 90];
-      send("on", [A, late]); run(m + 1); expect([h.unheard, switchSays(h.state, h.told)]).toEqual([[], "On"]);
+      send("on", [A, late]); run(m + 1); expect([h.unheard, switchSays(h.state, h.known)]).toEqual([[], "On"]);
       h.gate = true; if (again) restart("off"); else send("off");
-      expect(switchSays(h.state, h.told)).toBe("Not off yet on your phone");
+      expect(switchSays(h.state, h.known)).toBe("Not off yet on your phone");
       run(m + 2); expect(h.unheard).toEqual([]);
       run(m + 30); expect([s.went, h.unheard]).toEqual([[[m + 5, ...A]], ["3: Not off yet on your phone"]]);
       h.gate = false; run(m + 100);
-      expect([s.went.length, s.held.state, switchSays(h.state, h.told)]).toEqual([1, "off", "Off"]);
+      expect([s.went.length, s.held.state, switchSays(h.state, h.known)]).toEqual([1, "off", "Off"]);
       expect([h.unheard.length, h.unheard[1]?.endsWith(": Off")]).toEqual([2, true]);
     }
   });
   test("review 4: an on whose answer was lost may have been taken: an off after it isn't off until the site says so", () => {
     const { s, h, send, run, restart } = house(true); send("off"); h.lost = true; send("on", [A]); h.lost = false; h.gate = true;
-    restart("off"); run(m + 4); expect([s.held.state, h.told, h.unheard]).toEqual(["on", "?", ["2: Not off yet on your phone"]]);
+    restart("off"); run(m + 4); expect([s.held.state, h.disk.word, h.unheard]).toEqual(["on", "?", ["2: Not off yet on your phone"]]);
   });
   test("review 4: never on, or off already said: a site that can't be reached is no news; on and dry unheard are, in their own words", () => {
-    const { h, run, send, restart } = house(true); h.gate = true; restart("off"); run(m + 90); expect([h.unheard, switchSays("off", h.told)]).toEqual([[], "Off"]);
+    const { h, run, send, restart } = house(true); h.gate = true; restart("off"); run(m + 90); expect([h.unheard, switchSays("off", h.known)]).toEqual([[], "Off as far as home knows"]);
     // On and off again before the site was ever reached: only asked, so no list was there to be taken.
     restart("on"); run(m + 91); restart("off"); run(m + 98); expect(h.unheard).toEqual([]);
     send("on", [A]); run(m + 110); expect(h.unheard).toEqual(["100: Not changed yet on your phone"]);
-    expect([switchSays("dry", "on"), switchSays("dry", "dry"), switchSays("on", "off")]).toEqual(["Not changed yet on your phone", "Dry run", "Not changed yet on your phone"]);
+    const sure = (word: Known["word"]) => ({ word, sure: true });
+    expect([switchSays("dry", sure("on")), switchSays("dry", sure("dry")), switchSays("on", sure("off"))]).toEqual(["Not changed yet on your phone", "Dry run", "Not changed yet on your phone"]);
   });
   test("review 4: every answer says the site's own state, a refusal too", () => {
     const h = held({ n: 5, state: "on" });
     for (const [l, status, state] of [[list({ n: 6, state: "dry" }), 200, "dry"], [list({ n: 4, state: "off" }), 409, "on"], [list({ store: "x", state: "off" }), 409, "on"], [null, 400, "on"]] as const) {
       const t = take(l, NOW, true, h); expect([t.status, t.answer.state]).toEqual([status, state]);
     }
+  });
+});
+
+// What must hold at every moment: while the word is "off", the store sends nothing, and no list on its way can turn it on.
+function never(x: ReturnType<typeof house>, where: unknown) {
+  const { s, h } = x, lands = h.flight.some((l) => l.state !== "off" && take(l, s.now, true, s.held).status === 200);
+  if (h.known.word === "off" && (s.held.state !== "off" || lands)) throw new Error(`called off too soon: ${JSON.stringify(where)}`);
+  if (switchSays(h.state, h.known) === "Off" && !h.known.sure) throw new Error(`Off on an old word: ${JSON.stringify(where)}`);
+}
+describe("the kept word, over a restart that finds only the disk", () => {
+  test("review 5: the house dies at any point of any list of a change, and what it had sent lands at any time after, or never: not once is it Off too soon, and it ends as he set it", () => {
+    let cases = 0, buzzing = 0;
+    for (const path of [["on", "off"], ["off", "on"], ["off", "on", "off"], ["on", "off", "on"], ["dry", "on", "off"]] as State[][]) for (const dies of POINTS) for (const which of [1, 2])
+      for (const lands of [-1, 0, 1, 2, 3, 99]) for (const gate of [0, 5]) for (const holds of [true, false]) {
+        const x = house(holds), { s, h, turn, run, restart } = x, where = { path, dies, which, lands, gate, holds }; h.due = [A, [m + 30, m + 60]];
+        const step = () => { try { turn(); } catch (e) { if (!(e instanceof Dead)) throw e; restart(h.state); } never(x, where); };
+        const land = () => { for (const l of [...h.flight]) { s.put(l); never(x, where); } };
+        restart(path[0]); step(); step(); never(x, where);
+        for (const state of path.slice(1)) {
+          // The change itself is a restart; its first list asks, its second is the one that counts.
+          restart(state); h.dies = which === 1 ? dies : "";
+          if (which === 2) { const { put } = s; let n = 0; s.put = (l) => { const a = put.call(s, l); if (++n === 1) h.dies = dies; return a; }; step(); s.put = put; } else step();
+          if (state !== path.at(-1)) { land(); continue; }
+          if (s.held.state === "on" && state === "off") buzzing++;
+        }
+        h.gate = gate > 0; if (lands < 0) h.then = land;
+        for (let k = 0; k < 40; k++) { if (k === lands) land(); if (k === gate * 6) h.gate = false; s.now += 10_000; s.ring(); step(); }
+        run(m + 20); never(x, where); cases++;
+        expect([where, s.held.state, switchSays(h.state, h.known)]).toEqual([where, path.at(-1)!, path.at(-1) === "off" ? "Off" : "On"]);
+      }
+    expect([cases, buzzing > 0]).toEqual([1440, true]);
+  });
+  test("review 5: any mix of changes, deaths, late lists, lost answers, a site out of reach and a disk that takes no write: the same", () => {
+    let seed = 7; const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let round = 0; round < 60; round++) {
+      const x = house(round % 2 === 0), { s, h, turn, restart } = x, done: string[] = []; h.due = Array.from({ length: 40 }, (_, i): Moment => [m + i * 7, m + i * 7 + 30]);
+      for (let k = 0; k < 250; k++) {
+        const what = pick(12); done.push(`${what}`);
+        if (what < 3) restart(STATES[pick(3)]); else if (what === 3) h.dies = POINTS[pick(6)]; else if (what === 4) h.gate = !h.gate; else if (what === 5) h.lost = !h.lost;
+        else if (what === 6) h.full = !h.full; else if (what === 7 && h.flight.length) s.put(h.flight[pick(h.flight.length)]); else if (what === 9) h.then = h.then ? null : () => { for (const l of h.flight.slice(-9)) { s.put(l); never(x, done.slice(-12)); } }; else if (what === 8) restart(h.state);
+        never(x, done.slice(-12));
+        s.now += 1 + pick(40_000); s.ring(); try { turn(); } catch (e) { if (!(e instanceof Dead)) throw e; restart(h.state); }
+        never(x, done.slice(-12));
+      }
+      Object.assign(h, { gate: false, lost: false, full: false, dies: "", then: null }); restart("off"); turn(); expect([s.held.state, switchSays("off", h.known), h.disk.word]).toEqual(["off", "Off", "off"]);
+    }
+  });
+  test("review 5: a slow on from before the restart lands between the new run's question and its off: the answer to a question never makes it Off", () => {
+    const { s, h, make, send, restart } = house(true); send("off"); h.state = "on"; h.due = [A]; const slow = make(); h.known = onSend(h.known, slow); h.disk.word = h.known.word;
+    restart("off"); const ask = make(), a = s.put(ask); h.known = onAnswer(h.known, ask, a);
+    expect([a.state, switchSays("off", h.known)]).toEqual(["off", "Not off yet on your phone"]);
+    s.put(slow); expect(s.held.state).toBe("on"); send(); expect([s.held.state, switchSays("off", h.known), s.put(slow).error]).toEqual(["off", "Off", "n: not after the last one taken"]);
+  });
+  test("review 5: the word that can't be written: no list goes that could turn reminders on or dry; an off goes, and the word there isn't off", () => {
+    for (const state of ["on", "dry"] as const) { const { s, h, send } = house(true); h.full = true; send(state, [A]); expect([s.held.state, h.known.word]).toEqual(["off", "off"]); }
+    const { s, h, send, restart } = house(true); send("on", [A]); h.full = true; send("off"); expect([s.held.state, h.disk.word, switchSays("off", h.known)]).toEqual(["off", "on", "Off"]);
+    restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
+  });
+  test("review 5: a word that can't be read, or is gone where there was one, is not known; none ever written: no list ever went", () => {
+    for (const [word, was, is] of [["off", true, "off"], ["on", true, "on"], ["dry", true, "dry"], ["?", true, "?"], ["", true, "?"], ["OFF", true, "?"], ["off\n", true, "?"], ["x", false, "?"], [null, true, "?"], [null, false, "off"]] as const) expect(onStart(word, was)).toEqual({ word: is, sure: false });
+  });
+  test("review 5: what each answer makes of the word", () => {
+    const say = (state: State, more: Partial<Answer> = {}): Answer => ({ store: "store1", n: 9, state, now: NOW, holds: true, fired: [], ...more }), no = { error: "n: not after the last one taken" };
+    for (const [word, l, a, is, sure] of [["?", list({ state: "off" }), say("off"), "off", true], ["?", list({ state: "off" }), say("off", no), "?", false], ["?", list({ state: "on" }), say("off", no), "?", false], ["?", list({ store: "", state: "off" }), say("off", no), "?", false],
+      ["off", list({ store: "", state: "off" }), say("on", no), "?", false], ["off", list({ store: "", state: "off" }), say("off", no), "off", false], ["on", list({ store: "", state: "on" }), say("off", no), "?", false], ["?", list(), say("on"), "on", true]] as const)
+      expect(onAnswer({ word, sure: false }, l, a)).toEqual({ word: is, sure });
   });
 });
 

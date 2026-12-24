@@ -19,6 +19,12 @@
 // push service can still show after he turns reminders off. A site that holds the list goes on by it while the house
 // can't be reached, off included: so home never calls it off before the site has said so (switchSays). A store put back
 // from an older copy has its old id and state, and goes by them until the link's next list: whoever does that empties it.
+// A house put back from a backup has its old word of the switch (below), and goes by it until the site answers.
+// While a store's number is ahead of the site's clock (that clock was set back), an earlier run's second try of an on can
+// outnumber this run's off, and land after it: until the next list, an hour at most, the site is on and home says off.
+//
+// The site's Worker ships before the home link: an answer without the site's own state, as from an older site, is no
+// answer, and home then says that what he set hasn't reached it.
 import { canonical, isPlainObject } from "./canonical";
 
 export const MOMENTS_V = 1;
@@ -174,16 +180,33 @@ export function momentsOf(due: readonly { at: number; start: number }[], now: nu
 }
 // Whether a pair waits to be said fired. A site that holds the list has a minute first, for its own alarm.
 export const waiting = (due: readonly { at: number; start: number }[], heard: Heard, holds: boolean, now: number) => dueNow(momentsOf(due, now), now - (holds ? 60_000 : 0), heard.fired).length > 0;
-// What the site's own state is, as far as the house knows: what its last answer said (any answer), or "?" from the
-// moment a list with another state goes, since that one may be taken and its answer lost. The one thing the link keeps
-// on disk, since a change of the switch starts it anew. With none kept, no list ever went: off. One it can't read: "?".
+
+// The switch. The site goes on by what it has, so home says of it only what the site has said. The link keeps one word of
+// that on disk, `word`, because a change of the switch starts it anew: a State the site's store is in, whatever list of
+// this house's lands yet, or "?", not known. The order is part of the contract:
+// - Before each list: onSend. Its word is written and synced to disk before the request leaves. If that fails, the list
+//   isn't sent; an off is all the same, since the word then on disk isn't "off", and a lost off is the worse fault.
+// - At each answer: onAnswer, and its word is written.
+// - At each start: onStart, of what the disk has. Nothing else of an earlier run counts.
 export type Told = State | "?";
-export const told = (before: Told, list: Moments): Told => (list.store && list.state !== before ? "?" : before);
+export interface Known {
+  word: Told;
+  sure: boolean; // an answer in this run said it. Not kept
+}
+// `word`: null if there is none. `was`: whether one was ever written, which the link keeps apart from it. None ever: no
+// list ever went, so off. One that is gone, or can't be read: not known.
+export const onStart = (word: string | null, was: boolean): Known => ({ word: word === null && !was ? "off" : (STATES.find((s) => s === word) ?? "?"), sure: false });
+// A list of another state may be taken and its answer lost. One that only asks never is.
+export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? { word: "?", sure: false } : known);
+// Only a list that was taken settles the word: its number is over all that this house sent before, in this run or an
+// earlier one. After any other answer, a slow list of before the restart may still land.
+export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.error && a.state === list.state ? { word: a.state, sure: true } : a.state === known.word ? known : { word: "?", sure: false });
 // The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started): a health
-// item, and for off he is told himself, until an answer says that state.
-export const unheard = (state: State, site: Told, since: number, steady: number) => state !== site && steady - since >= UNHEARD_MIN * 60_000;
-// What is said of the switch wherever he sees it.
-export const switchSays = (state: State, site: Told): string => (state === site ? { off: "Off", dry: "Dry run", on: "On" }[state] : `Not ${state === "off" ? "off" : "changed"} yet on your phone`);
+// item, and for off he is told himself, until an answer settles it.
+export const unheard = (state: State, known: Known, since: number, steady: number) => state !== known.word && steady - since >= UNHEARD_MIN * 60_000;
+// What is said of the switch wherever he sees it. Off, by itself, only once a list of this run was answered with it.
+export const switchSays = (state: State, { word, sure }: Known): string =>
+  state !== word ? `Not ${state === "off" ? "off" : "changed"} yet on your phone` : `${{ off: "Off", dry: "Dry run", on: "On" }[state]}${sure ? "" : " as far as home knows"}`;
 export const stuck = (heard: Answer) => heard.n >= TOP;
 export const skewed = (heard: Answer, house: number) => Math.abs(house - heard.now) > SKEW_MIN * 60_000;
 
