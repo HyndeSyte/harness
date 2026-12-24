@@ -11,7 +11,9 @@ import { KEYS_MAX, makeBoxPair, rawOf } from "../rootfs/opt/cain/surface/shared/
 import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { AHEAD_MS, bodyMax, CALENDAR_BODY, LATE, REMOVED, RETRY_MAX_MS, RETRY_MS, SiteCalendar, UNREAD } from "../rootfs/opt/cain/link/calendar";
 import { ALARM_AFTER_MS, SiteAnswers, SiteStore } from "../rootfs/opt/cain/link/site";
-import { boundedText, ROOT_ROUTES, CAIN_ROUTES, SPECIALIST_ROUTES } from "../rootfs/opt/cain/link/auth";
+import { boundedText, checkRequest, RequestLog, ROOT_ROUTES, CAIN_ROUTES, SIG_HEADER, SignedOps, SPECIALIST_ROUTES, signRequest } from "../rootfs/opt/cain/link/auth";
+import { linkDecides } from "../rootfs/opt/cain/c1/contract";
+import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
 import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
@@ -457,6 +459,114 @@ test("one odd entry in the device list costs only that entry", async () => {
   expect(await s.open(one)).toEqual(days());
   expect(s.site.remove(A)).toBe(true); await idle(s.calendar);
   expect(s.w.held!.keys).toEqual({});
+});
+
+// From the second review of the link's half (Cain 0.35.22).
+test("removed after a restart: days made just before the parcel for no device went up still replace it", async () => {
+  const s = await setup();
+  const one = await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  s.t.now += 60_000;
+  const again = s.make(); s.answers(again).remove(B); await idle(again);
+  expect([s.w.held!.keys, s.w.held!.at]).toEqual([{}, days().made]);
+  s.t.now += 1000;
+  expect(s.take(days("2027-01-05T14:00:59Z"), again).status).toBe(200); await idle(again);
+  expect([await s.open(one), Object.keys(s.w.held!.keys)]).toEqual([days("2027-01-05T14:00:59Z"), [A]]);
+});
+
+test("a removal that fails is told at once when who the parcel is for can't be read, or its first landing went unanswered", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  writeFileSync(s.store.calendarForPath, "{");
+  s.w.down = 503;
+  const again = s.make(); s.answers(again).remove(B); await idle(again);
+  expect(s.alarms.raised).toEqual([REMOVED]);
+  // With days held, in the same run.
+  const d = await setup();
+  await d.add(A); await d.add(B); d.take(days()); await idle(d.calendar);
+  writeFileSync(d.store.calendarForPath, "{"); d.w.down = 503;
+  d.site.remove(B); await idle(d.calendar);
+  expect(d.alarms.raised).toEqual([REMOVED]);
+  // The very first parcel, maybe there.
+  const f = await setup();
+  await f.add(A); await f.add(B); f.w.mute = true; f.take(days()); await idle(f.calendar);
+  expect([Object.keys(f.w.held!.keys), f.alarms.raised]).toEqual([[A, B], []]);
+  f.w.down = 503; f.site.remove(B); await f.fire(f.calendar);
+  expect(f.alarms.raised).toEqual([REMOVED]);
+  // A site with no route has nothing to open: quiet, as before.
+  const q = await setup();
+  await q.add(A); writeFileSync(q.store.calendarForPath, "{"); q.w.down = 404;
+  q.take(days()); await idle(q.calendar); q.t.now += 2 * ALARM_AFTER_MS; await q.fire(q.calendar);
+  expect(q.alarms.raised).toEqual([]);
+});
+
+test("a list whose devices have no readable last use counts as unreadable: nothing is sealed, and it is told; a device gone from it is still shut out at once", async () => {
+  const s = await setup();
+  await s.add(A); await s.add(B);
+  s.take(days()); await idle(s.calendar);
+  const odd = (d: any) => { const { last_used, ...rest } = d; return rest; };
+  s.store.saveDevices(s.store.devices().map(odd));
+  s.site.refresh(); s.take(days("2027-01-05T14:00:01Z")); await idle(s.calendar);
+  expect([s.w.puts.length, s.alarms.raised]).toEqual([1, []]);
+  s.t.now += ALARM_AFTER_MS; s.site.refresh(); await idle(s.calendar);
+  expect([s.w.puts.length, s.alarms.raised]).toEqual([1, [UNREAD]]);
+  s.w.down = 503; expect(s.site.remove(B)).toBe(true); await idle(s.calendar);
+  expect(s.alarms.raised).toEqual([UNREAD, REMOVED]);
+  s.w.down = 0; await s.fire(s.calendar);
+  expect(s.w.held!.keys).toEqual({});
+  // After a restart too, though the site's parcel is for nobody by now.
+  s.alarms.raised.length = 0;
+  const again = s.make(), site = s.answers(again); site.refresh(); s.t.now += ALARM_AFTER_MS; site.refresh(); await idle(again);
+  expect(s.alarms.raised).toEqual([UNREAD]);
+});
+
+test("an alarm from before a restart is cleared once the site is heard to hold later days than these, and not before that is known", async () => {
+  const s = await setup();
+  await s.add(A);
+  s.take(days()); await idle(s.calendar);
+  s.w.mute = true; s.t.now += 5000; s.take(days("2027-01-05T14:00:05Z")); await idle(s.calendar);   // landed, unanswered
+  s.w.mute = false; s.alarms.cleared = 0;
+  const again = s.make(); const site = s.answers(again); site.refresh(); await idle(again);
+  expect(s.alarms.cleared).toBe(0);
+  expect(s.take(days("2027-01-05T14:00:03Z"), again).status).toBe(200); await idle(again);
+  expect([s.w.held!.at, s.alarms.cleared]).toEqual(["2027-01-05T14:00:05Z", 1]);
+  site.refresh(); await idle(again);
+  expect(s.alarms.cleared).toBe(1);
+});
+
+test("the line to Cain says when he is told: at once for a removed device, else by day", async () => {
+  const { cainLine } = await import("../rootfs/opt/cain/link/calendar");
+  expect(cainLine(REMOVED)).toContain(`${REMOVED}. Your App tells him that itself, at once, at night too.`);
+  for (const c of [LATE, UNREAD]) expect(cainLine(c)).toContain(`${c}. Your App tells him that itself, by day: from 9 PM it waits for 9 AM.`);
+  expect(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8")).toContain("link.relayLine(cainLine(cause))");
+});
+
+test("days that are refused for their signature or their size reach no log and no disk, in the link's own handler", async () => {
+  // main.ts's handler itself, as written there, over the real checks and the real record of operations on disk.
+  const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+  const from = main.indexOf("  async fetch(req, server) {"), to = main.indexOf("\n  },\n});", from);
+  expect(from).toBeGreaterThan(0);
+  const js = new Bun.Transpiler({ loader: "ts" }).transformSync(`export const handler = { ${main.slice(from, to)}\n  } };`).replace("export const handler =", "return").replace(/export\s*\{[^}]*\};?/, "");
+  const s = await setup(), r = rig(), lines: string[] = [];
+  await s.add(A);
+  const dir = mkdtempSync(join(tmpdir(), "cain-calendar-log-")), put = (p: string, b: string) => writeFileSync(p, b);
+  const requests = new RequestLog(join(dir, "requests.json"), NOW, put);
+  const say = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
+  const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+  const deps: Record<string, unknown> = { boundedText, bodyMax, MAX_BODY: 16_384, json, key: (c: string) => (c === "k-cain" ? c : "k-sign"), SIG_CONTEXT: "sign", SIG_HEADER, checkRequest,
+    signedNow() {}, signResponse: () => "sig", CALENDAR_PATH: "/calendar", siteCalendar: s.calendar, ops: new SignedOps(requests), requests, saveSpecialist() {}, health: () => json({}),
+    route: linkRoutes({ link: r.link, toHarness: async () => true } as any), loopback: () => true, sameKey: (a: string, b: string) => a === b, cainKey: () => "k-cain", oldKeySeen() {}, linkDecides, MODE: "own",
+    console: { log: say, warn: say, error: say } };
+  const handler = new Function(...Object.keys(deps), js)(...Object.values(deps)) as { fetch: (q: Request, sv: unknown) => Promise<Response> };
+  const body = JSON.stringify(days()), big = JSON.stringify({ ...days(), pad: "Zebra haircut ".repeat(CALENDAR_BODY / 10) });
+  const post = async (raw: string, headers: Record<string, string>) => (await handler.fetch(new Request("http://link/calendar", { method: "POST", body: raw, headers }), { requestIP: () => ({ address: "127.0.0.1" }) })).status;
+  const good = (raw: string, k = "k-sign") => ({ [SIG_HEADER]: signRequest(k, "POST", "/calendar", raw) });
+  expect([await post(body, good(body, "another")), await post(body, {}), await post(body, { [SIG_HEADER]: "x" }), await post(big, good(big)), await post(body, { "x-harness-key": "k-cain" }), await post(body, good(body))])
+    .toEqual([403, 403, 403, 413, 403, 200]);
+  await idle(s.calendar);
+  expect(s.w.puts).toHaveLength(1);               // the good one only
+  expect(PRIVATE.test(s.files() + s.files(dir) + [...lines, ...s.logs].join("\n") + JSON.stringify(r.relayed))).toBe(false);
 });
 
 test("a body over the usual size is read on the calendar's route alone, its length told or not", async () => {

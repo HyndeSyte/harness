@@ -161,11 +161,11 @@ export class SiteStore {
     } catch { return null; }
   }
   devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : []; }
-  // False when that list can't be trusted: no file yet, a damaged one, or one that names no device at all. A single odd
+  // False when that list can't be trusted: no file yet, a damaged one, or one with no whole device in it. A single odd
   // entry costs only itself.
   devicesKnown(): boolean {
     const d = readJson<unknown>(this.devicesPath, null);
-    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id)));
+    return Array.isArray(d) && (!d.length || d.some((x) => isDeviceId(x?.id) && Number.isFinite(x.last_used)));
   }
   // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
   get calendarForPath() { return join(this.dir, "calendar-for.json"); }
@@ -255,8 +255,8 @@ export interface SiteDeps {
   relay?: (text: string) => void;
   // His calendar (calendar.ts): told the devices he has added, each with its box key, at the start, at every write and,
   // through refresh(), after every poll.
-  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out.
-  calendar?: { devices: (boxes: Record<string, string> | null) => void };
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
+  calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
 }
 
 export class SiteAnswers {
@@ -298,7 +298,7 @@ export class SiteAnswers {
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
   }
   private tellCalendar(): void {
-    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null); }
+    try { this.d.calendar?.devices(this.d.store.devicesKnown() ? this.boxes() : null, this.d.store.devices().map((x) => x.id)); }
     catch { this.log("his calendar couldn't be told his devices"); }
   }
   private boxes(): Record<string, string> {

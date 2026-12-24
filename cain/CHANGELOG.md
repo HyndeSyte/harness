@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer.
+- A list of your devices that has lost when each was last used counts as unreadable: nobody is shut out for it, and you are told.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
+
 ## 0.35.21
 
 - Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
