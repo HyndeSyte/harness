@@ -369,9 +369,9 @@ describe("the follow-ups", () => {
 
   test("overdue promises are said on every branch, once, after what stands still, can't be checked or moves", () => {
     const late = { overdue: { count: 2, list: [{ item: null, days: 9 }, { item: null, days: 1 }] } }, two = "Two promises are overdue.";
-    const [ask, moving, idle, unsure] = [fx.items[0], fx.items[1], row("K1", iso(4 * DAY)), row("U1", "")], parked: Item = { ...row("L1", iso(4 * DAY)), move: "parked" };
+    const [ask, moving, idle, unsure] = [fx.items[0], fx.items[1], row("K1", iso(4 * DAY)), row("U1", "")], parked = { ...row("L1", iso(4 * DAY)), move: "parked" as const };
     const six = Array.from({ length: 6 }, (_, i) => ({ ...ask, id: `Q${i}` }));
-    const say = (items: Item[], o = {}) => stateLine({ ...fx, themes: [], items, ...late, ...o });
+    const say = (items: typeof fx.items, o = {}) => stateLine({ ...fx, themes: [], items, ...late, ...o });
     expect(say([idle])).toBe(`Nothing needs you. One hasn't moved in three days. ${two}`);
     expect(say([unsure])).toBe(`Nothing needs you. One can't be checked. ${two}`);
     expect(say([idle, unsure])).toBe(`Nothing needs you. One hasn't moved in three days. One can't be checked. ${two}`);

@@ -396,8 +396,7 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
 }
 
 // The newest snapshot version his page last said it reads (x-surface-reads), 7 until one says more: the Worker names 8
-// to the link only after such a page. A page that says a lower number and is refused the stored snapshot lowers it, so
-// Cain's next upload is one it reads. One that says nothing (a tab left open since before the header) lowers nothing.
+// to the link only after such a page. A page refused the stored snapshot lowers it, so Cain's next upload is one it reads.
 const PAGE_READS = "page:reads";
 const pageReads = async (storage: DOStorage) => Number(await storage.get(PAGE_READS)) || 7;
 async function notePage(storage: DOStorage, reads: number, version: number): Promise<void> {
@@ -934,9 +933,8 @@ async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /snapshot", request, who, env, deps.now())) return json(403, { error: "not the owner" });
-  const said = Math.trunc(Number(request.headers.get(READS_HEADER))) || 0;
-  const reads = Math.max(7, said);
-  const current = await readStored(env, said > 0 ? reads : undefined);
+  const reads = Math.max(7, Math.trunc(Number(request.headers.get(READS_HEADER))) || 0);
+  const current = await readStored(env, reads);
   if (!current) return json(404, { error: "no snapshot yet" });
   // Every build answers a 401 with "Sign in again", which reloads the page; Retry would not help it.
   if (Number(versionOf(current)) > reads) return json(401, { error: "this page can't read the stored snapshot: reload it" });
