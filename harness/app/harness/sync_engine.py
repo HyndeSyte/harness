@@ -22,7 +22,8 @@ from zoneinfo import ZoneInfo
 from . import caldav, family_copy, render, sync_classes, sync_plan, sync_read
 from .drive import HOME, LATER, NO_ADDRESS, FAILED, is_online
 from .ledger import Ledger, iso
-from .sync_model import CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want
+from .sync_model import (CALENDARS, CLS_KIDS, COPY, FAMILY, PERSONAL, RUN_OFF, SCHOOL_DROP, SCHOOL_PICK, Issue, Plan, Want,
+                         source_of)
 from .sync_store import ACTIVE, GONE, LIVE, OFF, OwnedRow, ROLLED_BACK, SHADOW, SyncStore
 from .sync_write import (CONFLICT, CREATE, DELETE, RECREATE, UPDATE, Block, CalDavWriter, GoogleWriter, Op,
                          caldav_block, google_block, hash_of, reconcile)
@@ -85,6 +86,9 @@ class SyncEngine:
         self.notify = notify or (lambda text: None)
         self.build_fn = build_fn
         self.proof = None                   # sync_proof.Proof, set by the caller
+        self.site = None                    # site_days.SiteDays, set by the caller
+        self._month_open: set[str] = set()  # "family|uid" of each yearly event with no month in the last read
+        self._month_said: set[str] = set()  # those a block's removal was logged for
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -147,6 +151,8 @@ class SyncEngine:
                 log.exception("sync: its health couldn't be recorded")
         finally:
             self._busy = False
+        if self.site is not None:
+            self.site.look(now)             # his days ahead, to his site: it never raises and never waits
 
     def _tick(self, now: datetime) -> None:
         option = (self.option_fn() or "shadow").strip().lower()
@@ -334,8 +340,9 @@ class SyncEngine:
         why: dict[str, dict[str, str]] = {cal: {} for cal in CALENDARS}
         personal = sync_read.expand_personal(views[PERSONAL], self.address_fn(), start, end, self.tz,
                                              unreadable=unread[PERSONAL], reasons=why[PERSONAL])
-        family = sync_read.expand_family(views[FAMILY], start, end, self.tz,
-                                         unreadable=unread[FAMILY], reasons=why[FAMILY])
+        self._month_open = set()
+        family = sync_read.expand_family(views[FAMILY], start, end, self.tz, unreadable=unread[FAMILY],
+                                         reasons=why[FAMILY], month_open=self._month_open)
         self._say_unreadable(unread, why)
         # An event a read couldn't place is absent from the expansion: without this its blocks would look
         # orphaned and come off. Each block owned for it stays exactly as it is until it reads again.
@@ -460,6 +467,12 @@ class SyncEngine:
                 # old one it can't take off), as for an incomplete read.
                 ops = [o for o in ops if o.kind not in (CREATE, RECREATE, UPDATE, DELETE)]
             ops = self._guard_deletes(cal, ops, owned, now)
+            for op in ops:
+                event = source_of(op.row.source) if op.kind == DELETE and op.row else ""
+                if event in self._month_open - self._month_said:
+                    self._month_said.add(event)
+                    log.info("sync: a block comes off for a yearly Family event that names no month: it is read in the "
+                             "month it starts only, as Apple's calendars show it")
             writer = writers.get(cal)
             if writer is None:
                 continue

@@ -19,6 +19,7 @@ export function Press({
   testID,
   disabled,
   expanded,
+  selected,
   haptic = true,
   dim = true,
   pressRef,
@@ -33,6 +34,7 @@ export function Press({
   testID?: string;
   disabled?: boolean;
   expanded?: boolean;
+  selected?: boolean;
   haptic?: boolean;
   // false: a disabled control keeps its full colour (one that is only busy, and still read).
   dim?: boolean;
@@ -63,6 +65,7 @@ export function Press({
       accessibilityLabel={label}
       accessibilityHint={hint}
       aria-expanded={expanded}
+      aria-selected={selected}
       accessibilityState={disabled ? { disabled: true } : undefined}
       style={(state) => [
         { minHeight: TAP, borderRadius: RADII.row },
