@@ -2005,11 +2005,13 @@ included, can't be answered from your site, nor can one made or sent by an addre
 that doesn't say who made it.
 
 One tap is one answer to one event. Your device's signature covers the event, your answer and what the page showed of
-it (title, hours, place, who sent it, "This one" or "Every one"), so nothing on the way can turn a No into a Yes or put
+it (title, hours, place, who sent it, "This one" or "Every one"). It covers two marks too, which your page doesn't show:
+one for the sender's address and, for "Every one", one for which days the series has. So nothing on the way can turn a No into a Yes or put
 another title over it. The tap is written down before Google is asked, and an answer Google may have taken is never sent
 again. While an answer to an event, or to any day of its series, is still on its way, another tap for it isn't taken. A
 tap over 5 minutes old isn't taken. A repeating event asks "This one" or "Every one", and only what you chose is
-answered. Harness reads the event again right before: if its title, hours, place or sender isn't what your page showed, if it was
+answered. Harness reads the event again right before: if its title, hours, place or sender isn't what your page showed, if a series
+you answer whole has other days now, if it was
 called off, or if it already has that answer, nothing is sent and you hear why. Google takes the answer only for the very
 version Harness read, so a change in that last moment stops it too.
 

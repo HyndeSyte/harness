@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.15
+
+- **"Every one" answers only the days you were shown.** If whoever invited you turns a weekly event into a daily one, or makes it longer, your answer to the old one doesn't go out. You hear that it changed.
+- **An answer goes only to the sender your page had.** If the address behind the name is another one by then, nothing is sent.
+
 ## 0.29.14
 
 - **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card. A new Google key or another calendar needs a new test; an ordinary update doesn't.
