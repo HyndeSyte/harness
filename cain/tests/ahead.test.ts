@@ -199,5 +199,25 @@ describe("in notice.sh", () => {
     rmSync(join(nd, "stuck"));                                           // the limit's alarm over
     w.run("tick"); w.run("tick");
     expect(w.bot().map((l) => l.split("** ")[0])).toEqual(["push|**Cain hit his Claude usage limit"]);
+    // The week's reset then finds no notice to end: that is done (0), and the next week's count starts.
+    const now = Math.floor(Date.now() / 1000), kept: UsageKept = { resets: now - 60, top: 85, told: true }, next = { used: 3, resets: now + 7 * D, at: now };
+    expect(usageAhead(kept, next, now, TZ, w.run)).toEqual({ resets: now + 7 * D, top: 3 });
   });
+  test("0.35.11. one that only his bot, or only Home Assistant, had goes no further once the limit's alarm is up, then or after it", () => {
+    for (const first of ["bot", "ha"] as const) {
+      const w = world(), nd = join(w.d, "c1", "notice.d"), ha = () => existsSync(join(w.d, "ha")) ? readFileSync(join(w.d, "ha"), "utf8").trim().split("\n") : [];
+      writeFileSync(join(w.d, "none.json"), JSON.stringify({ notice_hook: "h".repeat(40) }));
+      writeFileSync(join(w.d, "curl"), `#!/bin/bash\ncat > /dev/null\n[ ! -e "${w.d}/hadown" ] || exit 7\nfor a in "$@"; do case "$a" in *'"state":"on"'*) printf '%s\\n' "$a" >> "${w.d}/ha" ;; esac; done; exit 0\n`, { mode: 0o755 });
+      const block = join(w.d, first === "bot" ? "hadown" : "down");
+      writeFileSync(block, "");
+      expect([first, w.run("tell", "usage-most", "Sunday"), w.run("tell", "usage-limit", "x")]).toEqual([first, 0, 0]);
+      rmSync(block);
+      w.run("tick");
+      rmSync(join(nd, "stuck"));                                         // the limit's alarm over
+      w.run("tick");
+      const most = [w.bot().filter((l) => l.includes("most of the week")).length, ha().filter((l) => l.includes('"usage-most"')).length];
+      expect([first, most, ha().filter((l) => l.includes('"usage-limit"')).length]).toEqual([first, first === "bot" ? [1, 0] : [0, 1], 1]);
+      expect([first, w.run("clear", "usage"), existsSync(join(nd, "usage")), w.bot().at(-1)]).toEqual([first, 0, false, "quiet|The week's Claude allowance has reset, so the count of what Cain uses starts again."]);
+    }
+  }, 120_000);
 });
