@@ -3,10 +3,8 @@
 // device can talk from the site.
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { forwardRef, useContext, useEffect, useState } from "react";
-import { Linking, Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
+import { Platform, StyleSheet, TextInput, View, type HostInstance } from "react-native";
 import { TEXT_MAX } from "../../../shared/talk";
-import { directions, entries, full, isStreet, longDay, span, type Entry } from "../calendar";
-import { useCalendar } from "../calendar-live";
 import { gotLine, textProblem, type Line } from "../conversation";
 import { movedLine, whenLine } from "../model";
 import type { Board, Item } from "../snapshot";
@@ -42,43 +40,6 @@ function Fact({ label, children, note }: { label: string; children: string; note
         <T variant="footnote" color={theme.muted}>
           {note}
         </T>
-      ) : null}
-    </View>
-  );
-}
-
-// One event, as the newest copy has it. It only shows: Cain takes no calendar change from the site, so it offers none.
-export function EventSheet({ event }: { event: Entry }) {
-  const theme = useTheme();
-  const { days } = useCalendar();
-  const live = days && entries(days).find((e) => e.k === event.k);
-  const e = live || event;
-  const at = (ms: number) => new Date(ms).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
-  const [a, z] = e.allDay ? e.allDay.map(longDay) : [at(e.from), at(e.to)];
-  const when = e.allDay ? (a === z ? `${a}, all day` : `${a} to ${z}`) : a === z ? `${a}, ${span(e.from, e.to)}` : `${a}, ${full(e.from)} to ${z}, ${full(e.to)}`;
-  const place = e.place;
-  return (
-    <View testID="event-sheet">
-      <T variant="title" nativeID={SHEET_TITLE_ID} role="heading" aria-level={2} accessibilityRole="header" style={styles.title}>
-        {e.title}
-      </T>
-      <T variant="subhead" color={theme.muted} testID="event-when">
-        {when}
-      </T>
-      {days && !live ? <T variant="subhead">This isn't on your calendar any more.</T> : null}
-      <View style={[styles.facts, elevate(theme, 2)]}>
-        {e.leave !== null ? <Fact label="Leave">{`${full(e.leave)}${e.back !== null ? `, back by ${full(e.back)}` : ""}`}</Fact> : null}
-        {place ? <Fact label="Where">{place}</Fact> : null}
-        <Fact label="Calendar" note={[e.series && "It repeats.", e.guests && "Other people are on it."].filter(Boolean).join(" ")}>
-          {e.family ? "Family" : "Yours"}
-        </Fact>
-      </View>
-      {isStreet(place) ? (
-        <Press role="link" onPress={() => void Linking.openURL(directions(place))} label={`Directions to ${place}`} hint="Opens Maps" testID="directions" style={[styles.wide, { backgroundColor: theme.ink }]}>
-          <T variant="bodyStrong" color={theme.app}>
-            Directions
-          </T>
-        </Press>
       ) : null}
     </View>
   );

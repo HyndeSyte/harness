@@ -1063,6 +1063,21 @@ such section; when the list is missing or can't be read, every area says the ide
 or held back carry no area, so only the Roadmap counts them. There are no money figures: nothing in the snapshot
 carries any.
 
+### The calendar page
+
+`/days` shows the owner's calendar: today, then tomorrow. Home has one row for it, under Needs you: the next thing, when
+to leave, what follows and how old that is. The page can't be at `/calendar`: on the app's hostname the Worker answers
+that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
+
+- The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
+- A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
+- 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
+  comes for this device again; the copy is wiped once the signed device list no longer has it.
+- A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
+- A day is a day at home (the parcel's `tz`). Times are on the device's clock, and the page says when that isn't home's.
+- Past an hour old, Home's row names no event. Past a day old, the page calls it an old copy.
+- It never says he is free, and offers no change to an event. "Family" is its only label: the data has no person's name.
+
 ### Opening with no signal
 
 With no signal the app opens from the phone, on the last view it saved, with "You're offline." and when that
