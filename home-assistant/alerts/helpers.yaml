@@ -1,0 +1,38 @@
+# Five template helpers of the binary sensor kind. The keys are the fields of the helper's form.
+# Each is on unless the thing is known to be fine, so no reading counts as trouble. The sensor
+# names are made up: put the house's own in.
+template:
+  # 30 minutes, because an App is down for its nightly backup and for an update.
+  - name: Cain needs a look
+    state: "{{ not is_state('binary_sensor.app_one_running', 'on') }}"
+    additional_options: {delay_on: {minutes: 30}, delay_off: {minutes: 10}}
+
+  - name: Harness needs a look
+    state: "{{ not is_state('binary_sensor.app_two_running', 'on') }}"
+    additional_options: {delay_on: {minutes: 30}, delay_off: {minutes: 10}}
+
+  - name: Keeper needs a look
+    state: "{{ not is_state('binary_sensor.app_three_running', 'on') }}"
+    additional_options: {delay_on: {minutes: 30}, delay_off: {minutes: 10}}
+
+  # Once on, it goes off only below 82, so a disk that hovers at 85 is one message.
+  - name: Disk needs a look
+    state: >-
+      {{ not states('sensor.disk_use_percent') | float(100)
+         < (82 if is_state('binary_sensor.disk_needs_a_look', 'on') else 85) }}
+    additional_options: {delay_on: {minutes: 10}, delay_off: {hours: 1}}
+
+  # A time that can't be read counts as never, and one still to come is no backup either. 90
+  # minutes, so that a repair in the morning comes first.
+  - name: Backups need a look
+    state: >-
+      {{ not 0 <= now().timestamp() - as_timestamp(states('sensor.last_good_backup'), 0) <= 26 * 3600 }}
+    additional_options: {delay_on: {minutes: 90}}
+
+# Five toggles, one for each alert. No first value ("initial"): then Home Assistant restores them.
+input_boolean:
+  - name: Told about Cain
+  - name: Told about Harness
+  - name: Told about Keeper
+  - name: Told about disk
+  - name: Told about backups
