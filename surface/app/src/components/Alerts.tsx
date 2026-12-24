@@ -135,18 +135,20 @@ export function AlertTaps() {
 }
 
 // The questions a screen shows, once he has looked: on screen within a minute of a sign of him (opening it, coming
-// back, a touch or a key), never one that came to a page left open. Said once for each.
+// back, a touch or a key, or an alert's tap: `tap` is its mark), never one that came to a page left open. Said once for
+// each.
 const LOOKING_MS = 60_000;
 // After one that couldn't be said, the next try waits this long, twice as long each time.
 const AGAIN_MS = 30_000;
 const SIGNS = ["visibilitychange", "pointerdown", "keydown"];
-export function useSaw(ids: string[]) {
+export function useSaw(ids: string[], tap?: string) {
   const path = usePathname();
   const own = useRef(path).current;
   const sign = useRef(Date.now());
   const told = useRef(new Set<string>()).current;
   const wait = useRef({ until: 0, tries: 0 }).current;
   const all = ids.join();
+  useEffect(() => void (sign.current = Date.now()), [tap]);
   useEffect(() => {
     // A screen under another one is still there, but not looked at.
     if (Platform.OS !== "web" || path !== own || !all) return;
