@@ -1,9 +1,18 @@
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+# A test that starts git means the repository it made. A shell (or a git hook) may name another one, and git follows
+# that over the folder it runs in: those variables are gone before any test module loads. The ones for names, dates
+# and settings stay. The Bun tests' half is cain/tests/own-git.ts; tests/test_own_git.py holds both to one list.
+GIT_POINTS_AT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")
+for _name in GIT_POINTS_AT:
+    os.environ.pop(_name, None)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness" / "app"))
 
