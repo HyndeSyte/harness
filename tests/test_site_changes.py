@@ -461,7 +461,6 @@ def test_words_the_link_changed_after_the_device_signed_them_change_nothing(m, s
         out = m.handover(paired=OWNER, message=copy, change=built(MOVE_PT))
         assert out["status"] == "refused" and "once the page is reloaded" in out["said"], (change, out)
         assert not out.get("buttons") and m.gmail_times("pt20261111") != ("11:30", "12:30")
-    # An undo never rests on unsigned words either.
     copy = site.types("undo that")
     del site.proofs[copy]["said"]["salt"]
     assert m.send(Handover(paired=OWNER, undo="last", message=copy))["status"] == "refused"
@@ -579,8 +578,7 @@ def test_the_undo_line_says_how_the_undo_went(m, site):
 
 
 def test_a_page_that_doesnt_sign_its_words_is_told_as_such(m, site):
-    # Before his site's update: the road he has today. Cain proposes, he taps in Discord, and an undo typed on
-    # the site goes nowhere (say it in Discord).
+    # Before his site's update: the road he has today, a card in Discord; a site undo goes nowhere.
     site.cleared()
     undo = m.send(Handover(paired=OWNER, undo="last", message=site.types("undo that", old_page=True)))
     assert undo["status"] == "refused" and "He can say undo in Discord" in undo["said"], undo
