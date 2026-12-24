@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.26
+## 0.35.23
 
 - Until your site has answered as one that takes a calendar, nothing about your calendar there is told: not an outage of the site or the network, however long, and not a removed device. Before, a first calendar sent into an outage could bring a message at night.
 - Once it has, a first calendar that may have landed with its answer lost counts as there: a device you remove then is told at once, and 10 minutes with no answer is told by day.
