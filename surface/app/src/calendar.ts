@@ -288,10 +288,10 @@ export const WHY: Record<Calendar["state"], string | null> = {
 };
 export const TOO_OLD = "Your calendar here is too old to show";
 export const CLOCK_WRONG = "This device's clock is wrong";
-export const ADDED = "This device is added. Your calendar shows here once it comes.";
+export const ADDED = "This device is added.";
 // While the calendar's own state says add and there is no card to add it with: only what is known, and nothing that would
 // stay for good. Added only by home's signed list.
-export const noCard = (phase: Phase) => (phase === "ready" ? ADDED : WHY[phase === "off" ? "off" : "none"]!);
+export const noCard = (phase: Phase) => (phase === "ready" ? ADDED : phase === "off" ? WHY.off! : "Your calendar shows on devices you've added.");
 // Home says there is something to do only when the page has the card to do it with.
 const addLine = (state: "add" | "removed", phase: Phase, card: boolean) =>
   state === "removed" ? `${WHY.removed}${card ? " Add it again to see it here." : ""}`

@@ -8,7 +8,7 @@ import type { PersistedClient, Persister } from "@tanstack/react-query-persist-c
 import { focusManager, onlineManager, QueryClient, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
-import { cacheWithoutSpent } from "./calendar-keep";
+import { CALENDAR_KEY, cacheWithoutSpent } from "./calendar-keep";
 import { config } from "./config";
 import { loadSnapshot, toBoard, type Board, type Reason } from "./snapshot";
 import { isStale } from "./time";
@@ -52,7 +52,7 @@ export function makeQueryClient() {
         staleTime: 60_000,
         refetchInterval: 5 * 60_000,
         refetchOnMount: again,
-        refetchOnWindowFocus: again,
+        refetchOnWindowFocus: "always", // a device he has taken off his list hears it from the next answer
         refetchOnReconnect: true,
         // Always run the fetch, so an offline device gets the offline line rather than a paused query.
         networkMode: "always",
@@ -64,14 +64,19 @@ export function makeQueryClient() {
 
 // The app's cache in the device's storage, saved a quarter second after a change. The library's own saver spaces its saves
 // by the device's clock, so once that is set back it holds every save until the old time comes round. A copy of his
-// calendar past its time never comes back out of it, and is gone from it then, not at the next change.
+// calendar past its time never comes back out of it, and is gone from it with the next save.
 export function makePersister(): Persister {
   const at = "cain-app-cache";
   let next: PersistedClient | null = null;
+  let turn = 0; // so a second try never writes over a later save or a removal
   const save = () => {
-    const c = JSON.stringify(next);
+    if (!next) return; // removed since
+    const [c, mine] = [next, ++turn];
     next = null;
-    void AsyncStorage.setItem(at, c).catch(() => {}); // full or refused: the next change tries again
+    const write = async (x: PersistedClient) => AsyncStorage.setItem(at, JSON.stringify(x));
+    // Full: once more without his calendar, or days dropped since would stay. Then the next change tries again.
+    const queries = c.clientState.queries.filter((q) => q.queryKey[0] !== CALENDAR_KEY[0]);
+    void write(c).catch(() => (mine === turn ? write({ ...c, clientState: { ...c.clientState, queries } }) : undefined)).catch(() => {});
   };
   const persistClient = (c: PersistedClient) => {
     if (!next) setTimeout(save, 250);
@@ -79,11 +84,11 @@ export function makePersister(): Persister {
   };
   const restoreClient = async () => {
     const had = JSON.parse((await AsyncStorage.getItem(at)) ?? "null") as PersistedClient | null;
-    const left = had && cacheWithoutSpent(had);
-    if (left && left !== had) persistClient(left);
-    return left ?? undefined;
+    return had ? cacheWithoutSpent(had) : undefined;
   };
-  return { persistClient, restoreClient, removeClient: () => AsyncStorage.removeItem(at) };
+  // A save still waiting would bring it back.
+  const removeClient = () => ((next = null), turn++, AsyncStorage.removeItem(at));
+  return { persistClient, restoreClient, removeClient };
 }
 export const persister = makePersister();
 // Only a query holding a board is saved: a refresh that fails leaves its error on the query, and saving
