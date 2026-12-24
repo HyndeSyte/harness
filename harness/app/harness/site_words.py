@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from .discord_api import DiscordError
 
 ASK_AGAIN = timedelta(minutes=10)      # a new thumbs-up message at most this often
-ASK_REMOVED = timedelta(days=1)        # the same for a device removed, or whose thumbs up he took off, from then on
+ASK_REMOVED = timedelta(days=1)        # the same once a device was removed, or he took its thumbs up off
 THUMBS_UP = "\U0001F44D"
 
 
@@ -78,11 +78,12 @@ def told_text(mark: dict, what: str) -> str:
 class Devices:
     """This App's own list of the devices that may change his calendar from his site, in the ledger's meta:
     site_device:<id> = {"key", "state": "asked" | "listed" | "removed", "ask": the message asking, "text": its
-    words, "at": when it was asked, "gone": when it was removed, his thumbs up was found taken off, or it was asked
-    again after that}. "removed": the link said the device isn't added at his site. The row stays, so
+    words, "at": when it was asked, or his thumbs up was found taken off, "quiet": once either happened to it, when a
+    new message may go}. "removed": the link said the device isn't added at his site. The row stays, so
     the key is still his and nothing else can take its place, and it counts for nothing until his thumbs up on a
-    NEW message, no sooner than ASK_REMOVED after "gone". Taken off, it is "asked" once more: his thumbs up back on
-    the same message counts, and a new message comes no sooner than that either."""
+    NEW message: the first goes at once, so a slip costs him nothing, and the next ASK_REMOVED after it, however
+    often the link says removed. Taken off, it is "asked" once more: his thumbs up back on the same message counts,
+    and a new one waits ASK_REMOVED."""
 
     def __init__(self, ledger, api, dm, owner):
         self.ledger, self.api, self.dm, self.owner = ledger, api, dm, owner
@@ -105,16 +106,17 @@ class Devices:
         if row.get("state") in ("asked", "listed"):
             with self.ledger.tx() as db:
                 self.ledger.set_meta(f"site_device:{device}", json.dumps(
-                    {**row, "state": "removed", "gone": self.ledger.now().isoformat()}), db)
+                    {"quiet": self.ledger.now().isoformat(), **row, "state": "removed"}), db)
                 self.ledger.event("site_device_removed", {"device": device}, db=db)
 
     def is_removed(self, device: str) -> bool:
         return self._row(device).get("state") == "removed"
 
-    def drop(self, device: str) -> None:
+    def drop(self, device: str, **over) -> None:
+        now = self.ledger.now().isoformat()
         with self.ledger.tx() as db:
             self.ledger.set_meta(f"site_device:{device}", json.dumps(
-                {**self._row(device), "state": "asked", "gone": self.ledger.now().isoformat()}), db)
+                {"quiet": now, **self._row(device), "state": "asked", "at": now, **over}), db)
             self.ledger.event("site_device_dropped", {"device": device}, db=db)
 
     def stands(self, device: str, key: str | None) -> bool:
@@ -123,20 +125,23 @@ class Devices:
         row = self._row(device)
         if not self._held(device, key):
             return False
-        if not self._thumbed(row):
+        if not self._thumbed(device, row):
             self.drop(device)
             return False
         return True
 
-    def _thumbed(self, row: dict) -> bool:
+    def _thumbed(self, device: str, row: dict) -> bool:
         """His thumbs up on the very message this App posted for this key, read from Discord just now."""
         channel = self.dm()
+        if not row.get("ask"):
+            return False
         try:
             m = self.api.message(channel, row["ask"])
         except DiscordError as e:
             if e.code != 404:
                 raise
-            return False                   # the message is gone: asked again, in time
+            self.drop(device, ask="")      # the message is gone: a new one is asked for
+            return False
         if not isinstance(m, dict) or m.get("edited_timestamp") or m.get("content") != row.get("text") \
                 or str((m.get("author") or {}).get("id")) != str(self.api.bot_id()):
             return False
@@ -151,14 +156,12 @@ class Devices:
         """Whether this device may change his calendar. One not listed is asked for his thumbs up (one message
         at most every ASK_AGAIN). Raises the API's error when Discord can't be read: nothing is decided."""
         row, now = self._row(s.device), self.ledger.now()
-        if row.get("state") == "listed" or "gone" in row:
-            # A row another key holds is never written over. Listed: his thumbs up is read again each time.
-            if row.get("key") != s.key:
-                return False
-            if row["state"] == "listed":
-                return self.stands(s.device, s.key)
-        if row.get("key") == s.key and row.get("state") == "asked":
-            if self._thumbed(row):
+        if row and row.get("key") != s.key:
+            return False                   # a row another key holds is never written over
+        if row.get("state") == "listed" and self.stands(s.device, s.key):
+            return True                    # his thumbs up is read again each time
+        if row.get("state") == "asked":
+            if self._thumbed(s.device, row):
                 with self.ledger.tx() as db:
                     self.ledger.set_meta(f"site_device:{s.device}", json.dumps({**row, "state": "listed"}), db)
                     self.ledger.set_meta(f"site_known:{s.device}", s.key, db)
@@ -168,17 +171,10 @@ class Devices:
         # all devices this App has never listed, together: nothing can fill his DM with them, and keys a stolen
         # link makes up can't use up the turn of a device he gave his thumbs up before. (A device's very first ask
         # shares the turn with made-up ones and can be delayed by them, never replaced.)
-        def recent(at, wait=ASK_AGAIN) -> bool:
-            try:
-                return now - datetime.fromisoformat(at) < wait
-            except (TypeError, ValueError):
-                return False
         known = self.ledger.get_meta(f"site_known:{s.device}") == s.key
-        gone = {"gone": now.isoformat()} if "gone" in row else {}
-        if (gone and recent(row["gone"], ASK_REMOVED)) \
-                or (row.get("key") == s.key and row.get("state") == "asked" and recent(row.get("at"))) \
-                or (not known and recent(self.ledger.get_meta("site_device_asked"))):
+        if self._wait(s):
             return False
+        quiet = {"quiet": (now + ASK_REMOVED).isoformat()} if "quiet" in self._row(s.device) else {}
         text = ask_text(s)
         sent = self.api.send(self.dm(), text)
         with self.ledger.tx() as db:
@@ -186,6 +182,30 @@ class Devices:
                 self.ledger.set_meta("site_device_asked", now.isoformat(), db)
             self.ledger.set_meta(f"site_device:{s.device}", json.dumps(
                 {"key": s.key, "state": "asked", "ask": str(sent["id"]), "text": text, "at": now.isoformat(),
-                 **gone}), db)
+                 **quiet}), db)
             self.ledger.event("site_device_asked", {"device": s.device}, db=db)
         return False
+
+    def _wait(self, s: Signed) -> timedelta:
+        """How long until a new message may ask about this device; zero when it may now."""
+        row, now, waits = self._row(s.device), self.ledger.now(), [timedelta(0)]
+
+        def until(at, wait=timedelta(0)) -> None:
+            try:
+                waits.append(datetime.fromisoformat(at) + wait - now)
+            except (TypeError, ValueError):
+                pass
+        if "quiet" not in row:
+            until(row.get("at"), ASK_AGAIN)
+        elif row["state"] == "asked" and row.get("ask"):
+            until(row.get("at"), ASK_REMOVED)
+        else:
+            until(row["quiet"])
+        if self.ledger.get_meta(f"site_known:{s.device}") != s.key:
+            until(self.ledger.get_meta("site_device_asked"), ASK_AGAIN)
+        return max(waits)
+
+    def no_ask(self, s: Signed) -> timedelta | None:
+        """None: the message that asks for his thumbs up for this device is there. Otherwise how long until one can go."""
+        row = self._row(s.device)
+        return None if row.get("state") == "asked" and row.get("ask") and row.get("key") == s.key else self._wait(s)

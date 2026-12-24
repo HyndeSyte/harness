@@ -49,8 +49,9 @@ NO_THING = "That tap wasn't taken: what your page showed isn't what is there now
 NOT_ADDED = "That tap wasn't taken: this device isn't added to your site now."
 NOT_CLEARED = ("That tap wasn't taken: this device needs your thumbs up first. The message in your Discord DM that shows "
                "this device's ID asks for it.")
-NOT_BACK = ("That tap wasn't taken: this device was taken off your site, so it needs your thumbs up on a new message in your "
-            "Discord DM. That message comes with your first tap a day or more after it was taken off.")
+NOT_ASKED = ("That tap wasn't taken: this device needs your thumbs up first, on a message in your Discord DM that can't be "
+             "sent yet. The first tap on this device in {wait} or later brings that message.")
+TOO_OLD = "That tap is more than two days old, so what became of it isn't kept any more. Your calendar shows how it is now."
 
 
 @dataclass(frozen=True)
@@ -82,17 +83,31 @@ class Word:
 
 class Kind(Protocol):
     def find(self, id: str) -> Offer | None:
-        """The thing as this App holds it, or None. Reads the ledger only."""
+        """The thing as this App holds it, or None. Reads the ledger only.
+        - The strings hold all he sees of it, what each answer says included, and all that acting on it rests on.
+        - Two things he could mix up never have the same strings."""
 
     def claim(self, tap: Tap, db) -> Word | str:
         """In the write that keeps the tap's id, and nothing outside the ledger. A Word settles it at once; a str claims
-        the thing: what this App tells him itself about it, or ""."""
+        the thing: what this App tells him itself about it, or "".
+        - From this write on, another tap on the thing and his Discord card for it both lose."""
 
     def act(self, tap: Tap, stands: Callable[[], str]) -> Word:
-        """After a claim, once. `stands()` right before it writes anywhere: why the device no longer counts, or ""."""
+        """After a claim, once.
+        - `stands()` right before it writes anywhere: why the device no longer counts, or "".
+        - Ending in a word of "not", it gives up its claim of the thing first, so he can tap it again.
+        - "same" and "declined" say that nothing was written: never after a claim that gave a line (`settle` refuses it)."""
 
     def found(self, tap: Tap) -> Word | None:
-        """A tap claimed before a stop: what became of it, or None while that isn't known. Never acts."""
+        """A tap claimed before a stop: what became of it, or None while that isn't known. Never acts.
+        - None ends: within a day at most it says "error" with what he can do. Its words keep to the rules of `act`."""
+
+
+def _in(wait: timedelta) -> str:
+    """A wait in words, never shorter than it is."""
+    minutes = max(1, -(-wait // timedelta(minutes=1)))
+    n, unit = (minutes, "minute") if minutes < 90 else (-(-minutes // 60), "hour")
+    return f"{n} {unit}{'' if n == 1 else 's'}"
 
 
 def digest(strings) -> str:
@@ -101,8 +116,8 @@ def digest(strings) -> str:
     return hashlib.sha256(re.sub("[\ud800-\udfff]", lambda m: f"\\u{ord(m[0]):04x}", text).encode()).hexdigest()
 
 
-def read(proof, now: datetime) -> Tap:
-    """The link's answer for one copy, checked: shape, key against device id, signature, send time."""
+def read(proof) -> Tap:
+    """The link's answer for one copy, checked: shape, key against device id, signature. Not its age: see `handle`."""
     t = proof.get("tap") if isinstance(proof, dict) else None
     if not isinstance(t, dict) or set(t) != FIELDS or type(t["v"]) is not int or t["v"] != 1 or t["purpose"] != "heycain-tap" \
             or not all(isinstance(t[k], str) and re.fullmatch(shape, t[k], re.ASCII) for k, shape in SHAPES.items()):
@@ -117,8 +132,6 @@ def read(proof, now: datetime) -> Tap:
         at = datetime.strptime(t["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
     except ValueError:
         raise site_words.NotHis("its send time doesn't read") from None
-    if not -AHEAD <= now - at <= FRESH:
-        raise site_words.NotHis("its send time is over 5 minutes old, or ahead")
     label = proof.get("label")
     return Tap(t["device"], base64.b64encode(raw).decode(), t["nonce"], at, t["kind"], t["id"], t["answer"], t["shown"],
                label if isinstance(label, str) and re.fullmatch(r"[A-Za-z][A-Za-z ]{0,39}", label) else "a device")
@@ -148,13 +161,17 @@ class Taps:
         if not isinstance(proof, dict) or "tap" not in proof:
             return None
         try:
-            tap = read(proof, self.ledger.now())
+            tap = read(proof)
         except site_words.NotHis as why:
             log.warning("a tap on his site wasn't taken: %s", why)
             return Word("refused", NOT_HIS)
-        had = self._had(f"{tap.device}:{tap.nonce}")
+        had = self._had(f"{tap.device}:{tap.nonce}")         # before its age: one taken is never told it wasn't
         if had:
             return had
+        age = self.ledger.now() - tap.at
+        if not -AHEAD <= age <= FRESH:
+            log.warning("a tap on his site wasn't taken: its send time is over 5 minutes old, or ahead")
+            return Word("error", TOO_OLD) if age >= KEEP - AHEAD else Word("refused", NOT_HIS)
         kind = self.kinds.get(tap.kind)
         offer = kind.find(tap.id) if kind is not None else None
         if offer is None or tap.answer not in offer.answers or digest(offer.strings) != tap.shown:
@@ -165,7 +182,8 @@ class Taps:
             return Word("refused", NOT_ADDED)
         try:
             if not devices.cleared(tap):
-                return Word("refused", NOT_BACK if devices.is_removed(tap.device) else NOT_CLEARED)
+                wait = devices.no_ask(tap)
+                return Word("refused", NOT_CLEARED if wait is None else NOT_ASKED.format(wait=_in(wait)))
         except DiscordError as e:
             log.warning("his thumbs up for a device couldn't be read (%s)", scrub.scrub(e.code))
             return Word("unread")
@@ -174,9 +192,10 @@ class Taps:
     def _take(self, kind: Kind, tap: Tap, copy: str, stands: Callable[[], str]) -> Word:
         name, now = f"{tap.device}:{tap.nonce}", self.ledger.now()
         with self.ledger.tx() as db:
-            for table in ("site_tap:", "site_tap_copy:"):
-                db.execute("DELETE FROM meta WHERE key>=? AND key<? AND value<? AND value NOT LIKE '%\"word\": \"claimed\"%'",
-                           (table, table[:-1] + ";", (now - KEEP).isoformat()))
+            db.execute("DELETE FROM meta WHERE key>='site_tap:' AND key<'site_tap;' AND value<? AND value NOT LIKE "
+                       "'%\"word\": \"claimed\"%'", ((now - KEEP).isoformat(),))
+            db.execute("DELETE FROM meta WHERE key>='site_tap_copy:' AND key<'site_tap_copy;' AND NOT EXISTS (SELECT 1 FROM "
+                       "meta t WHERE t.key='site_tap:'||substr(meta.value, instr(meta.value, ' ')+1))")
             got = kind.claim(tap, db)
             self.ledger.set_meta(f"site_tap_copy:{copy}", f"{now.isoformat()} {name}", db)
             self._keep(tap, got if isinstance(got, Word) else Word("claimed"), db)
@@ -188,10 +207,10 @@ class Taps:
         self._wrote += 1
         try:
             got = kind.act(tap, stands)
+            self.settle(tap, got)
         except Exception as e:                               # noqa: BLE001: it may have written: only `found` can say
             log.error("a tap on his site (%s) stopped on the way: %s", tap.kind, type(e).__name__)
             return Word("unread")
-        self.settle(tap, got)
         return got
 
     def _keep(self, tap: Tap, got: Word, db) -> None:
@@ -203,6 +222,9 @@ class Taps:
 
     def settle(self, tap: Tap, got: Word) -> None:
         """What came of a claimed tap. When nothing did, this App's own line about it goes too."""
+        if got.word in SETTLED["took"] and got.word not in SAID \
+                and self.ledger.get_meta(f"site_tap_line:{tap.device}:{tap.nonce}") is not None:
+            raise ValueError(f"{got.word!r} says nothing was written, and its claim gave a line")
         with self.ledger.tx() as db:
             self._keep(tap, got, db)
             if got.word not in SAID:
@@ -221,7 +243,11 @@ class Taps:
         got = kind.found(tap) if kind is not None else None
         if got is None:
             return Word("unread")
-        self.settle(tap, got)
+        try:
+            self.settle(tap, got)
+        except ValueError as e:                              # the kind's fault: not settled, and not another part's trouble
+            log.error("a tap on his site (%s) can't be settled: %s", tap.kind, e)
+            return Word("unread")
         return got
 
     def _stands(self, tap: Tap, copy: str, proof_of: Callable[[str], dict | None]) -> str:

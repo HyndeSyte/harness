@@ -6,7 +6,7 @@
 - **A tap counts only for exactly what you saw.** Your device signs which thing it was, your answer and the very words on the screen. If anything was changed on the way, Harness takes nothing and tells you so.
 - **A tap counts once.** The same tap arriving again gets the same answer back and does nothing more. If Harness stopped halfway, it finds out what became of that tap before it says anything.
 - **Harness tells you in your Discord DM itself** when a tap did something, whatever the link does.
-- **A device taken off your site is asked about a day later at the soonest.** The day now counts from when it was taken off, not from the last message about it.
+- **A device you take off your site and add again is asked about at once,** and after that once a day at most. If a message can't be sent yet, the tap says when it can.
 - **Take your thumbs up off and you are not asked again every 10 minutes.** The next message about that device comes a day later at the soonest. Putting your thumbs up back on the same message counts again at once.
 
 ## 0.29.10

@@ -78,7 +78,9 @@ class Discord:
     def message(self, channel, message_id):
         if self.down:
             raise DiscordError(0, "down")
-        msg = next(x for x in self.sent if x["id"] == str(message_id))
+        msg = next((x for x in self.sent if x["id"] == str(message_id)), None)
+        if msg is None:
+            raise DiscordError(404, "Unknown Message")
         return {**msg, "reactions": [{"emoji": {"name": e}} for e in self.reacted.get(msg["id"], {})]}
 
     def reactors(self, channel, message_id, emoji):
@@ -235,7 +237,7 @@ def test_a_device_removed_at_his_site_counts_for_nothing_until_a_new_thumbs_up(r
     assert devices.is_removed(dev.id) and not devices.cleared(s) and not devices.stands(dev.id, dev.key)
 
 
-def test_a_removed_device_is_asked_about_a_day_after_its_removal_and_once_a_day(rig):
+def test_a_removed_device_is_asked_about_at_once_and_then_once_a_day(rig):
     ledger, d, devices = rig
     dev = Device(0x1D0C5)
     s = dev.signed()
@@ -244,15 +246,61 @@ def test_a_removed_device_is_asked_about_a_day_after_its_removal_and_once_a_day(
     assert devices.cleared(s)
     ledger.at = NOW + timedelta(days=30)                                # long after its first message
     devices.removed(dev.id)
+    assert not devices.cleared(s) and not devices.is_removed(dev.id) and len(d.sent) == 2      # a slip: at once
+    assert devices.no_ask(s) is None
+    for _ in range(3):                                                  # a link that says removed and added, over and over
+        devices.removed(dev.id)
+        ledger.at += timedelta(hours=7)
+        assert not devices.cleared(s) and devices.is_removed(dev.id) and len(d.sent) == 2
+    assert devices.no_ask(s) == timedelta(hours=3)
+    ledger.at += timedelta(hours=3)
+    assert not devices.cleared(s) and len(d.sent) == 3
     ledger.at += timedelta(hours=23)
-    devices.removed(dev.id)                                             # said again: the day isn't counted anew
-    assert not devices.cleared(s) and len(d.sent) == 1
-    ledger.at += timedelta(hours=1)
-    assert not devices.cleared(s) and not devices.is_removed(dev.id) and len(d.sent) == 2
-    ledger.at += timedelta(hours=23)
-    assert not devices.cleared(s) and len(d.sent) == 2
+    assert not devices.cleared(s) and len(d.sent) == 3                  # and no sooner while it isn't given
     d.thumbs_up()
     assert devices.cleared(s) and devices.stands(dev.id, dev.key)
+    devices.removed(dev.id)                                             # his thumbs up between doesn't start it over
+    assert not devices.cleared(s) and len(d.sent) == 3
+
+
+def test_a_thumbs_up_taken_off_and_then_the_device_too_is_asked_about_at_once(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = dev.signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    d.reacted.clear()
+    assert not devices.stands(dev.id, dev.key) and devices.no_ask(s) is None and len(d.sent) == 1
+    devices.removed(dev.id)
+    assert not devices.cleared(s) and len(d.sent) == 2
+
+
+def test_a_deleted_message_is_asked_for_anew_and_never_said_to_be_there(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = dev.signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    ledger.at += timedelta(hours=1)
+    d.sent.clear()                                                      # he deletes it in Discord
+    assert not devices.stands(dev.id, dev.key) and devices.no_ask(s) == timedelta(0)
+    assert not devices.cleared(s) and len(d.sent) == 1 and devices.no_ask(s) is None
+    ledger.at += timedelta(hours=1)
+    d.sent.clear()
+    assert not devices.cleared(s) and d.sent == [] and devices.no_ask(s) == timedelta(hours=23)
+
+
+def test_another_key_under_an_id_that_has_a_row_is_refused(rig):
+    ledger, d, devices = rig
+    s = Device(0x1D0C5).signed()
+    devices.cleared(s)                                                  # asked for the first time, no thumbs up yet
+    other = site_words.Signed(s.device, Device(0xBAD).key, s.nonce, s.at, s.label)
+    ledger.at += timedelta(hours=1)
+    assert not devices.cleared(other) and len(d.sent) == 1
+    d.thumbs_up()
+    assert devices.cleared(s) and not devices.cleared(other)
 
 
 def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
