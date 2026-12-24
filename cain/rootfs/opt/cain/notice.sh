@@ -217,9 +217,12 @@ group_of() {
     nginx) echo panel ;;
     usage-most) echo usage ;;
     signin-ends) echo signinend ;;
+    unanswered) echo unanswered ;;
     *) return 1 ;;
   esac
 }
+# link/owed.ts. "clear unanswered": no message of his waits long; "clear unansweredold": one was let go without an answer.
+GROUPS_ALL+=" unanswered"
 alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for no such alarm
   local c="${2:+ (${2})}"
   case "$1" in
@@ -344,6 +347,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
       case "${2:-}" in "a message you"*|"an answer from"*|"the conversation"*) T="A message on your site may be stuck"; M="${2^}." ;; esac ;;
+    # link/owed.ts writes the cause, a whole sentence without its full stop.
+    unanswered) T="Cain hasn't answered you"
+      case "${2:-}" in "Cain's App can't"*) T="Cain's App can't see your messages" ;; "this is a test"*) T="Alarm test" ;; esac
+      M="${2:-a message of yours has no answer from Cain}"; M="${M^}. The App keeps looking, and this clears by itself." ;;
     surface-stopped) T="Your site isn't being updated"
       M="Your site keeps its last snapshot with its time showing${c}. If it waits on an OK of yours, that came in a message of its own. The App keeps trying, and says so once your site is up to date. $DETAILS" ;;
     usage-most) T="Cain has used most of the week's Claude allowance"
@@ -396,6 +403,10 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     # While the sign-in alarm stands, its end is the one he hears.
     signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
+    unanswered) CT="Cain has caught up"; CM="Cain has caught up: no message of yours in Discord has waited long for an answer."
+      case "$cause" in old) CT="Cain's App stopped waiting"; CM="Cain's App saw no answer to your message, and has stopped waiting for one." ;;
+        "Cain's App can't"*) CT="Cain's App sees your messages again"; CM="Cain's App can read your Discord chat again." ;;
+        "this is a test"*) CT="The alarm test is over"; CM="The alarm test is over: it worked." ;; esac ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -502,7 +513,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|unanswered|frozen|frozen-*|surface-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -725,7 +736,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   local groups g rc=0 bad
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
-    usage|signinend) groups="$1" ;;
+    usage|signinend|unanswered) groups="$1" ;; unansweredold) groups="unanswered" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
@@ -734,6 +745,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd or siteanswers" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
+    [ "$1" != unansweredold ] || cause=old
     # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
     # sending, with its time, overat), then said, then kept as said: a save that fails after it was said (exit 6, its
     # caller clears again) finds it under way and never says it twice. A save that fails before it is said says

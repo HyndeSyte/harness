@@ -321,10 +321,12 @@ specialist (the Harness add-on) does.
 - Answer in the thread, and only when there's something to say. His tapped card already
   shows his answer, so a tap needs no reply unless it needs words from you (a result, a
   question, a problem); then post it as a reply to that card (the reply tool's reply_to
-  with the Discord message id in the relayed line). Every late answer, one that comes
-  after other messages or when work he asked for finishes, is a reply to the message it
-  answers. This overrides your plugin's note to leave out reply_to for the latest
+  with the Discord message id in the relayed line). Every answer to a message of his, a card
+  too, is a reply to it, the latest one too: without reply_to the App takes it for
+  unanswered. This overrides your plugin's note to leave out reply_to for the latest
   message. A relayed line that ends "Nothing to tell him" is for you alone.
+- Your thumbs up goes on each Discord message of his that gets no reply of its own: one that needs no
+  words, or one that your reply to a later message covers.
 - His messages don't show what they reply to. When one might answer something earlier
   (a short reply, a yes or no, "done", or one that doesn't say what it's about), first run
   `/opt/cain/keeper.sh replied <message_id>` (the id in his message's tag): it says

@@ -299,6 +299,22 @@ yet. Cain has been reminded; it may be in Discord." until one joins; still none 
 phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
 change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
 
+**A message in Discord without an answer.** Once a minute the link reads your DM from the oldest message still
+open and keeps a list of yours that have no answer (`/data/link/owed.json`: ids and times, never words). One comes off
+only when Cain replies to it with Discord's reply, or puts his thumbs up on it. A line of his that isn't a reply to it changes
+nothing: it may be about something else. After 10 minutes Cain gets one line with the message's id; 15 minutes later one alarm
+reaches your phone. So none is passed over in silence, but if Cain answers without the reply mark and also leaves that line
+alone, your phone says a message has no answer when it has one. A later message that waits as long is told anew, also while the
+alarm stands. While another alarm says he can't be reached (he is
+stopped, signed out, frozen, waiting on his screen or in a turn of over 2 hours, or nothing goes in to him) it waits, then
+hands the message over once more, never a third time. Three other waits have an end, and Cain gets 15 minutes after each: a turn at work, until the
+message is 2 hours old (the long-turn alarm comes then); an alarm that he keeps restarting, 45 minutes; and a quiet fresh
+start, 30 minutes. A day after he was handed it, the App stops waiting and says so. If the plugin puts a thumbs up on
+every message by itself (`ackReaction`), or that can't be read, no reaction counts: the line to Cain asks for a reply, and the App log says so. After a clock
+jump the waits start anew; after a restart they go on, and one that ran out meanwhile gives him his 15 minutes once more. The App log names each message the alarm is about once, by its id and time. Messages from your site keep their own watch (above). To test it on the Pi, as root in the App: `touch /data/link/owed-drill`, wait
+5 seconds, then `/opt/cain/notice.sh say "Alarm test, nothing for you to do" quiet`. The link takes that one line as
+yours, once, and its alarm says it is a test; it clears when Cain replies to that line.
+
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own
 notices. Adding a device: your site sends its keys, and a card in Discord asks "Add Safari on iPhone so you can

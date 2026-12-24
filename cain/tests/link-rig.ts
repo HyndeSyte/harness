@@ -139,6 +139,10 @@ export function rig(opts: { paired?: string; now?: number; pending?: string | nu
       // Discord's own paging: newest first, at most `limit`, older than `before`.
       const q = new URLSearchParams(path.split("?")[1]);
       const limit = Number(q.get("limit") ?? 50), before = q.get("before");
+      // With `after`, the ones right after it, still newest first.
+      const after = q.get("after");
+      if (after) return Object.values(posted).filter((m: any) => BigInt(m.id) > BigInt(after))
+        .sort((a: any, b: any) => (BigInt(a.id) > BigInt(b.id) ? 1 : -1)).slice(0, limit).reverse().map(copy);
       return Object.values(posted).filter((m: any) => !beyond.has(m.id) && (!before || BigInt(m.id) < BigInt(before)))
         .sort((a: any, b: any) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1)).slice(0, limit).map(copy);
     }

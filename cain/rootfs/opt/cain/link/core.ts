@@ -1948,6 +1948,30 @@ export class Link {
     throw new Error("his DM goes back further than the link looks");
   }
 
+  // For owed.ts: his DM after an id, by ids and marks only, never words. thumbs: whether the bot's thumbs up is Cain's.
+  // More than ten pages: the newest alone (cut), so one long gap never stops the watch.
+  async dmAfter(after: string, thumbs: boolean): Promise<{ seen: import("./owed").Seen[]; cut?: boolean }> {
+    const { owner, dm, bot } = await this.identity(), out: import("./owed").Seen[] = [];
+    for (let page = 0; ; page++) {
+      const cut = page === 2 * HISTORY_PAGES;
+      if (cut) out.length = 0;
+      const batch = await this.rest("GET", `/channels/${dm}/messages?limit=100${cut ? "" : `&after=${after}`}`);
+      if (!Array.isArray(batch)) throw new Error("no list of messages");
+      const s = this.d.load();
+      for (const m of batch) {
+        const id = String(m?.id ?? ""), by = String(m?.author?.id ?? "");
+        if (!SNOWFLAKE.test(id)) throw new Error("a message without an id");
+        if (BigInt(id) > BigInt(after)) after = id;
+        // 0 is a message, 19 a reply; anything else (a pin, a call) asks for nothing.
+        if ((by === owner ? ![0, 19].includes(m.type ?? 0) : by !== bot) || this.siteSaid(id)) continue;
+        out.push({ id, at: snowflakeTime(id), who: by === owner ? "his" : s.sent?.[id] || s.messages[id] ? "bot" : "app",
+          ...(m.message_reference?.message_id ? { ref: String(m.message_reference.message_id) } : {}),
+          ...(thumbs && Array.isArray(m.reactions) && m.reactions.some((x: any) => x?.me === true && String(x.emoji?.name ?? "").startsWith("👍")) ? { mine: true } : {}) });
+      }
+      if (cut || batch.length < 100) return { seen: out, ...(cut ? { cut } : {}) };
+    }
+  }
+
   // Cain showed a card that had already gone out by itself: it takes his item and
   // question, so his replies to it find what it's about, and a newer card from the
   // specialist for the same question replaces it. It only weighs against the
