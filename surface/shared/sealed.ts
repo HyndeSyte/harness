@@ -105,8 +105,10 @@ const bodyAad = (road: Names, p: Head) => enc.encode(canonical(head(road, p)));
 const keyAad = (road: Names, p: Head, device: string) => enc.encode(canonical({ ...head(road, p), device }));
 
 // The body's bytes with spaces after them up to the next whole step, which JSON reads past.
+// A body's bytes as sealed. A road that caps its size in its own shape check measures with this, so the two never disagree.
+export const bodyBytes = (body: unknown): Uint8Array => enc.encode(canonical(body));
 export function padded<B>(road: Road<B>, body: B): Uint8Array {
-  const plain = enc.encode(canonical(body));
+  const plain = bodyBytes(body);
   if (plain.length > road.bodyMax) throw new Error(`${road.over} ${road.bodyMax} bytes`);
   const out = new Uint8Array(Math.ceil(plain.length / road.padStep) * road.padStep).fill(0x20);
   out.set(plain);

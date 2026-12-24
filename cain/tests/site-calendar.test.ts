@@ -15,7 +15,8 @@ import { boundedText, checkRequest, RequestLog, ROOT_ROUTES, CAIN_ROUTES, SIG_HE
 import { linkDecides } from "../rootfs/opt/cain/c1/contract";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
-import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
+import { CALENDAR } from "../../surface/shared/calendar";
+import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
@@ -49,12 +50,12 @@ async function setup() {
   const fetch = async (url: any, init: any) => {
     if (new URL(String(url)).pathname !== "/calendar") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
     expect([init.method, init.redirect, init.headers["x-surface-publisher"]]).toEqual(["PUT", "manual", "fake-publisher"]);
-    const parcel = await readUpload(JSON.parse(init.body), list, w.clock ?? t.now, "signature");
+    const parcel = await readUpload(CALENDAR, JSON.parse(init.body), list, w.clock ?? t.now, "signature");
     if ("error" in parcel) return Response.json(parcel, { status: parcel.status });
     w.puts.push(parcel);
     if (w.gate) await w.gate;
     if (w.down) return Response.json({ error: "x" }, { status: w.down });
-    const r = (await (await calendarFetch(state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
+    const r = (await (await parcelFetch(CALENDAR, state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
     if (r.result === "stored") w.held = parcel;
     if (w.mute) throw new Error("no answer");
     return r.result === "stored" ? Response.json({ stored: parcel.n }) : Response.json({ error: "not newer than the calendar held", n: r.n, at: r.at }, { status: 409 });
