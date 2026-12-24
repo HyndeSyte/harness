@@ -11,13 +11,13 @@ const web = Platform.OS === "web";
 const unread = web ? { "aria-hidden": true } : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const };
 
 export type View_ = "today" | "week";
-const VIEWS: [View_, string][] = [["today", "Today"], ["week", "Week"]];
 
-export function Switch({ view, onView }: { view: View_; onView: (v: View_) => void }) {
+// `day`: what the first is called, "Today" or, away from home, the day's own name.
+export function Switch({ view, day, onView }: { view: View_; day: string; onView: (v: View_) => void }) {
   const theme = useTheme();
   return (
     <View role="tablist" aria-label="Show" style={[styles.track, { backgroundColor: theme.dark ? theme.card : theme.soft }]}>
-      {VIEWS.map(([v, name]) => {
+      {([["today", day], ["week", "Week"]] as const).map(([v, name]) => {
         const on = v === view;
         return (
           <Press key={v} role="tab" selected={on} label={name} onPress={() => onView(v)} testID={`view-${v}`} containerStyle={{ flex: 1 }} style={[styles.tab, on ? elevate(theme, 2) : styles.off, on && theme.dark ? { backgroundColor: theme.soft2 } : null]}>
@@ -157,6 +157,7 @@ export function Week({ week, today, now, columns, from, onDay }: { week: Day[]; 
 
 function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today: boolean; empty: string; column: boolean; focus: boolean; onDay: (day: string) => void }) {
   const theme = useTheme();
+  const scale = useContext(FontScale);
   const max = column ? 6 : 4;
   const [list, work, both] = [eventsOf(day), workLine(day), day.list.some((e) => clash(e, day)) ? "Some overlap" : null];
   const shown = list.length > max ? list.slice(0, max - 1) : list;
@@ -171,7 +172,7 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
       containerStyle={column ? styles.column : null}
       style={[column ? styles.columnIn : styles.weekRow, { borderColor: theme.line }]}
     >
-      <View style={column ? null : styles.dayName}>
+      <View style={column ? null : { width: 52 * scale }}>
         <T variant="footnote" color={theme.muted} style={today ? { fontWeight: "700", color: theme.ink } : null}>
           {today ? "Today" : weekday(day.day, "short")}
         </T>
@@ -185,6 +186,7 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
               {e.title}
             </T>
             {e.family ? <Family /> : null}
+            {dayCount(e, day) ? <T variant="footnote" color={theme.muted}>{dayCount(e, day)}</T> : null}
           </View>
         ))}
         {more ? <T variant="subheadStrong" color={theme.muted}>{more}</T> : null}
@@ -200,6 +202,7 @@ function WeekDay({ day, today, empty, column, focus, onDay }: { day: Day; today:
           </T>
         ) : null}
       </View>
+      {column ? null : <Icon name="chev" size={20} color={theme.muted} />}
     </Press>
   );
 }
@@ -228,7 +231,6 @@ const styles = StyleSheet.create({
   tab: { minHeight: TAP, borderRadius: 11, borderWidth: 1, alignItems: "center", justifyContent: "center" },
   off: { borderColor: "transparent" },
   weekRow: { flexDirection: "row", gap: SPACE.md, paddingVertical: SPACE.md, borderBottomWidth: 1 },
-  dayName: { width: 52 },
   lines: { flex: 1, gap: 5 },
   columns: { flexDirection: "row", gap: SPACE.sm, marginTop: SPACE.sm },
   column: { flex: 1, flexBasis: 0, minWidth: 0 },

@@ -220,11 +220,11 @@ export function workLine(d: Day): string | null {
 }
 // An empty day in the week, short: "nothing" alone only when every calendar was read whole and lately. The page says above
 // the days which one wasn't. An old copy speaks only for itself.
-export const emptyDay = (d: Day, now: Date | null) => (!now ? "Nothing in this copy" : sure(d) ? "Nothing" : d.read.me || d.read.family ? "Nothing here" : "May be missing");
-// The week in one line, by count alone: the one day that stands out (five things or more, and more than any other), or
-// how many things are here.
+export const emptyDay = (d: Day, now: Date | null) => (!now ? "Nothing in this copy" : sure(d) ? "Nothing" : d.read.me || d.read.family ? "Nothing here" : "Events may be missing");
+// The week in one line, by count alone: the one day that stands out (five things or more that are his to be at, and more
+// than any other), or how many things are here, Family's own included.
 export function weekHeading(week: Day[], away: boolean): string {
-  const count = (d?: Day) => (d ? eventsOf(d).length : 0);
+  const count = (d?: Day) => (d ? eventsOf(d).filter((e) => e.his).length : 0);
   const [first, second] = [...week].sort((a, b) => count(b) - count(a));
   if (count(first) >= 5 && count(first) > count(second)) return `Busy ${first === week[0] && !away ? "today" : weekday(first.day)}`;
   const n = new Set(week.flatMap((d) => eventsOf(d).map((e) => e.k))).size;

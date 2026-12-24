@@ -2,7 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { useAnswering } from "../answering";
-import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, entries, eventAt, failed, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, type Day } from "../calendar";
+import { ADDED, CHECKING, TOO_OLD, WHY, awayLine, calendarNotice, cap, dayHeading, dayName, dayOf, daySpan, emptyDay, entries, eventsOf, eventAt, failed, late, missing, nextOf, nothing, plusDays, things, todayAt, weekHeading, weekOf, weekday, type Day } from "../calendar";
 import { useCalendar } from "../calendar-live";
 import { SetupCard, settable } from "../components/Answer";
 import { AllWeek, DayList, Switch, Week, type View_ } from "../components/Days";
@@ -81,7 +81,7 @@ export default function Days() {
   const one = view === "week" && picked ? dayOf(days, all, picked, live) : null;
   const old = `Your calendar, ${age}`;
   const [title, when] =
-    one ? [name(one.day), one.list.length ? cap(things(one.list.length)) : null]
+    one ? [name(one.day), eventsOf(one).length ? cap(things(eventsOf(one).length)) : null]
     : view === "week" && week.length ? [live ? weekHeading(week, !!away) : old, `${daySpan(week[0].day, week[week.length - 1].day)}${away ? ", home time" : ""}`]
     : [today && live ? dayHeading(today, on(today, "Today"), live) : old, name(day)];
   const go = (v: View_) => {
@@ -103,7 +103,7 @@ export default function Days() {
     >
       {() => (
         <>
-          <Switch view={view} onView={go} />
+          <Switch view={view} day={away ? weekday(day) : "Today"} onView={go} />
           {[...missing(days, live), away].map((l) =>
             l ? (
               <Empty key={l} testID="missing">
@@ -121,6 +121,8 @@ export default function Days() {
               />
               {one.list.length ? <DayList day={one} now={live} next={one.day === day ? next : null} onOpen={openEvent} /> : <Empty>{live ? `${nothing(one, `on ${name(one.day)}`)}.` : "This copy has nothing on this day."}</Empty>}
             </>
+          ) : view === "week" && week.length && !week.some((d) => d.list.length) ? (
+            <Empty testID="week-empty">{`${emptyDay(week[0], live)} on any of these days.`}</Empty>
           ) : view === "week" ? (
             <Week week={week} today={away ? null : day} now={live} columns={twoUp} from={from} onDay={setPicked} />
           ) : (
