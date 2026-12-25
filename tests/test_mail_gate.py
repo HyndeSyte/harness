@@ -67,7 +67,7 @@ def test_a_day_said_in_words_counts_from_the_day_it_was_sent(text, days):
 
 @pytest.mark.parametrize("text", [
     "Rae was quiet today.", "Rae was out today, Oct 21.", "We met today at 7 AM.", "This morning was fun.", "It rained last Thursday.",
-    "It rained this past Monday.", "Rae was out Monday, Oct 19.", "Rae was out on Monday the 19th.", "From 2026-10-01.", "The kids sat in the sun and wed a tune.",
+    "It rained this past Monday.", "Rae was out Monday, Oct 19.", "From 2026-10-01.", "The kids sat in the sun and wed a tune.",
     "Read by the 3rd grade.", "Yesterday was fun.", "See you next week.", "Have a great weekend!"])
 def test_words_for_no_day_to_come_do_not_count(text):
     assert mail_gate.ahead(text, SENT, TODAY) == ([], False)
@@ -321,6 +321,14 @@ def test_ten_odd_ways_to_write_a_day_are_read_in_a_mail_to_many_and_said_when_on
     assert len(s.engine.asked) == 2 and told(s)[0][0].startswith(f"{BELOW}Re: Your order\n")
 
 
+@pytest.mark.parametrize("day", ["Tuesday the 9th", "Monday the 9", "Saturday the 9th"])     # not that weekday, no suffix, 80 days off
+def test_a_weekday_with_a_number_code_cannot_place_is_read_and_said_when_only_quoted(s, day):
+    arrives(s, "School news", f"The fair is {day}.")
+    assert s.engine.asked == ["School news"] and told(s) == []
+    arrives(s, "Re: Your order", f"Yes.\n\nOn Mon, Oct 19, Ana wrote:\n> It comes {day}.", frm="orders@shop.example", name="Shop", hello="")
+    assert len(s.engine.asked) == 1 and told(s)[0][0].startswith(f"{BELOW}Re: Your order\n")
+
+
 def test_with_no_childrens_names_in_the_option_no_school_mail_leaves_and_he_is_told_once_a_week(s):
     t.options(s, children="")
     for n in range(3):
@@ -329,8 +337,8 @@ def test_with_no_childrens_names_in_the_option_no_school_mail_leaves_and_he_is_t
     assert s.engine.asked == ["Your order"]                             # other mail is read as before
     [(said, buttons)] = told(s)
     assert not buttons and said.endswith(
-        "What are your children's first names? They go in this App's option <b>children</b>. Until then every email from school or about a "
-        "child stays on the Pi, unread, and so does any other with a private word in it. Nothing from them goes on a calendar.")
+        "What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or a "
+        "private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
     tick(s, days=6)
     arrives(s, "School news 4", CONCERT_TEXT, CONCERT)
     assert told(s) == []

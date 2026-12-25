@@ -32,8 +32,8 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                    "gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details"}
-_UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then every email from school or "
-          "about a child stays on the Pi, unread, and so does any other with a private word in it. Nothing from them goes on a calendar.")
+_UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
+          "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
 _FOLDED, _ASKED = "mail_unread_folded", "mail_children_asked"     # when each was last said
 # Words that leave a day open. One anywhere in the email, and its dates ask.
 _IF = re.compile(r"(?i)\b(?:if|unless|whether|until|once|provid(?:ed|ing)|assuming|depend\w*|in case|as long as|might|could|would|should|"

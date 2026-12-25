@@ -76,7 +76,7 @@ _SPOKEN = re.compile(
     r"\d{1,2}[.-]\d{1,2}[.-](?:20)?\d\d|"
     r"(?:on|by|until|till?|before|after|through) the \d{1,2}(?:st|nd|rd|th)(?! (?:grade|floor)))|"
     r"(?P<which>(?:this|last|past|previous) (?:coming |past )?)?(?P<weekday>(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
-    r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? (?:the )?\d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
+    r"(?-i:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun))(?P<many>s)?(?!,? \d|,? (?:jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)\w*\.? \d))\b")
 # Words on when that give no day at all: he's told, since no model reads it, and so when something is off or moved (_OFF).
 # "This week's newsletter" and "have a great weekend" say nothing on when.
 _VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"

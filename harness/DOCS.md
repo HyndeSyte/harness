@@ -1534,7 +1534,8 @@ IEP or 504 plan, or an evaluation together with a word for a child. Therapy alon
   about one child's absence can carry them too.
 - **It names none of your children.** List their first names in the `children` option. A longer form of a listed name counts too, but a short one
   has to be listed itself. This check covers all other mail too.
-  While the option is empty, no email from school or about a child leaves the Pi. The option is never shown in a message, on the status page or in the log.
+  While the option is empty, no email with one of the words above leaves the Pi. One with none of them, and no private word, still
+  can, also when it names a child: a coach's "Rae's game moved to Saturday" is one. The option is never shown in a message, on the status page or in the log.
   A line about an email does give its own subject, with a name if one is in it.
 - **It has no private word,** like absent, behind, struggling, an evaluation, upset, ill, nurse or unpaid. Such a list can't be
   complete, so it's only the second lock. While `children` is empty, this check covers all other mail too, your own doctor's
