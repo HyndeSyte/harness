@@ -16,13 +16,13 @@ Logs hold no title and no name: whoever invites him writes those.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 from datetime import datetime, timedelta
 from typing import Callable
-from zoneinfo import ZoneInfo
 
 from . import ical
 from .commands import is_paused
@@ -35,6 +35,7 @@ from .sync_model import PERSONAL, Src
 log = logging.getLogger("harness.invites")
 
 OPTION, PROOF = "invitations", "invite_alone"
+WAY = 1                                      # raise it with any change to what an answer asks of Google: a new live test then
 A_DAY = 20                                   # answers sent in a day, at most
 NOT_PEOPLE = (".gserviceaccount.com", "calendar.google.com")     # a program; a group's, a room's or a feed's calendar
 SCOPES = {"one": "This one", "all": "Every one"}
@@ -62,12 +63,19 @@ NOT_KNOWN = Word("error", "Harness stopped while it sent that answer and can't s
                           "shows your answer as it is now.")
 
 
-def allowed(data_dir: str, ledger) -> bool:
+def proven(google, address: str) -> str:
+    """What a passed live test leaves in the ledger: a yes for this very key, his calendar and the way an answer is written,
+    and for no other."""
+    return "yes " + hashlib.sha256(json.dumps([WAY, (address or "").strip().lower(), google.key()]).encode()).hexdigest()[:24]
+
+
+def allowed(data_dir: str, ledger, google, address: str) -> bool:
     """Whether his site may have the buttons: once the live test proved it, and not while the option says off."""
     try:
         with open(os.path.join(data_dir, "options.json"), encoding="utf-8") as f:
-            return json.load(f).get(OPTION) != "off" and ledger.get_meta(PROOF) == "yes"
-    except (OSError, ValueError, AttributeError):
+            return json.load(f).get(OPTION) != "off" and bool(address and google.key()) \
+                and ledger.get_meta(PROOF) == proven(google, address)
+    except Exception:                            # noqa: BLE001: what can't be read turns nothing on
         return False
 
 
@@ -82,9 +90,11 @@ def tap_id(k: str, scope: str) -> str:
     return f"{k}-{scope}"
 
 
-def strings(title: str, start: str, end: str, place: str, who: str, scope: str, whole: bool) -> tuple[str, ...]:
-    """What his page shows of an invitation he answers, as the days say it; surface/shared/invite.ts makes the same."""
-    return (title, start, end, place, who, *([SCOPES[scope]] if whole else []), "Answers: Yes / Maybe / No")
+def strings(title: str, start: str, end: str, place: str, who: str, sender: str, series: str, scope: str, whole: bool) -> tuple[str, ...]:
+    """What his tap signs of an invitation; surface/shared/invite.ts makes the same. All that his page shows, as the days
+    say it, then two marks it doesn't show: the sender's address (`sender`) and, for every one, its days (`series`)."""
+    return (title, start, end, place, who, *([SCOPES[scope]] if whole else []), "Answers: Yes / Maybe / No", sender,
+            *([series] if scope == "all" else []))
 
 
 def _status(event: dict) -> str:
@@ -110,32 +120,33 @@ def _who(event: dict) -> str:
     return _line(str((event.get("organizer") or {}).get("displayName") or ""), 80)
 
 
+def _series(e: dict) -> list:
+    """How a series repeats, however Google writes it: its lines, their parts and the lists in those in any order."""
+    part = lambda p: [p.rpartition("=")[0], sorted(p.rpartition("=")[2].split(","))]                  # noqa: E731
+    rule = sorted(sorted(map(part, re.split("[;:]", "".join(str(r).upper().split())))) for r in e.get("recurrence") or [])
+    return [rule, *_span(_when(e["start"]), _when(e["end"])), *(str(e[x].get("timeZone") or "") for x in ("start", "end"))]
+
+
 def _seen(e: dict) -> tuple[str, ...]:
-    """What his page shows of the event Google has now, as the sync (sync_read.py) and the days (site_days.py) make it."""
+    """What his page has of the event Google has now, as the sync (sync_read.py) and the days (site_days.py) make it."""
     title = " ".join(str(e.get("summary") or "").split())[:ical.MAX_SUMMARY]
     return (_line(title, TITLE_MAX) or "(no title)", *_span(_when(e["start"]), _when(e["end"])),
-            _line(str(e.get("location") or "").strip(), PLACE_MAX), _who(e))
-
-
-def _like(day: dict, series: dict) -> bool:
-    """Whether a day is as its series has it: the same title, place, sender, time of day and length."""
-    def of(e: dict) -> tuple:
-        start, end = _when(e["start"]), _when(e["end"])
-        at = start.astimezone(ZoneInfo(series["start"].get("timeZone") or "UTC")).time() if isinstance(start, datetime) else None
-        title, _, _, place, who = _seen(e)
-        return title, place, who, _mail(e, "organizer"), at, end - start
-    return of(day) == of(series)
+            _line(str(e.get("location") or "").strip(), PLACE_MAX), _who(e), _mail(e, "organizer"))
 
 
 class Invites:
     """invite:<the event's or its series' id> in the ledger's meta is the last tap for it. Taps come in the controller's one
     thread (site_taps.Kind), `look` in the sync's: each write of a row is made only while the row is as it was read."""
 
-    def __init__(self, sync, on: Callable[[], bool]):
+    def __init__(self, sync, on: Callable[[], bool], mark: Callable[..., str]):
         self.sync, self.ledger, self.google = sync, sync.ledger, sync.google
-        self.on = on
+        self.on, self.mark = on, mark
         self._looked: datetime | None = None
         self.me: Callable[[], set] = lambda: set()       # his other addresses; set by the caller
+
+    def _marks(self, e: dict, every: bool) -> tuple[str, str]:
+        """What a tap signs unseen: the sender's address and, for every one, how it repeats."""
+        return self.mark("sender", _mail(e, "organizer")), self.mark("series", _series(e)) if every else ""
 
     def _mine(self) -> set:
         """Every address of his, the one of this calendar too."""
@@ -177,8 +188,8 @@ class Invites:
 
     def shown(self) -> Callable[[Src], dict | None]:
         """What the page is told of each event, read once for a whole message: `a` his answer now, `o` who invited him,
-        `one` when only this day can be answered, and for his last tap `st` how it went, `why` when it didn't, `w` what he
-        tapped."""
+        `one` when only this day can be answered, `f` and `q` the marks that a tap on it signs (`strings`), and for his last
+        tap `st` how it went, `why` when it didn't, `w` what he tapped."""
         if not self.on():
             return lambda src: None
         raws, rows, now, mine = self.sync.store.source(PERSONAL), self._rows(), self.ledger.now(), self._mine()
@@ -189,7 +200,7 @@ class Invites:
                 return None
             base, _, e = got
             whole = bool(e.get("recurrence"))     # a day like the rest of its series, not one changed on its own
-            out = {"a": SAID.get(src.partstat.upper(), "none")}
+            out = {"a": SAID.get(src.partstat.upper(), "none"), **{k: v for k, v in zip("fq", self._marks(e, whole)) if v}}
             who = _who(e)
             if who:
                 out["o"] = who
@@ -234,7 +245,7 @@ class Invites:
             return None
         _, _, scope, src, e = got
         return Offer(strings(_line(src.title, TITLE_MAX) or "(no title)", *_span(src.start, src.end), _line(src.location, PLACE_MAX),
-                             _who(e), scope, bool(e.get("recurrence"))), frozenset(ANSWERS))
+                             _who(e), *self._marks(e, scope == "all"), scope, bool(e.get("recurrence"))), frozenset(ANSWERS))
 
     def claim(self, tap: Tap, db) -> Word | str:
         got, now = self._event(tap.id), self.ledger.now()
@@ -252,7 +263,7 @@ class Invites:
         self.ledger.set_meta(f"invite:{base}", json.dumps(
             {"id": tap.nonce, "k": _name(src.key), "scope": scope, "answer": tap.answer, "tapped": tap.at.isoformat(),
              "state": "out", "at": now.isoformat(), "event": base if scope == "all" else day, "base": base,
-             "day": day, "whole": bool(e.get("recurrence")), "from": _name(_mail(e, "organizer")),
+             "day": day, "whole": bool(e.get("recurrence")),
              "was": was and {k: v for k, v in was.items() if k != "was"}}), db)
         return (f"your {tap.answer.title()} to \"{escape(_line(src.title, 80) or '(no title)')}\""
                 + (", every one," if scope == "all" else "")
@@ -278,20 +289,29 @@ class Invites:
             return None                          # it changed this moment: looked at again
         return NOT_WRITTEN
 
-    def _as_shown(self, row: dict, shown: str, day: dict, e: dict) -> bool:
+    def _as_shown(self, row: dict, shown: str, day: dict, e: dict, mine: set) -> bool:
         """Whether both events, read just now, still are what he signed (`shown`): `day` the one his page had, `e` what the
         answer goes on, the same one or its series."""
-        mine, every = self._mine(), row["scope"] == "all"
+        every = row["scope"] == "all"
         try:
+            (title, _, _, *rest), (its, _, _, *others) = _seen(day), _seen(e)      # the times of a series are in its mark
             return _guest(day, mine) and _guest(e, mine) and bool(e.get("recurrence")) == every \
-                and digest(strings(*_seen(day), row["scope"], row["whole"])) == shown and _name(_mail(e, "organizer")) == row["from"] \
-                and (not every or day.get("recurringEventId") == row["base"] and _like(day, e))
+                and digest(strings(*_seen(day)[:-1], *self._marks(e, every), row["scope"], row["whole"])) == shown \
+                and (title, rest) == (its, others) and (not every or day.get("recurringEventId") == row["base"])
         except (KeyError, TypeError, ValueError, AttributeError):
             return False                         # it can't be read, so nobody knows that it is
+        except Exception as x:                   # noqa: BLE001: the same, but not one that Google's answer explains
+            log.warning("an invitation couldn't be compared (%s)", type(x).__name__)
+            return False
 
     def _mark(self, shown: str, row: dict, stands: Callable[[], str]) -> tuple[Word, dict]:
         """What came of the claimed tap, and its row as it stands then."""
-        address, base = self.sync.address_fn() or "", row["base"]
+        base = row["base"]
+        try:
+            address, mine = self.sync.address_fn() or "", self._mine()
+        except Exception as e:                   # noqa: BLE001: nothing was written, so it is said at once
+            log.warning("an answer to an invitation wasn't sent: his addresses couldn't be read (%s)", type(e).__name__)
+            return NOT_WRITTEN, row
         for _ in range(TRIES):
             # What the answer goes on is read first, then the day his page showed. The write asks for the first one's very
             # version (its etag), so a change made at any moment since that read stops it, and all is read again.
@@ -302,7 +322,7 @@ class Invites:
                 kinds.add(kind)
             if "unknown" in kinds:
                 return NOT_WRITTEN, row
-            if kinds != {"ok"} or not e.get("etag") or not self._as_shown(row, shown, day, e):
+            if kinds != {"ok"} or not e.get("etag") or not self._as_shown(row, shown, day, e, mine):
                 return CHANGED, row
             if _status(e) == ANSWERS[row["answer"]]:
                 return ALREADY, row

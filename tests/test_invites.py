@@ -1,16 +1,21 @@
 """His Yes, Maybe or No to an invitation, from his site (invites.py), seen from the other side: whoever invited
 him gets one mail for one tap, never two, and never one he didn't tap for. Google is a fake that mails whoever invited
 him when his answer changes. All names are invented."""
+import hashlib
 import json
+import re
 import secrets
 import sys
 from datetime import timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
 from harness import caldav, google_cal, handover, invites, site_days, site_taps
 from harness.net import HttpResponse, TransportError
+from harness.sync_model import PERSONAL
+from harness.vault import Vault
 from test_site_words import Device
 from test_sync_engine import (ADDRESS, APP_PASSWORD, APPLE_ID, FAMILY_URL, KEY, START, TOKEN, TOMORROW, TZ, UTC,  # noqa: F401
                               FakeGoogle, FlakyICloud, at, tick, timed, w)
@@ -97,16 +102,16 @@ def words(got):
 
 def anew(w):
     """The App started again."""
-    w.e.invites = w.e.site.invites = invites.Invites(w.e, lambda: w.on)
+    w.e.invites = w.e.site.invites = invites.Invites(w.e, lambda: w.on, w.vault.mark)
     w.door = Door(w, w.e.invites)
 
 
 @pytest.fixture
-def site(w, monkeypatch):  # noqa: F811
+def site(w, monkeypatch, tmp_path):  # noqa: F811
     g = Google()
     w.g = w.gc.transport = g
-    w.sent, w.on = [], True
-    w.e.invites = invites.Invites(w.e, lambda: w.on)
+    w.sent, w.on, w.vault = [], True, Vault(str(tmp_path / "secrets.json"))
+    w.e.invites = invites.Invites(w.e, lambda: w.on, w.vault.mark)
     w.door = Door(w, w.e.invites)
     w.e.site = site_days.SiteDays(w.e, lambda b: w.sent.append(json.loads(json.dumps(b))), spawn=lambda job: job(),
                                   invites=w.e.invites)
@@ -124,7 +129,15 @@ def page(e, scope="one"):
     """What the page puts together from an event of the days it holds (surface/shared/invite.ts): the id and the strings."""
     whole = bool(e.get("r")) and not e["i"].get("one")
     return f"{e['k']}-{scope}", [e["t"], e["s"], e["e"], e.get("p", ""), e["i"].get("o", ""),
-                                 *([{"one": "This one", "all": "Every one"}[scope]] if whole else []), "Answers: Yes / Maybe / No"]
+                                 *([{"one": "This one", "all": "Every one"}[scope]] if whole else []), "Answers: Yes / Maybe / No",
+                                 e["i"]["f"], *([e["i"].get("q", "")] if scope == "all" else [])]
+
+
+def told(e):
+    """What the page is told of an invitation, but its two marks, which nobody reads."""
+    marks = {k: v for k, v in e["i"].items() if k in ("f", "q")}
+    assert marks and all(re.fullmatch("[0-9a-f]{24}", v) for v in marks.values()) and ("q" in marks) == (bool(e.get("r")) and "one" not in e["i"])
+    return {k: v for k, v in e["i"].items() if k not in marks}
 
 
 def tapped(w, answer, scope="one", event=None, dev=DEV, **over):
@@ -152,12 +165,12 @@ def st(w, title="Team dinner"):
 def test_the_page_is_told_what_he_can_answer_and_no_address(site):
     w = site
     old = shown(w)[0]
-    assert old["i"] == {"a": "none", "o": "Sam Lee"}
-    assert [e["i"] for e in shown(w, "Weekly")] == [{"a": "none", "o": "Sam Lee"}] * 3 and shown(w, "Weekly")[0]["r"]
+    assert told(old) == {"a": "none", "o": "Sam Lee"}
+    assert [told(e) for e in shown(w, "Weekly")] == [{"a": "none", "o": "Sam Lee"}] * 3 and shown(w, "Weekly")[0]["r"]
     w.g.put({**invite("mine1", "Mine", at(TOMORROW, 11)), "organizer": {"email": ADDRESS, "self": True}})
     w.g.put({**invite("bare1", "Bare", at(TOMORROW, 12)), "organizer": {"email": SAM, "displayName": SAM}})
     tick(w, 60, 2)
-    assert "i" not in shown(w, "Mine")[0] and shown(w, "Bare")[0]["i"] == {"a": "none"}
+    assert "i" not in shown(w, "Mine")[0] and told(shown(w, "Bare")[0]) == {"a": "none"}
     assert "@" not in json.dumps(w.sent)
     w.on = False
     tick(w, 60, 2)
@@ -166,9 +179,9 @@ def test_the_page_is_told_what_he_can_answer_and_no_address(site):
 
 def test_the_strings_are_the_ones_the_page_makes(site):
     # The example the page's own test uses too (surface/shared/invite.test.ts).
-    got = invites.strings("Team dinner", "2027-01-14T23:30:00Z", "2027-01-15T01:00:00Z", "", "Sam Lee", "all", True)
-    assert got == ("Team dinner", "2027-01-14T23:30:00Z", "2027-01-15T01:00:00Z", "", "Sam Lee", "Every one", "Answers: Yes / Maybe / No")
-    assert site_taps.digest(got) == "1abfbb56916c6b6aee21d49e0c083e5008822066ba3c8315f1a6baacbb2601cf"
+    got = invites.strings("Team dinner", "2027-01-14T23:30:00Z", "2027-01-15T01:00:00Z", "", "Sam Lee", "a" * 24, "b" * 24, "all", True)
+    assert got == ("Team dinner", "2027-01-14T23:30:00Z", "2027-01-15T01:00:00Z", "", "Sam Lee", "Every one", "Answers: Yes / Maybe / No", "a" * 24, "b" * 24)
+    assert site_taps.digest(got) == "13c0cb64b68f7cc2f7a6496af11fd17141c5b0d8010ab9c897907e73e6018e41"
     w = site
     w.g.edit("dinner1", location="12 Elm Street")
     tick(w, 60, 2)
@@ -187,7 +200,7 @@ def test_one_tap_is_one_mail_and_it_went_only_once_it_is_read_back(site):
     assert w.e.invites._rows()["dinner1"]["state"] == "out"             # not read yet: nothing is said of it
     w.g.fail.clear()
     tick(w, 60, 2)
-    assert shown(w)[0]["i"] == {"a": "yes", "o": "Sam Lee", "st": "sent", "w": "yes"}
+    assert told(shown(w)[0]) == {"a": "yes", "o": "Sam Lee", "st": "sent", "w": "yes"}
     assert w.door.take(t)[0] == "sending" and w.g.patches == 1          # the same tap again: nothing new
     assert w.g.mails == [("dinner1", "accepted")]
     assert [a["responseStatus"] for a in w.g.events["dinner1"]["attendees"]] == ["accepted", "accepted", "tentative"]
@@ -290,7 +303,7 @@ def test_only_what_he_was_shown_can_be_answered(site):
     good = tapped(w, "yes")
     for other in (tapped(w, "yes", event={**e, "k": "0" * 24}), tapped(w, "yes", scope="all"), tapped(w, "yes", id=e["k"]),
                   tapped(w, "yes", event={**e, "s": "2026-12-12T01:00:00Z"}), tapped(w, "yes", event={**e, "t": "Another title"}),
-                  tapped(w, "yes", event={**e, "i": {"a": "none", "o": "Kim"}}), tapped(w, "accepted")):
+                  tapped(w, "yes", event={**e, "i": {**e["i"], "o": "Kim"}}), tapped(w, "accepted")):
         assert w.door.take(other) == ("nothing", site_taps.NO_THING)
     w.g.edit("dinner1", **{x: timed("x", "x", at(TOMORROW, 20), at(TOMORROW, 21))[x] for x in ("start", "end")})
     assert w.door.take(good) == words(invites.CHANGED)                  # moved since, and the sync hasn't seen it yet
@@ -342,6 +355,155 @@ def test_an_event_changed_since_his_page_was_made_is_not_answered(site, what, wh
     assert tap(w, "yes", event=now)[0] == "sending"                     # his page has it as it is now
     tick(w, 60, 2)
     assert w.g.mails == [("dinner1", "accepted")] and w.g.patches == (1 if when.startswith("before") else 2)
+
+
+def test_nothing_is_written_when_google_gives_no_version_to_hold_it_to(site):
+    w = site
+    look = w.gc.look
+    w.gc.look = lambda *a: (lambda kind, e: (kind, {**(e or {}), "etag": ""}))(*look(*a))
+    assert tap(w, "yes") == words(invites.CHANGED) and w.g.patches == 0
+
+
+def test_a_sender_changed_before_the_tap_is_not_answered_whatever_his_name(site):
+    """The sync has read it by then, but his page hasn't: only what he signed can say so."""
+    w = site
+    for name in ({"displayName": "Sam Lee"}, {}):
+        w.g.edit("dinner1", organizer={"email": SAM, **name})
+        tick(w, 60, 2)
+        t = tapped(w, "yes")
+        w.g.edit("dinner1", organizer={"email": "other@example.com", **name})
+        tick(w, 60, 2)
+        assert w.door.take(t) == ("nothing", site_taps.NO_THING)
+        w.clock.advance(seconds=1)
+    assert w.g.mails == [] and w.g.patches == 0 and "example.com" not in json.dumps(w.sent)
+
+
+RULES = {"daily instead": ["RRULE:FREQ=DAILY;COUNT=3", "EXDATE:20270101T000000Z"], "longer": ["RRULE:FREQ=DAILY;COUNT=30"],
+         "every other day": ["RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3"], "one day more": ["RRULE:FREQ=DAILY;COUNT=3", "RDATE:20270101T000000Z"]}
+
+
+@pytest.mark.parametrize("when", ["the sync has read it", "the sync hasn't", "between the read and the write"])
+@pytest.mark.parametrize("rule", RULES)
+def test_every_one_is_never_the_answer_to_days_he_wasnt_shown(site, rule, when):
+    w = site
+    day, change = shown(w, "Weekly")[0], lambda: w.g.edit("weekly1", recurrence=RULES[rule])
+    every, one = tapped(w, "yes", "all", event=day), tapped(w, "maybe", "one", event=day)
+    if when.startswith("between"):
+        w.g.before = change
+    else:
+        change()
+        if when == "the sync has read it":
+            tick(w, 60, 2)
+    assert w.door.take(every)[0] in ("nothing", "refused") and w.g.mails == [] and his(w, "weekly1") == "needsAction"
+    assert w.door.take(one)[0] == "sending" and [m[1] for m in w.g.mails] == ["tentative"]      # that one day is as he saw it
+
+
+def test_a_series_written_another_way_is_still_the_same(site):
+    w = site
+    t = tapped(w, "yes", "all", event=shown(w, "Weekly")[0])
+    e = w.g.events["weekly1"]
+    utc = {x: {**e[x], "dateTime": site_days._moment(google_cal._when(e[x]))} for x in ("start", "end")}
+    w.g.edit("weekly1", **utc)                                          # the same moments, said in another zone's hours
+    assert w.door.take(t)[0] == "sending" and w.g.mails == [("weekly1", "accepted")]
+
+
+def test_a_mark_gives_no_address_away_and_a_new_secret_makes_new_ones(site):
+    """An address that someone guesses can't be tried against what his site holds."""
+    w = site
+    f, q = (shown(w, "Weekly")[0]["i"][x] for x in ("f", "q"))
+    guesses = [SAM, "sender\n" + SAM, "site-days\nsender\n" + SAM]
+    assert f not in [hashlib.sha256(g.encode()).hexdigest()[:24] for g in guesses] + [site_days._name(g) for g in guesses]
+    old = tapped(w, "yes", "all", event=shown(w, "Weekly")[0])
+    w.vault.reset()
+    assert w.door.take(old) == ("nothing", site_taps.NO_THING) and w.g.mails == []     # a tap from before isn't sent
+    w.g.edit("dinner1", description="x")
+    tick(w, 60, 2)
+    day = shown(w, "Weekly")[0]
+    assert len({f, q, day["i"]["f"], day["i"]["q"]}) == 4 and tap(w, "yes", "all", event=day)[0] == "sending"
+
+
+def test_the_marks_are_the_same_from_the_store_and_from_the_read_before_the_write(site):
+    w = site
+    w.g.edit("weekly1", recurrence=[
+        "RRULE:FREQ=DAILY;COUNT=3;BYDAY=MO,TU,WE,TH,FR,SA,SU", "EXDATE;TZID=America/New_York:20270101T090000,20270102T090000"])
+    tick(w, 60, 2)
+    rows, day, marks_of = w.e.store.source(PERSONAL), shown(w, "Weekly")[0], lambda e: w.e.invites._marks(e, "recurrence" in e)
+    for eid, title in (("dinner1", "Team dinner"), ("weekly1", "Weekly")):
+        kind, read = w.gc.look(ADDRESS, eid)
+        marks = marks_of(json.loads(rows[eid].raw))
+        assert kind == "ok" and marks_of(read) == marks == tuple(shown(w, title)[0]["i"].get(k, "") for k in ("f", "q"))
+        other = {**read, "organizer": {"email": " " + SAM.upper()}, **({"recurrence": [
+            "EXDATE;TZID=America/New_York:20270102T090000,20270101T090000", "RRULE:COUNT=3; BYDAY=SU,sa,MO,WE,TU,FR,TH; FREQ=daily"]} if "recurrence" in read else {})}
+        assert marks_of(other) == marks                     # written another way, and still the same
+    base = w.g.events["weekly1"]
+    assert len({marks_of({**base, "recurrence": [r]})[1] for r in (          # a list's own days still count, and whose they are
+        "RRULE:BYDAY=MO,TU", "RRULE:BYDAY=MO", "RRULE:BYDAY=MO,WE", "RRULE:WKST=MO,TU", "RRULE:BYDAY=MO;WKST=TU")}) == 5
+    _, one = w.gc.look(ADDRESS, "weekly1_" + next(s.inst for s in w.e.last_sources.values() if s.ext_id == "weekly1"))
+    assert marks_of(one)[0] == day["i"]["f"]                # a day's sender is its series'
+    assert len({marks_of({**base, x: {**base[x], "timeZone": "Europe/Paris"}})[1] for x in ("start", "end")} | {day["i"]["q"]}) == 3
+
+
+@pytest.mark.parametrize("what", ["its hours", "its sender"])
+@pytest.mark.parametrize("when", ["the sync has read it", "the sync hasn't"])
+def test_every_one_is_never_taken_from_a_day_changed_on_its_own(site, when, what):
+    """The page offers only "This one" there. A tap for all of them, made up with its series' mark or its own, goes nowhere."""
+    w = site
+    first, second = shown(w, "Weekly")[:2]
+    inst = next(s.inst for s in sorted(w.e.last_sources.values(), key=lambda s: str(s.start)) if s.ext_id == "weekly1")
+    _, day = w.gc.look(ADDRESS, f"weekly1_{inst}")
+    day = {**day, "end": {**day["end"], "dateTime": (google_cal._when(day["end"]) + timedelta(hours=1)).isoformat()}} \
+        if what == "its hours" else {**day, "organizer": {"email": "other@example.com", "displayName": "Sam Lee"}}
+    w.g.put({**day, "originalStartTime": day["start"]})
+    if when == "the sync has read it":
+        tick(w, 60, 2)
+        own = next(e for e in shown(w, "Weekly") if e["s"] == first["s"])
+        assert own["i"]["one"] and "q" not in own["i"]
+        first = {**own, "r": True, "i": {**{k: v for k, v in own["i"].items() if k != "one"}, "q": second["i"]["q"]}}
+        assert w.e.invites.find(page(first, "all")[0]) is None           # so no signature over anything can stand for it
+    for q, word in ((second["i"]["q"], "refused" if when == "the sync hasn't" else "nothing"), (w.e.invites._marks(day, True)[1], "nothing")):
+        first["i"]["q"] = q
+        assert tap(w, "yes", "all", event=first)[0] == word and w.g.mails == [] and w.g.patches == 0
+        w.clock.advance(seconds=1)
+    assert tap(w, "yes", "all", event=second)[0] == "sending"
+
+
+@pytest.mark.parametrize("what", ["his other addresses", "this calendar's"])
+def test_what_cant_be_read_after_the_claim_is_answered_at_once(site, monkeypatch, what):
+    w = site
+    claim = w.e.invites.claim
+
+    def then(tap, db):
+        got = claim(tap, db)
+        if what == "this calendar's":
+            monkeypatch.setattr(w.e, "address_fn", lambda: 1 / 0)
+        else:
+            w.e.invites.me = lambda: 1 / 0
+        return got
+    monkeypatch.setattr(w.e.invites, "claim", then)
+    assert tap(w, "yes") == words(invites.NOT_WRITTEN)
+    assert w.e.invites._rows() == {} and w.g.patches == 0               # so nothing stands in the way of his next tap
+
+
+def test_a_secret_that_cant_be_read_sends_nothing(site, monkeypatch, caplog):
+    w = site
+    t, claim = tapped(w, "yes"), w.e.invites.claim
+    monkeypatch.setattr(w.e.invites, "claim", lambda *a: (claim(*a), setattr(w.e.invites, "mark", lambda *x: open("/none/such")))[0])
+    assert w.door.take(t) == words(invites.CHANGED) and w.e.invites._rows() == {} and w.g.patches == 0
+    assert caplog.text.count("couldn't be compared (FileNotFoundError)") == 1 and "/none" not in caplog.text   # its type, no text
+
+
+@pytest.mark.parametrize("zone", ["Not/A_Zone", "", 7])
+def test_a_time_zone_that_doesnt_read_stops_no_answer_half_way(site, zone, caplog):
+    w = site
+    t = tapped(w, "yes", "all", event=shown(w, "Weekly")[0])
+    w.g.edit("weekly1", start={**w.g.events["weekly1"]["start"], "timeZone": zone})
+    look, w.gc.look = w.gc.look, lambda a, i: ("ok", w.g.events[i]) if i in w.g.events else ("ok", day)
+    day = {**w.g.events["weekly1"], "id": "x", "recurringEventId": "weekly1"}
+    day.pop("recurrence")
+    assert w.door.take(t) == words(invites.CHANGED) and w.e.invites._rows() == {} and w.g.patches == 0
+    w.g.events["weekly1"].pop("start")                                  # an event with no time is expected: no line for it
+    assert w.e.invites._as_shown({"scope": "all"}, "", day, w.g.events["weekly1"], set()) is False
+    assert "couldn't be compared" not in caplog.text
 
 
 def test_an_event_that_didnt_change_is_answered_once_whatever_it_holds(site):
@@ -494,7 +656,7 @@ def test_only_another_persons_invitation_has_buttons(site, made):
 def beside(w, then):
     """`then`, right after the App first read the event for a tap: another tap or another delivery, at that very moment,
     in an App of its own over the same ledger, so nothing but the ledger can keep them apart."""
-    other, look, got = Door(w, invites.Invites(w.e, lambda: w.on)), w.gc.look, []
+    other, look, got = Door(w, invites.Invites(w.e, lambda: w.on, w.vault.mark)), w.gc.look, []
 
     def first(*a):
         w.gc.look = look
@@ -575,7 +737,7 @@ def test_an_answer_his_calendar_already_has_is_never_shown_as_sent(site):
     w.clock.advance(seconds=1)
     assert tap(w, "yes") == words(invites.ALREADY)
     tick(w, 60, 2)
-    assert shown(w)[0]["i"] == {"a": "yes", "o": "Sam Lee"} and w.e.invites._rows() == {}
+    assert told(shown(w)[0]) == {"a": "yes", "o": "Sam Lee"} and w.e.invites._rows() == {}
 
 
 @pytest.mark.parametrize("how", ["landed", "lost"])
@@ -617,12 +779,12 @@ def test_the_built_app_sends_his_days_whatever_invitations_do(tmp_path, clock, m
     try:
         sync, g, sent = controller.sync, Google(), []
         sync.ledger.clock = clock
-        if option != "auto":
-            sync.ledger.set_meta(invites.PROOF, "yes")                  # the live test passed
         sync.google = google_cal.GoogleCalendar(g, lambda: KEY, clock)
         sync.google._token = (KEY, TOKEN, START + timedelta(days=400))
         sync.client = caldav.FamilyCalDav(FlakyICloud(), lambda: (APPLE_ID, APP_PASSWORD, FAMILY_URL))
         sync.address_fn = lambda: ADDRESS
+        if option != "auto":
+            sync.ledger.set_meta(invites.PROOF, invites.proven(sync.google, ADDRESS))       # the live test passed
         sync.site.send, sync.site.spawn = lambda b: sent.append(json.loads(json.dumps(b))), lambda job: job()
         assert ADDRESS in sync.invites.me() and controller.site_taps.kinds["invitation"] is sync.invites
         if option == "broken":
@@ -632,7 +794,7 @@ def test_the_built_app_sends_his_days_whatever_invitations_do(tmp_path, clock, m
             clock.advance(seconds=60)
             sync.tick()
         event = next(e for e in sent[-1]["events"] if e["t"] == "Team dinner")
-        assert event.get("i") == ({"a": "none", "o": "Sam Lee"} if option == "proven" else None)
+        assert ("i" in event) == (option == "proven") and (option != "proven" or told(event) == {"a": "none", "o": "Sam Lee"})
         assert sync.site._since is None                                 # nothing about his days is failing
     finally:
         _shut(controller)
@@ -676,18 +838,41 @@ def test_an_error_leaves_the_buttons_out_for_one_turn_only(site, monkeypatch, ca
             tick(w, 60, 3)
             assert ("i" in shown(w)[0]) == (ask == "stamp")
         tick(w, 60, 2)
-        assert shown(w)[0]["i"] == {"a": "none", "o": "Sam Lee"}
+        assert told(shown(w)[0]) == {"a": "none", "o": "Sam Lee"}
     assert caplog.text.count("his invitations are left off") == 2       # each time it breaks, once
 
 
 def test_buttons_only_once_proven_and_not_when_off(ledger, tmp_path):
-    def allowed(option):
+    google = SimpleNamespace(key=lambda: KEY)
+
+    def allowed(option, google=google, address=ADDRESS):
         (tmp_path / "options.json").write_text(json.dumps({"invitations": option}))
-        return invites.allowed(str(tmp_path), ledger)
+        return invites.allowed(str(tmp_path), ledger, google, address)
     assert [allowed(o) for o in ("auto", "off", None)] == [False] * 3
-    ledger.set_meta(invites.PROOF, "yes")                                # the live test passed
-    assert [allowed(o) for o in ("auto", "off", None)] == [True, False, True]
+    ledger.set_meta(invites.PROOF, invites.proven(google, ADDRESS))      # the live test passed
+    assert [allowed(o) for o in ("auto", "off", None)] == [True, False, True] and allowed("auto", address=ADDRESS.upper())
+    assert not allowed("auto", SimpleNamespace(key=lambda: "another key")) and not allowed("auto", SimpleNamespace(key=lambda: ""))
+    assert not allowed("auto", address="other@example.com") and not allowed("auto", address="")
     (tmp_path / "options.json").write_text("not json")
-    assert not invites.allowed(str(tmp_path), ledger)
-    ledger.set_meta(invites.PROOF, "no")
-    assert not allowed("auto")
+    assert not invites.allowed(str(tmp_path), ledger, google, ADDRESS)
+    for other in ("no", "yes", ""):
+        ledger.set_meta(invites.PROOF, other)
+        assert not allowed("auto")
+    assert not allowed("auto", SimpleNamespace(key=lambda: 1 / 0))       # nor when the key can't be read
+
+
+def test_another_way_of_answering_needs_a_new_live_test(monkeypatch, clock):
+    """What the proof stands for: the whole request. When it has to change, raise WAY with it: a live test must show the new
+    way too."""
+    me, asked = {"email": ADDRESS, "self": True, "responseStatus": "needsAction", "comment": "x"}, []
+    gc = google_cal.GoogleCalendar(SimpleNamespace(request=lambda *a, **k: asked.append((*a, k)) or HttpResponse(200)), lambda: KEY, clock)
+    gc._access = lambda: ("token", None)
+    gc.answer(ADDRESS, "dinner1", invites.answer_body({"attendees": [{"email": SAM}, me]}, "accepted"), '"7"')
+    (method, url, more), = asked
+    assert (invites.WAY, method, url, more["headers"], json.loads(more["body"])) == (
+        1, "PATCH", f"https://www.googleapis.com/calendar/v3/calendars/{quote(ADDRESS, safe='')}/events/dinner1?sendUpdates=all",
+        {"Authorization": "Bearer token", "If-Match": '"7"', "Content-Type": "application/json"},
+        {"attendees": [{**me, "responseStatus": "accepted"}], "attendeesOmitted": True})
+    old = invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS)
+    monkeypatch.setattr(invites, "WAY", 2)
+    assert invites.proven(SimpleNamespace(key=lambda: KEY), ADDRESS) != old and KEY not in old and ADDRESS not in old

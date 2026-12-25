@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.26 and Harness 0.29.14 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.26 and Harness 0.29.15 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -35,8 +35,8 @@ Lighter ones that name an appointment's kind (PT, Dentist, Doctor, Vet and the l
 names the Google service account's address (`family_gmail.py:2720`).
 
 Unknown: these log raw exception text, which is scrubbed of secrets but not of titles, and whether a
-title can reach them wasn't proved: `__main__.py:263`, `__main__.py:317`, `__main__.py:417`,
-`controller.py:330`, `controller.py:728`, `controller.py:3174`, `callbacks.py:196`, `callbacks.py:202`, `outbox.py:1145`.
+title can reach them wasn't proved: `__main__.py:266`, `__main__.py:320`, `__main__.py:420`,
+`controller.py:331`, `controller.py:732`, `controller.py:3178`, `callbacks.py:199`, `callbacks.py:205`, `outbox.py:1145`.
 
 The Ship run reads the Harness App's log (RELEASING.md, Ship step 5), so these lines can reach a cloud
 session's transcript.
@@ -128,7 +128,7 @@ findings above). Its store is `/data/harness.sqlite` (schema `ledger.py:36-460`)
 | A tap on his site (since Harness 0.29.11): the device, its label, the kind of thing, its id, his answer, a hash of what was shown, and what came of it | Ledger meta `site_tap:<device>:<id>`, with `site_tap_copy:<hash>` (`site_taps.py`) | Deleted 2 days after it is settled (`KEEP`); one still being taken stays until it is settled | So a tap is never done twice, and one already taken is never told it wasn't |
 | Harness's own line about a tap, for his DM | Ledger meta `site_tap_line:<device>:<id>` (`site_taps.py`) | Deleted once Discord takes it, or when the tap is settled with nothing done | So the line goes out once |
 | A card for a change he typed on his site (since Harness 0.29.12): the card's lines as sent, which can hold an event's title, place and times | Ledger meta `site_change:<card id>` (`site_change.py`) | No expiry found | So his tap is checked against exactly what his page showed |
-| His Yes, Maybe or No to an invitation, tapped on his site (since Harness 0.29.12): the answer, when, how it went, and hashes for the event and its organizer | Ledger meta `invite:<event>` (`invites.py`), and an `invite` ledger event with its state | The meta row is deleted 1 day after the answer settles (`KEEP`); the ledger event is kept as the ledger's other events are | So his page shows how the answer went, and an older tap can't undo a newer one |
+| His Yes, Maybe or No to an invitation, tapped on his site (since Harness 0.29.12): the answer, when, how it went, and hashes for the event and its organizer | Ledger meta `invite:<event>` (`invites.py`), and an `invite` ledger event with its state | The meta row is deleted 1 day after the answer settles (`KEEP`); the ledger event is kept as the ledger's other events are | So his page shows how the answer went, and an older tap can't undo a newer one. Once its live test passes (since Harness 0.29.15, off with `invitations: off`), his answer is emailed by Google to whoever invited him. The test keeps only marks of his two addresses made with a secret key (ledger meta `invite_test`, `invite_alone`), never the addresses, and deletes its test meeting |
 | Card and message text (titles, times, places) | `outbound.text`, `outbox.text` (`ledger.py:69-94`) | No expiry found; an unsent card is marked dead after 7 days, text kept | Delivery and retry |
 | The outward record (since Harness 0.29.0): for each message to him and each calendar write or delete, a random id, a time and an outcome, never text or an address | `/data/outward.jsonl` (`outward.py`) | A line with an outcome: 400 days, dropped at a start; a line with no outcome yet: never dropped | Never sending a message twice after the store is set back |
 | The last digest (today's titles) | meta `last_digest_text` | Overwritten daily | Status page |

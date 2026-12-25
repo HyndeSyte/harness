@@ -248,6 +248,7 @@ class Controller:
                                              mail_dates=self.mail_dates,
                                              meaning_live=self.meaning_live)
         self.callbacks.migration_fn = self._migration_choice
+        self.callbacks.invite_test = getattr(self.sync, "invite_test", None)
         self.callbacks.reconfirm_fn = self._reconfirm_tap      # fifteenth round
 
     def _still_his(self, p) -> tuple[str, str]:
@@ -529,6 +530,9 @@ class Controller:
         if self.sync is not None and not commands.is_paused(self.ledger):
             self.sync.tick()
             held = self.sync.holds_old()
+            self._beat()
+        if self.callbacks.invite_test is not None:
+            self.callbacks.invite_test.tick()    # nothing, unless his tap started the test (invite_test.py)
             self._beat()
         if self.family_copy is not None and not held:
             self.family_copy.run(paused=commands.is_paused(self.ledger))
@@ -3705,6 +3709,12 @@ class Controller:
         goes to him on a card with Turn on and Keep cards; only his Turn on tap turns on the no-card
         paths. "off" turns them off at once. Until his tap, every calendar change comes on a card."""
         from .calendar_change import fast_path, set_fast_path
+        if h.state == "invite-test":
+            # Only posts him the card; the test starts on his tap (invite_test.py).
+            test = self.callbacks.invite_test
+            status, said = test.offer(self.config.owner_user_id) if test is not None else ("off", "There's no calendar sync here.")
+            h.finish(status, said)
+            return
         cc = self.calendar_change
         if h.state in ("smoke-start", "on", "smoke-step") and cc is None:
             h.finish("off", "Calendar changes aren't set up in the calendar specialist.")
@@ -3818,7 +3828,7 @@ class Controller:
         now = fast_path(self.ledger)
         h.finish("unknown", "Say smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open "
                  "<gmail|family>, migrate-check [path] [candidate], migrate-override, "
-                 "migrate-restore <schema> <build> or migrate-clock. "
+                 "migrate-restore <schema> <build>, migrate-clock or invite-test. "
                  "It's " + ("on" if now.get("on") else "off (card only)") + " now.")
 
     def _migration_choice(self, kind: str, target: str) -> str:
