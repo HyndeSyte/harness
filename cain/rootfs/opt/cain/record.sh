@@ -11,6 +11,7 @@
 #                               <since>: only notes after that time (any ISO form or offset).
 #   record.sh submit <file>     queue a request (JSON, see CLAUDE.md); prints its id
 #   record.sh status <id>       done / conflict / rejected / refused / relayed, or "waiting"
+#                               (status files are kept 30 days)
 #   record.sh overdue           the overdue count: missed commitments (not items), open and closed items
 #                               alike, as the keeper worked it out at the end of its last round and wrote it
 #                               into its status (/data/record-holds.json, "overdue"); never from the working
@@ -91,7 +92,11 @@ case "${1:-}" in
   status)
     id="${2:?id}"
     f="$outcomes/$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"
-    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)\(if .owed then ". Still owed: a line on his site for \(.owed.items | join(", ")) (\(.owed.count))\(if .owed.why then ": " + .owed.why else "" end)" else "" end)"' "$f"; else echo waiting; fi ;;
+    # A status file is kept 30 days (record/main.ts OUTCOME_KEEP_DAYS); an older request's outcome is
+    # in the record's log/requests.
+    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)\(if .owed then ". Still owed: a line on his site for \(.owed.items | join(", ")) (\(.owed.count))\(if .owed.why then ": " + .owed.why else "" end)" else "" end)"' "$f"
+    elif ls "$queue" 2>/dev/null | grep -qF -- "-$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"; then echo waiting
+    else echo "waiting (or settled over 30 days ago: log/requests in the record has it)"; fi ;;
   overdue|migrate-dry-run)
     RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" "$1" ;;
   *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run" >&2; exit 2 ;;

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.27
+
+- The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
+- The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
+- Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
+- Relayed lines set aside as unreadable are deleted once none was added for 30 days.
+- A new page in the repository lists the personal data each App holds, where, for how long and why.
+
 ## 0.35.26
 
 - **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.
