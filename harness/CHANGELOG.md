@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.15
+
+- **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card. A new Google key or another calendar needs a new test; an ordinary update doesn't.
+- **This is looser than before:** once the test works, a tap on your site has Harness email your answer to whoever invited you. The `invitations` setting, on `off`, stops all of it.
+- **"Every one" goes out only while the series repeats as it did on your page.** If whoever invited you turns a weekly event into a daily one, makes it longer or moves its first day or hours, nothing is sent and you hear that it changed. Single days that they moved or took out on their own aren't compared, except the one you tapped.
+- **An answer goes only to the sender your page had.** If the address behind the name is another one by then, nothing is sent.
+
 ## 0.29.14
 
 - **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
