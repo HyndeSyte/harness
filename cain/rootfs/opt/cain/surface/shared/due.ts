@@ -5,8 +5,9 @@
 // The drive on his calendar may be left behind: the event moved, and its old drive is still there. So the usual reminder
 // asks a drive only how long the way is, and is right wherever the event goes. A drive that begins at another minute may be
 // for a flight he is early for, or one left behind, and nothing tells which: he gets one more for each, however far ahead,
-// since late is the worse fault. One that begins at the start or after it is none there. An event or a drive that moves gives another minute, and a
-// minute is what tells two of an event apart, on the phone and at the site. So each goes once, and none is lost.
+// since late is the worse fault. One that begins at the start or after it, as when the event moved earlier, gives none of
+// its own, and still says how long the way is. An event or a drive that moves gives another minute, and a minute is what
+// tells two of an event apart, on the phone and at the site. So each goes once, and none is lost.
 import type { DayEvent } from "./calendar";
 import { minuteOf } from "./moments";
 
@@ -37,10 +38,10 @@ export function dueOf(events: readonly DayEvent[]): Due[] {
   for (const e of events) {
     const t = typeof e.a === "number" && e.c !== "drive" && times(e);
     if (typeof e.a !== "number" || !t) continue;
-    const [start] = t, there = (ways.get(e.k) ?? []).filter(([from]) => from < start);
+    const [start] = t, there = ways.get(e.k) ?? [];
     const leave = start - Math.min(WAY_MAX_MIN, Math.max(0, ...there.map(([from, to]) => to - from)));
     out.push({ key: e.k, at: leave - e.a, start, leave: there.length ? leave : null, end: start });
-    for (const from of new Set(there.map(([from]) => from))) if (from !== leave) out.push({ key: e.k, at: from - e.a, start, leave: from, end: from });
+    for (const from of new Set(there.map(([from]) => from))) if (from < start && from !== leave) out.push({ key: e.k, at: from - e.a, start, leave: from, end: from });
   }
   return out.sort((x, y) => x.at - y.at || x.start - y.start || (x.key < y.key ? -1 : 1));
 }

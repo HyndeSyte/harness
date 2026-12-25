@@ -32,9 +32,16 @@ test("a drive that is over before the event, however long before: one more, for 
   expect(of([drive("17:00", "17:30"), e("coffee", "17:45", "18:30")], "19:00")).toEqual(["16:30 17:00 17:00", "18:00 18:30 19:00"]);
   expect(of([drive("08:00", "09:00")], "12:00", 0)[0]).toBe("08:00 08:00 08:00");
 });
-test("a drive that ends after the start counts while it begins before it; one that begins at the start or after is none of its, whatever its name", () => {
-  for (const t of [DRIVE_THERE, "Zebra"]) for (const [s, went] of [["15:30", ["15:05 15:05 15:30"]], ["15:29", ["15:04 15:04 15:29", "15:05 15:05 15:05"]], ["15:06", ["14:41 14:41 15:06", "15:05 15:05 15:05"]], ["15:05", ["15:05  15:05"]], ["09:00", ["09:00  09:00"]]] as const)
+test("the event moved earlier: its old drive still says how long the way is, and reminds from its own start only while that is before the event", () => {
+  for (const t of [DRIVE_THERE, "Zebra"]) for (const [s, went] of [["15:30", ["15:05 15:05 15:30"]], ["15:29", ["15:04 15:04 15:29", "15:05 15:05 15:05"]], ["15:06", ["14:41 14:41 15:06", "15:05 15:05 15:05"]], ["15:05", ["14:40 14:40 15:05"]], ["09:00", ["08:35 08:35 09:00"]]] as const)
     expect([t, s, of([drive("15:05", "15:30", { t }), back("16:00", "16:25")], s, 0)]).toEqual([t, s, [...went]]);
+  expect(of([drive("09:30", "12:00")], "09:00")).toEqual(["06:00 06:30 09:00"]);                                             // from 12:00 to 9:00
+  expect(of([drive("12:00", "19:00")], "09:00")).toEqual(["02:30 03:00 09:00"]);                                             // six hours at most
+});
+test("only its own drives lend their length: not another event's, not one for none, not the way back, however long; one by any other name does", () => {
+  for (const more of [{ o: "z" }, { o: undefined }, { t: DRIVE_BACK }]) for (const [s, end] of [["19:00", "22:00"], ["20:00", "23:00"], ["12:00", "15:00"]])
+    expect(of([drive(s, end, more), drive("18:35", "19:00")], "19:00")).toEqual(["18:05 18:35 19:00"]);
+  expect(of([drive("20:00", "23:00", { t: "Zebra" }), drive("18:35", "19:00")], "19:00")).toEqual(["15:30 16:00 19:00", "18:05 18:35 18:35"]);
 });
 test("a drive of more than six hours counts six for the usual one, and its own start all the same", () => {
   expect(of([drive("06:00", "12:00")], "12:00")).toEqual(["05:30 06:00 12:00"]);
@@ -75,6 +82,7 @@ function lived(day: Has[], a: number): number[] {
 const FIRST = T - 1320;
 // The event at 10:00 with its drive 9:30 to 10:00, moved at `at` to `to`; its drive follows `catches` minutes later, or never.
 const ten: Has = { at: FIRST, start: m("10:00"), ways: [{ from: m("09:30"), to: m("10:00") }] };
+const noon: Has = { at: FIRST, start: m("12:00"), ways: [{ from: m("09:30"), to: m("12:00") }] };
 const move = (at: string, to: string, catches?: number): Has[] => [ten, { ...ten, at: m(at), start: m(to) },
   ...(catches === undefined ? [] : [{ at: m(at) + catches, start: m(to), ways: [{ from: m(to) - 30, to: m(to) }] }])];
 test("the cases: usual, a flight, moved later before and after it went, moved earlier, a drive that catches up or never does", () => {
@@ -89,11 +97,13 @@ test("the cases: usual, a flight, moved later before and after it went, moved ea
     ["moved two hours, after he had to leave", move("09:40", "12:00", 5), ["09:00", "11:00"]],
     ["moved earlier", move("08:40", "09:50", 5), ["08:50"]],
     ["moved earlier than its drive", move("08:00", "09:20", 5), ["08:20"]],
-    ["moved earlier than its drive, the right minute past", move("08:40", "09:20", 5), ["08:45"]],
+    ["moved earlier than its drive, the right minute past", move("08:40", "09:20", 5), ["08:40"]],
     ["the calendar can't be written, moved far", move("08:30", "15:00"), ["09:00", "14:00"]],
     ["the calendar can't be written, moved two hours", move("08:30", "12:00"), ["09:00", "11:00"]],
     ["the calendar can't be written, moved earlier", move("08:30", "09:50"), ["08:50", "09:00"]],
-    ["the calendar can't be written, moved earlier than its drive", move("08:30", "09:20"), ["08:50"]],
+    ["the calendar can't be written, moved earlier than its drive", move("08:00", "09:20"), ["08:20"]],
+    ["the calendar can't be written, a long drive, from 12:00 to 9:00", [{ ...noon, at: FIRST }, { ...noon, at: m("05:00"), start: m("09:00") }], ["06:00"]],
+    ["the same, once he should have left", [{ ...noon, at: FIRST }, { ...noon, at: m("07:00"), start: m("09:00") }], ["07:00"]],
   ] as [string, Has[], string[]][]) expect([name, lived(day, 30).map(hm)]).toEqual([name, went]);
 });
 test("any real drive, from the start to twelve hours ahead, beside one left behind of another length: his minutes before he must leave, and at most one more for each drive", () => {
@@ -118,10 +128,8 @@ test("any move: one at the right minute wherever the event goes, and what an old
     if (at >= to) continue;                                                                                                 // it has begun already
     n++;
     const went = lived([{ at: FIRST, start: S, ways: old }, { at, start: to, ways: catches === 0 ? [{ from: to - way, to }] : old }, ...(catches ? [{ at: at + catches, start: to, ways: [{ from: to - way, to }] }] : [])], a).filter((x) => x >= at);
-    const right = Math.max(at, to - way - a), stale = catches !== 0 && S - way >= to;                                          // the old drive begins once the event has
-    // With such a drive nothing says how far it is: counted from the start until the drive follows, and then at once.
-    const due = !stale ? right : catches && at + catches < to ? Math.max(right, at + catches) : Math.max(at, to - a);
-    if (!went.includes(due)) throw new Error(`lost: ${what}: ${went.map(hm)}`);
+    const right = Math.max(at, to - way - a);
+    if (!went.includes(right)) throw new Error(`lost: ${what}: ${went.map(hm)}`);
     const early = went.filter((x) => x < right);
     if (early.length > 1 || early.some((x) => x > S - way) || (catches === 0 && early.length)) throw new Error(`hours early: ${what}: ${went.map(hm)}`);
     if (went.length > 2) throw new Error(`again: ${what}: ${went.map(hm)}`);
