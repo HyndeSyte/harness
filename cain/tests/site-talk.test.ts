@@ -17,7 +17,7 @@ import { waitingOf } from "../rootfs/opt/cain/feed/core";
 import { bytesOf } from "../rootfs/opt/cain/surface/shared/answer";
 import { revOf } from "../rootfs/opt/cain/link/site";
 import { TalkStore, talkFileProblem } from "../rootfs/opt/cain/link/talk";
-import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_UNKNOWN, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
+import { ANSWER_WAIT_MS, envelopeDigest, TALK_RETRY_MS, TAP_KEEP_MS, TAP_NOT_SENDER, TAP_UNKNOWN, POLL_BACKOFF_MAX_MS, POLL_IDLE_MS, POLL_OPEN_MS, SiteAnswers, SiteStore, IN_DISCORD, OWED_MAX_MS, TALK_TRIES_MAX } from "../rootfs/opt/cain/link/site";
 import { shownOf, signTap, TAP_WORDS } from "../rootfs/opt/cain/surface/shared/tap";
 import { TALK_BYTES_MAX, talkKey, talkTag } from "../rootfs/opt/cain/link/talk";
 import { BOT, DM, MIN, OWNER, rig } from "./link-rig";
@@ -1670,6 +1670,74 @@ describe("his tap on his site", () => {
     expect([t.asked.length, t.replies().length, t.thread()[0].got]).toEqual([1, 1, true]);
   });
 
+  test("a tap in his DM and his talk is never given up on as not delivered, however the asking fails; it ends when the App says", async () => {
+    const t = await tapped([null]);
+    let broken = true;
+    const ask = (t.site as any).d.handTap;
+    (t.site as any).d.handTap = async (id: string, user: string) => { if (broken) { t.asked.push([id, user]); throw new Error("ECONNREFUSED"); } return ask(id, user); };
+    const { m } = await t.send();
+    const key = talkKey(t.d.id, "message", m.nonce);
+    for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+    const st = t.store.state();
+    expect(st.stuck![key].tries).toBeGreaterThan(TALK_TRIES_MAX);          // past the last try of a message, and still waiting
+    expect([!!st.posting![key].tap, st.posting![key].kept, st.nonces[key]]).toEqual([true, true, undefined]);
+    expect([t.store.site().answers, t.replies(), t.thread()[0].got]).toEqual([[], [], undefined]);
+    broken = false;
+    (t.site as any).d.handTap = async () => ({ status: "sending", him: "" });
+    t.r.later(2 * ANSWER_WAIT_MS + 1000);
+    await t.site.tick();
+    expect([t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers, t.replies()]).toEqual([undefined, true, [], []]);
+  });
+
+  test("the tap's own rule: with its copy in his DM but no entry kept in his talk, a message is given up on after its last try and a tap never is", async () => {
+    for (const isTap of [false, true]) {
+      const t = await tapped([{ status: "sending", him: "" }]);
+      const save = t.store.talk.save.bind(t.store.talk);
+      let broken = true;
+      t.store.talk.save = (f: any) => { if (broken && f.entries.length) throw new Error("ENOSPC"); return save(f); };
+      const m = isTap ? (await t.send()).m : await t.say({ about: null, text: TEXT });
+      const key = talkKey(t.d.id, "message", m.nonce);
+      for (let i = 0; i < 2 * TALK_TRIES_MAX; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); }
+      const st = t.store.state();
+      expect([isTap, !!st.stuck?.[key], !!st.posting?.[key]?.kept, t.store.site().answers.map((a: any) => a.why), t.asked.length])
+        .toEqual([isTap, isTap, false, isTap ? [] : ["Couldn't be delivered"], 0]);
+      if (!isTap) continue;
+      broken = false;
+      t.r.later(2 * ANSWER_WAIT_MS + 1000);
+      await t.site.tick();
+      expect([t.store.state().stuck?.[key], t.asked.length, t.thread()[0].got, t.store.site().answers]).toEqual([undefined, 1, true, []]);
+      expect(t.r.calls.filter((c) => String(c.body?.content).startsWith("Tapped on your site")).length).toBe(1);
+    }
+  });
+
+  test("past the day, a reply that can't be posted keeps the tap waiting and tried again; it ends in exactly one reply", async () => {
+    for (const [answer, words] of [[null, TAP_UNKNOWN], [{ status: "refused", him: "That tap wasn't taken." }, "That tap wasn't taken."]] as [any, string][]) {
+      const t = await tapped([null]);
+      const { m } = await t.send();
+      const key = talkKey(t.d.id, "message", m.nonce);
+      const deps = (t.site as any).d, reply = deps.link.siteReply;
+      let fails = 0;
+      deps.link.siteReply = async (...a: [string, string, string]) => { if (fails < 3) { fails++; throw new Error("Discord 503"); } return reply(...a); };
+      t.r.later(TAP_KEEP_MS + 1000);
+      if (answer) deps.handTap = async () => answer;
+      for (let i = 0; i < 3; i++) { await t.site.tick(); expect([!!t.store.state().stuck?.[key], t.replies(), t.thread()[0].got]).toEqual([true, [], undefined]); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      for (let i = 0; i < 3; i++) { await t.site.tick(); t.r.later(POLL_BACKOFF_MAX_MS + 1000); }
+      expect([fails, t.replies().map((b) => b.content), t.store.state().stuck?.[key], t.thread()[0].got, t.store.site().answers]).toEqual([3, [words], undefined, true, []]);
+    }
+  });
+
+  test("a tap signed for another device than the one that sent it is refused: no copy in his DM, nothing asked of the App", async () => {
+    const t = await tapped([{ status: "sending", him: "" }]);
+    const other = await device();
+    t.pin(other);
+    const tap = await signTap(t.d.key, other.id, { kind: "invitation", id: "abc", answer: "yes" }, ["Team dinner", "one"], new Date(t.r.t.now));
+    const m = await t.say({ about: null, text: TEXT, tap });
+    expect([t.asked.length, t.thread().length, t.drops().length]).toEqual([0, 0, 0]);
+    expect(t.r.calls.some((c) => String(c.body?.content).startsWith("Tapped on your site"))).toBe(false);
+    expect(t.store.site().answers.map((a: any) => [a.nonce, a.state, a.why])).toEqual([[m.nonce, "refused", "Not applied"]]);
+    expect(t.logs.some((l) => l.includes(TAP_NOT_SENDER))).toBe(true);
+  });
+
   test("words never make a tap, and a broken one doesn't open", async () => {
     const t = await tapped([{ status: "sending", him: "" }]);
     await t.say({ about: null, text: TEXT });
@@ -1677,5 +1745,124 @@ describe("his tap on his site", () => {
     const tap = await t.sign();
     for (const bad of [null, "invitation", { ...tap, sig: "" }, { ...tap, t: { ...tap.t, purpose: "heycain-message" } }]) await t.say({ about: null, text: "x", tap: bad });
     expect([t.asked.length, t.drops().length, t.thread().length]).toEqual([0, 1, 1]);
+  });
+});
+
+// A card of the calendar App that comes with something for his site to show (a change he typed there): while the card is
+// open it is an entry of Cain's in his talk with the App's own strings and the label of each answer, sealed like the rest.
+describe("a card he can answer on his site with a signed tap", () => {
+  const btn = (label: string, custom_id: string) => ({ type: 2, style: 2, label, custom_id });
+  const SITE = { kind: "change", id: "n0nce-1", strings: ["Change your calendar? Add Dentist, today, 3:00 to 4:00 (Gmail)", 'Exactly: add "Dentist" on Gmail; starts 2026-11-11 15:00; ends 2026-11-11 16:00', "Answers: Do it / Not now"], answers: ["do", "not"] };
+  const ROWS = [{ type: 1, components: [btn("Do it", "k:a:n0nce-1"), btn("Not now", "k:d:n0nce-1")] }];
+  const offered = async (site: unknown = SITE, rows = ROWS) => {
+    const t = await setup();
+    const d = await device();
+    t.pin(d);
+    t.q.push(await t.boxNote(d));
+    await t.site.tick();
+    (t.site as any).d.link.siteOffers = () => t.r.link.siteOffers();
+    const card = await t.r.link.addCard({ text: "**Change your calendar?** Add Dentist", rows, kind: "card", ordinary: ["k:a:n0nce-1", "k:d:n0nce-1"], site });
+    const id = await t.r.link.show(card, { item: "none" });
+    await t.site.talkRefresh();
+    return { t, d, id };
+  };
+
+  test("it is in his talk with exactly the App's strings, opens on his device, and isn't offered the old way", async () => {
+    const { t, d, id } = await offered();
+    const offer = { kind: "change", id: "n0nce-1", strings: SITE.strings, answers: { do: "Do it", not: "Not now" } };
+    expect(t.thread().map((e) => [e.id, e.from, e.text, e.offer])).toEqual([[id, "cain", SITE.strings[0], offer]]);
+    expect((await t.opened(d)).map((e) => e?.offer)).toEqual([offer]);
+    expect(talkFileProblem(t.store.talk.read())).toBeNull();
+    // Needs you never offers it: a press with no signed tap is not the way to answer it.
+    expect(t.store.site().offers[id]).toBeUndefined();
+    // His device signs those strings: the digest the App checks is over exactly what was sealed.
+    const tap = await signTap(d.key, d.id, { kind: "change", id: "n0nce-1", answer: "do" }, (await t.opened(d))[0]!.offer!.strings);
+    expect(tap.t.shown).toBe(await shownOf(SITE.strings));
+  });
+
+  test("once the card's buttons come off, the entry stays as words and the offer goes", async () => {
+    const { t, d, id } = await offered();
+    await t.r.link.editButtons(Number(Object.keys(t.r.state().cards)[0]), []);
+    await t.site.talkRefresh();
+    expect(t.thread().map((e) => [e.id, e.text, e.offer])).toEqual([[id, SITE.strings[0], undefined]]);
+    expect((await t.opened(d)).map((e) => [e?.text, e?.offer])).toEqual([[SITE.strings[0], undefined]]);
+  });
+
+  test("what isn't whole is no offer, by the one rule the page reads it by: the card still goes, and his talk stays whole", async () => {
+    const other = [{ type: 1, components: [btn("Do it", "k:a:someone-else"), btn("Not now", "k:d:n0nce-1")] }];
+    const rows = (id: string, label = "Do it") => [{ type: 1, components: [btn(label, `k:a:${id}`), btn("Not now", `k:d:${id}`)] }];
+    for (const [site, r] of [[null, ROWS], ["yes", ROWS], [{ ...SITE, strings: [] }, ROWS], [{ ...SITE, strings: [7] }, ROWS], [{ ...SITE, answers: "do" }, ROWS], [{ ...SITE, id: 5 }, ROWS], [SITE, other],
+      [{ ...SITE, id: "a.b" }, rows("a.b")], [{ ...SITE, id: "a:b" }, rows("a:b")], [{ ...SITE, kind: "Change" }, ROWS], [SITE, rows("n0nce-1", "D".repeat(41))],
+      [{ ...SITE, strings: ["x".repeat(601)] }, ROWS]] as [unknown, typeof ROWS][]) {
+      const { t, id } = await offered(site, r);
+      expect([JSON.stringify(site), t.r.link.siteOffers().length, t.thread().length, typeof id]).toEqual([JSON.stringify(site), 0, 0, "string"]);
+      expect(talkFileProblem(t.store.talk.read())).toBeNull();
+    }
+    // Extra fields of the App's are not carried: only the four parts, as checked.
+    const { t } = await offered({ ...SITE, more: 1 });
+    expect(Object.keys(t.thread()[0].offer!)).toEqual(["kind", "id", "strings", "answers"]);
+  });
+
+  test("an offer the link's records hold that isn't one is left out of his talk and logged; the file never takes it", async () => {
+    const { t, id } = await offered();
+    const good = t.r.link.siteOffers()[0].offer;
+    for (const bad of [{ ...good, id: "a.b" }, { ...good, kind: "Change" }, { ...good, answers: { do: "D".repeat(41) } }, { ...good, strings: [] }]) {
+      (t.site as any).d.link.siteOffers = () => [{ message: id, offer: bad }];
+      await t.site.talkRefresh();
+      expect([t.thread().map((e) => e.offer), talkFileProblem(t.store.talk.read())]).toEqual([[undefined], null]);
+    }
+    expect(t.logs.filter((l) => l.includes("isn't one; left out")).length).toBe(4);
+    (t.site as any).d.link.siteOffers = () => [{ message: id, offer: good }];
+    await t.site.talkRefresh();
+    expect(t.thread()[0].offer).toEqual(good);
+  });
+
+  test("a tap on it closes the card on every device at once; taken, it stays closed; not taken, it is back with why under his answer", async () => {
+    for (const [answers, back] of [[[{ status: "sending", him: "" }], false], [[null, null, { status: "refused", him: "That tap wasn't taken." }], true], [[null, { status: "error", him: "It couldn't be done." }], true]] as [any[], boolean][]) {
+      const { t, d, id } = await offered();
+      const deps = (t.site as any).d;
+      let asked = 0;
+      deps.handTap = async () => { asked++; return answers.length > 1 ? answers.shift() : answers[0]; };
+      deps.link.siteReply = (text: string, to: string, n: string) => t.r.link.siteReply(text, to, n);
+      const offer = (await t.opened(d))[0]!.offer!;
+      const tap = await signTap(d.key, d.id, { kind: offer.kind, id: offer.id, answer: "do" }, offer.strings, new Date(t.r.t.now));
+      const m = await sealMessage(d.box, d.id, t.inbox, { about: null, text: "Do it", tap }, new Date(t.r.t.now).toISOString(), nonce());
+      t.q.push({ kind: "message", message: m, sig: await signWithDevice(d.key, messageBytes(m)) });
+      await t.site.tick();
+      await t.site.talkTick();
+      // While the App hasn't said, and once it took it: no offer on any device, though the card's buttons are still up in Discord.
+      expect([t.r.link.siteOffers().length, t.thread().find((e) => e.id === id)!.offer]).toEqual([1, undefined]);
+      for (let i = 0; i < 3; i++) { t.r.later(2 * ANSWER_WAIT_MS + 1000); await t.site.tick(); await t.site.talkTick(); }
+      const mine = t.thread().find((e) => e.from === "you")!;
+      expect([back, asked >= answers.length, mine.got, !!t.thread().find((e) => e.id === id)!.offer]).toEqual([back, true, true, back]);
+      if (back) expect(t.r.calls.filter((c) => c.body?.message_reference?.message_id === mine.id).map((c) => c.body.content)).toEqual([answers[0].him]);
+    }
+  });
+
+  test("a kept talk file with an offer that isn't one loses that offer only: the thread still loads, with the entry as words", async () => {
+    const { t, id } = await offered();
+    const f = JSON.parse(readFileSync(t.store.talk.path, "utf8"));
+    f.entries[0].offer = { ...f.entries[0].offer, id: "a.b" };
+    writeFileSync(t.store.talk.path, JSON.stringify(f));
+    (t.site as any).d.link.siteOffers = () => [];
+    expect(t.thread().map((e) => [e.id, e.text, e.offer])).toEqual([[id, SITE.strings[0], undefined]]);
+    await t.site.talkRefresh();
+    expect([t.alarms.raised, talkFileProblem(t.store.talk.read())]).toEqual([[], null]);
+  });
+
+  test("a card that comes, and one answered in Discord, changes his talk by itself: no wait for the next poll", async () => {
+    const { t, d, id } = await offered();
+    const card = Number(Object.keys(t.r.state().cards)[0]);
+    await t.r.link.editButtons(card, []);
+    t.site.soon();                                   // what every save of the link's records does (main.ts)
+    await sleep(700);
+    expect(t.thread().map((e) => [e.id, e.offer])).toEqual([[id, undefined]]);
+    expect((await t.opened(d)).map((e) => e?.offer)).toEqual([undefined]);
+    const next = await t.r.link.addCard({ text: "**Change your calendar?** Add Swim", rows: [{ type: 1, components: [btn("Do it", "k:a:n0nce-2"), btn("Not now", "k:d:n0nce-2")] }],
+      kind: "card", ordinary: ["k:a:n0nce-2", "k:d:n0nce-2"], site: { ...SITE, id: "n0nce-2" } });
+    const shown = await t.r.link.show(next, { item: "none" });
+    t.site.soon();
+    await sleep(700);
+    expect(t.thread().map((e) => [e.id, e.offer?.id])).toEqual([[id, undefined], [shown, "n0nce-2"]]);
   });
 });

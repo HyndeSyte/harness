@@ -40,7 +40,7 @@ import {
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
 import { isMoment } from "../surface/shared/calendar";
-import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
 import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
 import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
@@ -95,6 +95,8 @@ export interface Posted { id: string; chat_id: string; user: string; user_id: st
 interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
+// A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
+const tapWaits = (p: Posting | undefined): boolean => !!p?.tap && isPosted(p.posted);
 // The digest of a signed talk envelope, as the posting marker keeps it.
 export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
 // A message that couldn't be delivered is tried again after TALK_RETRY_MS, doubling up to POLL_BACKOFF_MAX_MS, and
@@ -239,9 +241,12 @@ export interface LinkSide {
   siteWords?: (id: string) => Promise<string | null>;
   // The calendar App's words to him, as a reply to his tap's copy, so they join his talk (core.ts siteReply).
   siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
+  // The cards he may answer on his site with a signed tap (core.ts siteOffers).
+  siteOffers?: () => { message: string; offer: Offer }[];
 }
 // A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
 export const TAP_KEEP_MS = 24 * 3600_000;
+export const TAP_NOT_SENDER = "that tap was signed for another device than the one that sent it";
 export const TAP_UNKNOWN = "Your calendar App never said whether that tap went through. Your calendar shows how it is now.";
 export interface SiteDeps {
   link: LinkSide;
@@ -295,7 +300,8 @@ export class SiteAnswers {
     next.seq = old.seq + 1;
     try { this.d.store.saveSite(next); } catch (e) { this.log(`couldn't write site.json: ${String(e).slice(0, 80)}`); }
   }
-  refresh(): void { this.write(); }
+  // A card he can answer there came, or was answered or closed: his talk too, at once.
+  refresh(): void { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.write(); }
   // After a save of the link's records: one write half a second later (several saves, one write).
   soon(): void {
     if (this.soonTimer) return;
@@ -701,6 +707,8 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
+    // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
+    if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
     if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
     // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
     // marked as posting (with its envelope's digest): a crash before Discord answers posts it again, under the same
@@ -803,13 +811,21 @@ export class SiteAnswers {
   // have acted; it says the same of a tap it knows, so asking again never acts twice. `replied` notes that the words are out.
   private async handTap(p: Posted, key: string, since: number, replied: () => void): Promise<boolean> {
     this.failWhy = "the calendar App hasn't said what became of it";
-    const r = await this.d.handTap?.(p.id, p.user_id), said = !!r && tapSettled(r.status, r.him);
+    // The card is answered on every device from here: its offer leaves his talk, and is back only if the tap isn't taken.
+    const t = this.d.store.state().posting?.[key]?.tap?.t, card = t ? `${t.kind}:${t.id}` : "";
+    this.answered.add(card);
+    // An asking that throws is one that got no word: the entry waits and is asked again, never dropped as an error.
+    let r: { status: string; him: string } | null = null;
+    try { r = (await this.d.handTap?.(p.id, p.user_id)) ?? null; }
+    catch (e) { this.log(`the calendar App couldn't be asked about his tap (${String(e).slice(0, 80)}); asked again later`); }
+    const said = !!r && tapSettled(r.status, r.him);
     if (!said && this.d.now() - since < TAP_KEEP_MS) return false;
     if (said && (TAP_WORDS.took as readonly string[]).includes(r!.status)) return true;
     this.failWhy = "why it wasn't taken couldn't be posted";
     try { await this.d.link.siteReply!(said ? r!.him : TAP_UNKNOWN, p.id, key); }
     catch (e) { this.log(`couldn't say what became of his tap (${String(e).slice(0, 80)}); tried again later`); return false; }
     replied();
+    this.answered.delete(card);
     return true;
   }
 
@@ -841,11 +857,14 @@ export class SiteAnswers {
       const tries = s.tries + 1;
       // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
       // says it waits, and the alarm stands).
-      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) {
+      const wait = (): void => {
         st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
         this.d.store.saveState(st);
-        continue;
-      }
+      };
+      // A tap whose copy is in his DM is exempt in its own right, kept in his talk yet or not: it is never said as not
+      // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
+      if (tapWaits(st.posting?.[key])) { wait(); continue; }
+      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
       // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
       st.stuck = stuck;
       st.nonces[key] = now;
@@ -865,7 +884,7 @@ export class SiteAnswers {
     // A tap in his DM waits only for the calendar App's word, and may have been acted on: never said as not delivered.
     let tap = false;
     const st = this.d.store.state();
-    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (st.posting?.[k]?.tap && st.posting[k].kept) tap = true; else long = true; }
+    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
     // again because one of them recovered, and clears once none is. All together fit notice.sh's 160 characters.
     // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
@@ -1083,6 +1102,30 @@ export class SiteAnswers {
   }
 
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
+  // Each open card he may answer here is an entry of Cain's with its offer; once it is answered or closed, only words.
+  private offers(f: TalkFile): void {
+    const open = this.openOffers();
+    this.offered = canonical([...open]);
+    for (const e of f.entries) if (e.offer && !open.has(e.id)) delete e.offer;
+    for (const [id, offer] of open) {
+      const e = f.entries.find((x) => x.id === id);
+      if (e?.from === "cain") e.offer = offer;
+      else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
+    }
+  }
+  private offered: string | undefined;
+  private answered = new Set<string>();   // cards with a tap at the calendar App, or taken (handTap)
+  private openOffers(): Map<string, Offer> {
+    const open = new Map<string, Offer>(), up = new Set<string>();
+    for (const o of this.d.link.siteOffers?.() ?? []) {
+      const offer = offerOf(o.offer);
+      if (!offer) { this.log("a card's offer for his site isn't one; left out"); continue; }
+      up.add(`${offer.kind}:${offer.id}`);
+      if (!this.answered.has(`${offer.kind}:${offer.id}`)) open.set(o.message, offer);
+    }
+    for (const k of this.answered) if (!up.has(k)) this.answered.delete(k);
+    return open;
+  }
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 
   // site.json's talk again: the thread sealed for each listed device whose box key is known. Null until the link has its
@@ -1094,6 +1137,7 @@ export class SiteAnswers {
         if (!k) { this.sealed = null; return; }
         const f = this.thread();
         const n = f.entries.length;
+        this.offers(f);
         pruneTalk(f, this.d.now());
         const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);

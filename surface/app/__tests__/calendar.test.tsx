@@ -1,26 +1,35 @@
 import { QueryClient, QueryClientProvider, dehydrate } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { DEVICE_HEADER, daysProblem, momentOf, sealCalendar, type DayEvent, type DaysAhead } from "../../shared/calendar";
 import { makeBoxPair, rawOf } from "../../shared/talk";
-import { AnsweringProvider, useAnswering, type WebEnv } from "../src/answering";
-import { awayLine, calendarNotice, clash, dayHeading, dayOf, entries, leaveLine, mark, missing, nextOf, times, todayAt } from "../src/calendar";
-import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, type Calendar } from "../src/calendar-live";
-import { BOARD_KEY, persistOptions, type BoardState } from "../src/data";
+import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type Answering, type WebEnv } from "../src/answering";
+import { awayLine, bandsOf, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
+import { CALENDAR_KEY } from "../src/calendar-keep";
+import { CalendarContext, CALENDAR_OFF, fetchParcel, useCalendar, type Calendar } from "../src/calendar-live";
+import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
 import type { StoredDevice } from "../src/device";
-import { makeFixture } from "../src/dev/fixture";
+import { makeDays, makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
-import { makeDays } from "./fixtures/days";
+import { countCrypto, settle } from "./fixtures/settle";
 
 // His calendar on the site: what a parcel becomes on the page and on Home, what each fault says, and that this
 // device keeps only the sealed copy, takes only a newer one, and drops it when it is removed.
 const mockPush = jest.fn();
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }), usePathname: () => "/days", Redirect: () => null }));
+let mockParams: Record<string, string | undefined> = {};
+const mockRouter = { push: mockPush, setParams: (p: object) => void Object.assign(mockParams, p) };
+jest.mock("expo-router", () => ({ useRouter: () => mockRouter, useLocalSearchParams: () => mockParams, usePathname: () => "/days", Redirect: () => null }));
+let mockWidth = 390;
+Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => mockWidth });
 let mockState: BoardState;
-jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockState.now }));
+const mockNow = jest.fn(() => mockState.now);
+jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => mockState, useNow: () => mockNow() }));
 
 import Days from "../src/app/days";
+import Home from "../src/app/index";
 import { FontScale } from "../src/components/Text";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
@@ -40,10 +49,15 @@ const page = (el: ReactElement) => (
 );
 const show = (days: DaysAhead | null, over: Partial<Calendar> = {}, at = now, el = <Days />) => {
   setBoard(at);
+  act(() => void window.dispatchEvent(new Event("resize")));
   return render(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "none", days, ...over }}>{page(el)}</CalendarContext.Provider>);
 };
 beforeEach(() => {
+  mockWidth = 390;
+  window.dispatchEvent(new Event("resize"));
+  window.location.hash = "";
   mockPush.mockClear();
+  mockParams = {};
 });
 
 const at = (day: number, h: number, m = 0) => momentOf(new Date(2027, 0, day, h, m).getTime());
@@ -54,6 +68,9 @@ const daysOf = (events: DayEvent[], over: Partial<DaysAhead> = {}): DaysAhead =>
   expect(daysProblem(d)).toBeNull();
   return d;
 };
+
+// Each line as a screen reader has it: a button's label, or the text of one that opens nothing.
+const lines = () => screen.getAllByTestId(/^event-/).map((n) => n.getAttribute("aria-label") ?? within(n).getByTestId("spoken").textContent!);
 
 describe("a parcel as days", () => {
   test("a drive folds into its event, there and back; one whose event isn't here keeps its own line", () => {
@@ -69,6 +86,66 @@ describe("a parcel as days", () => {
   test("an all-day event is on each day it names and no other; one past midnight is on both; one ending at midnight on one", () => {
     const d = daysOf([ev("trip", "2027-01-06", "2027-01-08", { c: "family" }), ev("night", at(5, 22), at(6, 2)), ev("late", at(6, 22), at(7, 0))]);
     expect([5, 6, 7, 8].map((n) => dayOf(d, entries(d), `2027-01-0${n}`)!.list.map((e) => e.k))).toEqual([["night"], ["trip", "night", "late"], ["trip"], []]);
+  });
+
+  test("something that lasts days says which day this is", () => {
+    const d = daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" }), ev("one", "2027-01-05", "2027-01-06")]);
+    const day = dayOf(d, entries(d), "2027-01-05")!;
+    expect(day.list.map((e) => dayCount(e, day))).toEqual(["Day 2 of 4", null]);
+    expect(times(day.list[0], day)[0]).toBe("All day");
+  });
+
+  test("an all-day event ends the day before its end: one day is never two, over the clocks changing and a year's end too", () => {
+    // Each day that lists it, and what it says there. Home is New York, whose clocks change on March 14 and November 7.
+    const days = (s: string, e: string, from = plusDays(s, -2)) => {
+      const d: DaysAhead = { ...daysOf([], { tz: "America/New_York" }), events: [ev("t", s, e)], from, to: plusDays(from, 12) };
+      return Array.from({ length: 13 }, (_, n) => dayOf(d, entries(d), plusDays(from, n))!).flatMap((x) => (x.list.length ? [`${x.day.slice(5)} ${dayCount(x.list[0], x)}`] : []));
+    };
+    const one = ["2027-01-05", "2027-03-13", "2027-03-14", "2027-11-06", "2027-11-07", "2026-12-31"];
+    expect(one.map((s) => days(s, plusDays(s, 1)))).toEqual(one.map((s) => [`${s.slice(5)} null`]));
+    expect(days("2027-01-06", "2027-01-08")).toEqual(["01-06 Day 1 of 2", "01-07 Day 2 of 2"]);
+    expect(days("2027-03-13", "2027-03-16")).toEqual(["03-13 Day 1 of 3", "03-14 Day 2 of 3", "03-15 Day 3 of 3"]);
+    expect(days("2027-11-06", "2027-11-09")).toEqual(["11-06 Day 1 of 3", "11-07 Day 2 of 3", "11-08 Day 3 of 3"]);
+    expect(days("2026-12-30", "2027-01-02", "2026-12-31")).toEqual(["12-31 Day 2 of 3", "01-01 Day 3 of 3"]);
+  });
+
+  test("a mark counts only as true itself, and free only on his own calendar", () => {
+    const his = (over: object) => entries({ ...daysOf([]), events: [ev("a", at(5, 10), at(5, 11), over)] })[0].his;
+    expect([{}, { f: true }, { f: "no" }, { f: 1 }].map(his)).toEqual([true, false, true, true]);
+    expect([{}, { h: true }, { h: "false" }, { h: 1 }, { h: true, f: true }].map((o) => his({ c: "family", ...o }))).toEqual([false, true, false, false, true]);
+    expect(["drive", "school"].map((c) => his({ c, f: true }))).toEqual([true, true]);
+  });
+
+  // Every calendar read whole and lately, work with a time in it or none.
+  const all = { read: { me: made, family: made, work: made } };
+  const week = (d: DaysAhead, at = now) => weekOf(d, entries(d), todayAt(d, at), at);
+
+  test("the week's title counts events, never work, and is plain only when every calendar was read whole and lately", () => {
+    const say = (d: DaysAhead, at = now) => weekHeading(week(d, at), false);
+    const work = { ...all, work: [[at(6, 9), at(6, 10)]] as [string, string][] };
+    const two = [ev("a", at(5, 9), at(5, 10)), ev("t", "2027-01-06", "2027-01-08")];
+    expect(say(daysOf(two, work))).toBe("Two things this week");
+    expect(say(daysOf([], work))).toBe("Only work this week");
+    expect(say(daysOf([], all))).toBe("Nothing on your calendar this week");
+    // Work missing, work old, Family not read: each says no more than it knows, and never "only".
+    expect(say(daysOf(two))).toBe("Two things here this week");
+    expect(say(daysOf([]))).not.toBe("Nothing on your calendar this week");
+    expect(say(daysOf([], { read: { ...all.read, work: at(5, 1) } }))).not.toBe("Nothing on your calendar this week");
+    expect(say(daysOf([], { ...work, read: { ...all.read, family: null } }))).toBe("Some of this week may be missing");
+    // Busy is by what is his to be at: a day full of Family's own, or of things marked free, isn't his busy day.
+    const five = (o: Partial<DayEvent>) => daysOf([1, 2, 3, 4, 5].map((n) => ev(`e${n}`, at(8, 8 + n), at(8, 9 + n), o)), all);
+    expect([five({}), five({ c: "family", h: true }), five({ c: "family" }), five({ f: true })].map((d) => say(d))).toEqual(["Busy Friday", "Busy Friday", "Five things this week", "Five things this week"]);
+    // A week the copy doesn't reach the end of says how far it goes, whatever is in it.
+    const short = { to: "2027-01-07" };
+    expect([daysOf(two, { ...work, ...short }), daysOf([], { ...all, ...short }), daysOf([], { ...work, ...short }), daysOf([], { ...all, to: "2027-01-10" })].map((d) => say(d))).toEqual([
+      "Two things through Thursday", "Nothing on your calendar through Thursday", "Only work through Thursday", "Nothing on your calendar through Sunday",
+    ]);
+    // What was read is asked of every day, not the first.
+    const later = week(daysOf([], work)).map((d, n) => (n < 6 ? d : { ...d, read: { ...d.read, family: false } }));
+    expect(weekHeading(later, false)).toBe("Some of this week may be missing");
+    expect(weekHeading(later.map((d) => ({ ...d, list: [] })), false)).toBe("Nothing on your own calendar or your work calendar this week");
+    // Only as long as it holds.
+    expect(week(daysOf([], { ...work, to: "2027-01-07" })).map(workLine)).toEqual([null, "Work from 9:00 AM to 10:00 AM", null]);
   });
 
   test("no day outside the parcel is ever made, so it is never drawn as empty", () => {
@@ -103,9 +180,29 @@ describe("a parcel as days", () => {
     const d = daysOf(events, over);
     return dayOf(d, entries(d), "2027-01-05")!;
   };
+  test("work over a whole day at home is only a blocked calendar, over the clocks changing too; the hours on either side stay work", () => {
+    // What each day has of it. Home is New York, five hours behind this clock in winter and four in summer.
+    const says = (from: string, ...work: [string, string][]) => {
+      const d = { ...daysOf([], { tz: "America/New_York" }), from, to: plusDays(from, 4), work };
+      return [0, 1, 2, 3, 4].map((n) => dayOf(d, entries(d), plusDays(from, n))!).map((x) => x.blocked ?? x.list.map((e) => `${e.title}, ${(e.to - e.from) / 3_600_000}h`).join(" + "));
+    };
+    const block = "Work calendar blocked";
+    expect(says("2027-01-05", ["2027-01-06T05:00:00Z", "2027-01-07T05:00:00Z"])).toEqual(["", block, "", "", ""]);
+    // The clocks go forward on March 14 and back on November 7.
+    expect(says("2027-03-13", ["2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z"])).toEqual(["", block, "", "", ""]);
+    expect(says("2027-11-06", ["2027-11-07T04:00:00Z", "2027-11-08T05:00:00Z"])).toEqual(["", block, "", "", ""]);
+    // An hour short of that day is work, not a blocked day.
+    expect(says("2027-11-06", ["2027-11-07T04:00:00Z", "2027-11-08T04:00:00Z"])).toEqual(["", "Work, 24h", "", "", ""]);
+    // Several days, sent as one or as pieces that touch; and a day and a bit at both ends.
+    expect(says("2027-01-05", ["2027-01-06T05:00:00Z", "2027-01-07T05:00:00Z"], ["2027-01-07T05:00:00Z", "2027-01-09T05:00:00Z"])).toEqual(["", block, block, block, ""]);
+    expect(says("2027-01-05", ["2027-01-05T22:00:00Z", "2027-01-07T17:00:00Z"])).toEqual(["Work, 7h", block, "Work, 12h", "", ""]);
+    // Over midnight without a whole day in it: one stretch on both days, as it was.
+    expect(says("2027-01-05", ["2027-01-05T22:00:00Z", "2027-01-06T17:00:00Z"])).toEqual(["Work, 19h", "Work, 19h", "", "", ""]);
+  });
+
   test("a time says its half of the day, and an end says it only when it changes", () => {
     const day = one([ev("trip", "2027-01-04", "2027-01-07"), ev("a", at(4, 23), at(5, 1)), ev("b", at(5, 9), at(5, 9)), ev("c", at(5, 10, 30), at(5, 11, 15)), ev("d", at(5, 11), at(5, 13)), ev("e", at(5, 22), at(6, 1))]);
-    expect(day.list.map((e) => times(e, day))).toEqual([["All day", null], ["Until 1:00 AM", null], ["9:00 AM", null], ["10:30 AM", "to 11:15"], ["11:00 AM", "to 1:00 PM"], ["10:00 PM", "to 1:00 AM"]]);
+    expect(day.list.map((e) => times(e, day))).toEqual([["All day", null], ["Until 1:00 AM", null], ["9:00 AM", null], ["10:30 AM", "to 11:15"], ["11:00 AM", "to 1:00 PM"], ["10:00 PM", "to 1:00 AM, Jan 6"]]);
     // One that lasts a day or more ends on a date, and one the sender couldn't show has no time to say.
     const odd = one([ev("long", at(5, 15), at(7, 11)), ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" })]);
     expect(odd.list.map((e) => times(e, odd))).toEqual([["Time not known", null], ["3:00 PM", "to 11:00 AM, Jan 7"]]);
@@ -134,7 +231,42 @@ describe("a parcel as days", () => {
     ];
     const day = one(events);
     expect(day.list.map((e) => [e.title, e.his, clash(e, day)])).toEqual([["School drop-off", true, null], ["School", false, null], ["Dentist", true, null], ["School pickup", true, null]]);
-    expect([[7, 50], [10, 5], [14, 20], [15, 30]].map(([h, m]) => dayHeading(day, "today", new Date(2027, 0, 5, h, m)))).toEqual(["School drop-off until 8:15 AM", "Next here: Dentist at 11:00 AM", "Next here: School pickup at 2:45 PM", "Nothing else on your own calendar or Family today"]);
+    expect([[7, 50], [10, 5], [14, 20], [15, 30]].map(([h, m]) => dayHeading(day, "today", new Date(2027, 0, 5, h, m)))).toEqual(["Next here: School drop-off at 8:00 AM", "Next here: Dentist at 11:00 AM", "Next here: School pickup at 3:00 PM", "Nothing else on your own calendar or Family today"]);
+  });
+
+  test("a school run's time is the bell and its start is when to leave; with no school day to tell the bell, it is the run's own", () => {
+    const run = (s: string, e: string, over: Partial<DayEvent> = {}) => {
+      const d = daysOf([ev("school", at(5, 8), at(5, 15), { t: "School", c: "family" }), ev("run", s, e, { c: "school", o: "school", ...over })]);
+      const day = dayOf(d, entries(d), "2027-01-05")!;
+      const x = day.list.find((e) => e.k === "run")!;
+      return [...times(x, day), leaveLine(x, now, day)];
+    };
+    expect(run(at(5, 14, 45), at(5, 15, 15))).toEqual(["3:00 PM", "to 3:15", "Leave by 2:45 PM"]);
+    // Straight on from the school: the run ends at the bell.
+    expect(run(at(5, 14, 45), at(5, 15))).toEqual(["3:00 PM", null, "Leave by 2:45 PM"]);
+    expect(run(at(5, 14, 45), at(5, 15, 15), { o: undefined })).toEqual(["2:45 PM", "to 3:15", null]);
+    expect(run(at(5, 10), at(5, 10, 30))).toEqual(["10:00 AM", "to 10:30", null]);
+    const d = daysOf([ev("school", at(5, 8), at(5, 15), { t: "School", c: "family" }), ev("run", at(5, 7, 45), at(5, 8, 15), { c: "school", o: "school" })]);
+    expect(entries(d).find((e) => e.k === "run")).toMatchObject({ from: Date.parse(at(5, 8)), to: Date.parse(at(5, 8, 15)), leave: Date.parse(at(5, 7, 45)) });
+  });
+
+  test("a drive to a school run that starts earlier keeps its time; a run that holds both bells is told by neither", () => {
+    const run = (school: [string, string], over: DayEvent[] = []) => {
+      const d = daysOf([ev("school", ...school, { t: "School", c: "family" }), ev("run", at(5, 7, 45), at(5, 8, 15), { c: "school", o: "school" }), ...over]);
+      return entries(d).find((e) => e.k === "run")!;
+    };
+    const day: [string, string] = [at(5, 8), at(5, 15)];
+    expect(run(day, [ev("early", at(5, 7, 20), at(5, 7, 45), { c: "drive", o: "run" })])).toMatchObject({ from: Date.parse(at(5, 8)), leave: Date.parse(at(5, 7, 20)) });
+    expect(run(day)).toMatchObject({ from: Date.parse(at(5, 8)), leave: Date.parse(at(5, 7, 45)) });
+    expect(run([at(5, 7, 50), at(5, 8, 10)])).toMatchObject({ from: Date.parse(at(5, 7, 45)), leave: null });
+  });
+
+  test("an end on another date than its start says so, in the line and in the title", () => {
+    const d = daysOf([ev("late", at(5, 21), at(6, 1), { t: "Party" })]);
+    const [five, six] = ["2027-01-05", "2027-01-06"].map((k) => dayOf(d, entries(d), k)!);
+    expect([times(five.list[0], five), times(six.list[0], six)]).toEqual([["9:00 PM", "to 1:00 AM, Jan 6"], ["Until 1:00 AM", null]]);
+    expect(dayHeading(five, "today", new Date(2027, 0, 5, 22, 0))).toBe("Party until 1:00 AM, Jan 6");
+    expect(dayHeading(six, "today", new Date(2027, 0, 6, 0, 30))).toBe("Party until 1:00 AM");
   });
 
   test("what he leaves for tonight is on tonight's day, whatever day it starts on", () => {
@@ -163,6 +295,152 @@ describe("a parcel as days", () => {
   });
 });
 
+describe("Home's row", () => {
+  const events = [
+    ev("dentist", at(5, 10, 30), at(5, 11), { t: "Dentist" }), ev("there", at(5, 10, 5), at(5, 10, 30), { c: "drive", o: "dentist" }), ev("call", at(5, 10, 45), at(5, 11, 30), { t: "Call" }),
+    ev("hers", at(5, 14), at(5, 15), { t: "Her lunch", c: "family" }), ev("choir", at(5, 19), at(5, 20), { t: "Choir" }), ev("flight", at(6, 6), at(6, 8), { t: "Flight" }), ev("ride", at(6, 4), at(6, 6), { c: "drive", o: "flight" }),
+  ];
+  const say = (h: number, m = 0, d = daysOf(events)) => {
+    const n = at(5, h, m);
+    return homeRow({ state: "open", reason: null, offline: false, days: { ...d, made: n, read: { me: n, family: n, work: d.read.work && n } } }, new Date(2027, 0, 5, h, m));
+  };
+  test("the page's own title, when to leave, what else is there, and its age", () => {
+    expect(say(9)).toEqual({ title: "Next here: Dentist at 10:30 AM", strong: "Leave by 10:05 AM", line: "Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. Work times aren't here yet. As of 9:00 AM." });
+    expect(say(10, 10)!.strong).toBe("Time to leave was 10:05 AM");
+    expect(say(10, 40)).toEqual({ title: "Dentist until 11:00 AM", strong: null, line: "Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. Work times aren't here yet. As of 10:40 AM." });
+    expect(say(12)).toEqual({ title: "Next here: Choir at 7:00 PM", strong: null, line: "1 more listed. Work times aren't here yet. As of 12:00 PM." });
+  });
+  test("with nothing left it says of which calendars, and tomorrow's first with its drive beside it", () => {
+    expect(say(21)).toEqual({ title: "Nothing else on your own calendar or Family today", strong: null, line: "Tomorrow, next here: Flight at 6:00 AM. Leave by 4:00 AM. Work times aren't here yet. As of 9:00 PM." });
+    expect(say(9, 0, daysOf([]))).toEqual({ title: "Nothing on your own calendar or Family today", strong: null, line: "Work times aren't here yet. As of 9:00 AM." });
+    expect(say(9, 0, daysOf([ev("trip", "2027-01-04", "2027-01-08", { t: "Lake trip" })]))!.title).toBe("All day: Lake trip");
+    expect(say(9, 0, daysOf([], { read: { me: made, family: made, work: made }, work: [[at(5, 9, 30), at(5, 17)]] }))!.title).toBe("Work at 9:30 AM");
+  });
+  test("with a calendar unread the row claims no more than the page: work missing, work stale, Family not read whole", () => {
+    const row = (events: DayEvent[], read: Partial<DaysAhead["read"]>) => homeRow({ state: "open", reason: null, offline: false, days: daysOf(events, { read: { me: made, family: made, work: made, ...read } }) }, now)!;
+    const old = at(5, 1);
+    expect([row([], {}), row([], { work: null }), row([], { work: old }), row([], { family: null }), row([], { me: null, family: old, work: null })].map((r) => [r.title, r.line])).toEqual([
+      ["Nothing on your calendar today", "As of 8:59 AM."],
+      ["Nothing on your own calendar or Family today", "Work times aren't here yet. As of 8:59 AM."],
+      ["Nothing on your own calendar or Family today", "Some work times may be missing. As of 8:59 AM."],
+      ["Nothing on your own calendar or your work calendar today", "Some of Family may be missing. As of 8:59 AM."],
+      ["Some of today may be missing", "Some of your own calendar may be missing. Some of Family may be missing. Work times aren't here yet. As of 8:59 AM."],
+    ]);
+    // With something named its title says next only of what is here; his own and Family are still said when they may be short.
+    expect(row([ev("a", at(5, 10), at(5, 11))], {}).title).toBe("Thing a at 10:00 AM");
+    for (const read of [{ work: null }, { work: old }, { family: null }]) {
+      const r = row([ev("a", at(5, 10), at(5, 11)), ev("b", at(5, 12), at(5, 13))], read);
+      expect([r.title, /next|only|then|nothing|free/i.test(r.line), r.line.includes("Family may be missing")]).toEqual(["Next here: Thing a at 10:00 AM", false, "family" in read]);
+    }
+  });
+  test("a Family event he goes to is his; one marked free is only listed, on the page and on Home, unless he drives to it", () => {
+    const all = { read: { me: made, family: made, work: made } };
+    const go = ev("game", at(5, 18), at(5, 20), { t: "Game", c: "family", h: true });
+    const note = ev("note", at(5, 17), at(5, 19), { t: "Put bins out", f: true });
+    const say = (events: DayEvent[], over: Partial<DaysAhead> = all) => {
+      const d = daysOf(events, over);
+      const day = dayOf(d, entries(d), "2027-01-05", now)!;
+      const row = homeRow({ state: "open", reason: null, offline: false, days: d }, now)!;
+      return [dayHeading(day, "today", now), row.title, row.line.replace(" As of 8:59 AM.", "").replace("As of 8:59 AM.", "")];
+    };
+    // Going to it: the heading, next, and it can clash. It keeps its Family tag.
+    expect(say([go, ev("choir", at(5, 19), at(5, 21), { t: "Choir" })])).toEqual(["Game at 6:00 PM", "Game at 6:00 PM", "Also Choir at 7:00 PM. Starts before Game ends."]);
+    expect(entries(daysOf([go]))[0]).toMatchObject({ his: true, family: true });
+    expect(say([{ ...go, h: undefined }])[0]).toBe("Only Family events left today");
+    // Marked free: listed, never the title, next, "Also", "Tomorrow" or a clash.
+    expect(say([note, go])).toEqual(["Game at 6:00 PM", "Game at 6:00 PM", "1 more listed."]);
+    expect(say([note])).toEqual(["Nothing to be at on your calendar today", "Nothing to be at on your calendar today", ""]);
+    expect(say([note], {})[0]).toBe("Nothing to be at on your own calendar or Family today");
+    expect(say([{ ...note, s: at(6, 8), e: at(6, 9) }, ev("pt", at(6, 10), at(6, 11), { t: "PT" })])[2]).toBe("Tomorrow: PT at 10:00 AM.");
+    // All day: no title of its own, and Family's are still the only ones; one with a time is left too, so then they aren't.
+    const day = ev("cards", "2027-01-05", "2027-01-06", { t: "Post the cards", f: true });
+    expect([say([day])[0], say([day, { ...go, h: undefined }])[0], say([note, { ...go, h: undefined }])[0]]).toEqual(["Nothing to be at on your calendar today", "Only Family events left today", "Family events left today"]);
+    expect(say([day, ev("trip", "2027-01-05", "2027-01-06", { t: "Lake trip" })])[0]).toBe("All day: Lake trip");
+    // He has to leave for it, so it is his after all.
+    expect(say([note, ev("d", at(5, 16, 30), at(5, 17), { c: "drive", o: "note" })])[0]).toBe("Put bins out at 5:00 PM");
+  });
+  test("with something next, work that is missing or old is still said, and all read says nothing of it", () => {
+    const line = (work: string | null) => homeRow({ state: "open", reason: null, offline: false, days: daysOf([ev("a", at(5, 10), at(5, 11))], { read: { me: made, family: made, work } }) }, now)!.line;
+    expect([null, at(5, 1), made].map(line)).toEqual(["Work times aren't here yet. As of 8:59 AM.", "Some work times may be missing. As of 8:59 AM.", "As of 8:59 AM."]);
+  });
+  test("tomorrow's first is said plainly only when every calendar was read whole and lately", () => {
+    const line = (read: Partial<DaysAhead["read"]>) => homeRow({ state: "open", reason: null, offline: false, days: daysOf([ev("pt", at(6, 8), at(6, 9), { t: "PT" })], { read: { me: made, family: made, work: made, ...read } }) }, now)!.line;
+    const old = at(5, 1);
+    expect(line({})).toBe("Tomorrow: PT at 8:00 AM. As of 8:59 AM.");
+    for (const read of [{ family: null }, { family: old }, { work: null }, { work: old }, { me: old }]) expect(line(read)).toMatch(/^Tomorrow, next here: PT at 8:00 AM\. Some|^Tomorrow, next here: PT at 8:00 AM\. Work/);
+  });
+  test("one date rule, tomorrow's first included: ahead of home, behind it and at home", () => {
+    const row = (t: Date, tz: string, s: Date) => {
+      const m = momentOf(t.getTime() - 60_000);
+      return homeRow({ state: "open", reason: null, offline: false, days: daysOf([ev("x", momentOf(s.getTime()), momentOf(s.getTime() + 1_800_000), { t: "Dinner" })], { tz, made: m, read: { me: m, family: m, work: m } }) }, t)!.line;
+    };
+    // This device (UTC) is ahead of New York: 3 AM on the 6th here is the 5th at home, and home's tomorrow is today here.
+    const late6 = new Date(2027, 0, 6, 3, 0);
+    expect(row(late6, "America/New_York", new Date(2027, 0, 6, 10, 0))).toBe("Wednesday, January 6, home time: Dinner at 10:00 AM. As of 2:59 AM.");
+    expect(row(late6, "America/New_York", new Date(2027, 0, 7, 1, 0))).toBe("Wednesday, January 6, home time: Dinner at 1:00 AM, Jan 7. As of 2:59 AM.");
+    // The same date in both places, six hours of it still to come at home: tomorrow's carries its own here too.
+    expect(row(new Date(2027, 0, 5, 10, 0), "America/New_York", new Date(2027, 0, 6, 19, 0))).toBe("Wednesday, January 6, home time: Dinner at 7:00 PM, Jan 6. As of 9:59 AM.");
+    // Behind Tokyo: 5 PM on the 5th here is the 6th at home, and home's tomorrow, the 7th, starts here on the 6th.
+    const five = new Date(2027, 0, 5, 17, 0);
+    expect(row(five, "Asia/Tokyo", new Date(2027, 0, 6, 20, 0))).toBe("Thursday, January 7, home time: Dinner at 8:00 PM, Jan 6. As of 4:59 PM.");
+    expect(row(five, "Asia/Tokyo", new Date(2027, 0, 7, 10, 0))).toBe("Thursday, January 7, home time: Dinner at 10:00 AM, Jan 7. As of 4:59 PM.");
+    // At home "Tomorrow" is the date, so its time needs none.
+    expect(row(new Date(2027, 0, 5, 9, 0), "UTC", new Date(2027, 0, 6, 19, 0))).toBe("Tomorrow: Dinner at 7:00 PM. As of 8:59 AM.");
+  });
+  test("Home says a device is added only when home's list has it, and to add it only when the page has the card for that", () => {
+    const line = (state: Calendar["state"], over: Partial<Answering>) => {
+      cleanup();
+      setBoard(now);
+      render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, ...over }}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state }}>{page(<Home />)}</CalendarContext.Provider></AnsweringContext.Provider>);
+      return text("calendar-row").replace("Your calendar", "");
+    };
+    expect([line("add", { phase: "none" }), line("add", { phase: "busy" })]).toEqual(Array(2).fill("Add this device to see it here."));
+    expect(line("add", { phase: "ready" })).toBe("This device is added.");
+    expect(line("add", { phase: "waiting", enrollment: "home" })).toBe("Finish adding this device to see it here.");
+    expect([line("add", { phase: "waiting" }), line("add", { phase: "loading" })]).toEqual(Array(2).fill("Your calendar shows on devices you've added."));
+    expect(line("add", { phase: "off" })).toBe("This browser can't open it. It shows on devices you've added.");
+    const off = "This device was removed, so your calendar isn't kept on it.";
+    expect([line("removed", { phase: "none", note: "removed" }), line("removed", { phase: "ready" }), line("removed", { phase: "loading" })]).toEqual([`${off} Add it again to see it here.`, off, off]);
+  });
+  test("away from home it says no today or tomorrow", () => {
+    const t = new Date("2027-01-06T03:00:00Z");
+    const m = momentOf(t.getTime() - 60_000);
+    const d = daysOf([ev("dinner", "2027-01-06T10:00:00Z", "2027-01-06T11:00:00Z", { t: "Dinner" })], { tz: "America/New_York", made: m, read: { me: m, family: m, work: m } });
+    expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Nothing on your calendar on Tuesday, January 5, home time", strong: null, line: "Wednesday, January 6, home time: Dinner at 10:00 AM. As of 2:59 AM." });
+  });
+  test("away from home a time that isn't on this device's today carries its date, and one that is doesn't", () => {
+    // 5 PM here on the 5th is already the 6th at home.
+    const t = new Date(2027, 0, 5, 17, 0);
+    const m = momentOf(t.getTime() - 60_000);
+    const d = daysOf([ev("din", at(5, 19), at(5, 21), { t: "Dinner" }), ev("pt", at(6, 8), at(6, 9), { t: "PT" }), ev("go", at(6, 7, 30), at(6, 8), { c: "drive", o: "pt" })], { tz: "Asia/Tokyo", made: m, read: { me: m, family: m, work: m } });
+    expect(homeRow({ state: "open", reason: null, offline: false, days: d }, t)).toEqual({ title: "Dinner at 7:00 PM", strong: null, line: "Also PT at 8:00 AM, Jan 6. Leave by 7:30 AM, Jan 6. As of 4:59 PM." });
+  });
+  test("past an hour old, or with today not in it, it names nothing and says so", () => {
+    const row = (now: Date, over = {}) => homeRow({ state: "open", reason: null, offline: false, days: daysOf(events, over) }, now);
+    expect(row(new Date(2027, 0, 5, 10, 0))).toEqual({ title: "Your calendar", strong: null, line: "As of 8:59 AM. Changes since may be missing." });
+    expect(row(new Date(2027, 0, 6, 10, 0), { to: "2027-01-06" })!.line).toBe("As of yesterday at 8:59 AM. It may be wrong about today.");
+    expect(row(new Date(2027, 0, 9, 10, 0), { to: "2027-01-06" })!.title).toBe("Your calendar");
+  });
+  test("it opens the calendar, and with none here says why", () => {
+    show(daysOf(events), {}, now, <Home />);
+    expect(label("calendar-row")).toBe("Calendar. Next here: Dentist at 10:30 AM. Leave by 10:05 AM. Also Call at 10:45 AM. Starts before Dentist ends. 2 more listed. Work times aren't here yet. As of 8:59 AM.");
+    tap("calendar-row");
+    expect(mockPush).toHaveBeenCalledWith("/days");
+    for (const [state, reason, says] of [
+      ["off", null, null], ["opening", null, null],
+      ["none", "signin", "Your calendarYour sign-in ran out."],
+      ["none", "fault", "Your calendarSomething went wrong getting your calendar. It's tried again every few minutes."],
+      ["none", "slow", "Your calendarThe site is taking too long to answer. It's tried again every few minutes."],
+      ["nokey", null, "Your calendarThis device couldn't make the key that opens your calendar. It tries again each time the site opens."],
+      ["stopped", null, "Your calendarThe site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself."],
+    ] as const) {
+      cleanup();
+      show(null, { state, reason }, now, <Home />);
+      expect(screen.queryByTestId("calendar-row")?.textContent ?? null).toBe(says);
+    }
+  });
+});
+
 describe("the page", () => {
   test("today: what is over is folded, the next is raised, Family is the only pill, and no work times is said once", () => {
     show(makeDays(now));
@@ -180,13 +458,443 @@ describe("the page", () => {
     expect([text("sec-today"), text("sec-tomorrow")]).toEqual(["Today", "Tomorrow"]);
   });
 
+  test("where a device isn't added the page always says something: the card, or a line whenever the card isn't shown", () => {
+    const at = (state: Calendar["state"], over: Partial<Answering>) => {
+      cleanup();
+      setBoard(now);
+      render(<AnsweringContext.Provider value={{ ...ANSWERING_OFF, ...over }}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state }}>{page(<Days />)}</CalendarContext.Provider></AnsweringContext.Provider>);
+      return [!!screen.queryByTestId("calendar-setup"), screen.queryByTestId("why")?.textContent ?? null];
+    };
+    expect(at("add", { phase: "none" })).toEqual([true, null]);
+    expect(at("add", { phase: "busy" })).toEqual([true, null]);
+    expect(at("add", { phase: "waiting", enrollment: "home" })).toEqual([true, null]);
+    expect(at("add", { phase: "ready" })).toEqual([false, "This device is added."]);
+    for (const over of [{ phase: "waiting" }, { phase: "loading" }] as const) expect(at("add", over)).toEqual([false, "Your calendar shows on devices you've added."]);
+    expect(at("add", { phase: "off" })).toEqual([false, "This browser can't open it. It shows on devices you've added."]);
+    expect(at("removed", { phase: "none", note: "removed" })).toEqual([true, "This device was removed, so your calendar isn't kept on it."]);
+  });
+
   test("a screen reader hears each line once and whole", () => {
     show(makeDays(now));
-    const said = screen.getAllByTestId("spoken").map((n) => n.textContent);
+    const said = screen.getAllByTestId(/^event-/).map((n) => n.getAttribute("aria-label"));
     expect(said).toContain("Next here. 10:30 AM to 11:15, Dentist. Leave by 10:05 AM. Mill House Dental, 12 Mill Lane, Appleford");
     expect(said).toContain("3:15 PM to 3:45, Pickup. Family. Maple School");
     // Everything else in a line is hidden from it.
-    for (const row of screen.getAllByTestId(/^event-/)) for (const el of [...row.children].slice(1)) expect(el.getAttribute("aria-hidden")).toBe("true");
+    for (const row of screen.getAllByTestId(/^event-/)) for (const el of row.querySelectorAll("*")) if ([...el.childNodes].some((n) => n.nodeType === 3)) expect(el.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  test("the week: each day one control, a full one cut with its count, an empty one said; a day opens and comes back", () => {
+    show(makeDays(now));
+    expect(screen.getAllByRole("tab").map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Today", "true"], ["Week", "false"], ["5 weeks", "false"]]);
+    tap("view-week");
+    expect(screen.getByTestId("view-week").getAttribute("aria-selected")).toBe("true");
+    expect([text("heading"), text("sub")]).toEqual(["Busy Friday", "January 5 to 11 · as of 8:56 AM"]);
+    expect(screen.getAllByTestId(/^day-\d+$/)).toHaveLength(7);
+    expect(text("day-8")).toContain("7 more");
+    // Work isn't in this copy, so an empty day says only what is here.
+    expect(label("day-9")).toBe("Saturday, January 9. Nothing here");
+    expect(label("day-6")).toContain("Wednesday, January 6. Two things. ");
+    tap("day-8");
+    expect(text("heading")).toBe("Friday, January 8");
+    expect(document.activeElement).toBe(screen.getByTestId("all-week"));
+    expect(screen.getAllByTestId(/^event-/)).toHaveLength(10);
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("day-8"));
+  });
+
+  test("a day in the week says its work in one line and that things overlap; an old copy's week is titled by its age and claims nothing", () => {
+    const read = { me: made, family: made, work: made };
+    const d = daysOf([ev("a", at(6, 9), at(6, 10)), ev("b", at(6, 9, 30), at(6, 11))], { read, work: [[at(6, 13), at(6, 14)], [at(6, 15), at(6, 17)], [at(7, 9), at(7, 12)]] });
+    show(d);
+    tap("view-week");
+    expect(text("heading")).toBe("Two things this week");
+    expect(text("day-6")).toMatch(/Some overlap.*Work, two times from\u00a01:00\u00a0PM\u00a0to\u00a05:00\u00a0PM$/);
+    expect(text("day-7")).toBe("Thu7Work from\u00a09:00\u00a0AM\u00a0to\u00a012:00\u00a0PM");
+    expect(label("day-8")).toBe("Friday, January 8. Nothing");
+    // The day opened counts as the week did: its events, not its work.
+    tap("day-6");
+    expect([text("heading"), text("sub")]).toEqual(["Wednesday, January 6", "Two things · as of 8:59 AM"]);
+    cleanup();
+    show(d, {}, new Date(now.getTime() + 2 * 3_600_000));
+    tap("view-week");
+    expect(text("heading")).toBe("Your calendar, as of 8:59 AM");
+    expect(label("day-8")).toBe("Friday, January 8. Nothing in this copy");
+  });
+
+  test("a day his work calendar is blocked is never Work or a thing he has on: on the day, the week, the five weeks and Home", () => {
+    const [read, says] = [{ me: made, family: made, work: made }, "Work calendar blocked"];
+    const none = "Nothing on your own calendar or Family";
+    const only = daysOf([], { read, work: [[at(5, 0), at(7, 0)]] });
+    show(only);
+    expect(text("heading")).toBe(`${none} today`);
+    // Nothing on, and that line under it, on both days.
+    expect(text("days")).toContain(`Today${none} today.${says}Tomorrow${none} tomorrow.${says}`);
+    expect([screen.queryAllByTestId(/^event-/), /Work all day|All day/.test(text("days")!)]).toEqual([[], false]);
+    tap("view-week");
+    expect([text("heading"), text("day-6"), label("day-6")]).toEqual([`${none} this week`, `Wed6Nothing${says}`, `Wednesday, January 6. Nothing. ${says}`]);
+    tap("day-6");
+    expect(text("days")).toContain(`${none} on Wednesday, January 6.${says}`);
+    tap("view-five");
+    expect([text("heading"), label("cell-2027-01-06")]).toEqual([`${none} in five weeks`, `Wednesday, January 6. Nothing. ${says}`]);
+    cleanup();
+    // Beside other things it isn't counted, and work with a time is still work.
+    const two = [ev("a", "2027-01-05", "2027-01-06"), ev("b", "2027-01-05", "2027-01-06", { c: "family" })];
+    show(daysOf(two, { read, work: [[at(5, 0), at(6, 0)], [at(6, 9), at(6, 17)]] }));
+    expect([text("heading"), lines().length, screen.getAllByText(says).length]).toEqual(["Two things all day", 3, 1]);
+    tap("view-week");
+    expect([label("day-5"), label("day-6")]).toEqual([expect.stringMatching(/^Today\. Tuesday, January 5\. Two things\. .*\. Work calendar blocked$/), "Wednesday, January 6. Work from 9:00 AM to 5:00 PM"]);
+    cleanup();
+    // Not all was read, and an old copy: no more is claimed than on another day.
+    show(daysOf([], { read: { ...read, family: null }, work: only.work }));
+    expect(text("heading")).toBe("Nothing on your own calendar today");
+    cleanup();
+    show(only, {}, new Date(now.getTime() + 2 * 3_600_000));
+    expect(screen.getAllByText(says)).toHaveLength(2);
+    // Home says it of today, whatever it names.
+    const row = (events: DayEvent[]) => homeRow({ state: "open", reason: null, offline: false, days: { ...only, events } }, now)!;
+    expect([row([]).title, row([]).line]).toEqual([`${none} today`, `${says} today. As of 8:59 AM.`]);
+    expect([row([ev("a", at(5, 10), at(5, 11))]).title, row([ev("a", at(5, 10), at(5, 11))]).line]).toEqual(["Thing a at 10:00 AM", `${says} today. As of 8:59 AM.`]);
+  });
+
+  test("a day with only work still says what may be missing, on the week and in the five weeks", () => {
+    const say = (read: Partial<DaysAhead["read"]>, clock = now) => {
+      cleanup();
+      show(daysOf([], { read: { me: made, family: made, work: made, ...read }, work: [[at(6, 13), at(6, 14)]] }), {}, clock);
+      tap("view-week");
+      const week = [text("day-6")!.replaceAll("\u00a0", " "), label("day-6")];
+      tap("view-five");
+      return [...week, label("cell-2027-01-06")];
+    };
+    const [day, work] = ["Wednesday, January 6. ", "Work from 1:00 PM to 2:00 PM"];
+    const told = (line: string) => [`Wed6${line}${work}`, `${day}${line}. ${work}`, `${day}${line}. ${work}`];
+    expect(say({ family: null })).toEqual(told("Events may be missing"));
+    expect(say({ me: null })).toEqual(told("Events may be missing"));
+    expect(say({ work: at(5, 1) })).toEqual(told("Work times may be missing"));
+    expect(say({})).toEqual([`Wed6${work}`, `${day}${work}`, `${day}${work}`]);
+    // An old copy, all read when it was made, claims nothing more.
+    expect(say({}, new Date(now.getTime() + 2 * 3_600_000))).toEqual([`Wed6${work}`, `${day}${work}`, `${day}${work}`]);
+  });
+
+  test("a week with nothing in it is one line, by what was read", () => {
+    const one = (d: DaysAhead, at = now) => {
+      show(d, {}, at);
+      tap("view-week");
+      const said = [text("heading"), text("week-empty")];
+      expect(screen.queryAllByTestId(/^day-\d+$/)).toHaveLength(0);
+      cleanup();
+      return said;
+    };
+    expect(one(daysOf([], { read: { me: made, family: made, work: made } }))).toEqual(["Nothing on your calendar this week", "Nothing on any of these days."]);
+    expect(one(daysOf([]))).toEqual(["Nothing on your own calendar or Family this week", "Nothing here on any of these days."]);
+    expect(one(daysOf([], { read: { me: null, family: null, work: null } }))[1]).toBe("Events may be missing on any of these days.");
+    expect(one(daysOf([]), new Date(now.getTime() + 2 * 3_600_000))[1]).toBe("Nothing in this copy on any of these days.");
+    // Work alone is something: its day shows it.
+    show(daysOf([], { read: { me: made, family: made, work: made }, work: [[at(6, 9), at(6, 10)]] }));
+    tap("view-week");
+    expect(screen.getAllByTestId(/^day-\d+$/)).toHaveLength(7);
+  });
+
+  test("five weeks: each day one control that says its count, a trip a band over its days; a day opens and comes back", () => {
+    const d = daysOf([ev("a", at(6, 9), at(6, 10)), ...[8, 9, 10, 11, 12].map((h) => ev(`f${h}`, at(7, h), at(7, h, 30))), ev("trip", "2027-01-09", "2027-01-12", { t: "Lake trip", c: "family" }), ev("g", at(10, 9), at(10, 10))], {
+      to: "2027-02-08", read: { me: made, family: made, work: made }, work: [[at(6, 13), at(6, 14)]],
+    });
+    show(d);
+    tap("view-five");
+    expect([text("heading"), text("sub")]).toEqual(["Eight things in five weeks", "January 5 to February 6 · as of 8:59 AM"]);
+    // The two days gone by are only dates.
+    expect(screen.getAllByTestId(/^cell-/)).toHaveLength(33);
+    expect(screen.queryByTestId("cell-2027-01-04")).toBeNull();
+    const dots = (day: string) => within(screen.getByTestId(`cell-${day}`)).queryAllByTestId("dot").length;
+    // The band is not a dot too, and more than four events are a few dots and a number.
+    expect(["2027-01-06", "2027-01-07", "2027-01-09", "2027-01-10"].map(dots)).toEqual([1, 3, 0, 1]);
+    expect(text("cell-2027-01-07")).toContain("+2");
+    // Its name is said once, in the piece with the most room, and the other piece is a plain band.
+    expect(screen.getAllByTestId("band").map((b) => b.textContent)).toEqual(["", "Lake trip"]);
+    expect(label("cell-2027-01-09")).toBe("Saturday, January 9. One thing. Lake trip, Day 1 of 3");
+    expect(["2027-01-05", "2027-01-06", "2027-01-10"].map((c) => label(`cell-${c}`))).toEqual([
+      "Today. Tuesday, January 5. Nothing",
+      "Wednesday, January 6. One thing. Work from 1:00 PM to 2:00 PM",
+      "Sunday, January 10. Two things. Lake trip, Day 2 of 3",
+    ]);
+    expect(text("five")).toContain("Each dot is an event. Work times aren't counted.");
+    tap("cell-2027-01-07");
+    expect(text("heading")).toBe("Thursday, January 7");
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-07"));
+  });
+
+  test("three trips on one day: two are bands, the third a dot, and every one is named to a screen reader", () => {
+    const trip = (k: string, s: string, e: string) => ev(k, s, e, { t: `Trip ${k}` });
+    show(daysOf([trip("a", "2027-01-02", "2027-01-08"), trip("b", "2027-01-05", "2027-01-09"), trip("c", "2027-01-06", "2027-01-08"), ev("d", "2027-01-06", "2027-01-07")], { read: { me: made, family: made, work: made } }));
+    tap("view-five");
+    expect(screen.getAllByTestId("band")).toHaveLength(2);
+    expect(within(screen.getByTestId("cell-2027-01-06")).getAllByTestId("dot")).toHaveLength(2);
+    // The first began before the copy and the grid.
+    expect(label("cell-2027-01-06")).toBe("Wednesday, January 6. Four things. Trip a, Day 5 of 6. Trip b, Day 2 of 4. Trip c, Day 1 of 2");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. One thing. Trip b, Day 4 of 4");
+  });
+
+  test("a trip's band covers its own days over a year's end and the clocks changing", () => {
+    const bands = (today: string, s: string, e: string) => {
+      const d: DaysAhead = { ...daysOf([], { tz: "America/New_York" }), events: [ev("t", s, e)], from: today, to: plusDays(today, 40) };
+      return fiveWeeks(d, entries(d), today, null).flatMap((row) => bandsOf(row).map((b) => [row[b.from].date, row[b.to].date]));
+    };
+    expect(bands("2026-12-29", "2026-12-24", "2027-01-05")).toEqual([["2026-12-29", "2027-01-02"], ["2027-01-03", "2027-01-04"]]);
+    expect(bands("2027-03-01", "2027-03-13", "2027-03-16")).toEqual([["2027-03-13", "2027-03-13"], ["2027-03-14", "2027-03-15"]]);
+    expect(bands("2027-11-01", "2027-11-06", "2027-11-09")).toEqual([["2027-11-06", "2027-11-06"], ["2027-11-07", "2027-11-08"]]);
+  });
+
+  test("the five weeks say what isn't there: a day gone by, a day past the copy, a calendar not read", () => {
+    show(daysOf([ev("a", at(6, 9), at(6, 10))], { to: "2027-01-07", read: { me: made, family: made, work: made } }));
+    tap("view-five");
+    expect(text("heading")).toBe("One thing through January 7");
+    const bare = screen.getAllByTestId("bare").map((n) => n.textContent);
+    expect(bare).toHaveLength(32);
+    expect(bare.slice(0, 3)).toEqual(["Sunday, January 3. Gone by", "Monday, January 4. Gone by", "Friday, January 8. Not in this copy"]);
+    const key = (read: DaysAhead["read"]) => {
+      cleanup();
+      show(daysOf([ev("a", at(6, 9), at(6, 10))], { read }));
+      tap("view-five");
+      return text("five")!.slice(text("five")!.indexOf("Each dot"));
+    };
+    expect(key({ me: made, family: made, work: made })).toBe("Each dot is an event. Work times aren't counted.");
+    expect(key({ me: made, family: null, work: made })).toBe("Each dot is an event. Work times aren't counted. Not every calendar was read lately, so events may be missing.");
+    // Work is no dot, so an unread one leaves none out.
+    expect(key({ me: made, family: made, work: null })).toBe("Each dot is an event.");
+  });
+
+  test("away from home each day of the week and the five weeks says it is home's", () => {
+    show(daysOf([ev("a", at(6, 9), at(6, 10))], { tz: "Asia/Tokyo" }));
+    tap("view-week");
+    expect(label("day-6")).toMatch(/^Wednesday, January 6, home time\. One thing\. /);
+    tap("view-five");
+    expect(label("cell-2027-01-06")).toBe("Wednesday, January 6, home time. One thing");
+    expect(screen.getAllByTestId("bare")[0].textContent).toBe("Sunday, January 3, home time. Gone by");
+    // An old copy at home says nothing of home time, on the week either.
+    cleanup();
+    show(daysOf([ev("a", at(6, 9), at(6, 10))]), {}, new Date(now.getTime() + 26 * 3_600_000));
+    tap("view-week");
+    expect(label("day-6")).toMatch(/^Today\. Wednesday, January 6\. One thing\. /);
+    tap("view-five");
+    expect(screen.getAllByTestId("bare").slice(1, 3).map((n) => n.textContent)).toEqual(["Monday, January 4. Gone by", "Tuesday, January 5. Gone by"]);
+    expect(label("cell-2027-01-06")).toBe("Today. Wednesday, January 6. One thing");
+  });
+
+  test("the sample's clock runs only for the sample: what reads his calendar isn't drawn again each minute", () => {
+    const Reads = () => <>{useCalendar().state}</>;
+    mockNow.mockClear();
+    render(<Reads />);
+    expect(mockNow).not.toHaveBeenCalled();
+  });
+
+  test("a trip's name goes where all of it fits first, else under the widest piece", () => {
+    expect([nameAt([42, 92], 60), nameAt([92, 340], 60), nameAt([42], 60), nameAt([42, 42], 60), nameAt([92, 142, 142], 200), nameAt([42, 92], undefined)]).toEqual([
+      { at: 1, under: false }, { at: 0, under: false }, { at: 0, under: true }, { at: 0, under: true }, { at: 1, under: true }, { at: 1, under: false },
+    ]);
+  });
+
+  test("five weeks start on this week's Sunday, over a month's end, a year's end and the clocks changing", () => {
+    const span = (today: string) => {
+      const d: DaysAhead = { ...daysOf([]), from: today, to: plusDays(today, 40) };
+      const rows = fiveWeeks(d, [], today, now);
+      const all = rows.flat();
+      return [rows.map((r) => r.length).join(""), all[0].date, all[34].date, new Set(all.map((c) => c.date)).size, all.findIndex((c) => c.day)];
+    };
+    expect(span("2027-01-05")).toEqual(["77777", "2027-01-03", "2027-02-06", 35, 2]);
+    expect(span("2026-12-27")).toEqual(["77777", "2026-12-27", "2027-01-30", 35, 0]);
+    expect(span("2027-02-28")).toEqual(["77777", "2027-02-28", "2027-04-03", 35, 0]);
+    expect(span("2027-10-30")).toEqual(["77777", "2027-10-24", "2027-11-27", 35, 6]);
+  });
+
+  test("five weeks speak only for what was read: here, an old copy, away from home, and nothing at all", () => {
+    const five = (d: DaysAhead, clock = now) => {
+      cleanup();
+      show(d, {}, clock);
+      tap("view-five");
+      return text("heading");
+    };
+    const all = { me: made, family: made, work: made };
+    expect(five(daysOf([ev("a", at(6, 9), at(6, 10))]))).toBe("One thing here in five weeks");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. Nothing here");
+    expect(text("five")).toContain("Each dot is an event.");
+    expect(text("five")).not.toContain("Work times");
+    expect(five(daysOf([ev("a", at(6, 9), at(6, 10))], { read: all }), new Date(now.getTime() + 2 * 3_600_000))).toBe("Your calendar, as of 8:59 AM");
+    expect(label("cell-2027-01-08")).toBe("Friday, January 8. Nothing in this copy");
+    expect(five(daysOf([], { read: all }))).toBe("Nothing on your calendar in five weeks");
+    expect(text("five-empty")).toBe("Nothing on any of these days.");
+    expect(five(daysOf([], { read: all, work: [[at(6, 13), at(6, 14)]] }))).toBe("Only work in five weeks");
+    expect(five(daysOf([], { read: { me: null, family: null, work: null } }))).toBe("Some of the five weeks may be missing");
+    // A copy that ends early: the days past it are only dates, never drawn as empty.
+    five(daysOf([ev("a", at(6, 9), at(6, 10))], { to: "2027-01-07" }));
+    expect(screen.getAllByTestId(/^cell-/).map((c) => c.getAttribute("data-testid"))).toEqual(["cell-2027-01-05", "cell-2027-01-06", "cell-2027-01-07"]);
+  });
+
+  test("a desktop puts the five weeks beside today and the week's days side by side", () => {
+    mockWidth = 1400;
+    show(makeDays(now));
+    expect(getComputedStyle(screen.getByTestId("column")).maxWidth).toBe("1120px");
+    expect(screen.getByText("Tomorrow")).toBeTruthy();
+    // A day opened from beside today goes back to today.
+    tap("cell-2027-01-08");
+    expect(text("heading")).toBe("Friday, January 8");
+    expect(label("all-week")).toBe("Today");
+    tap("all-week");
+    expect(document.activeElement).toBe(screen.getByTestId("cell-2027-01-08"));
+    tap("view-week");
+    expect(getComputedStyle(screen.getByTestId("week")).flexDirection).toBe("row");
+    expect(text("day-8")).toContain("5 more");
+  });
+
+  test("work is a line to read, not one to open", () => {
+    show(daysOf([ev("a", at(5, 10), at(5, 11))], { read: { me: made, family: made, work: made }, work: [[at(5, 13), at(5, 14)]] }));
+    const work = screen.getByTestId(`event-work:${at(5, 13)}`);
+    expect([work.tagName, work.getAttribute("role"), work.firstElementChild!.textContent]).toEqual(["DIV", null, "1:00 PM to 2:00, Work"]);
+    expect(work.textContent).toContain("Work");
+  });
+
+  test("an event opens its own sheet: when, the drive, where, and Directions only for a street; it offers no change", async () => {
+    const open = jest.spyOn(window, "open").mockReturnValue(null);
+    show(makeDays(now));
+    const row = (t: RegExp) => screen.getAllByTestId(/^event-/).find((n) => t.test(n.textContent!))!;
+    act(() => void fireEvent.click(row(/Dentist/)));
+    expect(text("event-when")).toBe("Tuesday, January 5, 10:30 AM to 11:15 AM");
+    expect(text("event-sheet")).toContain("Leave by 10:05 AM");
+    expect(label("directions")).toBe("Directions to Mill House Dental, 12 Mill Lane, Appleford");
+    // The map gets the place alone: no referrer, so never this site's address.
+    await act(async () => void fireEvent.click(screen.getByTestId("directions")));
+    expect(open.mock.calls).toEqual([[directions("Mill House Dental, 12 Mill Lane, Appleford"), "_blank", "noopener,noreferrer"]]);
+    expect(screen.queryByTestId("maps-shut")).toBeNull();
+    open.mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    await act(async () => void fireEvent.click(screen.getByTestId("directions")));
+    expect(text("maps-shut")).toBe("Maps didn't open.");
+    expect(text("sheet")).not.toMatch(/Cain|change|move/i);
+    tap("sheet-close");
+    act(() => void fireEvent.click(row(/Lunch/)));
+    expect(screen.queryByTestId("directions")).toBeNull();
+    open.mockRestore();
+  });
+
+  test("a sheet left open follows the newest copy, names no event that is gone, and closes when the days go", () => {
+    const at10 = ev("a", at(5, 10), at(5, 11), { t: "Vet" });
+    const el = (d: DaysAhead) => <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "open", days: d }}>{page(<Days />)}</CalendarContext.Provider>;
+    setBoard(now);
+    const x = render(el(daysOf([at10])));
+    tap("event-a");
+    x.rerender(el(daysOf([{ ...at10, s: at(5, 12), e: at(5, 13) }])));
+    expect(text("event-when")).toBe("Tuesday, January 5, 12:00 PM to 1:00 PM");
+    x.rerender(el(daysOf([])));
+    expect(text("event-sheet")).toBe("This event isn't hereIt isn't in the newest update of your calendar.");
+    // An old copy says how old it is and what was planned, never what to do now.
+    const d = daysOf([{ ...at10, p: "12 Mill Lane, Appleford" }, ev("go", at(5, 9, 35), at(5, 10), { c: "drive", o: "a" }), ev("home", at(5, 11), at(5, 11, 25), { c: "drive", o: "a" })]);
+    x.rerender(el(d));
+    expect(text("event-sheet")).toContain("Leave by 9:35 AM");
+    expect(screen.getByTestId("directions")).toBeTruthy();
+    setBoard(new Date(now.getTime() + 60 * 60_000));
+    x.rerender(el(d));
+    expect(text("event-sheet")).toContain("As of 8:59 AM. Changes since may be missing.The drivePlanned to leave by 9:35 AM");
+    expect(screen.queryByTestId("directions")).toBeNull();
+    // The Worker says this isn't one of his devices: the sheet goes with the days.
+    x.rerender(<CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "stopped" }}>{page(<Days />)}</CalendarContext.Provider>);
+    expect([screen.queryByTestId("sheet"), screen.queryByTestId("event-sheet")]).toEqual([null, null]);
+    expect(document.body.textContent).not.toMatch(/Vet|Mill Lane/);
+    // They come back without it.
+    x.rerender(el(d));
+    expect(screen.queryByTestId("event-sheet")).toBeNull();
+  });
+
+  test("the sheet of an event that is over says so; one still on, or ahead, doesn't", () => {
+    show(daysOf([ev("a", at(5, 8), at(5, 8, 30)), ev("b", at(5, 8, 45), at(5, 9, 30))]));
+    tap("done");
+    tap("event-a");
+    expect(text("event-age")).toBe("This is over.");
+    tap("sheet-close");
+    tap("event-b");
+    expect(screen.queryByTestId("event-age")).toBeNull();
+  });
+
+  test("away from home the sheet says whose time it gives, and home's day when that is the one it is listed under", () => {
+    const say = (tz: string, e: DayEvent) => {
+      const d = daysOf([e], { tz });
+      return eventAway(entries(d)[0], d, now);
+    };
+    const late = ev("a", at(5, 22), at(5, 23));
+    expect(say("UTC", late)).toBeNull();
+    expect(say("America/New_York", late)).toBe("This is this device's time.");
+    expect(say("Asia/Tokyo", late)).toBe("This is this device's time. At home it starts on Wednesday, January 6.");
+    expect(say("Asia/Tokyo", ev("b", "2027-01-05", "2027-01-06"))).toBeNull();
+    const d = daysOf([late], { tz: "Asia/Tokyo" });
+    show(d);
+    tap("event-a");
+    expect([text("event-when"), text("event-away")]).toEqual(["Tuesday, January 5, 10:00 PM to 11:00 PM", "This is this device's time. At home it starts on Wednesday, January 6."]);
+    expect(text("sec-tomorrow")).toBe("Wednesday, January 6, home time");
+  });
+
+  test("what can be opened, and whose calendar it says: never one for a drive or a school run", () => {
+    show(daysOf([ev("x", "2027-01-05", "2027-01-06", { t: "Something here couldn't be shown" }), ev("run", at(5, 14, 45), at(5, 15, 15), { t: "School pickup", c: "school", o: "sch" }), ev("sch", at(5, 8), at(5, 15), { t: "School", c: "family" })]));
+    expect(["event-x", "event-run", "event-sch"].map((id) => screen.getByTestId(id).tagName === "BUTTON" || screen.getByTestId(id).getAttribute("role") === "button")).toEqual([false, true, true]);
+    tap("event-run");
+    expect(text("event-sheet")).toBe("School pickupTuesday, January 5, 3:00 PM to 3:15 PMThe driveLeave by 2:45 PM");
+    tap("sheet-close");
+    tap("event-sch");
+    expect(text("event-sheet")).toBe("SchoolTuesday, January 5, 8:00 AM to 3:00 PMCalendarFamily");
+  });
+
+  test("one event has an address: its sheet opens once there are days, once, and never by itself again after it is closed", async () => {
+    const d = daysOf([ev("vet", at(5, 10), at(5, 11), { t: "Vet" })]);
+    const el = (days: DaysAhead | null) => <CalendarContext.Provider value={{ ...CALENDAR_OFF, state: days ? "open" : "opening", days }}>{page(<Days />)}</CalendarContext.Provider>;
+    const up = () => screen.queryByTestId("event-sheet") !== null;
+    const shut = async () => {
+      tap("sheet-close");
+      await waitFor(() => expect(up()).toBe(false));
+    };
+    // The browser says a # changed by itself, a moment later.
+    const go = (hash: string) => act(async () => { window.location.hash = hash; await new Promise((r) => setTimeout(r, 20)); });
+    expect(["event=vet", "#event=vet", "event=", "event=a b", "x=vet", undefined].map(eventAt)).toEqual(["vet", "vet", null, null, null, null]);
+    setBoard(now);
+    await go("event=vet");
+    const x = render(el(null));
+    expect(up()).toBe(false);
+    x.rerender(el(d));
+    expect(text("event-sheet")).toContain("VetTuesday, January 5, 10:00 AM to 11:00 AM");
+    expect(window.location.hash).toBe("");
+    await shut();
+    x.rerender(el({ ...d }));
+    expect(up()).toBe(false);
+    // The same address again opens it again, with the page already up.
+    await go("event=vet");
+    expect(up()).toBe(true);
+    await shut();
+    // Even where the # can't be taken off, a closed one stays closed.
+    const kept = jest.spyOn(window.history, "replaceState").mockImplementation(() => {});
+    await go("event=vet");
+    expect([up(), window.location.hash]).toEqual([true, "#event=vet"]);
+    await shut();
+    x.rerender(el({ ...d }));
+    expect(up()).toBe(false);
+    kept.mockRestore();
+    cleanup();
+    await go("event=gone");
+    render(el(d));
+    expect(text("event-sheet")).toBe("This event isn't hereIt isn't in the newest update of your calendar.");
+  });
+
+  test("a drive on another date than its event carries that date on the sheet", () => {
+    const d = daysOf([ev("fly", at(6, 0, 30), at(6, 23)), ev("go", at(5, 23, 15), at(6, 0, 30), { c: "drive", o: "fly" })]);
+    expect(eventDrive(entries(d)[0], now)).toBe("Leave by 11:15 PM, Jan 5");
+  });
+
+  test("when, in full: across midnight, a moment, a day, several days; and which places are a street", () => {
+    const d = daysOf([ev("a", at(5, 22), at(6, 1)), ev("b", at(5, 9), at(5, 9)), ev("c", "2027-01-05", "2027-01-06"), ev("d", "2027-01-05", "2027-01-08")]);
+    const say = Object.fromEntries(entries(d).map((e) => [e.k, eventWhen(e)]));
+    expect(say).toEqual({ a: "Tuesday, January 5, 10:00 PM to Wednesday, January 6, 1:00 AM", b: "Tuesday, January 5, 9:00 AM", c: "Tuesday, January 5, all day", d: "Tuesday, January 5 to Thursday, January 7" });
+    expect(["12 Mill Lane, Appleford", "Mill House Dental, 12 Mill Lane, Appleford", "Pool, 221B Weir Rd"].map(isStreet)).toEqual([true, true, true]);
+    expect(["4 N Main St Suite 200, Appleford", "1200 US Route 9, Appleford", "10 The Green, Appleford, NY 10001"].map(isStreet)).toEqual([true, true, true]);
+    for (const p of [null, "Maple School", "Room 4", "Appleford", "https://video.example/j/123 abc", "Zoom 555", "101 Conference Room", "101 Conference Room, Main building", "2 PM pickup", "2 pm Dr. Lee"]) expect([p, isStreet(p)]).toEqual([p, false]);
+    // One that ends on the day it starts, which the parcel's own check refuses, is still that day.
+    expect(eventWhen(entries({ ...d, events: [ev("e", "2027-01-05", "2027-01-05")] })[0])).toBe("Tuesday, January 5, all day");
+    expect(directions("1 A&B St")).toBe("https://maps.apple.com/?daddr=1%20A%26B%20St");
   });
 
   test("a line on now says so, and an old copy calls nothing now, next or over", () => {
@@ -214,9 +922,17 @@ describe("the page", () => {
     for (const row of screen.getAllByTestId(/^event-/)) expect(getComputedStyle(row).flexDirection).toBe("column");
   });
 
+  test("large text widens the week's day column with it, so no day's name breaks", () => {
+    setBoard(now);
+    render(<FontScale.Provider value={1.4}><CalendarContext.Provider value={{ ...CALENDAR_OFF, state: "open", days: makeDays(now) }}>{page(<Days />)}</CalendarContext.Provider></FontScale.Provider>);
+    tap("view-week");
+    expect(parseFloat(getComputedStyle(within(screen.getByTestId("day-5")).getByText("Today").parentElement!).width)).toBeCloseTo(52 * 1.4);
+  });
+
   test("every control is at least 44 points tall", () => {
     show(makeDays(now));
-    for (const el of screen.getAllByTestId(/^(event-|done)/)) expect(parseFloat(getComputedStyle(el).minHeight)).toBeGreaterThanOrEqual(44);
+    for (const el of screen.getAllByRole("tab")) expect(parseFloat(getComputedStyle(el).minHeight)).toBeGreaterThanOrEqual(44);
+    for (const el of screen.getAllByTestId(/^(event-|done|update)/)) expect(parseFloat(getComputedStyle(el).minHeight)).toBeGreaterThanOrEqual(44);
   });
 
   // What a line may claim of a day: only what the calendars read whole and lately can say. The heading and tomorrow's line.
@@ -231,6 +947,8 @@ describe("the page", () => {
     ["Family not read whole", [], { family: null }, "Nothing on your own calendar or your work calendar today", "Nothing on your own calendar or your work calendar tomorrow."],
     ["Family read long ago, work never", [], { family: old, work: null }, "Nothing on your own calendar today", "Nothing on your own calendar tomorrow."],
     ["his own not read, work never", [], { me: null, work: null }, "Nothing on Family today", "Nothing on Family tomorrow."],
+    ["only work read lately", [], { me: old, family: old }, "Your own calendar and Family weren't fully read lately", "Your own calendar and Family weren't fully read lately."],
+    ["all over, only work read", [gone], { me: null, family: old }, "Your own calendar and Family weren't fully read lately", null],
     ["none of them read", [], { me: old, family: null, work: null }, "Some of today may be missing", "Some of tomorrow may be missing."],
     ["all over, everything read", [gone], {}, "Nothing else on your calendar today", null],
     ["all over, work never read", [gone], { work: null }, "Nothing else on your own calendar or Family today", null],
@@ -336,7 +1054,7 @@ describe("the page", () => {
     const fresh = momentOf(noon.getTime() - 60_000);
     show(daysOf([ev("call", home(5, 23, 30), home(5, 23, 40), { t: "Late call" }), ev("fly", home(6, 0, 30), home(6, 2, 0), { t: "Flight" }), ev("go", home(5, 23, 45), home(6, 0, 30), { c: "drive", o: "fly" })], { tz, made: fresh, read: { me: fresh, family: fresh, work: fresh } }), {}, noon);
     expect([text("sec-today"), text("sec-tomorrow")]).toEqual(["Tuesday, January 5, home time", "Wednesday, January 6, home time"]);
-    expect(screen.getAllByTestId("spoken").map((n) => n.textContent!.replace(/^Next\. /, ""))).toEqual([...first, ...second]);
+    expect(lines().map((l) => l.replace(/^Next\. /, ""))).toEqual([...first, ...second]);
     expect(text("heading")).toBe(`Late call at ${first[0].split(" to ")[0]}`);
   });
 
@@ -372,11 +1090,11 @@ describe("the page", () => {
   });
 
   test.each<[Calendar["state"], Calendar["reason"], string, string, string | null]>([
-    ["add", null, "Your calendar isn't on this device", "It shows on devices you've added.", null],
     ["removed", null, "Your calendar isn't on this device", "This device was removed, so your calendar isn't kept on it.", null],
     ["nokey", null, "Your calendar isn't on this device", "This device couldn't make the key that opens your calendar. It tries again each time the site opens.", null],
     ["nohome", null, "Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself.", null],
-    ["stopped", null, "Your calendar isn't here right now", "The site isn't giving this device your calendar right now. That's usual for a few minutes after adding it, and it's checked again by itself.", null],
+    ["noboard", null, "Your calendar isn't here right now", "It shows here once the site has loaded.", null],
+    ["stopped", null, "Your calendar isn't here right now", "The site isn't giving this device your calendar right now. If you just added it, that's usual for a few minutes. It's checked again by itself.", null],
     ["none", null, "Your calendar isn't here right now", "It shows here as soon as it comes.", `Your calendar hasn't come yet. ${again}`],
     ["none", "slow", "Your calendar isn't here right now", "It shows here as soon as it comes.", `The site is taking too long to answer. ${again}`],
     ["none", "unverified", "Your calendar isn't here right now", "It shows here as soon as it comes.", `A new update came but couldn't be opened. ${again}`],
@@ -386,20 +1104,36 @@ describe("the page", () => {
   });
 });
 
+// A test cut off half way leaves act open, and every test after it then fails too, with nothing said but the limit. So
+// the limit is far above any wait in here, and a wait that fails says what it was waiting for.
+jest.setTimeout(60_000);
+
 // The real parts together: this device's keys, the board's device list, the fetch, the sealed copy.
 describe("this device's copy", () => {
-  const flush = () => act(async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5)); });
+  let last: QueryClient;
+  const flush = () => settle(last);
+  beforeAll(countCrypto);
   const ID = "0123456789abcdef";
   const today = new Date();
   const real = globalThis.fetch;
+  // How far this device's clock is from the one the test runs on.
+  const clock = Date.now;
+  let ahead = 0;
+  beforeEach(() => {
+    ahead = 0;
+    Date.now = () => clock() + ahead;
+  });
+  afterEach(() => void (Date.now = clock));
   let over = () => {};
   const Grab = () => ((over = useAnswering().startOver), null);
   afterEach(() => void (globalThis.fetch = real));
+  const create = jest.fn(async () => null);
+  beforeEach(() => void create.mockClear());
   async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = (last = new QueryClient({ defaultOptions: { queries: { retry: false, networkMode: "always" } } }));
     client.setQueryData(BOARD_KEY, board(listed));
     const answer = { now: await first(s) };
     if (held) client.setQueryData([...CALENDAR_KEY, ID], held());
@@ -422,13 +1156,14 @@ describe("this device's copy", () => {
     const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
     const none = async () => null;
     const env: WebEnv = {
-      credentials: { create: none, get: none, preventSilentAccess: async () => {}, store: async () => {} },
+      credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
       store: { load: async () => (has ? device : null), save: async () => {}, clear: async () => {} },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
     await waitFor(() => expect(text("heading")).not.toBe("Calendar"), { timeout: 10_000 });
+    await flush();
     const again = async (a: unknown) => {
       answer.now = a;
       await act(async () => void (await client.refetchQueries({ queryKey: CALENDAR_KEY })));
@@ -439,7 +1174,7 @@ describe("this device's copy", () => {
       await flush();
     };
     const kept = () => JSON.stringify(dehydrate(client, persistOptions.dehydrateOptions));
-    return { s, asked, again, setListed, kept, client, ls, startOver: () => over() };
+    return { s, answer, asked, again, setListed, kept, client, ls, startOver: () => over() };
   }
   async function sealer() {
     const [pi, box] = [await makeBoxPair(), await makeBoxPair()];
@@ -448,7 +1183,7 @@ describe("this device's copy", () => {
       const d = makeDays(today);
       return { ...d, made: momentOf(today.getTime() - minutes * 60_000), events: d.events.map((e) => ({ ...e, t: title })) };
     };
-    return { box, inbox: await rawOf(pi.publicKey), seal: (title: string, n: number, minutes = 1, id = ID) => sealCalendar(pi.privateKey, days(title, minutes), { [id]: raw }, today.getTime() + n) };
+    return { box, inbox: await rawOf(pi.publicKey), sealed: (d: DaysAhead) => sealCalendar(pi.privateKey, d, { [ID]: raw }, Date.parse(d.made)), seal: (title: string, n: number, minutes = 1, id = ID) => sealCalendar(pi.privateKey, days(title, minutes), { [id]: raw }, today.getTime() + n) };
   }
   const shows = (t: string) => screen.queryAllByText(t).length > 0 || !!document.body.textContent?.includes(t);
 
@@ -473,7 +1208,7 @@ describe("this device's copy", () => {
     await waitFor(() => expect([shows("Zebra walk"), shows("Fresh thing")]).toEqual([false, true]), { timeout: 10_000 });
   });
 
-  test("not a device: nothing is shown from then on, signal or not, until one comes for it; off his list wipes it", async () => {
+  test("not a device: nothing is shown from then on, signal or not, until one comes for it; the copy is wiped, and off his list it says it was removed", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
     for (const a of [{ status: 410 }, { status: 500 }, { status: 404 }, await x.s.seal("Old thing", 4, 30)]) {
       await x.again(a);
@@ -483,8 +1218,9 @@ describe("this device's copy", () => {
     }
     await x.again(await x.s.seal("Zebra run", 6));
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+    // The copy goes with that answer, before the list says so too.
     await x.again({ status: 410 });
-    expect(x.kept()).toContain("heycain-calendar");
+    expect([shows("Zebra run"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
     await x.setListed(false);
     expect(text("why")).toBe("This device was removed, so your calendar isn't kept on it.");
     expect(x.kept()).not.toContain("heycain-calendar");
@@ -496,6 +1232,26 @@ describe("this device's copy", () => {
     }
     await x.again(await x.s.seal("Zebra trot", 7, 0));
     await waitFor(() => expect(shows("Zebra trot")).toBe(true), { timeout: 10_000 });
+  });
+
+  test("the phone's word that there is no signal gives way to a read of the calendar that gets through", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const { addEventListener, useNetInfo } = jest.requireMock("@react-native-community/netinfo") as Record<string, jest.Mock>;
+    const before = useNetInfo.getMockImplementation();
+    wireDevice();
+    const tell = addEventListener.mock.calls[0][0] as (s: { isConnected: boolean }) => void;
+    try {
+      tell({ isConnected: false });
+      useNetInfo.mockReturnValue({ isConnected: false });
+      await x.again({ status: 500 });
+      expect(text("notice-text")).toMatch(/^No signal\./);
+      await x.again(await x.s.seal("Zebra run", 6));
+      await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+      expect(screen.queryByTestId("notice-text")).toBeNull();
+    } finally {
+      tell({ isConnected: true });
+      useNetInfo.mockImplementation(before);
+    }
   });
 
   test("a device whose copy was lost, not wiped, takes the same one again", async () => {
@@ -529,6 +1285,24 @@ describe("this device's copy", () => {
     expect(text("heading")).toBe("Your calendar isn't here right now");
   });
 
+  test("adding from the page is the questions' own set-up: the same passkey step, for a new device and a removed one", async () => {
+    await start(async () => ({ status: 410 }), false, false);
+    expect(text("calendar-setup-line")).toBe("Your calendar shows on devices you've added. Add this one to see it.");
+    expect(text("calendar-setup-go")).toBe("Add this device");
+    tap("calendar-setup-go");
+    await flush();
+    expect(create).toHaveBeenCalledTimes(1);
+    cleanup();
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    await x.setListed(false);
+    expect(text("calendar-setup-line")).toBe("Set this device up again to see your calendar here.");
+    tap("calendar-setup-go");
+    await flush();
+    expect(create).toHaveBeenCalledTimes(2);
+    // Nothing was made, so nothing is added and no day is shown.
+    expect([shows("Zebra walk"), text("heading")]).toEqual([false, "Your calendar isn't on this device"]);
+  });
+
   test("a device just added, before home seals for it, says when it comes", async () => {
     await start(async () => ({ status: 404 }));
     expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here yet", "This device is added. Your calendar shows here by itself once home sends it, usually within 15 minutes."]);
@@ -541,16 +1315,255 @@ describe("this device's copy", () => {
     expect([shows("Zebra walk"), screen.queryByTestId("notice")]).toEqual([true, null]);
   });
 
-  test("a fault with no name of its own is said, with a fresh copy held or none", async () => {
+  test("a failed fetch says its own reason; only what came and can't be read says that", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
-    const fault = async (over: object) => {
-      await act(async () => x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!.setState({ error: new Error("no"), status: "error", fetchStatus: "idle", ...over }));
-      await flush();
+    const says = async (a: unknown) => {
+      await x.again(a);
+      expect(shows("Zebra walk")).toBe(true);
+      return text("notice-text")!.split(" This is")[0];
     };
-    await fault({});
-    expect([shows("Zebra walk"), text("notice-text")!.split(" This is")[0]]).toEqual([true, "A new update came but couldn't be read."]);
-    await fault({ data: undefined });
-    expect([shows("Zebra walk"), text("notice-text")]).toEqual([false, "A new update came but couldn't be read. It's tried again every few minutes."]);
+    expect(await says({ status: 500 })).toBe("Something went wrong getting your calendar.");
+    expect(await says({ status: 403 })).toBe("Something went wrong getting your calendar.");
+    expect(await says({ not: "a parcel" })).toBe("A new update came but couldn't be read.");
+    const good = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => { throw new TypeError("Failed to fetch"); }) as never;
+    expect(await says(null)).toBe("No signal.");
+    globalThis.fetch = good;
+    await act(async () => x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!.setState({ error: new Error("no"), status: "error", fetchStatus: "idle" }));
+    await flush();
+    expect(text("notice-text")).toMatch(/^Something went wrong getting your calendar\./);
+  });
+
+  test("another tab that took a newer one hides this tab's copy, and this one asks for it at once", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const asked = x.asked.length;
+    x.answer.now = await x.s.seal("Zebra run", 9);
+    x.ls.setItem(`cain-calendar-floor:${ID}`, String(today.getTime() + 9));
+    await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: "feedfeedfeedfeed", label: "Tablet" }] }));
+    await flush();
+    await waitFor(() => expect([shows("Zebra walk"), shows("Zebra run")]).toEqual([false, true]), { timeout: 10_000 });
+    expect(x.asked.length).toBe(asked + 1);
+  });
+
+  test("another tab raising the lowest number is seen at once, with nothing else changing here", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    x.answer.now = await x.s.seal("Zebra run", 9);
+    const key = `cain-calendar-floor:${ID}`;
+    x.ls.setItem(key, String(today.getTime() + 9));
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key })));
+    expect(shows("Zebra walk")).toBe(false);
+    await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+  });
+
+  test("Update now asks the site for the calendar again and shows what came", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const asked = x.asked.length;
+    x.answer.now = await x.s.seal("Zebra run", 9);
+    tap("update");
+    await waitFor(() => expect([shows("Zebra walk"), shows("Zebra run"), x.asked.length]).toEqual([false, true, asked + 1]), { timeout: 10_000 });
+  });
+
+  describe("a copy over three days old by this device's clock", () => {
+    const HOUR = 3_600_000;
+    const GONE = "Your calendar here is too old to show";
+    const WHY_OLD = "The copy on this device was over 3 days old, so it was removed. Your calendar comes back with the next update.";
+    // The app opened at a moment, on what its own storage held when it was last closed; then closed.
+    async function world() {
+      await AsyncStorage.clear();
+      const s = await sealer();
+      // On every one of the days a copy could still be up.
+      const from = (hours: number) => {
+        const at = new Date(today.getTime() + hours * HOUR);
+        const d = makeDays(at);
+        return s.sealed({ ...d, made: momentOf(at.getTime()), events: [{ k: "long", t: "Zebra walk", s: d.from, e: plusDays(d.from, 10), c: "me" }] });
+      };
+      const parcel = await from(0);
+      const disk = async () => (await AsyncStorage.getItem("cain-app-cache")) ?? "";
+      const m = new Map([["cain-answers-enrolled", ID]]);
+      const ls = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as Storage;
+      const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
+      const none = async () => null;
+      const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
+      const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
+      // `site`: the hour by the site's clock, when this device's is wrong. `on`: null, where this browser can't hold the keys.
+      const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null, cache = "private, no-store", then = async (_: QueryClient) => {} } = {}) => {
+        cleanup();
+        ahead = hours * HOUR;
+        const at = new Date(today.getTime() + hours * HOUR);
+        setBoard(at, board);
+        const client = (last = makeQueryClient());
+        client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retry: false } });
+        client.setQueryData(BOARD_KEY, board);
+        globalThis.fetch = jest.fn(async (url: string) => {
+          const a = answer as { status?: number } | null;
+          if (url !== "/calendar" || !a) throw new TypeError("Failed to fetch");
+          return { ok: !a.status, status: a.status ?? 200, type: "basic", redirected: false, json: async () => a, headers: new Headers({ "cache-control": cache, date: new Date(clock() + site * HOUR).toUTCString() }) };
+        }) as never;
+        render(<PersistQueryClientProvider client={client} persistOptions={{ ...persistOptions, persister: makePersister() }}><AnsweringProvider env={on}>{page(el)}</AnsweringProvider></PersistQueryClientProvider>);
+        await flush();
+        await waitFor(() => expect(document.body.textContent).not.toContain("Opening your calendar"), { timeout: 10_000 });
+        await flush();
+        await then(client);
+        // The board's own read, which every opening makes and this test's board doesn't, then past the moment the app waits
+        // before it saves.
+        act(() => void client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b }));
+        await act(async () => void (await new Promise((r) => setTimeout(r, 500))));
+        client.unmount();
+        return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
+      };
+      return { from, parcel, open, ls };
+    }
+    const [OFFLINE, LAPSED, SILENT] = [null, { status: 401 }, { status: 404 }];
+
+    test.each([["with no signal", OFFLINE, null], ["with the sign-in run out", LAPSED, "Your sign-in ran out."], ["with home silent", SILENT, null]])("%s: there at 2 days 23 hours, off the screen and out of storage at 3 days 1", async (_, answer, note) => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(71, answer)).toEqual({ shown: true, kept: true });
+      expect(await w.open(73, answer)).toEqual({ shown: false, kept: false });
+      expect([text("heading"), text("why"), screen.queryByTestId("notice-text")?.textContent ?? null]).toEqual([GONE, WHY_OLD, note]);
+      await w.open(74, answer, <Home />);
+      expect(text("calendar-row")).toBe(`${GONE}It comes back with the next update.${note ? ` ${note}` : ""}`);
+      // The lowest number stays, so an older one is never taken; the next real one shows as usual.
+      expect(w.ls.getItem(`cain-calendar-floor:${ID}`)).toBe(String(w.parcel.n));
+    });
+
+    test("opened every day it still goes on the third, the same one again brings nothing back, and a new one does", async () => {
+      const w = await world();
+      for (const h of [0, 24, 48, 71]) expect(await w.open(h, h ? OFFLINE : w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(73, OFFLINE)).toEqual({ shown: false, kept: false });
+      expect(await w.open(74, w.parcel)).toEqual({ shown: false, kept: false });
+      expect(text("why")).toBe(WHY_OLD);
+      expect(await w.open(75, await w.from(75))).toEqual({ shown: true, kept: true });
+    });
+
+    test("one from the future by this clock isn't fresh either", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect(await w.open(-30, OFFLINE)).toEqual({ shown: false, kept: false });
+      expect(text("heading")).toBe(WRONG);
+    }, 60_000);
+
+    const WRONG = "This device's clock is wrong";
+    test.each([["2 hours slow", -2], ["4 days fast", 96]])("a clock %s: it says the clock is wrong and what to do, never that a new copy is too old, and shows it once the clock is right", async (_, off) => {
+      const w = await world();
+      const wrong = () => {
+        expect([text("heading"), text("why")]).toEqual([WRONG, "This device's date or time is wrong, so your calendar can't show here. Set both to automatic in its settings (on an iPhone: General, Date & Time, Set Automatically), and it shows here by itself."]);
+        expect(screen.queryByTestId("notice")).toBeNull();
+      };
+      // From nothing, then with a copy held from when the clock was right.
+      for (let i = 0; i < 2; i++) {
+        expect(await w.open(off, w.parcel, <Days />, { site: 0 })).toEqual({ shown: false, kept: false });
+        wrong();
+        expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      }
+      await w.open(off, w.parcel, <Home />, { site: 0 });
+      expect(text("calendar-row")).toBe(`${WRONG}Set its date and time to automatic in its settings, and your calendar shows here.`);
+    }, 90_000);
+
+    test("the browser says there is no signal while the site answers: new days take the place of the too-old line at once, with no word of a signal", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      const { addEventListener, useNetInfo } = jest.requireMock("@react-native-community/netinfo") as Record<string, jest.Mock>;
+      const before = useNetInfo.getMockImplementation();
+      wireDevice();
+      const tell = addEventListener.mock.calls[0][0] as (s: { isConnected: boolean }) => void;
+      try {
+        tell({ isConnected: false });
+        useNetInfo.mockReturnValue({ isConnected: false });
+        expect(await w.open(73, OFFLINE)).toEqual({ shown: false, kept: false });
+        expect(text("heading")).toBe(GONE);
+        expect(await w.open(73.01, await w.from(73))).toEqual({ shown: true, kept: true });
+        expect(screen.queryByTestId("notice")).toBeNull();
+      } finally {
+        tell({ isConnected: true });
+        useNetInfo.mockImplementation(before);
+      }
+    }, 60_000);
+
+    test("opened on a copy older than the last one it showed, as when it was closed before that was saved, it asks at once", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      const next = await w.from(0.01);
+      w.ls.setItem(`cain-calendar-floor:${ID}`, String(next.n));
+      expect(await w.open(0.012, next)).toEqual({ shown: true, kept: true });
+    }, 60_000);
+
+    test("a kept one that can't be opened, or is past its time, is no fresh answer: the site is asked at once", async () => {
+      const w = await world();
+      const good = await w.from(0.01);
+      for (const n of [0, 1]) {
+        expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+        const saved = (await AsyncStorage.getItem("cain-app-cache"))!;
+        const kept = n ? saved.replace(`"at":"${w.parcel.at}"`, '"at":"2020-01-05T09:00:00Z"') : saved.replace(w.parcel.iv, good.iv);
+        expect(kept).not.toBe(saved);
+        await AsyncStorage.setItem("cain-app-cache", kept);
+        expect(await w.open(0.012, good)).toEqual({ shown: true, kept: true });
+        w.ls.removeItem(`cain-calendar-floor:${ID}`);
+        await AsyncStorage.clear();
+      }
+    }, 60_000);
+
+    test("a clock a few minutes out is not called wrong when home has been silent for three days", async () => {
+      const w = await world();
+      await w.open(73, w.parcel, <Days />, { site: 72.9 });
+      expect([text("heading"), text("why")]).toEqual([GONE, WHY_OLD]);
+    }, 60_000);
+
+    test("the site's time counts only from an answer nothing on the way may keep", async () => {
+      const w = await world();
+      await w.open(73, w.parcel, <Days />, { site: 0, cache: "max-age=60" });
+      expect(text("heading")).toBe(GONE);
+      await w.open(73, w.parcel, <Days />, { site: 0 });
+      expect(text("heading")).toBe(WRONG);
+    }, 60_000);
+
+    test("the board alone takes the days off a device he removed: gone in the draw that hears it, and out of storage, with the site never asked", async () => {
+      const w = await world();
+      const draws: string[] = [];
+      const Watch = () => (draws.push(`${useAnswering().phase} ${useCalendar().days ? "days" : "no days"}`), null);
+      let [asked, stored] = [-1, ""];
+      const then = async (client: QueryClient) => {
+        const calls = () => (globalThis.fetch as jest.Mock).mock.calls.filter(([u]) => u === "/calendar").length;
+        await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+        expect([draws.at(-1), (await AsyncStorage.getItem("cain-app-cache"))!.includes("heycain-calendar")]).toEqual(["ready days", true]);
+        const [before, from] = [calls(), draws.length];
+        await act(async () => void client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [] }));
+        await flush();
+        expect([...new Set(draws.slice(from))]).toEqual(["none no days"]);
+        expect(client.getQueryCache().findAll({ queryKey: CALENDAR_KEY }).filter((q) => q.state.data)).toEqual([]);
+        // Nothing else happens on the page: the drop itself is what saves.
+        await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+        [asked, stored] = [calls() - before, (await AsyncStorage.getItem("cain-app-cache"))!];
+      };
+      expect(await w.open(0, w.parcel, <><Watch /><Days /></>, { then })).toEqual({ shown: false, kept: false });
+      expect([asked, stored.includes("heycain-calendar"), stored.includes('"queryKey":["board"]')]).toEqual([0, false, true]);
+    }, 60_000);
+
+    test("one past its time is neither opened nor kept as it comes in", async () => {
+      const w = await world();
+      ahead = 73 * HOUR;
+      const [opens, raise] = [jest.fn(), jest.fn()];
+      const got = await fetchParcel(ID, { get: () => 0, raise }, undefined, opens, async () => ({ ok: true, status: 200, json: async () => w.parcel }));
+      expect([got, opens.mock.calls.length, raise.mock.calls.length]).toEqual([{ parcel: null, stopped: false, gone: { at: w.parcel.at, clock: false } }, 0, 0]);
+    }, 60_000);
+
+    test("it goes from the app's cache as that is read back, where nothing of the calendar runs", async () => {
+      const w = await world();
+      expect(await w.open(0, w.parcel)).toEqual({ shown: true, kept: true });
+      expect((await w.open(71, OFFLINE, <Home />, { on: null })).kept).toBe(true);
+      expect((await w.open(73, OFFLINE, <Home />, { on: null })).kept).toBe(false);
+      // What else was saved stays.
+      expect(await AsyncStorage.getItem("cain-app-cache")).toContain('"queryKey":["board"]');
+    }, 60_000);
+
+    test("one left on the screen goes when its time comes", async () => {
+      const x = await start((s) => s.seal("Zebra walk", 5));
+      ahead = 73 * HOUR;
+      setBoard(new Date(today.getTime() + ahead));
+      await act(async () => void x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: "feedfeedfeedfeed", label: "Tablet" }] }));
+      await flush();
+      expect([shows("Zebra walk"), x.kept().includes("heycain-calendar")]).toEqual([false, false]);
+    });
   });
 
   test("told it isn't a device with nothing held, it is never told it is added", async () => {
@@ -563,13 +1576,72 @@ describe("this device's copy", () => {
     await waitFor(() => expect(shows("Zebra walk")).toBe(true), { timeout: 10_000 });
   });
 
+  // This device was not on home's list as the page opened, and is now.
+  const justAdded = async (first: Parameters<typeof start>[0]) => {
+    const x = await start(first, false, true, true, { "cain-answers-enrolled": "" });
+    await x.setListed(true);
+    return x;
+  };
+  test("just added is timed by the page, never by this device's clock, and only then is it asked every few seconds", async () => {
+    const real = performance.now.bind(performance);
+    let later = 0;
+    const page = jest.spyOn(performance, "now").mockImplementation(() => real() + later);
+    try {
+      const x = await justAdded(async () => ({ status: 410 }));
+      const every = () => {
+        const q = x.client.getQueryCache().find({ queryKey: [...CALENDAR_KEY, ID] })!;
+        return (q.observers[0].options.refetchInterval as (q: unknown) => number)(q);
+      };
+      ahead = 40 * 86_400_000;
+      await x.again({ status: 410 });
+      expect([text("heading"), every()]).toEqual(["Your calendar isn't here yet", 5_000]);
+      later = 4 * 60_000;
+      await x.again({ status: 410 });
+      expect([text("heading"), every()]).toEqual(["Your calendar isn't here right now", 30_000]);
+    } finally {
+      page.mockRestore();
+    }
+    // A plain no to a device that was on the list already is no just added.
+    cleanup();
+    ahead = 0;
+    const y = await start(async () => ({ status: 410 }));
+    expect([text("heading"), y.asked.length]).toEqual(["Your calendar isn't here right now", 1]);
+  });
+
+  test("a newer one another tab took counts from the next draw: the one here is hidden and the site is asked, each time", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const mine = `cain-calendar-floor:${ID}`;
+    for (const n of [6, 7]) {
+      const asked = x.asked.length;
+      x.answer.now = await x.s.seal("Zebra run", n);
+      await act(async () => {
+        x.ls.setItem(mine, String(today.getTime() + n));
+        x.client.setQueryData<Board>(BOARD_KEY, (b) => b && { ...b, devices: [...b.devices!, { id: `${n}`.repeat(16), label: "Tablet" }] });
+      });
+      await flush();
+      await waitFor(() => expect([shows("Zebra run"), x.asked.length]).toEqual([true, asked + 1]), { timeout: 4_000 });
+    }
+  });
+
+  test.each([["the site says so", { status: 410 }], ["it comes sealed for another device", null]])("just added while another device has days (%s): it says the calendar is coming, never that it couldn't be opened, asks again soon, and shows it", async (_, says) => {
+    const x = await justAdded(async (s) => says ?? (await s.seal("Zebra walk", 5, 1, "feedfeedfeedfeed")));
+    expect([text("heading"), text("why"), screen.queryByTestId("notice")]).toEqual(["Your calendar isn't here yet", "This device was just added. Your calendar comes in a minute or two.", null]);
+    x.answer.now = await x.s.seal("Zebra run", 6);
+    await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 8_000 });
+    // One it opened, then one that isn't for it: that is not just added.
+    await x.again(await x.s.seal("Zebra trot", 7, 0, "feedfeedfeedfeed"));
+    expect([shows("Zebra run"), text("heading")]).toEqual([false, "Your calendar isn't here right now"]);
+  }, 60_000);
+
   test("a board with no key of home's asks for nothing, says it waits on home, and with no board it only isn't here", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5), true, true, false);
     expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here right now", "Home hasn't sent what this device needs to open your calendar. It's checked again by itself."]);
     expect([x.asked.length, screen.queryByTestId("notice")]).toEqual([0, null]);
     await act(async () => void x.client.getQueryCache().find({ queryKey: BOARD_KEY })!.setState({ data: undefined, status: "pending" }));
     await flush();
-    expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here right now", "It shows here as soon as it comes."]);
+    expect([text("heading"), text("why")]).toEqual(["Your calendar isn't here right now", "It shows here once the site has loaded."]);
+    // Nothing asks for the calendar then, so no retry is promised.
+    expect([screen.queryByTestId("notice"), /tried again|checked again/.test(document.body.textContent!), x.asked.length]).toEqual([null, false, 0]);
   });
 
   test("the lowest number taken is this device's alone, and goes when set-up starts over", async () => {
@@ -597,6 +1669,10 @@ describe("this device's copy", () => {
     expect(shows("Zebra walk")).toBe(false);
     await x.again(await x.s.seal("Zebra run", 6));
     await waitFor(() => expect(shows("Zebra run")).toBe(true), { timeout: 10_000 });
+    // Starting over leaves neither, so the next set-up begins clean.
+    x.ls.setItem(plain, n(9));
+    act(() => x.startOver());
+    expect([x.ls.getItem(plain), x.ls.getItem(mine)]).toEqual([null, null]);
     // The higher of the two holds, and with no device here the old one is left alone.
     cleanup();
     const y = await start((s) => s.seal("Zebra trot", 7), true, true, true, { [plain]: n(3), [mine]: n(6) });

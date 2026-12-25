@@ -29,11 +29,13 @@ import time
 from concurrent.futures import Executor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import (approvals, callbacks, choices, commands, daily, effects, ingress_filter, integrity, migrate,
-               handover, policy, provenance, render, rules, scrub, site_taps, site_words, vault, waiting, watch)
+               handover, policy, provenance, render, rules, scrub, site_change, site_taps, site_words, vault, waiting,
+               watch, words_match)
 from .calendar_change import CalendarChange
 from .sync_model import Issue
 from .chat import Decision, Incoming
@@ -177,6 +179,7 @@ class Controller:
         self.outbox = Outbox(ledger, api, sleep=sleep, tz=base_config.timezone)
         self.config: Config | None = None
         self.runner: Runner | None = None
+        self.words_match = None            # words_match.Reader, set by __main__: the cold read before a no-card change
         self.canary: daily.Canary | None = None
         self.commands: commands.Commands | None = None
         self.callbacks: callbacks.Callbacks | None = None
@@ -194,6 +197,8 @@ class Controller:
         # His signed taps on his site (site_taps.py): a kind of thing he can answer there registers in its `kinds`.
         self.site_taps = site_taps.Taps(self.ledger, lambda: site_words.Devices(
             self.ledger, self.discord.api, self.discord.dm, lambda: self.config.owner_user_id), self._site_tap_late)
+        self.site_taps.kinds[site_change.KIND] = site_change.Change(
+            self.ledger, lambda p: self._press_inner(SimpleNamespace(journaled=False), p, signed=True))
         # The mutual watch on Cain's add-on (watch.py, set by __main__), and the last
         # thing Cain's link said about itself, for the settings page.
         self.cain_watch = None
@@ -219,6 +224,7 @@ class Controller:
                              sleep=self.sleep, monotonic=self.monotonic,
                              budgets_ok=self._budget_ok, family_add=self.family_add,
                              calendar_change=self.calendar_change)
+        self.runner.words_match = self.words_match
         if self.calendar_change is not None:
             self.calendar_change.fast_check = self._still_his
             self.calendar_change.after_fast = self._newer_since
@@ -242,6 +248,7 @@ class Controller:
                                              mail_dates=self.mail_dates,
                                              meaning_live=self.meaning_live)
         self.callbacks.migration_fn = self._migration_choice
+        self.callbacks.invite_test = getattr(self.sync, "invite_test", None)
         self.callbacks.reconfirm_fn = self._reconfirm_tap      # fifteenth round
 
     def _still_his(self, p) -> tuple[str, str]:
@@ -523,6 +530,9 @@ class Controller:
         if self.sync is not None and not commands.is_paused(self.ledger):
             self.sync.tick()
             held = self.sync.holds_old()
+            self._beat()
+        if self.callbacks.invite_test is not None:
+            self.callbacks.invite_test.tick()    # nothing, unless his tap started the test (invite_test.py)
             self._beat()
         if self.family_copy is not None and not held:
             self.family_copy.run(paused=commands.is_paused(self.ledger))
@@ -3236,7 +3246,7 @@ class Controller:
                          "records are ever put back from a backup, it reads your calendar before doing anything with "
                          "this tap again.")
 
-    def _press_inner(self, h, p) -> tuple[str | None, str]:
+    def _press_inner(self, h, p, signed: bool = False) -> tuple[str | None, str]:
         """What the press did: ("ok", "") once the card took it, the card's refusal reason with what it would have
         said to him alone, or None when nothing was taken."""
         owner = self.config.owner_user_id
@@ -3245,6 +3255,9 @@ class Controller:
         self.callbacks.site_said = ""          # review round 4: cleared at the start of each press, nothing carried over
         if not cid.startswith(DISCORD_PREFIX):
             return None, ""
+        no = site_change.refusal(self.ledger, p, signed)
+        if no:
+            return "refused", no
         if site and cid in (STOP, RESUME):
             return "refused", "Stop and Turn back on are tapped in Discord only."
         if cid in (STOP, RESUME):
@@ -3349,7 +3362,8 @@ class Controller:
                 if got is not None:
                     h.finish(got.word, got.him or "Not known yet.", **({"him": got.him} if got.him else {}))
                     return
-            if m is None or m not in mine:
+            typed = m is not None and m not in mine and params is not None and not h.undo
+            if not typed and (m is None or m not in mine):
                 h.finish("nothing", "The message you named isn't one of his in the DM's last 50, so "
                                     "nothing was done. Nothing changed.")
                 return
@@ -3385,11 +3399,20 @@ class Controller:
                 h.finish(*got)
                 return
         later = mine.index(m) if m in mine else 0            # his messages after it, newest first
+        if m not in mine:
+            flags.append("site")                             # the link's copy of words typed on his site
         if age > FRESH_S:
             flags.append("late")                             # his tap is the go, not the handover
         if later:
             flags.append("not_newest")                       # never without his tap (0.24.0)
         origin = {"quote": text, "sent_at": m.get("timestamp", ""), "after": later, "message": str(m["id"])}
+        if later:
+            # His own messages after it, oldest first, for the read of whether one takes it back (words_match.py).
+            # None: one of them can't be read as plain words of his, so the change is his card.
+            said = [self._discord_words(x, msgs, owner) for x in reversed(mine[:later])]
+            plain = later <= words_match.MAX_LATER and all(
+                t.strip() and not {"forwarded", "attachment"} & set(f) and not self._screen_text(t) for t, f, _ in said)
+            origin["later"] = [t for t, _, _ in said] if plain else None
         note = ""
         if h.suggestion and params is None:
             echoes = echoes_message(h.suggestion, text)
@@ -3448,12 +3471,13 @@ class Controller:
         h.job = render.short(job_id)                       # for the log only
         self._handover_jobs.setdefault(job_id, []).append(h)
 
-    def _site_tap_late(self, late: bool) -> None:
+    def _site_tap_late(self, late: bool, link: bool = False) -> None:
+        key, what = (SITE_TAP_HEALTH, "The calendar App's own line about a tap on his site hasn't gone out for over 10 minutes.") \
+            if not link else ("site|tap link", "Taps on his site wait: Cain couldn't be asked about one for over 10 minutes.")
         if self.sync is not None and late:
-            self.sync._raise_once(Issue(SITE_TAP_HEALTH, "site", "The calendar App's own line about a tap on his site hasn't "
-                                        "gone out for over 10 minutes.", self.ledger.now()))
+            self.sync._raise_once(Issue(key, "site", what, self.ledger.now()))
         elif self.sync is not None:
-            self.sync.store.clear_health(SITE_TAP_HEALTH)
+            self.sync.store.clear_health(key)
 
     def _change_again(self, job_id: str, params: dict) -> bool:
         """0.28.0: a second handover for the same message with a change Cain built anew (say, the day once he named it,
@@ -3685,6 +3709,12 @@ class Controller:
         goes to him on a card with Turn on and Keep cards; only his Turn on tap turns on the no-card
         paths. "off" turns them off at once. Until his tap, every calendar change comes on a card."""
         from .calendar_change import fast_path, set_fast_path
+        if h.state == "invite-test":
+            # Only posts him the card; the test starts on his tap (invite_test.py).
+            test = self.callbacks.invite_test
+            status, said = test.offer(self.config.owner_user_id) if test is not None else ("off", "There's no calendar sync here.")
+            h.finish(status, said)
+            return
         cc = self.calendar_change
         if h.state in ("smoke-start", "on", "smoke-step") and cc is None:
             h.finish("off", "Calendar changes aren't set up in the calendar specialist.")
@@ -3798,7 +3828,7 @@ class Controller:
         now = fast_path(self.ledger)
         h.finish("unknown", "Say smoke-start, smoke-step <run id> <step> [script], on <run id>, off, gate-open "
                  "<gmail|family>, migrate-check [path] [candidate], migrate-override, "
-                 "migrate-restore <schema> <build> or migrate-clock. "
+                 "migrate-restore <schema> <build>, migrate-clock or invite-test. "
                  "It's " + ("on" if now.get("on") else "off (card only)") + " now.")
 
     def _migration_choice(self, kind: str, target: str) -> str:
@@ -4148,6 +4178,7 @@ class Controller:
             "discord": self._discord_status(),
             # Fifteenth round: mail skipped by kind (sender, subject, rule), and why mail_skip.json was ignored.
             "mail_judge": self.mail_judge.status() if self.mail_judge is not None else None,
+            "words_match": self.words_match.status() if self.words_match is not None else None,
             "mail_skipped": self.mail_dates.skipped_status() if self.mail_dates is not None else None,
             "mail_skip_problem": (getattr(self.mail_dates, "skip_problem", "") or None)
             if self.mail_dates is not None else None,
