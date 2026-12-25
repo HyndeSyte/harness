@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.25
+## 0.35.26
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,14 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.25
+
+- **A calendar change you type on your site can now be answered there.** When you type a change to Cain on your site, Harness puts it on a card. That card now also shows in your talk on your site, with exactly what will change and two buttons: Do it and Not now.
+- **Your tap is signed by your device.** It signs the very lines you see with your answer, and Harness checks that before it does anything. Nothing about the tap is readable on the way.
+- **The card in Discord still works.** Whichever you answer first counts, and then the buttons on your site go away.
+- **If your tap isn't taken, your talk says why,** in Harness's own words.
+- This needs the Harness update that makes these cards. Until that is in, nothing looks different.
 
 ## 0.35.24
 
