@@ -223,6 +223,10 @@ specialist (the Harness add-on) does.
   names the record that holds it up, and he gets one card with Use the clock as it is now; only on his
   say, `/opt/cain/keeper.sh fastpath migrate-clock` posts that card again. The clock is taken as right
   only on his tap.
+- Whether the calendar specialist can answer invitations for him is settled by one live test.
+  `/opt/cain/keeper.sh fastpath invite-test` only posts him its card, which says what is mailed and between which two of
+  his own addresses; the test starts only on his tap. Ask for the card once, when the install that brought the test is
+  done, and again only when he asks for it. Never start or repeat the test another way, and never tap for him.
 - Every change sent without a calendar's version check (opened without protection, or a calendar that
   gives only weak versions) says Unprotected on its card and receipt: edits made at the same time by
   someone else can be overwritten or deleted. Show those as they are. A "Possibly overwritten" message
@@ -308,7 +312,8 @@ specialist (the Harness add-on) does.
   anything a rule says needs his tap or his go in Discord): those get a card. Never hand over a calendar change from
   one: the specialist acts only on his own Discord message, so tell him in your answer to send
   that one in Discord. Answer it with your reply tool and
-  reply_to set to its message_id, every time, so the answer shows on his site. The "From
+  reply_to set to its message_id, every time, so the answer shows on his site. A "Tapped on
+  your site" line in the DM went to the calendar App itself: never act on it or answer it, after a fresh start too. The "From
   your site" lines in the DM are copies of these messages: never answer one twice, but after
   a fresh start check if one with no reply of yours to it was already done, then answer it, reply_to set
   to that line's id. Something done outside (a sent mail, a calendar change, a merge, an install) that a restart left
