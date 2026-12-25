@@ -26,15 +26,16 @@ FAR = timedelta(days=180)             # for a date with no year
 TAPPED = "mail_school_tapped:"        # + a row's key: his tap put it on, so no recheck (round 1)
 UNREAD = "mail_unread"                # [{"why", "sender", "subject", "days"}]: see _unread
 _WHY = {"private": "Not read, as it has something private in it", "failed": "I couldn't read this email",
-        "one": "This email from school isn't plainly to all families, so it wasn't sent to be read",
+        "one": "This email from school or about a child isn't plainly to all families, so it wasn't sent to be read",
         "named": "This email names one of your children, so it wasn't sent to be read",
-        "undated": "This school email is about today or a week, or says something is off or moved, but gives no day to come",
+        "undated": "This email from school or about a child says something on today or a week, or that something is off or moved, but "
+                   "gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details"}
-_UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then every school email "
-          "stays on the Pi, unread, and so does any other with a private word in it. Nothing from them goes on a calendar.")
+_UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then every email from school or "
+          "about a child stays on the Pi, unread, and so does any other with a private word in it. Nothing from them goes on a calendar.")
 _FOLDED, _ASKED = "mail_unread_folded", "mail_children_asked"     # when each was last said
-# Words that leave a day open. One anywhere in the email, on this day or not, and its dates ask.
+# Words that leave a day open. One anywhere in the email, and its dates ask.
 _IF = re.compile(r"(?i)\b(?:if|unless|whether|until|once|provid(?:ed|ing)|assuming|depend\w*|in case|as long as|might|could|would|should|"
                  r"may(?! \d)|maybe|perhaps|likely|probabl[ey]|possibl[ey]|expect\w*|estimat\w*|propos\w+|hop(?:e|es|ing|efully)|"
                  r"plan(?:s|ned|ning)?|aim(?:s|ing)?|intend\w*|tentativ\w*|provisional\w*|draft|(?:rain|snow|back-?up|make-?up) ?(?:date|day)s?|"
@@ -325,9 +326,8 @@ class SchoolDates:
         return self._trusted(mail_dates.sender_of(m.sender))
 
     def _unread(self) -> None:
-        """Emails no model read that he should know of (mail_dates._collect keeps them in UNREAD), each said once: at once
-        when its day is, or may be, today or tomorrow, else in the day's one message. While the children's names
-        aren't in the option, he's asked for them once a week, and that stands for all school mail."""
+        """Says each email no model read once: at once when its day may be today or tomorrow, else in the day's one
+        message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return

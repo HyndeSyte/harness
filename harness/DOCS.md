@@ -1522,27 +1522,33 @@ year it counts up to ten months ahead, since one from the last two months is mor
 counted from the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle
 which day ("Monday", "next Thursday", "on Wednesdays", "within 30 days", "the 9th"), they count as a day to come.
 
-An email about the children at school has to pass three more checks, and stays here if it fails one:
+An email from school or about a child has to pass three more checks, and stays here if it fails one. An email counts as that
+when its sender is in `school_senders`, or when its sender, subject or own words have "school" anywhere, also inside the sender's
+address, a word like teacher, student, parents, families, "your child" or "grade 2", a pediatric word, speech or occupational therapy, an
+IEP or 504 plan, or an evaluation together with a word for a child. Therapy alone doesn't count, since that can be your own.
 
 - **It was written to many.** The first greeting in its first five lines names a group: "Dear Grade 2 families", "Hi everyone in
   Room 4", "Hello all families". "Dear parents", "Dear families", "Hi all" or a name stays, since a teacher can greet one
-  child's parents that way. So does an email with no greeting. A mailing list's marks in an email don't count, since a note
+  child's parents that way. So does an email with no greeting. A school's initials count ("Dear MPLS families"), so a surname of
+  three or four capitals would too. A mailing list's marks in an email don't count, since a note
   about one child's absence can carry them too.
 - **It names none of your children.** List their first names in the `children` option. A longer form of a listed name counts too, but a short one
   has to be listed itself. This check covers all other mail too.
-  While the option is empty, no school email leaves the Pi. The option is never shown in a message, on the status page or in the log.
+  While the option is empty, no email from school or about a child leaves the Pi. The option is never shown in a message, on the status page or in the log.
   A line about an email does give its own subject, with a name if one is in it.
 - **It has no private word,** like absent, behind, struggling, an evaluation, upset, ill, nurse or unpaid. Such a list can't be
   complete, so it's only the second lock. While `children` is empty, this check covers all other mail too, your own doctor's
-  included.
+  included. Once the names are in, your other mail is sent also with such a word in it, or your own appointments and bills would
+  no longer reach your calendar. A note on a child's health that has none of the words above, and doesn't name one of yours,
+  is other mail too.
 
-Any email from a sender in `school_senders` counts as school mail, and is looked at whatever its subject.
+Any email from a sender in `school_senders` is looked at whatever its subject.
 
 **What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it gives,
-and nothing from it goes on a calendar. So does a school email that gives no day to come but says something is off or moved, or
+and nothing from it goes on a calendar. So does one from school or about a child that gives no day to come but says something is off or moved, or
 is about today, a week or a holiday, and any email, about school or not, whose only day is in a part that's taken out below. One
 whose day is today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're
-asked for the names once a week, and that stands for all school mail with a day in it.
+asked for the names once a week, and that stands for all mail from school or about a child with a day in it.
 
 What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
 addresses, links, attachments, the signature, a disclaimer and an older email quoted below are taken out first, and so is any
@@ -1555,8 +1561,8 @@ An email Gmail won't give, or that the model doesn't answer on, is tried three t
 one line about it. A dropped connection doesn't count as a try.
 
 **The kids' dates go on Family, never your Gmail.** A date from the kids' school, a teacher, a
-coach or the kids' doctor gets its own card naming the Family calendar, with *Add to Family* and
-*Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
+coach or the kids' doctor, in an email that may leave the Pi (above), gets its own card naming the Family calendar, with
+*Add to Family* and *Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
 `calendar_changes` option has to be on for that write; while it's off, the card has no *Add to
 Family* button, only *Skip*, and one line says why). When only who sent it hints at the family (a
 school's address on a note about something else), the card offers *Family* and *Skip*: a date from

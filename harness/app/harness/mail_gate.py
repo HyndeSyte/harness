@@ -1,10 +1,9 @@
 """What of an email may leave the Pi for a model. Read here first, by code.
 
-School mail (about_school, or from a sender he lists) stays, unless its own words open with a greeting that names a group
-(many). What names one of the children stays, and so does school mail with a private word, or any mail with one until he has
-given the children's names: that list can't be complete, so it's only the second lock. Nothing goes unless its subject or its
-own words give a day that may be to come (ahead). What goes is the subject and the email's own words (own): never who sent it, an address, a link, an attachment, a
-signature, a disclaimer, an older email quoted below, or a sentence with a video call's link or passcode.
+Mail from school or about a child (about_school, or a sender he lists) stays, unless it opens with a greeting that names a
+group (many) and has no private word. That list can't be complete, so it's only the second lock; it holds his other mail only
+until the children's names are given, or his own appointments would stay too. What names a child stays. Nothing goes without
+a day that may be to come (ahead), and then only the subject and the email's own words (own).
 """
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ _DAYS = "mon tue wed thu fri sat sun".split()
 _FORWARD = re.compile(r"(?i)^\s*fwd?\s*:")
 _FORWARDED = re.compile(r"(?i)^\W*(?:begin )?forwarded message\b")
 # Where an HTML email marks its signature, or the older one it quotes.
-_HTML_END = re.compile(r"(?i)<\w+[^>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
+_HTML_END = re.compile(r"(?i)<\w[^<>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
                        r"id=[\"']?signature|type=[\"']?cite)")
 _STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
 _HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
@@ -31,10 +30,9 @@ _DISCLAIMER = re.compile(
     r"\bthis (?:e-?mail|message|communication|transmission)\b.{0,80}\b(?:confidential|privileged|intended (?:only|solely))")
 _CLOSING = re.compile(r"(?i)^(?:(?:very |many |with |all )?(?:my |our |the )?(?:warm(?:ly|est)?|sincerely|best|kind|"
                       r"thanks|thank you|regards|respectfully|gratefully|gratitude|cheers|love|yours)\b[\w ]{0,20})[,.!]?$")
-_CLOSED = 8                           # lines at most in what's signed after a closing word
-_SAID = re.compile(r"(?:[^\s.!?]+ ){3,}[^\s.!?]+[.!?]+(?:\s|$)")     # a sentence, not a name or a title
+_SAID = re.compile(r"[^\s.!?] (?:[^\s.!?]+ ){2}[^\s.!?]+[.!?]+(?:\s|$)")     # a sentence, not a name or a title
 # A video call's link, number or passcode.
-_CALL = re.compile(r"(?i)\b(?:https?://|www\.)?[\w.-]*\b(?:zoom\.(?:us|com)|zoomgov\.com|meet\.google\.com|meet\.jit\.si|"
+_CALL = re.compile(r"(?i)\b(?:zoom\.(?:us|com)|zoomgov\.com|meet\.google\.com|meet\.jit\.si|"
                    r"teams\.(?:microsoft|live)\.com|webex\.com|gotomeet\w*\.\w+|whereby\.com|bluejeans\.com)\b|"
                    r"\bpass ?(?:code|word)s?\b|\baccess code|\b(?:meeting|webinar|conference) (?:id|code|number)\b|"
                    r"\bzoom (?:id|code)\b|\b(?:one[- ]tap mobile|join by (?:phone|sip)|dial[- ]in)\b|\bpin\b.{0,12}\d{4}|"
@@ -42,17 +40,17 @@ _CALL = re.compile(r"(?i)\b(?:https?://|www\.)?[\w.-]*\b(?:zoom\.(?:us|com)|zoom
 _LABEL = re.compile(r"(?i)(?::|\b(?:is|code|id|number|pass ?word))\W*$")
 _FULL = 60                            # a line this long, with no stop, goes on in the next
 _LINK = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
-_ADDRESS = re.compile(r"\S+@\S+")
+_ADDRESS = re.compile(r"(?<!\S)\S+@\S+")
 
-# Mail about the children at school, by its sender, subject or words.
-_SCHOOL = re.compile(r"(?i)\b(?:schools?|teachers?|classrooms?|homeroom|principal|students?|pupils?|learners?|homework|"
-                     r"kindergarten|preschool|daycare|report cards?|parents?|families|your (?:child|children|son|daughter|kids?)|"
+# By its sender, subject or words. Not therapy alone: that can be his own.
+_SCHOOL = re.compile(r"(?i)school|\b(?:k12|pa?ediatri\w*|(?:speech|occupational)\b.{0,30} (?:therap|patholog)\w+|iep|504 plans?|"
+                     r"teachers?|classrooms?|homeroom|principal|students?|pupils?|learners?|homework|kindergarten|daycare|report cards?|parents?|families|your (?:child|children|son|daughter|kids?)|"
                      r"\d(?:st|nd|rd|th) grade|grade \d)\b")
-# A greeting, and one that names a group: "Dear Grade 2 families", "Hi everyone in Room 4". "Dear parents" and "Hi all" may
-# be to one child's two.
+_CHILD = re.compile(r"(?i)\b(?:child\w*|kids?|son|daughter|toddler)\b")
+# "Dear Grade 2 families" and "Hi everyone in Room 4" name a group. "Dear parents" and "Hi all" may be to one child's two.
 _GREETS = re.compile(r"(?i)^\W*(?:hi|hello|hey|dear|greetings|good (?:morning|afternoon|evening))\b")
 _CLASS = (r"(?:grades? [\dk]\w*|\w+ grade|room \w+|class(?:room|es)?|(?:pre)?school\w*|kindergarten|team|troop|"
-          r"(?-i:[A-Z]{3,})(?= (?-i:[Ff]amilies)))")
+          r"(?-i:[A-Z]{3,4})(?= (?-i:[Ff]amilies)))")
 _THEM = "(?:families|parents|students"
 _MANY = re.compile(_GREETS.pattern + r",? (?:to )?(?:(?:all (?:our |the )?|(?:[\w&-]+ ){0,5}" + _CLASS + r" (?:[\w&-]+ )?)" + _THEM
                    + ")|(?:all )?" + _THEM + "|everyone|everybody|all) (?:of|in|from|at) (?:our |the )?(?:\\w+ )?" + _CLASS
@@ -65,10 +63,9 @@ _PRIVATE = re.compile(
     r"bull(?:y|ied|ies|ying)|conduct|behaviou?rs?|behaviou?ral|disciplin\w*|evaluat\w+|"
     r"(?:his|her|their|\w+'s) (?:\w+ )?assessments?|assessment (?:results?|scores?)|"
     r"special education|suspen\w+|expel\w*|expulsion|detention|incidents?|counsel(?:or|ors|ing)?|custody|divorce\w*|overdue|past due|unpaid|owe[sd]?|your (?:son|daughter|child|student)|"
-    r"confidential|private(?:ly)?)\b")
-_HEALTH = re.compile(r"(?i)\b(?:nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
-                     r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
-                     r"disabilit\w+|neuro\w+|autis\w+)\b")
+    r"confidential|private(?:ly)?|nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
+    r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
+    r"disabilit\w+|neuro\w+|autis\w+)\b")
 _OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
                   r"(?:won['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
                   r"(?:moved|pushed|switched|changed) (?:back |up )?(?:to|until))\b")
@@ -99,10 +96,10 @@ def later(text: str, sent: datetime) -> bool:
 def spoken(text: str, sent: datetime) -> list[tuple[date, bool]]:
     """The days the text says in words, but not those gone by: the first day each can be, and whether it can only be that
     one. "This Monday" and "tomorrow" can; "Monday", "next Monday", "Mondays" and "in two days" may be another."""
-    out, first = [], sent.date()
+    out, first, on = [], sent.date(), later(text, sent)
     for m in _SPOKEN.finditer(" ".join(text.split())):
         which = (m["which"] or "").lower()
-        if m["today"] and not later(text, sent) or re.search("last|past|previous", which):
+        if m["today"] and not on or re.search("last|past|previous", which):
             continue
         days = 0 if m["today"] or m["tonight"] else 2 if m["after"] else 1
         if m["weekday"]:
@@ -129,9 +126,9 @@ def coming(text: str, today: date) -> list[date]:
             out.add(date.fromisoformat(m[0]))
         except ValueError:
             pass
-    for m in re.finditer(rf"(?i)\b({dates._WEEKDAY}),? (?:the )?(\d{{1,2}})(?:st|nd|rd|th)\b", text):
-        out |= {d for n in range(1, 63) if (d := today + timedelta(days=n)).day == int(m[2])
-                and d.weekday() == _DAYS.index(m[1].lower()[:3])}
+    for name, n in set(re.findall(rf"(?i)\b({dates._WEEKDAY}),? (?:the )?(\d{{1,2}})(?:st|nd|rd|th)\b", text.lower())):
+        out |= {d for i in range(1, 63) if (d := today + timedelta(days=i)).day == int(n)
+                and d.weekday() == _DAYS.index(name[:3])}
     return sorted(d for d in out if today < d <= today + AHEAD)
 
 
@@ -154,7 +151,8 @@ def undated(subject: str, text: str, sent: datetime) -> bool:
 
 
 def about_school(sender: str, subject: str, text: str) -> bool:
-    return bool(_SCHOOL.search(re.sub(r"[._@-]", " ", sender) + f"\n{subject}\n{text}"))
+    words = re.sub(r"[._@-]", " ", sender) + f"\n{subject}\n{text}"
+    return bool(_SCHOOL.search(words) or "evaluat" in words.lower() and _CHILD.search(words))
 
 
 def many(text: str) -> bool:
@@ -170,8 +168,7 @@ def names(text: str, children) -> bool:
 
 def private(text: str) -> bool:
     """Whether it has a private word."""
-    text = text.replace("\u2019", "'")
-    return bool(_PRIVATE.search(text) or _HEALTH.search(text))
+    return bool(_PRIVATE.search(text.replace("\u2019", "'")))
 
 
 def marked(html: str) -> str:
@@ -200,14 +197,16 @@ def _uncalled(lines: list[str]) -> tuple[list[str], str]:
         while i < len(lines) and lines[i] and len(part[-1]) >= _FULL and part[-1][-1] not in ".!?":
             part, i = part + [lines[i]], i + 1
         said = re.split(r"(?<=[.!?])\s+", " ".join(part))
-        took = [x for n, x in enumerate(said) if _CALL.search(x) or named and not n]
+        took, left = [], []
+        for n, x in enumerate(said):
+            (took if _CALL.search(x) or named and not n else left).append(x)
         if part == [""] or not took:
             out += part
             continue
         named = bool(_CALL.search(said[-1]) and _LABEL.search(said[-1]))
         held += took
-        if len(took) < len(said):
-            out.append(" ".join(x for x in said if x not in took))
+        if left:
+            out.append(" ".join(left))
     return out, " ".join(held)
 
 
@@ -233,9 +232,10 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
             cut.append(line)
         elif not (skip or passed_on and (ends or _HEADER.match(line))):
             out.append(line)
+    out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
     for i in range(len(out) - 1, 0, -1):
         signed = [x for x in out[i:] if x]
-        if len(signed) > _CLOSED + 1:
+        if len(signed) > 9:               # a closing word, and eight lines at most
             break
         if _CLOSING.match(out[i]) and not _says(signed):
             del out[i:]

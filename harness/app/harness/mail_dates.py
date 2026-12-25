@@ -608,10 +608,12 @@ def text_of(raw: bytes, own: bool = False, lines: bool = False) -> str:
     except (LookupError, ValueError, AttributeError):
         return ""
     if part.get_content_type() == "text/html":
+        i = body.rfind(">") + 1               # after it no tag ends, and looking for one from each "<" is slow
+        body = body[:i] + body[i:].replace("<", " ")
         if own or lines:
             body = _SPACE.sub(" ", body)
             body = re.sub(r"(?i)<(br|p|/(p|div|li|tr|h\d))\b[^>]*>", "\n", mail_gate.marked(body) if own else body)
-        body = html.unescape(_TAG.sub(" ", re.sub(r"(?is)<(script|style).*?</\1>", " ", body)))
+        body = html.unescape(_TAG.sub(" ", re.sub(r"(?is)<(script|style).*?(?:</\1[^<>]*>|\Z)", " ", body)))
     elif lines:                               # a full line goes on in the next
         body = re.sub(r"(?m)^(.{60,}?)\r?\n(?=[^\s*\u2022-])", r"\1 ", body)
     return body if own or lines else _SPACE.sub(" ", body).strip()[:MAX_TEXT]
