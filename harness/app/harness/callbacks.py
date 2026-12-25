@@ -51,6 +51,7 @@ class Callbacks:
         self.policy_version = policy_version
         self.settings_fn = settings_fn     # (change_id, "approve"|"decline") -> message
         self.family_add = family_add       # family_add.FamilyAdd, or None
+        self.invite_test = None                  # its on_choice(target) -> message (invite_test.py)
         self.migration_fn: Callable[[str, str], str] | None = None   # (kind, target) -> message (eleventh round)
         # Cain 0.28.0: what a tap from his site would have been told to him alone; the link puts it on the site's
         # answers list instead of his DM (Controller._press_inner reads it after each press).
@@ -126,6 +127,8 @@ class Callbacks:
         if kind in ("migration_check", "migration_override", "migration_restore", "migration_clock") \
                 and self.migration_fn is not None:
             return self.migration_fn(kind, target)            # the ledger's own migration (eleventh round)
+        if kind == "invite_test" and self.invite_test is not None:
+            return self.invite_test.on_choice(target)
         if kind == "school_runs_rule":
             return school_rule.on_choice(self.ledger, target)   # 0.26.0: his standing rule, a fixed template
         if kind == "tap_reconfirm" and self.reconfirm_fn is not None:
