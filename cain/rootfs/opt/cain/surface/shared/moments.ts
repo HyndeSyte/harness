@@ -224,8 +224,9 @@ export interface Known {
 }
 const mayBeOn = (word: Told) => word === "on" || word === "?";
 const unknown = (on: boolean): Known => ({ word: on ? "?" : "-", sure: false });
-// `word`: null if there is none, which is no word for off: a house may be new, or put back, over a site that is on.
-export const onStart = (word: string | null): Known => ({ word: word === null ? "-" : ([...STATES, "-"] as const).find((s) => s === word) ?? "?", sure: false });
+// `word`: null if there is none, which is no word for off: a house may be new, or put back, over a site that is on. One that
+// is damaged says no more than none does: no record that reminders were on, so Cain hears of it, and he doesn't.
+export const onStart = (word: string | null): Known => ({ word: ([...STATES, "?"] as const).find((s) => s === word) ?? "-", sure: false });
 // A list of another state may be taken and its answer lost. One that only asks never is.
 export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? unknown(list.state === "on" || mayBeOn(known.word)) : known);
 // Only a list that was taken settles the word: its number is over all that this house sent before, in this run or an
@@ -234,6 +235,8 @@ export const onAnswer = (known: Known, list: Moments, a: Answer): Known => (!a.e
 // The word to write, or null for none. By what is on disk, not by what the link remembers: a write may have failed.
 // None on disk says what "-" does.
 export const toWrite = ({ word }: Known, disk: string | null): Told | null => (word === (disk ?? "-") ? null : word);
+// What the days ahead say (DaysAhead.remind).
+export const remindOf = ({ word, sure }: Known) => word === "on" && sure;
 // One run of the link: the order above, in one place. A try is next(), the request, then answered(); one at a time.
 export interface WordDisk {
   read(): string | null; // null: none was ever written; "": can't be read
@@ -245,7 +248,8 @@ export class LinkStep {
   known: Known;
   heard: Heard | null = null; // what the site last said, in this run
   last: Moments | null = null; // the list made last
-  tries = 0; // lists made since the site last answered
+  tries = 0; // lists made since the site last answered, or that couldn't be
+  kept = true; // false: the word couldn't be written, a health item
   state: State;
   since: number; // when the switch was changed, or this run began
   private word: string | null;
@@ -266,12 +270,12 @@ export class LinkStep {
   }
   // The next list, to be sent as it is. Null: its word can't be kept, so nothing may go.
   next(due: readonly { at: number; end: number }[], steady: number): Moments | null {
-    const list = makeList(this.state, due, this.heard, steady, this.last, this.tries);
+    const heard = this.heard && { ...this.heard }; // makeList moves its number: only a list that goes counts
+    const list = makeList(this.state, due, heard, steady, this.last, this.tries);
     const known = onSend(this.known, list);
-    this.last = list;
-    if (!this.save(known) && list.state !== "off") return null;
-    this.known = known;
     this.tries++;
+    if (!this.save(known) && list.state !== "off") return null;
+    Object.assign(this, { heard, known, last: list });
     this.made.set(list, ++this.no);
     return list;
   }
@@ -288,14 +292,14 @@ export class LinkStep {
   says = () => switchSays(this.state, this.known);
   private save(known: Known): boolean {
     const word = toWrite(known, this.word);
-    if (word === null) return true;
     try {
-      this.disk.write(word);
+      if (word !== null) this.disk.write(word);
+      this.word = word ?? this.word;
+      this.kept = true;
     } catch {
-      return false;
+      this.kept = false;
     }
-    this.word = word;
-    return true;
+    return this.kept;
   }
 }
 // The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started). Who hears of

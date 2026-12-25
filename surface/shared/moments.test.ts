@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, remindOf, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -351,7 +351,7 @@ describe("the kept word, over a restart that finds only the disk", () => {
     restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
   });
   test("review 5: a word that can't be read, or isn't there, is not known: never off", () => {
-    for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["-", "-"], ["", "?"], ["OFF", "?"], ["on\n", "?"], ["x", "?"], [null, "-"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
+    for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["-", "-"], ["", "-"], ["OFF", "-"], ["on\n", "-"], ["x", "-"], [null, "-"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
     // A new house, or one put back without its word, over a site that is on and out of reach: nothing here says on, so it is Cain's, and ends with the site's word.
     const { s, h, run, restart } = house(true); s.held = held({ n: 5, state: "on" }); h.gate = true; restart("off"); run(m + 5);
     expect([switchSays("off", h.known), hears("off", h.known), h.disk.word]).toEqual(["Your site hasn't said off yet", "cain", null]); h.gate = false; run(m + 80); expect([s.held.state, h.unheard.length, switchSays("off", h.known)]).toEqual(["off", 2, "Off"]);
@@ -364,9 +364,20 @@ describe("the kept word, over a restart that finds only the disk", () => {
     const { h, run, restart } = house(true); h.gate = true; restart("off"); run(m + 24 * 60); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
     restart("off"); run(m + 24 * 60 + 5); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
   });
-  test("479: a word file that is damaged, cut off or can't be read may have said on: he is told; none at all is a new Pi's", () => {
-    for (const word of ["", "o", "off\n", "zebra", "\0\0"]) { const { h, run, restart } = house(true); h.disk.word = word; h.gate = true; restart("off"); run(m + 5); expect([word, h.known.word, hears("off", h.known), h.disk.word]).toEqual([word, "?", "him", "?"]); }
-    const one = new LinkStep({ read: () => "", write: () => {} }, "off", 0); expect([one.known, hears("off", one.known)]).toEqual([{ word: "?", sure: false }, "him"]);
+  test("479: a word file that is damaged, cut off or can't be read is no record that reminders were on: Cain is told, not he, and it is never off", () => {
+    for (const word of ["", "o", "off\n", "zebra", "\0\0"]) { const { h, run, restart } = house(true); h.disk.word = word; h.gate = true; restart("off"); run(m + 5); expect([word, h.known.word, hears("off", h.known), h.disk.word]).toEqual([word, "-", "cain", "-"]); expect(switchSays("off", h.known)).toBe("Your site hasn't said off yet"); }
+    const one = new LinkStep({ read: () => "", write: () => {} }, "off", 0); expect([one.known, hears("off", one.known)]).toEqual([{ word: "-", sure: false }, "cain"]);
+  });
+  test("479: the days say reminders are on only when the site said so in this run", () => {
+    for (const [word, sure, is] of [["on", true, true], ["on", false, false], ["off", true, false], ["dry", true, false], ["?", false, false], ["-", false, false]] as const) expect([word, sure, remindOf({ word, sure })]).toEqual([word, sure, is]);
+  });
+  test("479: a list whose word can't be kept was never made: not its number, nor its place as the last; each is a try, and said as not kept", () => {
+    const h = house(true); h.send("off"); const one = h.h.step, n = one.heard!.n, last = one.last, tries = one.tries; h.h.full = true; one.turn("on", 0);
+    for (let i = 1; i <= 3; i++) expect([one.next([], 1), one.heard!.n, one.last, one.tries, one.kept]).toEqual([null, n, last, tries + i, false]);
+    h.h.full = false; expect([one.next([], 1)!.n > n, one.kept]).toEqual([true, true]);
+    // The answer's word can't be written: known here, and said as not kept.
+    const o = house(true); o.send("on"); const two = new LinkStep({ read: () => "?", write: () => { throw new Error("no write"); } }, "off", 0);
+    const ask = two.next([], 0)!; two.answered(ask, o.s.put(ask), 0); const off = two.next([], 0)!; expect([two.answered(off, o.s.put(off), 0), two.says(), two.kept]).toEqual([true, "Off", false]);
   });
   test("review 5: what each answer makes of the word", () => {
     const say = (state: State, more: Partial<Answer> = {}): Answer => ({ store: "store1", n: 9, state, now: NOW, holds: true, fired: [], ...more }), no = { error: "n: not after the last one taken" };
@@ -501,7 +512,7 @@ describe("the step's limits", () => {
     const { step: one, disk } = step("on", 100); expect([one.turn("on", 5000), one.since]).toEqual([false, 100]); expect([one.turn("off", 7000), one.since, one.state]).toEqual([true, 7000, "off"]);
     expect([one.unheard(7000 + 2 * MIN)]).toEqual([false]); one.turn("on", 8000); expect([one.unheard(8000 + 2 * MIN - 1), one.unheard(8000 + 2 * MIN)]).toEqual([false, true]);
     const h = held({ n: 5 }); one.answered(one.next(due, 8000)!, take(null, NOW, true, h).answer, 8000); disk.full = true;
-    expect([one.next(due, 8000), one.known.word, one.tries]).toEqual([null, "off", 0]); one.turn("off", 9000); expect(one.next(due, 9000)!.state).toBe("off");
+    expect([one.next(due, 8000), one.known.word, one.tries]).toEqual([null, "off", 1]); one.turn("off", 9000); expect(one.next(due, 9000)!.state).toBe("off");
   });
 });
 
