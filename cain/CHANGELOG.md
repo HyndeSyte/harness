@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.35.25
+## 0.35.26
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.25
+
+- **A calendar change you type on your site can now be answered there.** When you type a change to Cain on your site, Harness puts it on a card. That card now also shows in your talk on your site, with exactly what will change and two buttons: Do it and Not now.
+- **Your tap is signed by your device.** It signs the very lines you see with your answer, and Harness checks that before it does anything. Nothing about the tap is readable on the way.
+- **The card in Discord still works.** Whichever you answer first counts, and then the buttons on your site go away.
+- **If your tap isn't taken, your talk says why,** in Harness's own words.
+- This needs the Harness update that makes these cards. Until that is in, nothing looks different.
 
 ## 0.35.24
 

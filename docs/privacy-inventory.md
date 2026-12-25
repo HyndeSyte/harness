@@ -1,7 +1,7 @@
 # Privacy inventory
 
 What personal data each part of this repository holds, where, for how long, why, and what removes
-it. Written from the code as of Cain 0.35.25 and Harness 0.29.14 (December 2026). "No expiry found" means no code was found
+it. Written from the code as of Cain 0.35.26 and Harness 0.29.14 (December 2026). "No expiry found" means no code was found
 that deletes or ages the item out. "Unknown" means the code doesn't settle it; nothing here is a guess.
 
 Kinds of personal data: calendar event titles, places (names, street addresses, map points), people's
@@ -48,7 +48,7 @@ Kept with no expiry found: the card text for a change he typed on his site (ledg
 
 ### Logs
 
-Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.25 it carries ids,
+Cain's App log is stdout, kept by the Supervisor (retention unknown). Since 0.35.26 it carries ids,
 kinds, counts and times, never an event title, a place, a person's name or a message's words. The
 Discord plugin's stderr lines are logged by length and error code only (`opt/cain/logsafe.ts`), the
 surface feed (since 0.21.0) logs counts and fixed reasons, and
@@ -61,13 +61,13 @@ drives those paths with invented names and titles and fails if any reaches the l
 |---|---|---|---|
 | Everything said in his session: his messages, mail and calendar reads, tool results | Claude Code transcripts under `/data/cain/.claude/projects` | Claude Code's own cleanup; the App doesn't set `cleanupPeriodDays`, so Claude Code's default applies (30 days at the time of writing) | Cain's working memory; the link reads them for the gate replay and his replies |
 | Excerpts (up to 60 characters) of messages the gate flagged | `/data/gate/report.jsonl` and `.1` | At most 30 days (`GATE_KEEP_DAYS`, `gate/log.ts`, swept hourly by the link), and about 1 MB a file | Audit of the message gate |
-| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.25) | Cain files it in the record |
-| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.25) | `record.sh status` |
+| Gate replay report: hit excerpts | `/data/gate/replay.json` | Deleted 30 days after its last write (since 0.35.26) | Cain files it in the record |
+| Status of Cain's record requests: summary and reason | `/data/record-outcomes/*.json` | 30 days (`OUTCOME_KEEP_DAYS`, `record/main.ts`, since 0.35.26) | `record.sh status` |
 | Requests waiting for the record keeper | `/data/record-queue` | Removed once applied | One writer for the record |
 | The record keeper's state: holds, and the overdue count with the oldest overdue promises' words and, since Cain 0.35.4, who each waits on and when they replied | `/data/record-holds.json` | Rewritten each round with the current count and list; the words are the record's own | `record.sh overdue` and the check-in |
 | Copy of the owner's record repository | `/data/record` | Mirrors the repository (its own retention is the repository's) | Cain reads it |
 | Relayed lines for Cain: taps, page notes in his words, card lines | `/data/relay.queue` (and `.work`) | Each line leaves once it is typed into his session | How the App speaks to him |
-| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.25) | Nothing relayed is lost silently |
+| Relayed lines that couldn't be read | `/data/relay.bad`, `/data/relay.bad.named` | `.bad` is named at the next check-in; `.named` keeps the newest 500 and is deleted once nothing was added for 30 days (since 0.35.26) | Nothing relayed is lost silently |
 | Long lines typed as files | `/data/work/from-app` | 7 days (`checkin.sh`) | Typing limit |
 | Check-in marks | `/data/checkins` | 7 days | One check-in per slot |
 | Files sent to him in Discord | the plugin's inbox under `/data/discord` | 7 days, and oldest first past 200 MB (`discord/upkeep.ts`) | `download_attachment` |
@@ -76,7 +76,7 @@ drives those paths with invented names and titles and fails if any reaches the l
 | The calendar specialist's signed operations and the link's answers | `/data/link/requests.json` | 8 days (`link/auth.ts` `KEEP_MS`) | Each operation handled once |
 | Devices the owner added to answer from his site: each device's name (like "Safari on iPhone") and public key (since Cain 0.28.0) | `/data/link/devices.json` (root's alone) | Until his Remove it tap; a device unused for 120 days is dropped | Checks each answer from the site |
 | What the site may answer: open cards' buttons, the last 50 answers' outcomes with a short fixed reason, device names, the device waiting to be added and its six digit code (since Cain 0.28.0) | `/data/link/site.json` (root's alone); `site-state.json` holds only read positions, `site-key` a key | The last 50 outcomes; open cards until they close; the waiting device until added or its card closes after 30 minutes | Answering from the site |
-| The conversation with Cain from the owner's site, in plain text, with each entry's form sealed for his devices (since Cain 0.28.10) | `/data/link/talk.json` (root, 0600) | The last 200 entries (`KEPT_MAX`, since Cain 0.35.5; before, 40), each until 30 days after Cain's session had it (`THREAD_KEEP_MS`); one still waiting on Cain or an answer is kept until it is settled, so it can go past both; the ids of his site messages 35 days (`SAID_KEEP_MS`). His site is shown at most 40 and 128 KB | Shows the thread on his site |
+| The conversation with Cain from the owner's site, in plain text, with each entry's form sealed for his devices (since Cain 0.28.10). Since Cain 0.35.25 it also holds the calendar App's open cards he can answer there: the card's lines, which can name an event, its place and times, and its answers; the lines are dropped from an entry once the card is answered or closed, and the entry keeps the card's first line as its text | `/data/link/talk.json` (root, 0600) | The last 200 entries (`KEPT_MAX`, since Cain 0.35.5; before, 40), each until 30 days after Cain's session had it (`THREAD_KEEP_MS`); one still waiting on Cain or an answer is kept until it is settled, so it can go past both; the ids of his site messages 35 days (`SAID_KEEP_MS`). His site is shown at most 40 and 128 KB | Shows the thread on his site |
 | A message from his site waiting for Cain's session (since Cain 0.28.10) | `/data/site-talk/in/<tag>.json` (root, 0600) | Waits with no expiry until Cain's session has it; then renamed `.got` by the broker and removed by the link (since Cain 0.30.0) | Hands the message to Cain |
 | Cards greyed for a planned restart, no personal text: each card's button ids, a hash of its buttons, when and why (since Cain 0.35.1) | `/data/link/paused.json` | Until the card's buttons are put back after the restart; one that can't be is dropped after 30 minutes and he is told | Taps aren't lost while Cain restarts |
 | His calendar for his site, sealed by the link (since Cain 0.35.21): the days ahead are kept in memory only, never on disk or in a log; on disk only the device ids it was sealed for and the last parcel's number and time | `/data/link/calendar-for.json` | Rewritten at each upload | The next parcel goes past the last one after a restart |
