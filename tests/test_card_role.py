@@ -193,7 +193,8 @@ CLASSIFIED = {
                "calendar_change_fast_keep", "calendar_change_fast_off", "calendar_change_smoke_clear",
                "calendar_change_try_again", "calendar_change_restart", "calendar_change_gate_open",
                "calendar_change_conform_again", "calendar_change_step_start", "migration_check",
-               "migration_override", "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule"},
+               "migration_override", "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule",
+               "invite_test"},
 }
 # Every builder that puts a receipt kind or a fallback label on a button, by module, with the labels it can carry.
 RECEIPT_BUILDERS = {

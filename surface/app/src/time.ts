@@ -1,6 +1,8 @@
 // Times in words, for the bar, the state line's date and each item. What counts as an instant at all is
 // shared with the exporter's tests (surface/shared/instant.ts).
-export { instant } from "../../shared/instant";
+import { instant } from "../../shared/instant";
+
+export { instant };
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -28,7 +30,7 @@ export function ageInWords(ms: number): string {
 // Whole calendar days between the day of iso and the day of now, on this device's clock. A day (the asked
 // date, written as midnight UTC of that day) is read as its own date, never shifted by the time zone.
 export function calendarDays(iso: string, now: Date, asDay = false): number {
-  const d = new Date(iso);
+  const d = new Date(instant(iso));
   const a = asDay ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
   const b = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   return Math.round((b - a) / DAY);

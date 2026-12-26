@@ -5,9 +5,8 @@ import { useContext, type ReactNode } from "react";
 import { Linking, StyleSheet, View, useWindowDimensions } from "react-native";
 import type { Area } from "../../../shared/v4";
 import { useNow } from "../data";
-import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
+import { MOVE_LABEL, NOT_MOVING, UNKNOWN, areaName, askedLine, isMoving, isUnchecked, lateNote, moreLine, movedLine, tile, tileLabel, toDoLine, waitLine } from "../model";
 import type { AnswerResult, Ask, Board, Item, LaterRow, Move, Row } from "../snapshot";
-import { daysAgo } from "../time";
 import { BIG_TEXT, RADII, READ_AT, SPACE, TAP_MAIN, elevate, tone, useTheme, type Theme, type Tone } from "../theme";
 import { RowAnswer, useAnswerable } from "./Answer";
 import { Icon } from "./Icon";
@@ -149,7 +148,7 @@ export function PlanRow({ title, waits = null, age, onOpen, testID }: { title: s
 }
 export function IdeaRow({ row }: { row: LaterRow }) {
   const now = useNow();
-  return <PlanRow title={row.title} age={row.asked && `You asked ${daysAgo(row.asked, now, true)}`} testID="idea" />;
+  return <PlanRow title={row.title} age={askedLine(row.asked, now)} testID="idea" />;
 }
 
 // A row that goes somewhere: a title, one line, and a chevron.

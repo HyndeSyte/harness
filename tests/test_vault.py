@@ -1,6 +1,8 @@
 """The vault: keys, the owner, and changes only his tap can apply."""
+import hashlib
 import json
 import os
+import re
 import stat
 from datetime import datetime, timedelta, timezone
 
@@ -86,6 +88,18 @@ def test_reset_forgets_keys_and_owner_but_not_who_set_it_up(vault):
     vault.reset()
     assert vault.owner() is None and vault.get("discord_bot_token") == ""
     assert vault.setup_user()["id"] == "u1"
+
+
+def test_a_mark_is_made_with_a_secret_of_the_apps_own_that_a_reset_forgets(vault, tmp_path):
+    one = vault.mark("sender", "sam@example.com")
+    assert re.fullmatch("[0-9a-f]{24}", one) and one not in [
+        hashlib.sha256(x.encode()).hexdigest()[:24] for x in ("sam@example.com", '["sender", "sam@example.com"]')]
+    assert one == vault.mark("sender", "sam@example.com") == Vault(str(tmp_path / "secrets.json")).mark("sender", "sam@example.com")
+    assert one != vault.mark("series", "sam@example.com") and vault.get("discord_bot_token") == TOKEN     # his keys stay
+    own = json.loads((tmp_path / "secrets.json").read_text())["marks"]
+    assert len(own) == 64 and own not in repr(vault.key_status())
+    vault.reset()
+    assert vault.mark("sender", "sam@example.com") != one
 
 
 def test_a_torn_write_leaves_the_old_file(vault, tmp_path, monkeypatch):

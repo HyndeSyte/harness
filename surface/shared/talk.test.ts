@@ -8,6 +8,7 @@ import {
   entryBody,
   lateOf,
   makeBoxPair,
+  offerOf,
   messageBytes,
   messageProblem,
   newContentKey,
@@ -136,6 +137,23 @@ describe("the thread", () => {
     expect(Object.keys(entryBody(entry({ from: "you", nonce: NONCE, got: true })))).toEqual(["from", "about", "text", "nonce", "got"]);
     expect(lateOf({ from: "you", got: true, late: true })).toBe(true);
     expect(lateOf({ from: "you", got: false, late: true })).toBe(false);
+  });
+
+  test("an offer is sealed with Cain's entry and opens whole; one that isn't an offer, or on his entry, is never shown", async () => {
+    const home = await pi();
+    const a = await makeBoxPair();
+    const box = { [DEV]: await rawOf(a.publicKey) };
+    const offer = { kind: "change", id: "n0nce_1-A", strings: ["Add Dentist, today", 'Exactly: add "Dentist" on Gmail', "Answers: Do it / Not now"], answers: { do: "Do it", not: "Not now" } };
+    const open = async (over: Partial<Entry>) => openEntry(a.privateKey, home.raw, DEV, await sealEntry(home.pair.privateKey, entry(over), box));
+    expect((await open({ offer }))?.offer).toEqual(offer);
+    // Read out part by part: what comes back is a copy with only the four parts, and nothing that isn't an offer.
+    expect([offerOf({ ...offer }), offerOf({ ...offer }) === offer, offerOf({ ...offer, answers: { do: 1 } }), offerOf("x"), offerOf(null)]).toEqual([offer, false, null, null, null]);
+    // His own entry never carries one, and an entry without one seals exactly as before.
+    expect((await open({ from: "you", nonce: NONCE, offer }))?.offer).toBeUndefined();
+    expect(Object.keys(entryBody(entry()))).toEqual(["from", "about", "text", "nonce", "got"]);
+    for (const bad of [{ ...offer, strings: [] }, { ...offer, strings: [1] }, { ...offer, answers: {} }, { ...offer, answers: { Do: "Do it" } }, { ...offer, answers: { do: "" } },
+      { ...offer, id: "a b" }, { ...offer, kind: "Change" }, { ...offer, more: 1 }, { kind: offer.kind, id: offer.id, strings: offer.strings }])
+      expect([offerOf(bad), await open({ offer: bad as never })]).toEqual([null, null]);
   });
 
   test("a key moved to another device, or another entry, or a changed id or time, doesn't open", async () => {

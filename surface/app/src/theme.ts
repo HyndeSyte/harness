@@ -24,7 +24,8 @@ export interface Theme {
   // or better on every surface one sits on. The hairlines above are decoration and fall short of that.
   edge: string;
   soft: string;
-  // Never under text (faint and accent fail on it): the skeleton's bars and the sheet's handle only.
+  // Under no text but ink (faint and accent fail on it): the skeleton's bars, the sheet's handle, the chosen view's
+  // tab in dark and a long trip's band.
   soft2: string;
   accent: string;
   accentSoft: string;
@@ -140,6 +141,8 @@ export function columnFor(width: number, home = false): number {
   if (home && width >= WIDE_AT) return WIDE_COLUMN;
   return width >= READ_AT ? READ_COLUMN : COLUMN;
 }
+// The pages that take the wide column: Home, and the calendar (/days) for its week.
+export const isWide = (path: string) => path === "/" || path === "/days";
 // The side gutter: wider once the column is.
 export function gutterFor(width: number): number {
   return width >= READ_AT ? 32 : GUTTER;

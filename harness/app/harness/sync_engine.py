@@ -89,6 +89,7 @@ class SyncEngine:
         self.site = None                    # site_days.SiteDays, set by the caller
         self._month_open: set[str] = set()  # "family|uid" of each yearly event with no month in the last read
         self._month_said: set[str] = set()  # those a block's removal was logged for
+        self.invites = None                 # invites.Invites, set by the caller
         self._next: dict[str, datetime] = {}
         self._dirty = True
         self._busy = False
@@ -151,6 +152,8 @@ class SyncEngine:
                 log.exception("sync: its health couldn't be recorded")
         finally:
             self._busy = False
+        if self.invites is not None:
+            self.invites.look(now)          # how his answers to invitations went: it never raises
         if self.site is not None:
             self.site.look(now)             # his days ahead, to his site: it never raises and never waits
 

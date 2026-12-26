@@ -43,6 +43,8 @@ export interface DayEvent {
   p?: string; // its place, one line, when it has one
   r?: true; // one of a series
   g?: true; // it has other people on it
+  h?: true; // on Family, and his to be at
+  f?: true; // marked free: listed, but nothing he has to be at
   o?: string; // a drive's or a school run's: the k of the event it is for, when that is in the parcel
 }
 export interface DaysAhead {
@@ -58,7 +60,7 @@ export interface DaysAhead {
 }
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
-const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "o"] as const;
+const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o"] as const;
 
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 export const isMoment = (v: unknown): v is string => typeof v === "string" && MOMENT.test(v) && !Number.isNaN(instant(v));
@@ -89,7 +91,7 @@ function eventProblem(e: unknown): string | null {
   if (!(CALENDARS as readonly unknown[]).includes(e.c)) return "c: not a calendar the page knows";
   if (isDay(e.s) ? !isDay(e.e) || e.e <= e.s : !isMoment(e.s) || !isMoment(e.e) || e.e < e.s) return "s, e: not two moments or two days in order";
   if (e.p !== undefined && !isLine(e.p, PLACE_MAX)) return `p: not one line of at most ${PLACE_MAX} characters`;
-  for (const k of ["r", "g"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
+  for (const k of ["r", "g", "h", "f"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
   if (e.o !== undefined && !isKey(e.o)) return "o: not a short key";
   return null;
 }

@@ -19,6 +19,8 @@ describe.each([["light", light], ["dark", dark]] as [string, Theme][])("%s theme
     ["ok", "card"], ["ok", "app"], ["queue", "card"], ["queue", "app"],
     // Raised (a live row, the talk bar) carries each state word too; a sheet carries the moving pill's.
     ["accent", "raised"], ["ok", "raised"], ["queue", "raised"], ["accent", "sheet"], ["ok", "sheet"],
+    // The chosen view's tab in dark, and a long trip's band.
+    ["ink", "soft2"],
   ];
   test.each(pairs)("%s on %s is at least 4.5:1", (fg, bg) => {
     expect(ratio(t[fg] as string, t[bg] as string)).toBeGreaterThanOrEqual(4.5);
@@ -33,9 +35,9 @@ test.each([["light", light], ["dark", dark]] as [string, Theme][])("an outlined 
   for (const on of ["app", "card", "raised", "sheet", "soft"] as const) expect([on, ratio(t.edge, t[on]) >= 3]).toEqual([on, true]);
 });
 
-// soft2 fails for faint and accent text, so it is never a surface text sits on: outside the theme it is
-// only the skeleton's bars and the sheet's handle.
-test("soft2 is never under text", () => {
+// soft2 fails for faint and accent text, so the only text on it is ink. Outside the theme it is the skeleton's bars and
+// the sheet's handle, with no text, and the chosen view's tab and a long trip's band, whose text is ink.
+test("soft2 is under no text but ink", () => {
   const fs = require("fs") as typeof import("fs");
   const path = require("path") as typeof import("path");
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(d, e.name)] : []));
@@ -43,8 +45,13 @@ test("soft2 is never under text", () => {
   const uses = walk(src)
     .filter((f) => path.basename(f) !== "theme.ts")
     .flatMap((f) => fs.readFileSync(f, "utf8").split("\n").filter((l) => l.includes("soft2")));
-  expect(uses.length).toBe(2);
-  for (const l of uses) expect(/height: 18, borderRadius: 8|handleIndicatorStyle/.test(l)).toBe(true);
+  const known = [/height: 18, borderRadius: 8/, /handleIndicatorStyle/, /styles\.tab, on \? /, /testID="band"/];
+  expect(uses.length).toBe(known.length);
+  for (const k of known) expect(uses.filter((l) => k.test(l)).length).toBe(1);
+  const days = fs.readFileSync(path.join(src, "components", "Days.tsx"), "utf8");
+  expect(days).toContain('<T variant={on ? "subheadStrong" : "subhead"} color={on ? theme.ink : theme.muted}>');
+  expect(days).toMatch(/const name = \(\s*<T variant="footnote" /);
+  expect(days).not.toMatch(/const name = \(\s*<T [^\n]*color=/);
 });
 
 // A state reads without its colour: each of the four has a mark of its own shape.
