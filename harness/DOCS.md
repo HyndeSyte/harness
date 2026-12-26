@@ -1516,9 +1516,54 @@ finds it as written. If three reads don't find one, or half an hour passes witho
 the message says it was written but not confirmed, still with *Undo these*, and the next digest
 names it. An entry that moves is told again, and *Undo these* on either message takes it off.
 
+**What leaves the Pi.** An email that may carry a date goes to the model only when its own words, or
+its subject, give a day that may be still to come. The Pi looks for that itself, first. A day with a month counts. With no
+year it counts up to ten months ahead, since one from the last two months is more likely gone by. So does a day said in words,
+counted from the day the email was sent: today with a later time, tonight, tomorrow, "this Friday". When the words don't settle
+which day ("Monday", "next Thursday", "on Wednesdays", "within 30 days", "the 9th"), they count as a day to come.
+
+An email from school or about a child has to pass three more checks, and stays here if it fails one. An email counts as that
+when its sender is in `school_senders`, or when its sender, subject or own words have "school" anywhere, also inside the sender's
+address, a word like teacher, student, parents, families, "your child" or "grade 2", a pediatric word, speech or occupational therapy, an
+IEP or 504 plan, or an evaluation together with a word for a child. Therapy alone doesn't count, since that can be your own.
+
+- **It was written to many.** The first greeting in its first five lines names a group: "Dear Grade 2 families", "Hi everyone in
+  Room 4", "Hello all families". "Dear parents", "Dear families", "Hi all" or a name stays, since a teacher can greet one
+  child's parents that way. So does an email with no greeting. A school's initials count ("Dear MPLS families"), so a surname of
+  three or four capitals would too. A mailing list's marks in an email don't count, since a note
+  about one child's absence can carry them too.
+- **It names none of your children.** List their first names in the `children` option. A longer form of a listed name counts too, but a short one
+  has to be listed itself. This check covers all other mail too.
+  While the option is empty, no email with one of the words above leaves the Pi. One with none of them, and no private word, still
+  can, also when it names a child: a coach's "Rae's game moved to Saturday" is one. The option is never shown in a message, on the status page or in the log.
+  A line about an email does give its own subject, with a name if one is in it.
+- **It has no private word,** like absent, behind, struggling, an evaluation, upset, ill, nurse or unpaid. Such a list can't be
+  complete, so it's only the second lock. While `children` is empty, this check covers all other mail too, your own doctor's
+  included. Once the names are in, your other mail is sent also with such a word in it, or your own appointments and bills would
+  no longer reach your calendar. A note on a child's health that has none of the words above, and doesn't name one of yours,
+  is other mail too.
+
+Any email from a sender in `school_senders` is looked at whatever its subject.
+
+**What you're told.** An email with a day in it that stays here gets a line with its subject, its sender and the days it gives,
+and nothing from it goes on a calendar. So does one from school or about a child that gives no day to come but says something is off or moved, or
+is about today, a week or a holiday, and any email, about school or not, whose only day is in a part that's taken out below. One
+whose day is today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're
+asked for the names once a week, and that stands for all mail from school or about a child with a day in it.
+
+What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
+addresses, links, attachments, the signature, a disclaimer and an older email quoted below are taken out first, and so is any
+sentence with a video call's link, number or passcode. Any other name inside the email's own sentences is not taken out.
+
+With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
+it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
+
+An email Gmail won't give, or that the model doesn't answer on, is tried three times, then passed over, and you get
+one line about it. A dropped connection doesn't count as a try.
+
 **The kids' dates go on Family, never your Gmail.** A date from the kids' school, a teacher, a
-coach or the kids' doctor gets its own card naming the Family calendar, with *Add to Family* and
-*Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
+coach or the kids' doctor, in an email that may leave the Pi (above), gets its own card naming the Family calendar, with
+*Add to Family* and *Skip*. Your tap puts it on Family as a calendar change, with its receipt and *Undo* (the
 `calendar_changes` option has to be on for that write; while it's off, the card has no *Add to
 Family* button, only *Skip*, and one line says why). When only who sent it hints at the family (a
 school's address on a note about something else), the card offers *Family* and *Skip*: a date from
@@ -1569,6 +1614,8 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   never passed over: both go on from one email, and from two emails a card asks.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
+- Nothing in the email is conditional: no word like "if", "may", "should", "tentative", "to be confirmed", "weather" or "rain
+  date" anywhere in it, also when it's about something else.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves
@@ -1590,7 +1637,8 @@ tells you it's on (with *Undo*) or that it never saw it there, only once Family 
 can't be read it keeps trying, and after a day of that it says Family couldn't be read, with *Undo*. At night
 that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
-there", with an *Undo* to try again. An email too long to read whole always asks.
+there", with an *Undo* to try again. An email too long to read whole always asks. So does one with anything
+struck through, another email attached, or a cut-off part (a quote, a signature) that has a day or a sentence in it.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and
