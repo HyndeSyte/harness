@@ -12,6 +12,42 @@
 - **With `mail_dates` off, no email is read for dates and none is sent.** Before, off only stopped the writing.
 - **One email that can't be read no longer holds up the mail after it.** After three tries it's passed over, and you're told once.
 
+## 0.29.15
+
+- **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card. A new Google key or another calendar needs a new test; an ordinary update doesn't.
+- **This is looser than before:** once the test works, a tap on your site has Harness email your answer to whoever invited you. The `invitations` setting, on `off`, stops all of it.
+- **"Every one" goes out only while the series repeats as it did on your page.** If whoever invited you turns a weekly event into a daily one, makes it longer or moves its first day or hours, nothing is sent and you hear that it changed. Single days that they moved or took out on their own aren't compared, except the one you tapped.
+- **An answer goes only to the sender your page had.** If the address behind the name is another one by then, nothing is sent.
+
+## 0.29.14
+
+- **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
+- **This will be looser than before:** once that test says yes, a tap on your site has Harness email your answer to whoever invited you. The new `invitations` setting, on `off`, stops all of it.
+- **One tap is one answer.** A tap counts for one event only, just as your site showed it. If its title, time, place or sender changed since, no answer goes out and you hear that it changed. Nobody ever gets a second email for it. While one answer is on its way, another to the same invitation isn't taken.
+- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 5 minutes, or after an hour when your calendar can't be read. Then you can answer again.
+- **A repeating invitation asks "This one" or "Every one".** Only what you chose is answered.
+- **Some can't be answered from your site:** an invitation that a program put on your calendar, or one from a group's or a room's calendar.
+- **Harness tells you itself.** Every answer made from your site gets a line in your Discord DM from Harness: which device, which invitation, what you answered.
+
+## 0.29.13
+
+- **A calendar change you type on your site now waits on a card.** Before, Harness did nothing with it. Now the change Cain builds from your words comes as a card with Do it and Not now, and nothing goes to your calendar until you answer.
+- **For now you answer that card in Discord.** Your site shows it under your message once the next Cain update is in.
+- **The card says exactly what will change,** and your device signs those very lines with your answer.
+- **That means every detail of it:** a repeat is said in words ("repeats every 2 weeks on Mon, Wed with no end date"), and times are in your home time. A repeat that has an end date is answered in Discord only, for now. So is any change with a detail your site can't show, and the card there says so.
+- **If Cain can't be asked about a tap for a moment,** the tap waits and is asked about again.
+- **Only one answer wins,** and a press from your site that your device didn't sign is turned down.
+- **If the event changed after the card was made, nothing is written** and a fresh card comes.
+
+## 0.29.12
+
+- **Nothing looks different yet.** This is groundwork for answering from your site: Harness can now check a tap you make there for itself. Nothing uses it until the next updates.
+- **A tap counts only for exactly what you saw.** Your device signs which thing it was, your answer and the very words on the screen. If anything was changed on the way, Harness takes nothing and tells you so.
+- **A tap counts once.** The same tap arriving again gets the same answer back and does nothing more. If Harness stopped halfway, it finds out what became of that tap before it says anything.
+- **Harness tells you in your Discord DM itself** when a tap did something, whatever the link does.
+- **A device you take off your site and add again is asked about at once,** and after that once a day at most. If a message can't be sent yet, the tap says when it can.
+- **Take your thumbs up off and you are not asked again every 10 minutes.** The next message about that device comes a day later at the soonest. Putting your thumbs up back on the same message counts again at once.
+
 ## 0.29.11
 
 - **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.

@@ -37,6 +37,8 @@ timeout: 30
 # Writing dates from his mail onto his Gmail calendar (mail_dates.py). Off: none is read for dates.
 # Judging what each email asks of him, in shadow (mail_judge.py): scored on the status page, changes no mail.
 # On, it sends each new email's sender, day and first 600 characters to the model: not its subject, never more.
+# Answering an invitation from his site (invites.py). auto: once the one live test (invite_test.py) showed
+# that Harness can; until then his site shows no buttons. off: no buttons.
 # Judging what Family events mean for him, in shadow (meaning.py): scored in the log, writes no calendar.
 # Home, for drive blocks around the events he goes to (family_gmail.py): "lat, lon" or a street address.
 # Empty leaves drive blocks off.
@@ -64,6 +66,7 @@ options:
   school_senders: ""
   children: ""
   mail_judge: false
+  invitations: "auto"
   meaning_shadow: false
   meaning_live: false
   home_location: ""
@@ -84,6 +87,7 @@ schema:
   school_senders: str?
   children: str?
   mail_judge: bool?
+  invitations: list(auto|off)?
   meaning_shadow: bool?
   meaning_live: bool?
   home_location: str?

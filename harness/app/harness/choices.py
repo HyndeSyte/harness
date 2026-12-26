@@ -37,7 +37,8 @@ KINDS = frozenset({"rule_undo", "rule_keep_new", "rule_keep_old",
                    "calendar_change_smoke_clear", "calendar_change_try_again", "calendar_change_restart",
                    "calendar_change_gate_open", "calendar_change_conform_again",
                    "calendar_change_step_start", "migration_check", "migration_override",
-                   "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule"})
+                   "migration_restore", "migration_clock", "tap_reconfirm", "school_runs_rule",
+                   "invite_test"})
 PREFIX = "c"
 # Harness 0.27.1 (Cain 0.27.5): the kinds whose button only takes back something already done, a receipt's Undo.
 # card_role reads a card's kind from these, never from its words; tests/test_card_role.py proves from the builders
@@ -96,10 +97,10 @@ def card_role(db, buttons, *, edit: bool = False) -> str:
 # Cain 0.28.0 review round 2 (answering from his site): the choices whose effect lasts beyond his calendar, so an answer
 # from his site needs his passkey (Face ID or Windows Hello) for them: they change settings or rules, turn on or loosen
 # what goes through without a card, open a calendar without its version check, or move, restore or re-clock the
-# specialist's records.
+# specialist's records. invite_test turns on answering invitations when it passes (invite_test.py).
 STRONG_KINDS = frozenset({"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
                           "calendar_change_fast_on", "calendar_change_gate_open", "migration_override",
-                          "migration_restore", "migration_clock"})
+                          "migration_restore", "migration_clock", "invite_test"})
 # Review round 4: the decision reads this allowlist, never STRONG_KINDS, so a kind added later is strong until it is
 # listed here on purpose. Every kind in KINDS is in exactly one of the two (tests/test_site_press.py).
 ORDINARY_KINDS = frozenset({"cain_question", "calendar_change_add_anyway", "calendar_change_conform_again",

@@ -4,7 +4,8 @@
 // snapshot fast, and when to send the box note. The keys, the posts and the timers live in src/talking.tsx;
 // the sealing is shared with the Pi (surface/shared/talk.ts).
 import { NONCE_KEEP_MS } from "../../shared/answer";
-import { ABOUT_MAX, TEXT_MAX, type Opened, type SealedEntry } from "../../shared/talk";
+import { ABOUT_MAX, TEXT_MAX, type Offer, type Opened, type SealedEntry } from "../../shared/talk";
+import type { SignedTap } from "../../shared/tap";
 import type { AnswerResult } from "../../shared/v6";
 import type { Failure } from "./answers";
 
@@ -21,6 +22,8 @@ export interface Sent {
   // The post's answer never came (no network answer, or it timed out): it may have reached home, so it is not
   // confirmed yet, never failed, and Send again reuses its nonce.
   unconfirmed?: boolean;
+  // His tap on an offer in his talk (shared/tap.ts), as signed: it goes with the message, and with Send again.
+  tap?: SignedTap;
 }
 
 export const TALK_ALARM_MS = 3 * 60_000; // no word from home this long: "No word back yet"
@@ -110,12 +113,27 @@ export function againNonce(p: Sent, results: readonly AnswerResult[] | undefined
 // - closed: an entry this device can't open (sent before it could read the conversation);
 // - sent: a message this device sent that isn't in the thread (on its way, refused or never arrived).
 export type Line =
-  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true }
+  | { kind: "entry"; id: string; at: string; from: "you" | "cain"; about: string | null; text: string; got: boolean | null; late?: true; offer?: Offer; tapped?: TapOut }
   | { kind: "closed"; id: string; at: string }
   | { kind: "sent"; sent: Sent; status: Status };
 
 // opened: each thread entry's id with what this device opened (null: no key for it, or it doesn't open), in
 // thread order; an entry still being opened is left out until it is.
+// The calendar App takes a tap this long after it was signed (site_taps.py FRESH).
+export const TAP_FRESH_MS = 5 * 60_000;
+// A tap of his on this offer that is out: sent from this device (kept, so a reload knows), young enough to be taken,
+// not failed or refused, its fate not yet said by home. unsure: no answer to its post, so the same tap can go again.
+export interface TapOut { nonce: string; unsure: boolean }
+export function tapOut(offer: Offer, sends: readonly Sent[], opened: readonly { open: Opened | null }[], results: readonly AnswerResult[] | undefined, now: Date): TapOut | null {
+  const told = new Set(opened.flatMap((e) => (e.open?.from === "you" && e.open.got && e.open.nonce ? [e.open.nonce] : [])));
+  for (const s of sends) {
+    if (s.tap?.t.kind !== offer.kind || s.tap.t.id !== offer.id || told.has(s.nonce) || now.getTime() - Date.parse(s.tap.t.at) >= TAP_FRESH_MS) continue;
+    const st = sentStatus(s, results, now);
+    if (!st.again || st.unknown) return { nonce: s.nonce, unsure: !!st.unknown };
+  }
+  return null;
+}
+
 export function linesOf(
   opened: readonly { id: string; at: string; open: Opened | null }[],
   sends: readonly Sent[],
@@ -131,7 +149,13 @@ export function linesOf(
     }
     const o = e.open;
     if (o.from === "you" && o.nonce) arrived.add(o.nonce);
-    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}) });
+    out.push({ kind: "entry", id: o.id, at: o.at, from: o.from, about: o.about, text: o.text, got: o.got, ...(o.late ? { late: true as const } : {}), });
+    const last = out[out.length - 1];
+    if (o.offer && last.kind === "entry") {
+      last.offer = o.offer;
+      const t = tapOut(o.offer, sends, opened, results, now);
+      if (t) last.tapped = t;
+    }
   }
   const waiting = sends
     .filter((s) => !arrived.has(s.nonce) && s.state !== "delivered" && now.getTime() - Date.parse(s.sent) < SHOW_UNSENT_MS)

@@ -1,5 +1,5 @@
 """The calendar App's own check of a message his device signed on his site (site_words.py, p256.py), and its own
-list of his devices. Nothing calls these yet. All names, keys and ids are invented.
+list of his devices. All names, keys and ids are invented.
 """
 from __future__ import annotations
 
@@ -78,7 +78,9 @@ class Discord:
     def message(self, channel, message_id):
         if self.down:
             raise DiscordError(0, "down")
-        msg = next(x for x in self.sent if x["id"] == str(message_id))
+        msg = next((x for x in self.sent if x["id"] == str(message_id)), None)
+        if msg is None:
+            raise DiscordError(404, "Unknown Message")
         return {**msg, "reactions": [{"emoji": {"name": e}} for e in self.reacted.get(msg["id"], {})]}
 
     def reactors(self, channel, message_id, emoji):
@@ -86,14 +88,6 @@ class Discord:
 
     def thumbs_up(self, who=OWNER, emoji=UP):
         self.reacted.setdefault(self.sent[-1]["id"], {}).setdefault(emoji, []).append(who)
-
-
-@pytest.fixture
-def as_read(monkeypatch):
-    """The reader of a typed message is out of the App. One test below still spells its record the old way, so that
-    its lines stay exactly as they were reviewed: here that spelling gives the same record `signed` does."""
-    monkeypatch.setattr(site_words, "read", lambda record, now: record, raising=False)
-    monkeypatch.setattr(Device, "proof", Device.signed, raising=False)
 
 
 @pytest.fixture
@@ -128,9 +122,9 @@ def test_a_device_is_listed_only_by_his_thumbs_up_on_the_apps_own_message(rig):
     assert devices.cleared(s) and devices.stands(dev.id, dev.key) and not devices.stands(dev.id, "other")
 
 
-def test_a_thumbs_up_on_an_edited_message_lists_nothing(rig, as_read):
+def test_a_thumbs_up_on_an_edited_message_lists_nothing(rig):
     ledger, d, devices = rig
-    s = site_words.read(Device(0x1D0C5).proof(), NOW)
+    s = Device(0x1D0C5).signed()
     devices.cleared(s)
     d.thumbs_up()
     d.sent[-1]["edited_timestamp"] = "2026-11-11T14:59:00+00:00"        # the bot's token can edit its own message
@@ -188,9 +182,19 @@ def test_a_thumbs_up_taken_off_counts_at_the_next_message_and_a_listed_device_is
     other = site_words.Signed(s.device, Device(0xBAD).key, s.nonce, s.at, s.label)
     assert not devices.cleared(other) and devices.stands(dev.id, dev.key) and len(d.sent) == 1
     d.reacted.clear()                                                   # he takes it off
-    ledger.at = NOW + timedelta(minutes=11)
-    assert not devices.cleared(s) and not devices.stands(dev.id, dev.key)
-    assert len(d.sent) == 2                                             # asked anew, as a device never seen
+    assert not devices.cleared(s) and not devices.stands(dev.id, dev.key) and not devices.cleared(other)
+    ledger.at = NOW + timedelta(hours=23)
+    assert not devices.cleared(s) and len(d.sent) == 1                  # not asked again every 10 minutes
+    d.thumbs_up()
+    assert devices.cleared(s)                                           # back on the same message: it counts again
+    d.reacted.clear()
+    assert not devices.stands(dev.id, dev.key)
+    ledger.at += timedelta(hours=24)
+    assert not devices.cleared(s) and len(d.sent) == 2                  # a day after it was found taken off
+    ledger.at += timedelta(hours=23)
+    assert not devices.cleared(s) and len(d.sent) == 2                  # and once a day while it isn't given
+    ledger.at += timedelta(hours=1)
+    assert not devices.cleared(s) and len(d.sent) == 3
 
 
 def test_the_curve_is_the_published_one_and_odd_keys_and_signatures_are_refused():
@@ -233,6 +237,72 @@ def test_a_device_removed_at_his_site_counts_for_nothing_until_a_new_thumbs_up(r
     assert devices.is_removed(dev.id) and not devices.cleared(s) and not devices.stands(dev.id, dev.key)
 
 
+def test_a_removed_device_is_asked_about_at_once_and_then_once_a_day(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = dev.signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    ledger.at = NOW + timedelta(days=30)                                # long after its first message
+    devices.removed(dev.id)
+    assert not devices.cleared(s) and not devices.is_removed(dev.id) and len(d.sent) == 2      # a slip: at once
+    assert devices.no_ask(s) is None
+    for _ in range(3):                                                  # a link that says removed and added, over and over
+        devices.removed(dev.id)
+        ledger.at += timedelta(hours=7)
+        assert not devices.cleared(s) and devices.is_removed(dev.id) and len(d.sent) == 2
+    assert devices.no_ask(s) == timedelta(hours=3)
+    ledger.at += timedelta(hours=3)
+    assert not devices.cleared(s) and len(d.sent) == 3
+    ledger.at += timedelta(hours=23)
+    assert not devices.cleared(s) and len(d.sent) == 3                  # and no sooner while it isn't given
+    d.thumbs_up()
+    assert devices.cleared(s) and devices.stands(dev.id, dev.key)
+    devices.removed(dev.id)                                             # his thumbs up between doesn't start it over
+    assert not devices.cleared(s) and len(d.sent) == 3
+
+
+def test_a_thumbs_up_taken_off_and_then_the_device_too_is_asked_about_at_once(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = dev.signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    d.reacted.clear()
+    assert not devices.stands(dev.id, dev.key) and devices.no_ask(s) is None and len(d.sent) == 1
+    devices.removed(dev.id)
+    assert not devices.cleared(s) and len(d.sent) == 2
+
+
+def test_a_deleted_message_is_asked_for_anew_and_never_said_to_be_there(rig):
+    ledger, d, devices = rig
+    dev = Device(0x1D0C5)
+    s = dev.signed()
+    devices.cleared(s)
+    d.thumbs_up()
+    assert devices.cleared(s)
+    ledger.at += timedelta(hours=1)
+    d.sent.clear()                                                      # he deletes it in Discord
+    assert not devices.stands(dev.id, dev.key) and devices.no_ask(s) == timedelta(0)
+    assert not devices.cleared(s) and len(d.sent) == 1 and devices.no_ask(s) is None
+    ledger.at += timedelta(hours=1)
+    d.sent.clear()
+    assert not devices.cleared(s) and d.sent == [] and devices.no_ask(s) == timedelta(hours=23)
+
+
+def test_another_key_under_an_id_that_has_a_row_is_refused(rig):
+    ledger, d, devices = rig
+    s = Device(0x1D0C5).signed()
+    devices.cleared(s)                                                  # asked for the first time, no thumbs up yet
+    other = site_words.Signed(s.device, Device(0xBAD).key, s.nonce, s.at, s.label)
+    ledger.at += timedelta(hours=1)
+    assert not devices.cleared(other) and len(d.sent) == 1
+    d.thumbs_up()
+    assert devices.cleared(s) and not devices.cleared(other)
+
+
 def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
     ledger, d, devices = rig
     mine, s = Device(0x1D0C5), None
@@ -241,7 +311,8 @@ def test_keys_a_link_makes_up_cant_use_up_the_turn_of_a_device_he_listed(rig):
     d.thumbs_up()
     assert devices.cleared(s)
     d.reacted.clear()                                                   # his thumbs up is lost
-    ledger.set_meta("site_device_asked", (NOW - timedelta(hours=1)).isoformat())
+    assert not devices.cleared(s)
+    ledger.at = NOW + timedelta(hours=24)
     made_up = Device(0x2222).signed()
     assert not devices.cleared(made_up) and len(d.sent) == 2            # a made-up key takes the shared turn
     assert not devices.cleared(Device(0x3333).signed()) and len(d.sent) == 2   # the next waits

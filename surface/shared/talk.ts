@@ -10,6 +10,7 @@
 // Sealing: ECDH gives 32 bytes, HKDF-SHA-256 (a per-use salt, a fixed info) gives an AES-256-GCM key, and the
 // associated data binds the sealed bytes to the envelope or entry they sit in. Cloudflare holds only sealed bytes.
 import { canonical, fromBase64, isIsoTime, isPlainObject, toBase64 } from "./canonical";
+import { type SignedTap, tapProblem } from "./tap";
 import { isDeviceId, isNonce } from "./v6";
 
 export const TALK_V = 1;
@@ -51,6 +52,7 @@ export const BOX_FIELDS = ["v", "purpose", "device", "key", "at", "nonce"] as co
 export interface Said {
   about: string | null;
   text: string;
+  tap?: SignedTap; // his tap on a thing the site shows (tap.ts): the text only says it in words
 }
 
 // One thread entry as the Pi keeps it (/data/link/talk.json), never sent anywhere as is.
@@ -66,6 +68,27 @@ export interface Entry {
   // his (Cain 0.30.0, review round 1): Cain's session has had it 10 minutes and no answer is threaded to it, so Cain was
   // reminded; cleared once an answer joins. Sealed only when true.
   late?: boolean;
+  offer?: Offer; // Cain's
+}
+
+// A thing his site shows with answers to tap (tap.ts): the App's id and strings, signed as shown, and each answer's label.
+export interface Offer {
+  kind: string;
+  id: string;
+  strings: string[];
+  answers: Record<string, string>;
+}
+// The one rule for an offer, on the link and his page: each part checked and copied, or null.
+export function offerOf(o: unknown): Offer | null {
+  if (!isPlainObject(o) || !exactly(o, ["kind", "id", "strings", "answers"])) return null;
+  const { kind, id, strings, answers } = o;
+  if (typeof kind !== "string" || !/^[a-z]{1,16}$/.test(kind) || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+  if (!Array.isArray(strings) || !strings.length || strings.length > 40 || !isPlainObject(answers)) return null;
+  const lines = strings.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 600);
+  const labels: Record<string, string> = {};
+  for (const [w, l] of Object.entries(answers)) if (/^[a-z]{1,16}$/.test(w) && typeof l === "string" && l.length > 0 && l.length <= 40) labels[w] = l;
+  const n = Object.keys(answers).length;
+  return lines.length === strings.length && n > 0 && n <= 4 && Object.keys(labels).length === n ? { kind, id, strings: lines, answers: labels } : null;
 }
 
 // One thread entry as it goes into site.json and the signed snapshot.
@@ -163,7 +186,8 @@ export function talkProblem(t: unknown): string | null {
 
 // What he typed, checked before sealing (the app) and after opening (the Pi).
 export function saidProblem(s: unknown, max = TEXT_MAX): string | null {
-  if (!isPlainObject(s) || !exactly(s, ["about", "text"])) return "not exactly about and text";
+  if (!isPlainObject(s) || !exactly(s, "tap" in s ? ["about", "text", "tap"] : ["about", "text"])) return "not exactly about and text";
+  if ("tap" in s && tapProblem(s.tap)) return "tap: " + tapProblem(s.tap);
   if (s.about !== null && (typeof s.about !== "string" || !s.about.trim() || Array.from(s.about).length > ABOUT_MAX || /[\r\n]/.test(s.about)))
     return "about: not an item title";
   if (typeof s.text !== "string" || !s.text.trim()) return "text: empty";
@@ -248,7 +272,7 @@ export async function sealMessage(
 ): Promise<Message> {
   const head = { v: TALK_V, purpose: PURPOSE_MESSAGE, device, box: await rawOf(box.publicKey), at, nonce } as const;
   const key = await agreed(box.privateKey, inbox, hexBytes(nonce), INFO_MESSAGE);
-  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text })), messageAad(head));
+  const { iv, ct } = await sealWith(key, enc.encode(canonical({ about: said.about, text: said.text, tap: said.tap })), messageAad(head));
   return { ...head, iv, ct };
 }
 
@@ -275,7 +299,8 @@ export const gotOf = (e: Pick<Entry, "from" | "got">): boolean | null => (e.from
 // Whether his entry says no answer is threaded to it yet (Cain reminded): only his, only once Cain's session has it.
 export const lateOf = (e: Pick<Entry, "from" | "got" | "late">): boolean => e.from === "you" && e.got === true && e.late === true;
 // The sealed body: late only when true, so an entry that never was late seals as before.
-export const entryBody = (e: Entry) => ({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e), ...(lateOf(e) ? { late: true } : {}) });
+export const entryBody = (e: Entry) => ({ from: e.from, about: e.about, text: e.text, nonce: e.nonce, got: gotOf(e), ...(lateOf(e) ? { late: true } : {}),
+  ...(e.from === "cain" && e.offer ? { offer: e.offer } : {}) });
 
 // Seals one entry once under its content key, and the content key for each device box key the Pi knows.
 export async function sealEntry(inboxPriv: CryptoKey, e: Entry, boxes: Record<string, string>): Promise<SealedEntry> {
@@ -299,6 +324,7 @@ export interface Opened {
   nonce: string | null;
   got: boolean | null; // his: whether Cain's session has it; null for Cain's
   late?: true; // his: no answer threaded to it yet, Cain reminded (present only when so)
+  offer?: Offer;
 }
 
 // Opens one entry on a device, or null when it has no key for this device or doesn't open.
@@ -312,12 +338,16 @@ export async function openEntry(boxPriv: CryptoKey, inbox: string, device: strin
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, s.iv, s.ct, entryAad(s.id, s.at)));
     const late = isPlainObject(body) && Object.hasOwn(body, "late");
+    const offered = isPlainObject(body) && Object.hasOwn(body, "offer") ? offerOf(body.offer) : undefined;
+    if (offered === null || (offered && isPlainObject(body) && body.from !== "cain")) return null;
+    if (offered && isPlainObject(body)) delete body.offer;
     if (!isPlainObject(body) || !exactly(body, late ? ["from", "about", "text", "nonce", "got", "late"] : ["from", "about", "text", "nonce", "got"]) || (body.from !== "you" && body.from !== "cain")) return null;
     if (late && (body.late !== true || body.from !== "you" || body.got !== true)) return null;
     if (saidProblem({ about: body.about, text: body.text }, ENTRY_TEXT_MAX)) return null;
     if (body.nonce !== null && !isNonce(body.nonce)) return null;
     if (body.from === "you" ? typeof body.got !== "boolean" : body.got !== null) return null;
-    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null, got: body.got as boolean | null, ...(late ? { late: true as const } : {}) };
+    return { id: s.id, at: s.at, from: body.from, about: body.about as string | null, text: body.text as string, nonce: body.nonce as string | null, got: body.got as boolean | null, ...(late ? { late: true as const } : {}),
+      ...(offered ? { offer: offered } : {}) };
   } catch {
     return null;
   }
