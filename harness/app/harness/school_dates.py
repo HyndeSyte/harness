@@ -208,6 +208,7 @@ def _accounted(part: str, day: date, what: str, others) -> bool:
         _SPAN.search(part) or _WEEK.search(part) or any(hits or n[1] or n[2] for n in _NUMBER.finditer(rest)))
 
 
+# subject is a parameter of stated(), and shown(), its one caller, passes the email's own.
 def stated(text: str, day: date, at: str, today: date, what: str = "", others=(), subject: str = "") -> bool:
     """Whether the email writes this day (with no year it's near) only on lines of one list of three or more dated lines,
     with no other day, every day up to the lines next to it and where it's named accounted for, and on exactly one
@@ -242,6 +243,7 @@ def shown(m, what: str, day: date, at: str, today: date, others) -> bool:
     """Everything the email itself must show."""
     return bool(m.proven and m.proven == mail_dates.sender_of(m.sender) and not _PASSED_ON.match(m.subject)
                 and not m.cut and not _QUOTED.search(m.text) and not _ODD_TITLE.search(what)
+                # m.subject goes in as stated()'s subject.
                 and stated(m.lines, day, at, today, what, others, m.subject))
 
 
