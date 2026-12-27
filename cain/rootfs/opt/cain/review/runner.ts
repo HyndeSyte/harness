@@ -878,6 +878,7 @@ export class Runner {
       ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
+    // Nothing may be awaited from here until this call is set aside below, or two calls could each see the same room.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
     const send = asUse(use);
     s.started_at = this.now().toISOString();
