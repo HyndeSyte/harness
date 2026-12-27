@@ -26,7 +26,7 @@ export const TICK_MS = 5_000;
 export const MISS_MS = 3 * 60_000;
 // The first: over a router's restart, and short enough that he may still have time before he leaves.
 const BLIND_MS = 5 * 60_000, CHECK_MS = 60_000, HANDOFF_MS = 10 * 60_000;
-const MIN = 60_000, RETRY_MS = 15_000, RETRY_MAX_MS = 5 * MIN;
+const MIN = 60_000, WAIT_MS = 15_000, RETRY_MS = 15_000, RETRY_MAX_MS = 5 * MIN;
 
 export interface RemindersDeps {
   host: string;
@@ -53,6 +53,7 @@ export const unheardLine = (says: string) => `His reminders switch: ${says}. The
 export const UNKEPT_LINE = `The App can't read or write its one word on his reminders in its folder, so it sends no list that could turn them on; off still goes. ${LOG}`;
 export const BLIND_LINE = `His site can't be asked whether his reminders were shown, so some may not reach his phone. The link asks each minute, and he was told once. ${LOG}`;
 export const CLEAR_LINE = `An old alert on his reminders couldn't be ended (notice.sh), so it may still stand. It is tried again, less and less often. ${LOG}`;
+export const MINUTES_LINE = `His calendar came without his reminder settings. Each reminder keeps the minutes last read; a new event has none until they are read again. ${LOG}`;
 export const HEARD_LINE = "His reminders switch: the site has it now.";
 const none = () => ({ due: 0, shown: 0, late: 0, missed: 0, unknown: 0 });
 const isRow = (r: any): r is ShownRow => !!r && Number.isSafeInteger(r.m) && Number.isSafeInteger(r.at) && typeof r.late === "boolean";
@@ -62,6 +63,8 @@ type Reply = { status: number; body: any } | string; // a string: why there is n
 export class Reminders {
   private days: DaysAhead | null = null;
   private due: Due[] = [];
+  private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read in this run
+  private lacks = false;                           // the days came without them
   private run: LinkStep | null = null;
   private had: boolean | null = null;              // `on` as last told
   private holds = false;                           // it keeps the list it took last; not so until it has said it
@@ -87,6 +90,7 @@ export class Reminders {
   private blind: number | null = null;
   private good = 0;
   private out = false;
+  private seen = Infinity;                         // the minute `notice` last looked at
   private look = 0;                                // it is asked again from here
   private over = new Set<number>();                // the minutes settled: shown, told, or passed while not on
   private count = none();
@@ -102,7 +106,17 @@ export class Reminders {
   get on(): boolean { return remindOf(this.step.known); }
 
   // The days the calendar's own upload took, by the same call.
+  // Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
+  // With none read in this run there is no calendar yet.
   take(days: DaysAhead): void {
+    const { minutes, lacks } = this;
+    this.lacks = days.read.alerts == null;
+    if (!this.lacks) this.minutes = new Map(days.events.map((e) => [e.k, e.a]));
+    else if (!minutes) return;
+    else {
+      if (!lacks && this.d.state() === "on") this.d.health(MINUTES_LINE);
+      days = { ...days, events: days.events.map((e) => ({ ...e, a: minutes.get(e.k) })) };
+    }
     this.days = days;
     this.due = dueOf(days.events);
     const astray = this.strays(days.events);
@@ -143,7 +157,7 @@ export class Reminders {
     return (this.run ??= new LinkStep({ read, write: (word) => writeSynced(file, word) }, this.d.state(), this.d.steady()));
   }
   private heed(state: State): void {
-    const heard = state === this.step.known.word, late = !heard && !this.absent && this.step.unheard(this.d.steady());
+    const heard = state === this.step.known.word, late = !heard && !this.absent && !(state === "on" && this.lacks && !this.days) && this.step.unheard(this.d.steady());
     if (heard && this.unsaid) { this.unsaid = ""; this.log("the site has the switch as it is now"); this.d.health(HEARD_LINE); }
     if (late && this.unsaid !== state) { this.unsaid = state; this.log(`the switch is ${state}, and the site hasn't said so in 2 minutes`); this.d.health(unheardLine(this.step.says())); }
     // On with a word that can't be kept sends nothing at all: he would wait for reminders that don't come. Either stands
@@ -152,14 +166,15 @@ export class Reminders {
     const what = late && hears(state, this.step.known) === "him" ? "off" : late && state === "on" && !this.step.kept ? "stuck" : stands ? this.alert! : this.out ? "blind" : "";
     if (this.changed && this.tell("switch", state)) this.changed = false;
     // Another run's may stand: it ends once the site has said the switch in this one, and what was shown.
-    if (what === this.alert || (what === "" && this.alert === null && !(state === "on" ? this.on && this.good > 1 : heard)) || !this.tell(what, state)) return;
+    if (what === this.alert || (what === "" && this.alert === null && !(state === "on" ? this.on && this.good > 1 : heard))) return;
+    if (!this.tell(what, state)) { if (what) this.alert = null; return; }      // it may stand all the same
     this.alert = what; this.changed = false; if (what === "blind") this.d.health(BLIND_LINE);
   }
   // One not taken is tried again a minute later; an end waits longer each time, to an hour, and holds back no other.
   private tell(what: Said | "switch", state: State): boolean {
     const t = this.d.steady(), end = what === "" || what === "switch", { n, from } = this.untaken.get(what) ?? { n: 0, from: t };
     if (t < from) return false;
-    if (this.d.alert(what, state)) return this.untaken.delete(what) || true;
+    if (this.d.alert(what, state)) { this.untaken.clear(); return true; } // the next one's end starts its waits anew
     this.untaken.set(what, { n: n + 1, from: t + CHECK_MS * (end ? Math.min(2 ** n, 60) : 1) });
     if (!n) this.log("an alert of his wasn't taken; tried again");
     if (end && n === 2) this.d.health(CLEAR_LINE);
@@ -210,12 +225,15 @@ export class Reminders {
   // The reminders whose minute came: from here 3 minutes to be shown. In a dry run each is only counted. A minute that came
   // before this run is the last one's: a restart asks nothing again of a reminder that is hours old and still of use.
   private notice(state: State): void {
-    const now = this.time();
+    const now = this.time(), minute = minuteOf(now), from = Math.max(this.seen, minute - 5);
+    this.seen = minute;
     if (this.before && this.days) {
       this.before = false;
       for (const [at] of dueNow(momentsOf(this.due, now), now, [])) if (at < minuteOf(now - this.d.steady() + this.began)) this.over.add(at);
     }
-    if (state !== "off") for (const [at] of dueNow(momentsOf(this.due, now), now, [])) {
+    // Also one whose whole time went by in the turn before this one, when calls hung.
+    const gone = this.due.filter((d) => d.at > from && d.at <= minute).map((d): [number] => [d.at]);
+    if (state !== "off") for (const [at] of [...dueNow(momentsOf(this.due, now), now, []), ...gone]) {
       // On, but the site never said so: that is the switch's own line, not a miss each.
       if (this.watch.has(at) || this.over.has(at) || (state === "on" && this.step.known.word !== "on")) continue;
       this.count.due++;
@@ -239,7 +257,7 @@ export class Reminders {
       if (row) { settle("shown"); if (row.late) this.count.late++; continue; }
       if (!these.length) { settle(); continue; }                           // moved or cancelled since
       // The first start, and the last. One before the first check, or at the reminder's own minute, leaves 8 minutes.
-      const ends = these.map((d) => (d.end > at + MISS_MS / MIN ? d.end : at + 8) * MIN), begun = now >= Math.max(...ends), last = now + CHECK_MS + 4 * TICK_MS >= Math.min(...ends);
+      const ends = these.map((d) => (d.end > at + MISS_MS / MIN ? d.end : at + 8) * MIN), begun = now >= Math.max(...ends), last = now + CHECK_MS + 4 * TICK_MS + 2 * WAIT_MS >= Math.min(...ends);
       if (begun && (w.told || w.lost !== undefined)) { settle(rows || w.lost !== undefined ? "missed" : "unknown"); continue; }
       if (w.lost === undefined) {
         if (!rows) { if (last || t - this.blind! >= BLIND_MS) this.out = true; continue; }
@@ -282,7 +300,7 @@ export class Reminders {
     const t = this.d.tokens();
     if (!t) return "the site's tokens aren't set up";
     try {
-      const r = await this.d.fetch(`https://${this.d.host}${path}`, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000),
+      const r = await this.d.fetch(`https://${this.d.host}${path}`, { ...init, redirect: "manual", signal: AbortSignal.timeout(WAIT_MS),
         headers: { "CF-Access-Client-Id": t.id, "CF-Access-Client-Secret": t.secret, "x-surface-publisher": t.token, "content-type": "application/json" } });
       return { status: r.status, body: await r.json().catch(() => null) };
     } catch { return "no answer"; }

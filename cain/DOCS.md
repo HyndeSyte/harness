@@ -362,7 +362,8 @@ is asked each minute. After 5 minutes, or before the event starts if that comes 
 "Your reminders are being checked again" ends it, after two good answers in a row. After a failed check a reminder gets one minute more, once, whatever fails later;
 then the first answer without it says it. Begun by then, with that alert given, it is only counted; so is one never known. `dry` counts what
 would go and sends nothing. The log has one line of counts for each day, and no times. Until your calendar App has read
-your own reminder times (its page, Your reminder times), there are none, and your site says so.
+your own reminder times (its page, Your reminder times), there are none, and your site says so. If it can't read them later, each event keeps
+the minutes last read, a new one has none, and Cain gets a line; after a restart of the App in that time no list goes at all.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
