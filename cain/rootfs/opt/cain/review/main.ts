@@ -6,12 +6,13 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
-import { Runner, type RunnerDeps } from "./runner.ts";
+import { Runner, writeAtomic, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
 import { claudeSeat } from "./seats/claude.ts";
 import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
+import { checkLists, claudeLister, codexLister, geminiLister, perplexityLister, type CheckOptions } from "./vendors.ts";
 import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
@@ -26,13 +27,12 @@ if (import.meta.main) {
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
 
   const seats: RunnerDeps["seats"] = {
-    openai: codexSeat({ home: codexHome, model: env.REVIEW_CODEX_MODEL || undefined }),
+    openai: codexSeat({ home: codexHome }),
   };
-  if (keys.gemini) seats.gemini = geminiSeat({ key: keys.gemini, model: cfg.models.gemini, bigModel: cfg.models.geminiBig,
+  if (keys.gemini) seats.gemini = geminiSeat({ key: keys.gemini,
     schemaField: env.GEMINI_SCHEMA_FIELD === "responseJsonSchema" ? "responseJsonSchema" : "responseFormat" });
-  if (keys.perplexity) seats.perplexity = perplexitySeat({ key: keys.perplexity, model: cfg.models.perplexity });
-  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
-    version: env.ANTHROPIC_VERSION_HEADER || undefined });
+  if (keys.perplexity) seats.perplexity = perplexitySeat({ key: keys.perplexity });
+  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
   // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.6): a
   // sign-in whose last run or status check failed on its sign-in counts as signed out, not as on.
@@ -81,6 +81,15 @@ if (import.meta.main) {
       try { await runner.selftest(); lastCheck = day; log("nightly seat check done"); }
       catch (e) { log(`nightly seat check didn't finish: ${(e as Error).message}`); }
     }
+    // Cain 0.35.37: each vendor's own list of models, once a day (an hour later again for one that failed). Between
+    // ticks, so Codex never runs twice at once.
+    if (!runner.isStopped()) try {
+      const listers: CheckOptions["listers"] = {
+        ...(runner.unavailable("openai") ? {} : { openai: codexLister(codexHome) }), ...(keys.gemini ? { gemini: geminiLister(keys.gemini) } : {}),
+        ...(keys.perplexity ? { perplexity: perplexityLister(keys.perplexity) } : {}), ...(keys.anthropic ? { claude: claudeLister(keys.anthropic) } : {}),
+      };
+      await checkLists({ listFile: cfg.modelsFile!, stateFile: cfg.modelsState!, listers, now, tz: cfg.tz, save: writeAtomic, relay: (t) => runner.relay(t), log });
+    } catch (e) { log(`the daily check of models didn't finish: ${(e as Error).message}`); }
     await Bun.sleep(Number(env.REVIEW_INTERVAL_S ?? 15) * 1000);
   }
 }

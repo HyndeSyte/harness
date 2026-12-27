@@ -30,12 +30,6 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     reviewLimit: num(env.REVIEW_LIMIT_USD, d.reviewLimit),
     timeoutS: { ...d.timeoutS },
     maxOut: { ...d.maxOut },
-    models: {
-      gemini: env.REVIEW_GEMINI_MODEL || d.models.gemini,
-      geminiBig: env.REVIEW_GEMINI_BIG_MODEL || d.models.geminiBig,
-      perplexity: env.REVIEW_PERPLEXITY_MODEL || d.models.perplexity,
-      claude: env.REVIEW_CLAUDE_MODEL || d.models.claude,
-    },
     hourlyS: d.hourlyS,
     tz: env.CHECKIN_TZ ?? d.tz,
     // Cain 0.16.0: set by the run script from the App's options (root's /data/options.json) in the
@@ -56,5 +50,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     cutDir: env.REVIEW_CUT_DIR || "/data/review-cut",
     // Review round 1: the owner's taps at the review cap, which refuse a cut check once he has answered (cut.ts).
     decisionsFile: capPaths(env).decisions,
+    // Cain 0.35.37: the record's list of models, and what the daily check of it found (vendors.ts).
+    modelsFile: env.REVIEW_MODELS || "/data/record/state/models.json",
+    modelsState: env.REVIEW_MODELS_STATE || "/data/review-models.json",
   };
 }
