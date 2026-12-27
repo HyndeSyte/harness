@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.35.35
+## 0.35.36
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.35
+
+- **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
 
 ## 0.35.34
 
