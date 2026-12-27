@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.28
+## 0.35.29
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.28
+
+- **Groundwork for calendar reminders on your phone. Nothing sends yet**, and you will see no difference. This settles the rules that home, your site and your phone will all go by.
+- **When a reminder will come:** your own minutes before you have to leave, or before the event starts if there is no drive. If the event or its drive moves, you get one for the new time.
+- **How long it is still worth sending:** until the event starts. After that it won't come.
+- **What off will mean:** reminders count as off only once your site has said so, never by a guess.
 
 ## 0.35.27
 

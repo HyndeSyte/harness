@@ -96,7 +96,7 @@ export function entries(days: DaysAhead): Entry[] {
 }
 
 // Which calendars were read whole and lately: as of now, or in an old copy (no `now`) as of when it was made.
-export type Read = Record<keyof DaysAhead["read"], boolean>;
+export type Read = Record<"me" | "family" | "work", boolean>; // his reminder settings (read.alerts) are no calendar
 export function readOf(days: DaysAhead, now: Date | null): Read {
   const ok = (at: string | null, hours: number) => !!at && (now?.getTime() ?? Date.parse(days.made)) - Date.parse(at) <= hours * HOUR;
   return { me: ok(days.read.me, 0.75), family: ok(days.read.family, 0.75), work: ok(days.read.work, 3) };

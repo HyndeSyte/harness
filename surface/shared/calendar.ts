@@ -43,6 +43,9 @@ export interface DayEvent {
   h?: true; // on Family, and his to be at
   f?: true; // marked free: listed, but nothing he has to be at
   o?: string; // a drive's or a school run's: the k of the event it is for, when that is in the parcel
+  // How many minutes before it his own calendar alerts him: the pop-up nearest its start, or his calendar's usual one.
+  // null: he chose none. Left out: not known, as when read.alerts is: onlyKnown drops it then.
+  a?: number | null;
 }
 export interface DaysAhead {
   v: typeof CALENDAR_V;
@@ -51,13 +54,16 @@ export interface DaysAhead {
   from: string; // the first day in it
   to: string; // the last day in it (included), so the page never calls a day it doesn't hold free
   // When each was last read whole: a moment. null: not read (yet), so the page says that part is missing.
-  read: { me: string | null; family: string | null; work: string | null };
+  // alerts: when his reminder settings were (every `a`). null or left out: they aren't there, and the page says so.
+  read: { me: string | null; family: string | null; work: string | null; alerts?: string | null };
   events: DayEvent[]; // by s, then k
   work: [string, string][]; // when work is busy, moments only, oldest first; empty while read.work is null
+  remind?: true; // reminders are really on at home: only then does a device show one. The link's own word, once the site has said so
 }
-const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work"] as const;
+const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
-const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o"] as const;
+const ALERT_MAX_MIN = 28 * 24 * 60; // Google's most
+const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o", "a"] as const;
 
 export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 // ASCII, so every language sorts it alike.
@@ -72,6 +78,7 @@ function eventProblem(e: unknown): string | null {
   if (e.p !== undefined && !isLine(e.p, PLACE_MAX)) return `p: not one line of at most ${PLACE_MAX} characters`;
   for (const k of ["r", "g", "h", "f"] as const) if (e[k] !== undefined && e[k] !== true) return `${k}: not true or left out`;
   if (e.o !== undefined && !isKey(e.o)) return "o: not a short key";
+  if (e.a !== undefined && e.a !== null && !(Number.isInteger(e.a) && (e.a as number) >= 0 && (e.a as number) <= ALERT_MAX_MIN)) return "a: not whole minutes up to four weeks, or null";
   return null;
 }
 
@@ -89,7 +96,7 @@ export function daysProblem(d: unknown): string | null {
   const { from, to } = d;
   const outside = (s: string, e: string) => (isDay(s) ? s > to || e <= from : day(s) > to || day(e) < from);
   const read = d.read;
-  if (!isPlainObject(read) || READ_FIELDS.some((k) => read[k] !== null && !isMoment(read[k]))) return "read: not a moment or null for each calendar";
+  if (!isPlainObject(read) || READ_FIELDS.some((k) => read[k] !== null && !isMoment(read[k])) || !(read.alerts == null || isMoment(read.alerts))) return "read: not a moment or null for each calendar";
   if (!Array.isArray(d.events) || d.events.length > EVENTS_MAX) return `events: not at most ${EVENTS_MAX}`;
   const keys = new Set<string>();
   let last = "";
@@ -104,6 +111,7 @@ export function daysProblem(d: unknown): string | null {
     keys.add(x.k);
     last = place;
   }
+  if (d.remind !== undefined && d.remind !== true) return "remind: not true or left out";
   if (!Array.isArray(d.work) || d.work.length > WORK_MAX) return `work: not at most ${WORK_MAX}`;
   if (d.work.length && read.work === null) return "work: busy times that nothing read";
   for (const [i, w] of d.work.entries()) {
@@ -118,7 +126,7 @@ export function daysProblem(d: unknown): string | null {
 // house. Call it on a body daysProblem passed.
 export function onlyKnown(d: DaysAhead): DaysAhead {
   const pick = <T extends object>(o: T, fields: readonly (keyof T)[]): T => Object.fromEntries(fields.filter((k) => Object.hasOwn(o, k)).map((k) => [k, o[k]])) as T;
-  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, READ_FIELDS), events: d.events.map((e) => pick(e, EVENT_FIELDS)) };
+  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, [...READ_FIELDS, "alerts"]), events: d.events.map((e) => pick(e, d.read.alerts == null ? EVENT_FIELDS.filter((f) => f !== "a") : EVENT_FIELDS)) };
 }
 
 // --- the parcel (sealed.ts) ----------------------------------------------------------------------------
