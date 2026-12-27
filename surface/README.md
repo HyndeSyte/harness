@@ -1245,30 +1245,30 @@ its event has begun: the push service is told to hold it no longer than that, a 
   the pairs that fired or were counted in a dry run, each for two days. It has a version, and what another version
   kept counts as an emptied store.
 - **`fired` is not "pushed" and not "shown".** It says only that the pair was written down as gone, before any push, so
-  that it can't go twice. Whether a push service took one is said by GET `/alerts`: `failed`, as for questions, when a
-  device's last send failed, and `unsent`, `{"n","at"}`, how many reminders no push service took since one last did, and when the last was (no device with alerts
-  on, no key or another one, every send failed, a run that was cut off, or an alarm so late that the event had begun). The answer to a list has none
-  of that yet, so home can't learn it there. Whether a phone showed one, only the phone can say; the check that asks
-  that, and tells the owner, is a part of its own at home.
+  that it can't go twice. GET `/alerts` says what a push service took: `failed`, as for questions, when a device's last
+  send failed, and `unsent`, `{"n","at","late"}`: the last run with a reminder none took, how many, when, and how many of
+  those because their event had begun before the alarm came. The rest had no device on, no key or another one, a send
+  that failed everywhere, or a run that was cut off. No later success takes it away; it goes after two days. Home can't
+  learn it from the answer to a list, nor whether a phone showed one: the check that asks that is a part of its own.
 - **Which list counts.** A list names the store it is for and has a number, off included. One for another store, or whose
   number isn't past the last one taken, is refused (409; off wins a tie), so a list replayed or held back can't bring back
   alerts he turned off, not even at a store that was emptied. No clock has a say, and no signing key is remembered: a
-  leaked one is retired in `public-keys.txt`. At the highest number there is, only off gets through; no clock gives such a
-  number, and the remedy is to empty the store.
+  leaked one is retired in `public-keys.txt`. At the highest number there is, only off gets through; the
+  remedy is to empty the store.
 - **A pair fires once**, when its minute comes by the store's own clock, whatever lists bring it, and is written down
   before its push goes. It may come late, however long, while its event has not begun (an event moved at the last
-  moment, a site that was away, or reminders just turned on: then those of the day whose minute is past, in one push). One set for the start itself may go until 7 minutes after it. Two pairs due together are
-  one push. One counted dry still goes if reminders are turned on in
+  moment, a site that was away, or reminders just turned on: then all past ones of the day, in one push). One set for the start itself may go until 7 minutes after it. Two pairs due together are
+  one push, held as long as either is of use: the phone looks up by its own clock which still is. One counted dry still goes if reminders are turned on in
   its window.
-- **No quiet hours**: he chose the minute himself. A send its push service refuses has one more try 3 seconds
-  later, to that device only, if reminders and alerts there are still on and the event hasn't begun. One with no answer in 10 seconds has
-  none, since it may have been taken. Then that reminder is over; no try is stored. `"state":"dry"` counts what would be sent and sends nothing; `"off"`
+- **No quiet hours**: he chose the minute himself. One push a device and no second one,
+  whatever its service answers. The pushes start in the locked step that reads the list, the switch and the devices, so
+  nothing changes in between. `"state":"dry"` counts what would be sent and sends nothing; `"off"`
   empties the list.
 - **One alarm.** The store object has a single alarm, which questions and reminders share: each sets down when it
-  next wants waking, the alarm is the sooner (one already set for sooner stays), and a run does only what is due. One of
-  them that fails stops neither the other nor the next alarm, a minute later.
-- **Not on before the phone's part is live.** With no listener for a push in its service worker a phone shows nothing, and
-  iPhones take the address away after a few such pushes. So no list may say `"on"` before that part is on the site.
+  next wants waking, the alarm is the sooner (one already set for sooner stays), and a run does only what is due. One
+  that fails stops neither the other nor the next alarm, a minute later.
+- **Not on before the phone's part is live.** With no listener for a push a phone shows nothing, and iPhones take the
+  address away after a few of those. So no list may say `"on"` before that.
 - **The log holds counts and status numbers**, as for questions: never a minute, an address or a device.
 
 **The route.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher

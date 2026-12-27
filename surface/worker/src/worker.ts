@@ -435,7 +435,7 @@ export class SnapshotStore {
   // brings the other's next try forward. One already set for sooner stays (it may be from before reminders). What
   // alerts.ts is handed sets its time down here in place of the alarm.
   private asks: DOState = {
-    blockConcurrencyWhile: (f) => this.state.blockConcurrencyWhile(f),
+    blockConcurrencyWhile: (f) => this.lock(f),
     storage: {
       get: (k) => this.state.storage.get(k),
       put: (k, v) => this.state.storage.put(k, v),
@@ -443,17 +443,27 @@ export class SnapshotStore {
       setAlarm: async (at) => {
         // A store that can't write it down, or can't read the reminders, still rings: the alarm is then the questions' own.
         const { storage } = this.state;
-        await storage.put(QUESTIONS_AT, at).then(() => this.wake()).catch(() => storage.setAlarm?.(at));
+        await storage.put(QUESTIONS_AT, at).then(() => this.wake()).catch(() => this.ring(at));
       },
     },
   };
+  // A throw that leaves the lock restarts the object, and the alarm's other job with it: so it is thrown outside.
+  private async lock<T>(f: () => Promise<T>): Promise<T> {
+    const r = await this.state.blockConcurrencyWhile(() => f().then((v) => ({ v }), (e: unknown) => ({ e })));
+    if ("e" in r) throw r.e;
+    return r.v;
+  }
+  // The alarm at `at`, or as it is when it is set for sooner.
+  private async ring(at: number): Promise<void> {
+    const { storage } = this.state, set = await storage.getAlarm?.();
+    await storage.setAlarm?.(typeof set === "number" ? Math.min(set, at) : at);
+  }
   // `after`: a job threw, so the next run comes no sooner than that, and then at the latest.
   private async wake(after?: number): Promise<void> {
     const { storage } = this.state;
     const at = [await storage.get(QUESTIONS_AT), await remindAt(storage, this.deps.now()), after].filter((n) => typeof n === "number");
     if (!at.length) return;
-    const next = Math.max(after ?? 0, Math.min(...at)), set = await storage.getAlarm?.();
-    await storage.setAlarm?.(typeof set === "number" ? Math.min(set, next) : next);
+    await this.ring(Math.max(after ?? 0, Math.min(...at)));
   }
   async alarm(): Promise<void> {
     const { now, log = console.error } = this.deps;
@@ -468,16 +478,17 @@ export class SnapshotStore {
     await part(async () => {
       const at = await storage.get(QUESTIONS_AT);
       if (typeof at === "number" && at > now()) return;
-      await storage.delete(QUESTIONS_AT);
       await sendAlerts(this.asks, key, site, () => this.unanswered(), deps);
+      // Now that it went well; not a next time it has set down itself.
+      if (at !== undefined && (await storage.get(QUESTIONS_AT)) === at) await storage.delete(QUESTIONS_AT);
     });
-    await part(() => sendReminders(this.state, key, site, deps));
+    await part(() => sendReminders({ storage, blockConcurrencyWhile: (f) => this.lock(f) }, key, site, deps));
     const soon = now() + 60_000;
     await part(async () => {
       try {
         await this.wake(errors.length ? soon : undefined);
       } catch (e) {
-        await storage.setAlarm?.(soon);
+        await this.ring(soon);
         throw e;
       }
     });
@@ -489,10 +500,12 @@ export class SnapshotStore {
   }
   // The link's verified list (./remind.ts): taken or refused by what is held, and answered; the alarm does the sending.
   private async remind(request: Request): Promise<Response> {
+    const { now, log = console.error } = this.deps;
     try {
-      const r = await takeList(this.state, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", this.deps.now);
-      if (r.counted) (this.deps.log ?? console.error)(dryLine(r.counted));
-      await this.wake();
+      const r = await takeList(this.state, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
+      if (r.counted) log(dryLine(r.counted));
+      // Taken is taken, and answered so, whatever the alarm does.
+      await this.wake().catch(() => this.ring(now())).catch(() => log("reminders: the alarm could not be set"));
       return Response.json(r);
     } catch {
       return Response.json({ result: "failed" });
@@ -511,7 +524,7 @@ export class SnapshotStore {
     const { url, on, name, opened } = (await request.json()) as { url?: string; on?: boolean; name?: string; opened?: true | string[] };
     const pub = (await pushKey(this.env.PUSH_KEY))?.pub;
     if (opened) await settle(this.state, opened === true ? null : opened);
-    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)), unsent: (await unsentOf(this.state.storage)) ?? undefined });
+    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)), unsent: (await unsentOf(this.state.storage, this.deps.now())) ?? undefined });
   }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
@@ -623,7 +636,6 @@ export interface Deps {
   log?: (line: string) => void;
   // The tests' own outage rules; the Worker runs on RULES (./outages.ts).
   outageRules?: Rules;
-  wait?: (ms: number) => Promise<void>; // the tests' own (./remind.ts)
 }
 
 export const MAX_BYTES = 512 * 1024;

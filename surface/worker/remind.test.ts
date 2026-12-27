@@ -4,8 +4,8 @@ import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { sign } from "node:crypto";
 import { makeKeyPair, privateKey } from "../export/lib";
 import { canonical, toBase64 } from "../shared/canonical";
-import { type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_PATH, momentsBytes, minuteOf } from "../shared/moments";
-import { AGAIN_MS, REMIND } from "./src/remind";
+import { dueNow, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_PATH, momentsBytes, minuteOf } from "../shared/moments";
+import { REMIND } from "./src/remind";
 import { createWorker, type Env, SnapshotStore } from "./src/worker";
 
 const MIN = 60_000;
@@ -36,10 +36,11 @@ const owner = () => as({ email: "owner@example.com" }, "aud-app");
 let now = NOON;
 let mem: Map<string, unknown>;
 let alarm: number | null;
-let waits: number[];
-let meanwhile: null | (() => unknown); // what happens in the seconds before a second try
+let meanwhile: null | (() => unknown); // what happens, once, as the store writes its reminders down
+let hangs: boolean; // the push services take a push and never answer
+let locked: boolean;
 let broken: string | null; // a key the storage fails on
-let sent: { url: string; init: RequestInit }[];
+let sent: { url: string; init: RequestInit; locked: boolean }[];
 let answers: Record<string, number>;
 let logged: string[];
 let store: SnapshotStore;
@@ -51,21 +52,31 @@ beforeEach(() => {
   storeId = "";
   mem = new Map();
   alarm = null;
-  waits = [];
   meanwhile = broken = null;
+  hangs = locked = false;
   sent = [];
   answers = {};
   logged = [];
-  let chain: Promise<unknown> = Promise.resolve();
+  boot();
+});
+// The object as the runtime starts it: again, with what is kept, after one that was cut off or left its lock by a throw.
+function boot() {
+  let chain: Promise<unknown> = Promise.resolve(), dead = false;
   const storage = {
     get: async (k: string) => {
-      if (k === broken) throw new Error("the storage failed");
+      if (k === broken || dead) throw new Error("the storage failed");
       return structuredClone(mem.get(k));
     },
-    put: async (k: string, v: unknown) => void mem.set(k, structuredClone(v)),
+    put: async (k: string, v: unknown) => {
+      mem.set(k, structuredClone(v));
+      if (k === REMIND) { const f = meanwhile; meanwhile = null; f?.(); }
+    },
     delete: async (k: string) => mem.delete(k),
     setAlarm: async (at: number) => void (alarm = at),
-    getAlarm: async () => alarm,
+    getAlarm: async () => {
+      if (broken === "alarm") throw new Error("the storage failed");
+      return alarm;
+    },
   };
   env = {
     SNAPSHOT_PUBLIC_KEYS: keys.publicEntry, ACCESS_TEAM_DOMAIN: TEAM, APP_ACCESS_AUD: "aud-app", INGEST_ACCESS_AUD: "aud-ingest", OWNER_EMAIL: "owner@example.com",
@@ -73,13 +84,14 @@ beforeEach(() => {
     STORE: { idFromName: (n) => n, get: () => store },
   };
   const push = async (url: string, init: RequestInit = {}) => {
-    sent.push({ url, init });
+    sent.push({ url, init, locked });
+    if (hangs) await new Promise(() => {});
     if (answers[url] === 0) throw new Error("no answer");
     return new Response(null, { status: answers[url] ?? 201 });
   };
-  store = new SnapshotStore({ storage, blockConcurrencyWhile: <T>(f: () => Promise<T>) => { const run = chain.then(f, f); chain = run.catch(() => {}); return run; } }, env, { fetch: push, now: () => now, log: (l) => void logged.push(l), wait: async (ms) => { waits.push(ms); now += ms; await meanwhile?.(); } });
+  store = new SnapshotStore({ storage, blockConcurrencyWhile: <T>(f: () => Promise<T>) => { const g = async () => { locked = true; try { return await f(); } catch (e) { dead = true; throw e; } finally { locked = false; } }, run = chain.then(g, g); chain = run.catch(() => {}); return run; } }, env, { fetch: push, now: () => now, log: (l) => void logged.push(l) });
   worker = createWorker({ now: () => now, log: (l) => void logged.push(l), fetch: async () => new Response(certs) });
-});
+}
 const ask = async (url: string, method: string, headers: Record<string, string>, body?: unknown) => {
   const res = await worker.fetch(new Request(url, { method, headers, ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) }), env);
   return { status: res.status, body: JSON.parse((await res.text()) || "null") };
@@ -101,6 +113,7 @@ const put = async (moments: Moment[], state: Moments["state"] = "on") => {
 const device = async (url: string, on = true) => void (await store.fetch(new Request("https://store/alerts", { method: "POST", body: JSON.stringify({ url, on }) })));
 // What the site's page is told of alerts.
 const said = async () => { const { failed, unsent, devices } = (await ask(`${APP}/alerts`, "GET", await owner())).body; return { failed, unsent, devices }; };
+const unsent = async () => (await said()).unsent;
 const at = (ms = now) => new Date(ms).toISOString();
 // Runs the alarm when its time has come, as the runtime does; the addresses it pushed to.
 async function ring(at = now) {
@@ -227,36 +240,44 @@ test("a push is held by its service until the event starts, also under a minute;
   }
 });
 
-test("a send its service refused has one more try, 3 seconds on, to that device only; one with no answer has none; and that is all, whatever comes", async () => {
-  expect(AGAIN_MS).toBe(3000);
-  await device(PHONE);
-  await device(PC);
-  for (const [first, second, tries] of [[500, 201, 2], [429, 500, 2], [403, 0, 2], [0, 201, 1], [201, 500, 1], [410, 201, 1]] as const) {
-    now += 60 * MIN;
-    await device(PHONE);
-    const m = M();
+test("one push a device and no second one, whatever its service answers", async () => {
+  for (const status of [500, 429, 403, 0, 410]) {
+    now += 60 * MIN; await device(PC); await device(PHONE);
+    const m = M(); answers[PHONE] = status;
     await put([[m + 1, m + 30]]);
-    answers[PHONE] = first; waits = []; meanwhile = () => { answers[PHONE] = second; };
-    expect([first, await ring((m + 1) * MIN), waits]).toEqual([first, [PC, ...Array(tries).fill(PHONE)], tries > 1 ? [3000] : []]);
-    if (tries > 1) expect(head(2).ttl).toBe(String(29 * 60 - 3));
-    // The run is over: no alarm waits, and neither it, the link's list nor a later minute brings the pair again.
-    expect(alarm).toBeNull();
+    expect([status, await ring((m + 1) * MIN), alarm, sent.every((s) => s.locked)]).toEqual([status, [PC, PHONE], null, true]);
+    // Neither the alarm run again, nor the link's list, nor a later minute brings it once more.
     await store.alarm(); await put([[m + 1, m + 30]]);
-    for (const k of [0, 1, 5, 28]) expect([first, k, await ring((m + 1 + k) * MIN)]).toEqual([first, k, []]);
-    expect(kept()).not.toContain("tries");
+    for (const k of [0, 1, 5, 28]) expect([status, k, await ring((m + 1 + k) * MIN)]).toEqual([status, k, []]);
   }
 });
 
-test("before the second try it is asked again: reminders off, that device off, the event begun or the store emptied meanwhile, and none goes", async () => {
-  await device(PC);
-  for (const [what, change] of [["same", () => {}], ["off", () => put([], "off")], ["dry", () => put([], "dry")], ["device", () => device(PHONE, false)], ["begun", () => { now += 30 * MIN; }], ["emptied", () => mem.delete(REMIND)], ["another store", () => { mem.delete(REMIND); return put([[M() + 5, M() + 20]]); }]] as const) {
-    now += 60 * MIN; await device(PHONE);
-    const m = M();
-    await put([[m + 1, m + 30]]);
-    answers[PHONE] = 500; meanwhile = change;
-    expect([what, (await ring((m + 1) * MIN)).length]).toEqual([what, what === "same" ? 3 : 2]);
-    if (what === "emptied") expect(mem.has(REMIND)).toBe(false);             // nothing of the old one is written back
+test("a new list, off, or a device turned off as the alarm rings: it is before the push and none goes, or after it; nothing comes between what was read and the push", async () => {
+  const tell = (moments: Moment[], state: Moments["state"]) => store.fetch(new Request("https://store/remind", { method: "POST", body: JSON.stringify({ list: list(moments, state, ++last) }) }));
+  for (const [what, change] of [["cancelled", () => tell([[M() + 50, M() + 60]], "on")], ["off", () => tell([], "off")], ["device", () => device(PHONE, false)]] as const) for (const before of [true, false]) {
+    mem.delete(REMIND); now += 60 * MIN; await device(PHONE);
+    const m = M(); let done: unknown;
+    await put([[m + 1, m + 30]]); now = (m + 1) * MIN;
+    if (before) await change(); else meanwhile = () => { done = change(); };
+    expect([what, before, await ring()]).toEqual([what, before, before ? [] : [PHONE]]);
+    expect(sent.every((s) => s.locked)).toBe(true);
+    await done; expect([what, await ring()]).toEqual([what, []]);
   }
+});
+
+test("the clock is read once more right before the push: one whose event began meanwhile isn't sent, and none is sent to be held for no time", async () => {
+  await device(PHONE);
+  for (const [pairs, ms, ttl, n] of [[[[1, 30]], 29 * MIN, null, 1], [[[1, 2], [1, 30]], MIN, String(28 * 60), 1], [[[1, 2]], 59_600, "1", 0]] as [Moment[], number, string | null, number][]) {
+    mem.delete(REMIND); now += 60 * MIN; const m = M();
+    await put(pairs.map(([a, b]) => [m + a, m + b])); meanwhile = () => { now += ms; };
+    await ring((m + 1) * MIN); expect([ms, sent.length ? head().ttl : null, await unsent()]).toEqual([ms, ttl, n ? { n, at: at((m + 1) * MIN), late: n } : undefined]);
+  }
+});
+
+test("two with different ends are one push, held as long as either is of use; by the phone's own question one that comes late finds only what hasn't begun", async () => {
+  await device(PHONE); const m = M(), two: Moment[] = [[m + 1, m + 5], [m + 1, m + 60]];
+  await put(two); expect([await ring((m + 1) * MIN), head().ttl]).toEqual([[PHONE], String(59 * 60)]);
+  for (const [k, open] of [[1, two], [4, two], [5, [two[1]]], [59, [two[1]]], [60, []]] as [number, Moment[]][]) expect([k, dueNow(two, (m + k) * MIN, [])]).toEqual([k, open]);
 });
 
 test("a failed send is the alerts' own failure on the site, until one goes through, a reminder's or a question's", async () => {
@@ -267,20 +288,18 @@ test("a failed send is the alerts' own failure on the site, until one goes throu
     answers[PHONE] = status;
     await put([[m + 1, m + 30]]);
     await ring((m + 1) * MIN);
-    expect(await said()).toEqual({ failed: { status, at: at() }, unsent: { n: 1, at: at((m + 1) * MIN) }, devices: 1 });
+    expect(await said()).toEqual({ failed: { status, at: at() }, unsent: { n: 1, at: at(), late: 0 }, devices: 1 });
     expect(logged.at(-1)).toBe(`reminders: not sent to 1: ${status}`);
     answers = {};
     await put([[m + 2, m + 30]]);
     await ring((m + 2) * MIN);
-    expect(await said()).toEqual({ failed: null, unsent: undefined, devices: 1 });
+    expect(await said()).toMatchObject({ failed: null, devices: 1 });
   }
 });
 
-test("one that nobody could be sent is counted, logged, and said by the site until one goes through: no device on, no key, another key, or an alarm so late that the event had begun", async () => {
+test("one that nobody could be sent is counted, logged, and said by the site: no device on, no key, another key, or an alarm so late that the event had begun", async () => {
   const other = await new Response(Bun.spawn([process.execPath, `${import.meta.dir}/push-key.ts`], { stdout: "pipe" }).stdout).text();
-  let n = 0;
   for (const hold of ["on", ""]) for (const [why, line, late] of [["none", "no device has alerts on", 0], ["key", "alerts have no key", 0], ["other", "no device has alerts on", 0], ["late", "the event had begun", 29]] as const) {
-    if (hold && late) continue;                                              // kept there it was never said fired, and home knows that
     now += 60 * MIN; env.REMIND_HOLD = hold; env.PUSH_KEY = PUSH_KEY;
     await device(PHONE, why !== "none");
     if (why === "key") env.PUSH_KEY = "";
@@ -291,26 +310,46 @@ test("one that nobody could be sent is counted, logged, and said by the site unt
     const r = await put([[m + 1, m + 30]]); expect(r.body.fired).toEqual(hold ? [] : [[m + 1, m + 30]]);
     expect([hold, why, await ring((m + 1 + late) * MIN), alarm]).toEqual([hold, why, [], null]);
     expect(logged.at(-1)).toBe(`reminders: 1 not sent, ${line}`);
-    expect((await said()).unsent).toEqual({ n: ++n, at: at() });
+    expect(await unsent()).toEqual({ n: 1, at: at(), late: late ? 1 : 0 });
   }
-  env.PUSH_KEY = PUSH_KEY; env.REMIND_HOLD = "on"; await device(PHONE);
-  const m = M();
-  await put([[m + 1, m + 30]]); expect(await ring((m + 1) * MIN)).toEqual([PHONE]);
-  expect((await said()).unsent).toBeUndefined();
   // Off or a dry run is no failure.
-  await device(PHONE, false); await put([[m + 2, m + 30]], "dry"); await ring((m + 2) * MIN); await put([], "off"); await ring((m + 3) * MIN);
-  expect((await said()).unsent).toBeUndefined();
+  env.PUSH_KEY = PUSH_KEY; env.REMIND_HOLD = "on"; mem.delete(REMIND); await device(PHONE, false); const m = M();
+  await put([[m + 2, m + 30]], "dry"); await ring((m + 2) * MIN); await put([], "off"); await ring((m + 3) * MIN);
+  expect(await unsent()).toBeUndefined();
 });
 
-test("a run cut off once its sends began: none goes a second time, and what it had stays counted as unsent", async () => {
-  await device(PHONE);
-  const m = M();
-  await put([[m + 1, m + 30]]);
-  answers[PHONE] = 500; meanwhile = () => { throw new Error("cut off"); };
-  now = (m + 1) * MIN; alarm = null; await expect(store.alarm()).rejects.toThrow("cut off");
-  meanwhile = null; answers = {}; sent = [];
-  await store.alarm(); expect(await ring(now + 5 * MIN)).toEqual([]);
-  expect((await said()).unsent).toEqual({ n: 1, at: at((m + 1) * MIN) });
+test("the last run with one no push service took: a late one beside a good one, and no later success hides it; it goes by its age, two days", async () => {
+  await device(PHONE); const m = M();
+  await put([[m + 1, m + 5], [m + 3, m + 30], [m + 8, m + 40]]);
+  expect(await ring((m + 6) * MIN)).toEqual([PHONE]);                         // the alarm came 5 minutes late
+  const was = { n: 1, at: at(), late: 1 };
+  expect([await unsent(), logged]).toEqual([was, ["reminders: 1 not sent, the event had begun"]]);
+  expect(await ring((m + 8) * MIN)).toEqual([PHONE]); expect(await unsent()).toEqual(was);
+  now = (m + 6 + 2 * 24 * 60) * MIN - 1; expect(await unsent()).toEqual(was);
+  now++; expect(await unsent()).toBeUndefined();
+});
+
+test("one that went, and is in a later list still, isn't unsent once its event begins", async () => {
+  await device(PHONE); const m = M(), two: Moment[] = [[m + 1, m + 5], [m + 9, m + 40]];
+  for (const k of [1, 9]) { await put(two); expect([k, await ring((m + k) * MIN), await unsent()]).toEqual([k, [PHONE], undefined]); }
+  await put(two); expect([await ring((m + 41) * MIN), await unsent()]).toEqual([[], undefined]);
+});
+
+test("a run cut off with its pushes out: none goes a second time, and it counts as unsent, by itself and past the next run", async () => {
+  await device(PHONE); const m = M(), cut = { n: 1, at: at((m + 1) * MIN), late: 0 };
+  await put([[m + 1, m + 30], [m + 9, m + 40]]);
+  now = (m + 1) * MIN; alarm = null; hangs = true; void store.alarm(); await Bun.sleep(20);
+  expect([sent.length, await unsent()]).toEqual([1, undefined]);               // still out
+  hangs = false; boot(); sent = [];
+  await store.alarm(); expect(sent).toEqual([]);
+  now += MIN + 1; expect(await unsent()).toEqual(cut);
+  expect(await ring((m + 9) * MIN)).toEqual([PHONE]); expect(await unsent()).toEqual(cut);
+});
+
+test("a store emptied while a push is out: nothing of the old one is written back", async () => {
+  await device(PHONE); const m = M();
+  await put([[m + 1, m + 30]]); answers[PHONE] = 500; meanwhile = () => mem.delete(REMIND);
+  expect(await ring((m + 1) * MIN)).toEqual([PHONE]); expect(mem.has(REMIND)).toBe(false);
 });
 
 test("a device whose push service says it is gone has its alerts stopped, as a question's push would", async () => {
@@ -393,7 +432,7 @@ test("due as a list came, and left out by the next or turned off before the alar
   for (const [then, state] of [[[[m + 50, m + 60]], "on"], [[], "off"], [[due], "dry"]] as [Moment[], Moments["state"]][]) {
     mem.delete(REMIND); await put([due]); await put(then, state);
     expect([state, await ring()]).toEqual([state, []]);
-    expect((await said()).unsent).toBeUndefined();
+    expect(await unsent()).toBeUndefined();
   }
   mem.delete(REMIND); await put([due]); await put([due, [m + 50, m + 60]]); expect(await ring()).toEqual([PHONE]);
 });
@@ -417,6 +456,9 @@ test("an alarm that was set for sooner stays, whoever set it: a first list of re
   const m = M();
   await put([[m + 3000, m + 3030]]); expect(alarm).toBe((m + 2) * MIN);
   expect(await ring((m + 2) * MIN)).toEqual([PHONE]); expect(head().topic).toBe("question");
+  // A question's own time, when the store can't be asked about reminders, doesn't put it off either.
+  now = NIGHT; mem.set(REMIND, { ...(mem.get(REMIND) as object), list: 7 }); alarm = now + MIN;
+  await question([1, 2]); expect(alarm).toBe(NIGHT + MIN); now = NOON; mem.delete(REMIND);
   // A later one gives way.
   mem.delete("alerts:at"); alarm = (m + 5000) * MIN; await put([[m + 3000, m + 3030]]); expect(alarm).toBe((m + 3000) * MIN);
 });
@@ -430,6 +472,7 @@ test("one job of the alarm that throws stops neither the other nor the next alar
     if (topic === "reminder") await expect(store.alarm()).rejects.toThrow("the storage failed");
     else { broken = null; mem.set(REMIND, { ...(mem.get(REMIND) as object), list: 7 }); await expect(store.alarm()).rejects.toThrow(); }
     expect([key, sent.map((_, i) => head(i).topic), alarm === null ? null : alarm - now]).toEqual([key, [topic], MIN]);
+    if (topic === "reminder") expect(mem.get("alerts:at")).toBeNumber();      // still theirs to do
     broken = null; if (topic === "question") mem.delete(REMIND);
     await ring(now + MIN); if (topic === "reminder") expect(head().topic).toBe("question");
   }
@@ -437,6 +480,24 @@ test("one job of the alarm that throws stops neither the other nor the next alar
   env.APP_ORIGIN = "no address"; await put([[M(), M() + 5]]); expect(alarm).toBe(now);
   for (let i = 0; i < 3; i++) { await expect(ring()).rejects.toThrow(); expect(alarm).toBe(now + MIN); now += MIN; }
   env.APP_ORIGIN = APP; expect(await ring()).toEqual([PHONE]);
+});
+
+test("a list that was taken is answered so when the alarm can't be set, and set to at once when only its time can't be read", async () => {
+  await device(PHONE); await put([]);
+  for (const [key, then, line] of [["alerts:at", now, []], ["alarm", null, ["reminders: the alarm could not be set"]]] as const) {
+    broken = key; alarm = null;
+    expect([key, (await put([[M() + 5, M() + 35]])).status, alarm, logged]).toEqual([key, 200, then, [...line]]);
+  }
+});
+
+test("an alarm for a reminder alone changes nothing of the questions, waiting or not", async () => {
+  await device(PHONE); await question([]);
+  for (const ids of [[], [4]]) {
+    await question(ids); await ring(); await store.alarm();
+    const m = M(), was = [structuredClone(mem.get("alerts:state")), mem.get("alerts:at")];
+    await put([[m + 1, m + 30]]); expect([await ring((m + 1) * MIN), sent.length && head().topic]).toEqual([[PHONE], "reminder"]);
+    expect([mem.get("alerts:state"), mem.get("alerts:at")]).toEqual(was);
+  }
 });
 
 test("the store back after an hour away: what hasn't begun goes, once, in one push", async () => {
@@ -477,7 +538,7 @@ test("one alarm for both: it rings at the sooner, a question and a reminder due 
   expect(sent.map((_, i) => head(i).topic).sort()).toEqual(["question", "reminder"]);
 });
 
-test("not held, the setting as it ships: nothing of a list is kept but what fired; one due goes as the list comes, once, with one more try to a device that refused it", async () => {
+test("not held, the setting as it ships: nothing of a list is kept but what fired; one due goes as the list comes, once", async () => {
   env.REMIND_HOLD = "";
   await device(PHONE);
   await device(PC);
@@ -489,7 +550,7 @@ test("not held, the setting as it ships: nothing of a list is kept but what fire
   now = (m + 21) * MIN;
   answers[PC] = 500;
   expect((await put([[m + 21, m + 60]])).body.fired).toEqual([[m + 21, m + 60]]);
-  expect(await ring()).toEqual([PC, PC, PHONE]);
+  expect(await ring()).toEqual([PC, PHONE]);
   expect(head().ttl).toBe(String(39 * 60));
   // The link sends it again (its answer was lost): nothing more goes for it.
   await put([[m + 21, m + 60]]);

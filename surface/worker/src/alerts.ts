@@ -211,7 +211,6 @@ export interface AlertDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   now: () => number;
   log: (line: string) => void;
-  wait?: (ms: number) => Promise<void>; // the tests' own
 }
 
 // Sets the alarm for the next question to tell again, if any.

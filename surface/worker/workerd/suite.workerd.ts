@@ -624,7 +624,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
   });
 
-  test("reminders: the link's list on the ingest hostname, once, and none from before it", async () => {
+  test("reminders: the link's list on the ingest hostname, once, and none from before it; a device has one push, whatever its service answers", async () => {
     const MOMENTS = "https://ingest.example.com/calendar/moments";
     const link = async () => ({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER });
     const m = minuteOf(Date.now());
@@ -647,7 +647,27 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect([again.status, (await bodyOf(again)).error]).toEqual([409, "n: not after the last one taken"]);
     expect((await up(signed("on", [[m + 5, m + 35]]), "https://surface.example.com/calendar/moments")).status).toBe(404);
     expect((await up(signed("on", [[m + 5, m + 35]]).replace(String(m + 35), String(m + 36)))).status).toBe(403);
-  });
+    const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair;
+    const ALERTS = "https://surface.example.com/alerts", PHONE = "https://web.push.apple.com/made-up", pushes: string[] = [], plain = options(keys.publicEntry);
+    let status = 201;
+    const outboundService = (req: Request) => (req.url === PHONE ? (pushes.push(req.headers.get("topic")!), new Response(null, { status })) : plain.outboundService(req));
+    await mf.dispose();
+    mf = new Miniflare({ ...plain, outboundService, bindings: { ...plain.bindings, STORE_NAME: "reminded", PUSH_KEY: JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)) } });
+    await mf.ready;
+    const headers = { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" };
+    expect((await bodyOf(await dispatch(ALERTS, { method: "POST", headers, body: JSON.stringify({ url: PHONE, on: true }) }))).on).toBe(true);
+    store = String((await bodyOf(await up(signed("on", [])))).store);
+    // Taken; refused; gone; and then no device is on. The object's own alarm sends each time.
+    for (const [i, [answer, pushed, unsent, devices]] of ([[201, 1, 0, 1], [500, 2, 1, 1], [410, 3, 1, 0], [201, 3, 1, 0]] as const).entries()) {
+      status = answer; const from = Date.now();
+      expect((await up(signed("on", [[m - 4 + i, m + 30]]))).status).toBe(200);
+      let s: { devices?: number; unsent?: { n: number; at: string } } = {};
+      for (let k = 0; k < 40 && !(unsent ? Date.parse(s.unsent?.at ?? "") >= from : pushes.length); k++) { await Bun.sleep(100); s = await bodyOf(await dispatch(ALERTS, { headers })); }
+      await Bun.sleep(300);
+      expect([answer, pushes.length, s.unsent?.n ?? 0, s.devices]).toEqual([answer, pushed, unsent, devices]);
+    }
+    expect([...new Set(pushes)]).toEqual(["reminder"]);
+  }, 60_000);
 
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
     await fresh("answers", keys.publicEntry);
