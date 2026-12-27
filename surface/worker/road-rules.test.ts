@@ -63,7 +63,7 @@ test("every route: an upload is only on the link's hostname, only the snapshot's
   expect(roadRouteProblem("/other", { app: { "/other": ["GET"] }, ingest: { "/other": ["PUT"] } })).toBeNull();
   // Nor a path the store itself is asked on, even with a page's pair of routes.
   for (const p of STORE_PATHS) expect(roadRouteProblem(p, { app: { [p]: ["GET"] }, ingest: { [p]: ["PUT"] } })).toBe(`${p} is not a sealed page's route`);
-  expect(STORE_PATHS).toEqual(["/latest", "/answers", "/alerts", "/remind"]);
+  expect(STORE_PATHS).toEqual(["/latest", "/answers", "/alerts", "/remind", "/remind/shown"]);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET", "DELETE"] }, ingest: { "/other": ["PUT"] } })).not.toBeNull();
 });
 

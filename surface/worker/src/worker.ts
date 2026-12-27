@@ -507,13 +507,12 @@ export class SnapshotStore {
     const { now, log = console.error } = this.deps;
     try {
       const { held } = this;
-      if (request.method === "GET") {
+      if (new URL(request.url).pathname === "/remind/shown") {
+        if (request.method === "POST") return Response.json(await noteShown(held, (await pushKey(this.env.PUSH_KEY))?.pub, await request.json(), { now }));
         const t = now();
         return Response.json({ result: "open", now: t, ...(await unconfirmed(held.storage, t)) });
       }
-      const v = (await request.json()) as { shown: unknown } | { list: unknown };
-      if ("shown" in v) return Response.json(await noteShown(held, (await pushKey(this.env.PUSH_KEY))?.pub, v.shown, { now }));
-      const r = await takeList(held, v.list, this.env.REMIND_HOLD === "on", now);
+      const r = await takeList(held, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
       if (r.counted) log(dryLine(r.counted));
       // Taken is taken, and answered so, whatever the alarm does.
       await this.wake().catch(() => this.ring(now())).catch(() => log("reminders: the alarm could not be set"));
@@ -541,7 +540,7 @@ export class SnapshotStore {
     const path = new URL(request.url).pathname;
     if (Object.hasOwn(ROADS, path)) return parcelFetch(ROADS[path], this.state, request);
     if (path === "/alerts") return this.alerts(request);
-    if (path === "/remind") return this.remind(request);
+    if (path === "/remind" || path === "/remind/shown") return this.remind(request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -912,7 +911,7 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
 }
 // A sealed page's path is nothing else's: the site reads it, the link uploads it, no other route has that pair, and it
 // is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, the answer queue's, the alerts' and the reminders').
-export const STORE_PATHS = ["/latest", "/answers", "/alerts", "/remind"];
+export const STORE_PATHS = ["/latest", "/answers", "/alerts", "/remind", "/remind/shown"];
 export const roadRouteProblem = (path: string, routes = ROUTES) =>
   !STORE_PATHS.includes(path) && routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`;
 for (const path of Object.keys(ROADS)) {
@@ -1399,16 +1398,16 @@ async function shown(request: Request, env: Env, deps: Deps): Promise<Response> 
     const sent = await ownerAsk("alerts/shown", request, env, deps);
     if (sent instanceof Response) return sent;
     const v = sent.body as { url?: unknown } | null | undefined;
-    const r = await askStore(env, new Request("https://store/remind", { method: "POST", body: JSON.stringify({ shown: { ...v, url: pushAddress(v?.url) ?? "" } }) }));
+    const r = await askStore(env, new Request("https://store/remind/shown", { method: "POST", body: JSON.stringify({ ...v, url: pushAddress(v?.url) ?? "" }) }));
     if (r?.result === "refused") return json(400, { error: r.error });
-    if (r?.result === "early") return json(409, { error: "one of these hasn't gone yet: say it again later" });
+    if (r?.result === "early") return json(409, { error: "one of these is still to go: say it again later" });
     if (r?.result !== "noted") throw new Unavailable("the word could not be written");
     return json(200, { v: 1 });
   }
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
   if (!routeAllows("GET /alerts/shown", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may read" });
-  const r = await askStore(env, new Request("https://store/remind"));
+  const r = await askStore(env, new Request("https://store/remind/shown"));
   if (r?.result !== "open") throw new Unavailable("what is open could not be read");
   return json(200, { v: 1, now: r.now, open: r.open, ended: r.ended });
 }
