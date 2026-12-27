@@ -1,12 +1,16 @@
 # Changelog
 
-## 0.35.38
+## 0.35.39
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.38
+
+- **Reminders on your phone: a word when one may not have shown, before `on` is offered.** You will see no difference now. With them on, Home Assistant and your bot would tell you of a reminder that your iPhone hasn't confirmed 4 minutes after it went, and where to look in your calendar. You would also hear when your site stops saying which were shown.
 
 ## 0.35.37
 
