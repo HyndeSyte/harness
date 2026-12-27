@@ -48,12 +48,14 @@ export interface RemindersDeps {
   state: () => State | null;                       // null: not known now
   log: (line: string) => void;
   health: (line: string) => void;                  // a line for Cain; one that throws goes again
-  // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet, so only one
-  // that isn't of this switch ends; with no switch known either, none does. True once notice.sh has taken it; it says
-  // nothing twice.
+  // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet. True once
+  // notice.sh has taken it; it says nothing twice.
   alert: (what: Said | null, state: State | null) => Promise<boolean>;
 }
 type Said = "off" | "stuck" | "";
+// `alert` by notice.sh: first what isn't of the switch as it is now ends. If that fails nothing follows: its end would be untrue.
+export const handTo = (notice: (...a: string[]) => Promise<boolean>) => async (what: Said | null, state: State | null) =>
+  (state === null || (await notice("clear", `remindersset${state}`))) && (what === null || (await (what ? notice("tell", `reminders-${what}`, "") : notice("clear", "remindersoff"))));
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.';
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
 export const NO_OPTIONS = "his choice can't be read in the App's options";
@@ -147,13 +149,13 @@ export class Reminders {
       why = this.why ?? his;
     }
     const t = this.d.steady(), now = this.time(this.run?.heard ?? null), { known } = this.run ?? {};
-    // The site has the switch as he chose it, by its own word in this run; off with no word has nothing to end.
-    const settled = choice === "off" ? known?.word === "off" || this.none() : !!known?.sure && known.word === choice;
+    // The site has the switch as he chose it, by its own word. Off with no word has no list to end; an alert that stands does.
+    const said = known?.word === choice && (choice === "off" || !!known?.sure), settled = said || (choice === "off" && this.none());
     if (why) this.since ??= t; else this.since = null;
     const down = t - (this.since ?? t), long = down >= LATE_MS || his === NO_DAYS;
     // The list the site has may be an old one: he hears of that once a reminder of his came due meanwhile.
     this.missed = !!why && (this.missed || this.due.some(({ at }) => at * MIN > now - down && at * MIN <= now));
-    try { if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && why), long && (!!his || this.missed)); } catch { this.alerts(false); }
+    try { if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, said && !(on && why), long && (!!his || this.missed)); } catch { this.alerts(false); }
     if (why ? long : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     // While his choice isn't known these two stand as they were.
     if (state) {
@@ -185,11 +187,10 @@ export class Reminders {
     // One that throws stays the first. It may have landed all the same, so it goes again after a minute, then slower, to 30.
     try { for (; this.lines.length; this.misses = 0) { this.d.health(this.lines[0][1]); this.lines.shift(); } } catch { this.quiet = this.d.steady() + Math.min(2 ** this.misses++, 30) * MIN; }
   }
-  // His own alerts. Nothing here waits for notice.sh, which can take 40 seconds: what it didn't take is tried again after 1,
+  // His own alerts. Nothing here waits for notice.sh, which can take 90 seconds: what it didn't take is tried again after 1,
   // 2, 4 minutes and so on, then each hour until it does, an end like a raise.
   // "stuck" is the one alert that his reminders can't be relied on, whatever the reason: wrong for LATE_MS, or, with a word
-  // that can't be kept, so that nothing goes at all, as soon as an off is. Either stands until the site has the switch, an
-  // on with nothing wrong.
+  // that can't be kept, so that nothing goes, as soon as an off is. Either stands until the site has the switch.
   private heed(state: State, step: LinkStep, well: boolean, stuck: boolean): void {
     const { known, kept } = step, t = this.d.steady(), late = step.unheard(t);
     const want = state === "on" && (stuck || (late && !kept)) ? "stuck" : late && hears(state, known) === "him" ? "off" : well ? "" : null;

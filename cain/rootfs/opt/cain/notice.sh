@@ -366,7 +366,7 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
     reminders-off) T="Not off yet on your phone"
       M="You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done." ;;
     reminders-stuck) T="Your reminders can't be relied on right now"
-      M="Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once they work again." ;;
+      M="Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once your site has them again." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -425,7 +425,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     remindersoff) CT="Your reminders are as you set them"; CM="Your site has your change: reminders on your phone are as you set them."
-      [ "$kind" != reminders-stuck ] || { CT="Reminders are working again"; CM="You can rely on your reminders again."; }
+      [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
       [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="Your reminders are set another way now, so it no longer applies."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac

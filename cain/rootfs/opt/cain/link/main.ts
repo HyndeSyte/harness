@@ -85,7 +85,7 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
-import { Reminders, reminderState, TICK_MS } from "./reminders";
+import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
@@ -391,13 +391,10 @@ const siteSigner = (): Signer | null => {
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
 // Reminders on his phone (reminders.ts).
-const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "40", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
 const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
-  log: (line) => console.log(line), health: (line) => link.relayLine(line),
-  alert: async (what, state) => {
-    const set = state === null || await notice("clear", `remindersset${state}`); // one that isn't of the switch as it is now
-    return (what === null || (await (what ? notice("tell", `reminders-${what}`, "") : notice("clear", "remindersoff")))) && set;
-  } });
+  alert: handTo(notice),
+  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),

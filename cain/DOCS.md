@@ -350,7 +350,7 @@ Two alerts come to your phone. "Not off yet on your phone": you turned reminders
 said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
 can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
 calendar of yours wasn't read whole, your reminder times can't be read and a new event is there (or, after 15 minutes, none were read since
-the start), your choice in the options can't be read, or the site keeps no list. Another says when they work again. One that wasn't taken is tried again, within minutes and then each hour.
+the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
 is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
 and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.

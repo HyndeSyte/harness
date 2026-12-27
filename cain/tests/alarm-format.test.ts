@@ -578,9 +578,9 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
   });
 });
 
-const STUCK = "push|**Your reminders can't be relied on right now** Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once they work again.";
+const STUCK = "push|**Your reminders can't be relied on right now** Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once your site has them again.";
 const NOT_OFF = "push|**Not off yet on your phone** You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done.";
-const SET = "quiet|Your site has your change: reminders on your phone are as you set them.", WORKS = "quiet|You can rely on your reminders again.";
+const SET = "quiet|Your site has your change: reminders on your phone are as you set them.", WORKS = "quiet|Your site has your reminders again.";
 const CHANGED = "quiet|**Ignore the last reminders alert** Your reminders are set another way now, so it no longer applies.";
 // link/reminders.ts says these again and again while they stand.
 test("reminders he turned off that his site hasn't, or that can't work: said once, at night too, tried again when missed, and its end said once", () => {
