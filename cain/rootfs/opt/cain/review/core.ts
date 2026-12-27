@@ -2,6 +2,8 @@
 // Cain writes a brief; seats (outside models) read it independently and answer
 // in one fixed shape; the runner (runner.ts) keeps one record per review.
 import { createHash } from "node:crypto";
+import { MODELS, price, roundOf } from "./models.ts";
+export { price };
 
 export const SEATS = ["openai", "gemini", "perplexity", "claude"] as const;
 export type SeatName = typeof SEATS[number];
@@ -585,7 +587,8 @@ export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | 
 export class SeatError extends Error {
   // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
   public auth_version?: string;
-  constructor(public kind: ErrorKind, message: string, public cost_usd = 0) { super(message); }
+  // model: the model that really failed, when it isn't simply the one asked for (0.35.33).
+  constructor(public kind: ErrorKind, message: string, public cost_usd = 0, public model?: string) { super(message); }
 }
 
 export function classifyHttp(status: number, text: string): ErrorKind {
@@ -647,26 +650,9 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
 
 // ---- Cost ----
 
-type Price = { in: number; out: number; until?: string };
-// USD per 1M tokens, read 2026-11-08 (aistudio.google.com/docs/pricing,
-// platform.claude.com models overview, docs.perplexity.ai agent-api models).
-const PRICES: Record<string, Price[]> = {
-  "gemini-3.8-flash": [{ in: 0.75, out: 3.75, until: "2026-12-31" }, { in: 1.5, out: 7.5 }],
-  "gemini-4-argon": [{ in: 2, out: 10, until: "2026-11-30" }, { in: 4, out: 20 }],
-  "claude-opus-5-5": [{ in: 4, out: 20 }],
-  "claude-sonnet-5-5": [{ in: 2, out: 10 }],
-  "claude-haiku-5-5": [{ in: 0.1, out: 0.5 }],
-  "perplexity/sonar": [{ in: 0.25, out: 2.5 }],
-};
-const UNKNOWN: Price = { in: 10, out: 50 };   // an unknown model is priced high, never as free
 export const CLAUDE_SEARCH_USD = 0.01;        // $10 per 1,000 searches
 export const PERPLEXITY_SEARCH_USD = 0.0025;  // web_search per call
 
-export function price(model: string, day: string): Price {
-  const list = PRICES[model];
-  if (!list) return UNKNOWN;
-  return list.find((p) => !p.until || day <= p.until) ?? list[list.length - 1];
-}
 export function tokenCost(model: string, day: string, input: number, output: number): number {
   const p = price(model, day);
   return (input * p.in + output * p.out) / 1e6;
@@ -685,7 +671,8 @@ export type SeatState = "queued" | "running" | "done" | "failed" | "blocked" | "
 export type SeatRun = {
   key: string; seat: SeatName; role: Role; stands_in_for?: SeatName;
   state: SeatState; provider: string; family: string; counts: boolean;
-  model?: string; attempts: number; next_at?: string; started_at?: string; finished_at?: string;
+  model?: string; effort?: string;   // what its last call used, a failed one too (0.35.33)
+  attempts: number; next_at?: string; started_at?: string; finished_at?: string;
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
@@ -747,8 +734,10 @@ export function seatRun(seat: SeatName, role: Role, standsInFor?: SeatName): Sea
   return r;
 }
 
-export function seatsFor(b: Brief): SeatRun[] {
-  let want: SeatName[] = b.seats ? [...b.seats] : ["openai", "gemini", "claude"];
+// kind: the round the runner admitted it as, which picks the seats of a brief that names none (models.ts).
+export function seatsFor(b: Brief, kind: RoundKind = "full"): SeatRun[] {
+  const round = roundOf({ consequential: b.consequential, round_kind: kind });
+  let want: SeatName[] = b.seats ? [...b.seats] : SEATS.filter((s) => MODELS[s][round].runs === "yes");
   if (b.consequential) for (const j of JUDGES) if (!want.includes(j)) want.push(j);
   // Sonar is for fresh facts only, and only when the brief needs them.
   want = want.filter((s) => s !== "perplexity");
@@ -757,10 +746,10 @@ export function seatsFor(b: Brief): SeatRun[] {
   return want.sort((a, c) => order(a) - order(c)).map((s) => seatRun(s, s === "perplexity" ? "facts" : "reviewer"));
 }
 
-export function newReview(b: Brief, now: Date, waitHours = 24): Review {
+export function newReview(b: Brief, now: Date, waitHours = 24, kind: RoundKind = "full"): Review {
   const at = now.toISOString();
   return { id: b.id, brief: b, digest: digest(b), created_at: at, updated_at: at, status: "queued",
-    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b), cost_usd: 0,
+    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b, kind), cost_usd: 0,
     ...(b.consequential ? { wait_until: new Date(now.getTime() + waitHours * 3_600_000).toISOString() } : {}) };
 }
 
@@ -832,7 +821,7 @@ export function verdictsMd(r: Review): string {
     const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? `Down (${s.error?.kind ?? "failed"}), stand-in ran` : human(s.state);
     const note = s.counts ? "" : s.seat === "claude" && !s.stands_in_for ? " (Claude: not independent)" : s.stands_in_for ? " (substituted: not independent)" : "";
     const detail = s.state === "done" ? String(s.findings?.length ?? 0) : cell(s.error?.detail ?? "");
-    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
+    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")}${s.model && s.effort ? `, ${s.effort}` : ""} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
   });
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
     const list = (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
@@ -864,7 +853,7 @@ export function resultJson(r: Review): string {
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
-      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, attempts: s.attempts,
+      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, attempts: s.attempts,
       tries: s.tries,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),

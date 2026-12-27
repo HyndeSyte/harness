@@ -26,13 +26,12 @@ if (import.meta.main) {
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
 
   const seats: RunnerDeps["seats"] = {
-    openai: codexSeat({ home: codexHome, model: env.REVIEW_CODEX_MODEL || undefined }),
+    openai: codexSeat({ home: codexHome }),
   };
-  if (keys.gemini) seats.gemini = geminiSeat({ key: keys.gemini, model: cfg.models.gemini, bigModel: cfg.models.geminiBig,
+  if (keys.gemini) seats.gemini = geminiSeat({ key: keys.gemini,
     schemaField: env.GEMINI_SCHEMA_FIELD === "responseJsonSchema" ? "responseJsonSchema" : "responseFormat" });
-  if (keys.perplexity) seats.perplexity = perplexitySeat({ key: keys.perplexity, model: cfg.models.perplexity });
-  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, model: cfg.models.claude, selftestModel: "claude-haiku-5-5",
-    version: env.ANTHROPIC_VERSION_HEADER || undefined });
+  if (keys.perplexity) seats.perplexity = perplexitySeat({ key: keys.perplexity });
+  if (keys.anthropic) seats.claude = claudeSeat({ key: keys.anthropic, version: env.ANTHROPIC_VERSION_HEADER || undefined });
 
   // The sign-in page and the openai seat's availability read the same standing (Cain 0.19.6): a
   // sign-in whose last run or status check failed on its sign-in counts as signed out, not as on.
