@@ -353,10 +353,16 @@ said otherwise in 2 minutes; another says when it's done. "Your reminders can't 
 can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
 calendar of yours wasn't read whole, your reminder times can't be read and a new event is there (or, after 15 minutes, none were read since
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
-An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert. If the script fails 3 times in a row, Cain gets a line.
+An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert. So do 7 minutes in
+which your site hasn't said what your phone showed, if a reminder came due in them. If the script fails 3 times in a row, Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
 gets one line after an hour without an answer. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+
+With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
+went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar. It is
+tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
+it can come again. It can also come for one you did see, when your phone's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
