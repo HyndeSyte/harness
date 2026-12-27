@@ -188,16 +188,20 @@ export async function lastAlert(storage: DOStorage, pub: string | undefined, now
   return { last: s?.sent ?? [], devices: on.length, had, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
 }
 
-// Devices whose push service said, to a push that wasn't a question's (./remind.ts), that the address is no more:
-// off the list, and named as stopped the way sendAlerts names its own.
-export async function goneDevices(storage: DOStorage, pub: string, gone: readonly string[], at: string): Promise<void> {
+// How a push that wasn't a question's (./remind.ts) went for each device, noted the way sendAlerts notes its own: one
+// that failed until the next goes through, and one whose address is no more off the list and named as stopped. The first
+// goes nowhere before a snapshot has come with the key: there is no record yet.
+export async function noteSends(storage: DOStorage, pub: string, to: readonly string[], status: readonly number[], at: string): Promise<void> {
   const on = await devicesOf(storage, pub);
+  const gone = to.filter((_, i) => status[i] === 404 || status[i] === 410);
   const ended = gone.flatMap((d) => on[d] ?? []);
   for (const d of gone) delete on[d];
-  await storage.put(DEVICES, { pub, on } satisfies Devices);
+  if (gone.length) await storage.put(DEVICES, { pub, on } satisfies Devices);
   const s = await stateOf(storage);
   if (!s) return;
   for (const n of ended) if (!Object.values(on).includes(n)) s.stopped = { ...s.stopped, [n]: at };
+  to.forEach((d, i) => (status[i] >= 200 && status[i] < 300 ? delete s.bad[d] : (s.bad[d] = { status: status[i], at })));
+  s.bad = Object.fromEntries(Object.entries(s.bad).filter(([d]) => on[d]));
   await storage.put(STATE, s);
 }
 
@@ -207,6 +211,7 @@ export interface AlertDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   now: () => number;
   log: (line: string) => void;
+  wait?: (ms: number) => Promise<void>; // the tests' own
 }
 
 // Sets the alarm for the next question to tell again, if any.

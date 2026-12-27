@@ -24,7 +24,7 @@ import { isDeviceId } from "../../shared/v6";
 import { parcelFetch, readUpload, ROADS } from "./calendar";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
 import { MOMENTS_BYTES_MAX, MOMENTS_PATH } from "../../shared/moments";
-import { dryLine, readMoments, remindAt, sendReminders, takeList } from "./remind";
+import { dryLine, readMoments, remindAt, sendReminders, takeList, unsentOf } from "./remind";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -36,6 +36,8 @@ export interface DOStorage {
   delete(key: string): Promise<boolean>;
   // Wakes the object (its alarm()) at a time; one at most is set.
   setAlarm?(at: number): Promise<void>;
+  // When it is set for, or null; null too while it runs.
+  getAlarm?(): Promise<number | null>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -430,7 +432,8 @@ export class SnapshotStore {
   ) {}
   // The object has one alarm, and two things want it: questions (./alerts.ts) and reminders (./remind.ts). Each says
   // when it next wants waking; the alarm is set for the sooner (wake), and a run does only what is due, so neither
-  // brings the other's next try forward. What alerts.ts is handed sets its time down here in place of the alarm.
+  // brings the other's next try forward. One already set for sooner stays (it may be from before reminders). What
+  // alerts.ts is handed sets its time down here in place of the alarm.
   private asks: DOState = {
     blockConcurrencyWhile: (f) => this.state.blockConcurrencyWhile(f),
     storage: {
@@ -438,30 +441,47 @@ export class SnapshotStore {
       put: (k, v) => this.state.storage.put(k, v),
       delete: (k) => this.state.storage.delete(k),
       setAlarm: async (at) => {
-        // A store that can't write it down still rings: the alarm is then the questions' own, as it was before.
-        const kept = await this.state.storage.put(QUESTIONS_AT, at).then(() => true, () => false);
-        await (kept ? this.wake() : this.state.storage.setAlarm?.(at));
+        // A store that can't write it down, or can't read the reminders, still rings: the alarm is then the questions' own.
+        const { storage } = this.state;
+        await storage.put(QUESTIONS_AT, at).then(() => this.wake()).catch(() => storage.setAlarm?.(at));
       },
     },
   };
-  private async wake(): Promise<void> {
+  // `after`: a job threw, so the next run comes no sooner than that, and then at the latest.
+  private async wake(after?: number): Promise<void> {
     const { storage } = this.state;
-    const at = [await storage.get(QUESTIONS_AT), await remindAt(storage, this.deps.now())].filter((n) => typeof n === "number");
-    if (at.length) await storage.setAlarm?.(Math.min(...at));
+    const at = [await storage.get(QUESTIONS_AT), await remindAt(storage, this.deps.now()), after].filter((n) => typeof n === "number");
+    if (!at.length) return;
+    const next = Math.max(after ?? 0, Math.min(...at)), set = await storage.getAlarm?.();
+    await storage.setAlarm?.(typeof set === "number" ? Math.min(set, next) : next);
   }
   async alarm(): Promise<void> {
-    const { fetch, now, log = console.error } = this.deps;
+    const { now, log = console.error } = this.deps;
+    const deps = { ...this.deps, log };
     const { storage } = this.state;
     const key = await pushKey(this.env.PUSH_KEY);
     const site = this.env.APP_ORIGIN ?? "";
+    // Each on its own: one that throws stops neither the other nor the next alarm. Then the runtime has the error.
+    const errors: unknown[] = [];
+    const part = (f: () => Promise<void>) => f().catch((e) => void errors.push(e));
     // With no time set down (an alarm from before reminders, or a run that threw) questions are looked at too.
-    const at = await storage.get(QUESTIONS_AT);
-    if (!(typeof at === "number" && at > now())) {
+    await part(async () => {
+      const at = await storage.get(QUESTIONS_AT);
+      if (typeof at === "number" && at > now()) return;
       await storage.delete(QUESTIONS_AT);
-      await sendAlerts(this.asks, key, site, () => this.unanswered(), { fetch, now, log });
-    }
-    await sendReminders(this.state, key, site, { fetch, now, log });
-    await this.wake();
+      await sendAlerts(this.asks, key, site, () => this.unanswered(), deps);
+    });
+    await part(() => sendReminders(this.state, key, site, deps));
+    const soon = now() + 60_000;
+    await part(async () => {
+      try {
+        await this.wake(errors.length ? soon : undefined);
+      } catch (e) {
+        await storage.setAlarm?.(soon);
+        throw e;
+      }
+    });
+    if (errors.length) throw errors[0];
   }
   private async forget(): Promise<void> {
     await forget(this.state.storage);
@@ -491,7 +511,7 @@ export class SnapshotStore {
     const { url, on, name, opened } = (await request.json()) as { url?: string; on?: boolean; name?: string; opened?: true | string[] };
     const pub = (await pushKey(this.env.PUSH_KEY))?.pub;
     if (opened) await settle(this.state, opened === true ? null : opened);
-    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)) });
+    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)), unsent: (await unsentOf(this.state.storage)) ?? undefined });
   }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
@@ -603,6 +623,7 @@ export interface Deps {
   log?: (line: string) => void;
   // The tests' own outage rules; the Worker runs on RULES (./outages.ts).
   outageRules?: Rules;
+  wait?: (ms: number) => Promise<void>; // the tests' own (./remind.ts)
 }
 
 export const MAX_BYTES = 512 * 1024;
@@ -1291,7 +1312,8 @@ async function getParcel(road: Names, request: Request, env: Env, deps: Deps): P
 
 // /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
 // aren't set up, the questions the last alert was about, how many devices alerts are on for (never which), or with none how many were for the key before (had), how the last
-// send failed ({status, at}, null once one goes through), and by name the devices whose alerts stopped, with when. POST {url, on?, name?}, with the same guard as
+// send failed ({status, at}, null once one goes through), and by name the devices whose alerts stopped, with when. `unsent`, only
+// while there is any: how many reminders no push service took since one last did, and when the last was. POST {url, on?, name?}, with the same guard as
 // the other writes: turns the device with that push address on or off, or with no `on` only says whether it is on; what
 // failed is then that device's own. POST {opened: true}: he opened what the last alert was about, or {opened: [ids]}:
 // he saw these on the site, so they aren't told again in the morning; it answers as GET does.
@@ -1311,7 +1333,7 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
   if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
   const r = await askQueue(env, "/alerts", ask);
   if (r?.on === "full") return json(507, { error: DEVICES_FULL });
-  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped, unsent: r?.unsent });
 }
 
 // The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.

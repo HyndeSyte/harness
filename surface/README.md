@@ -1233,8 +1233,8 @@ A reminder he set on an event in his own calendar reaches his phone as the same 
 phone finds the words in its own sealed copy of the calendar. All the Worker is ever handed is **minutes, in pairs**
 (`shared/moments.ts`): when to alert, and when the event starts. No name, place, calendar, kind or time zone, and
 `momentsProblem` refuses a list with any other field. The second minute is there so a reminder is given up once
-its event has begun: the push service is told to hold it no longer than that, and no try is made after it (an alert
-set for the start itself has 7 minutes more).
+its event has begun: the push service is told to hold it no longer than that, a few seconds if that is what is left, and none is sent after it
+(an alert set for the start itself has 7 minutes more).
 `worker/src/remind.ts`; made-up lists both halves test against are in `shared/__tests__/moments-vectors.json`.
 
 - **One setting, `REMIND_HOLD`, blank as it ships.** Blank: a list is asked what is due and then dropped, and Cain's link
@@ -1242,7 +1242,14 @@ set for the start itself has 7 minutes more).
   400 pairs, 7 days ahead) is kept, replaced by each upload, and reminders still come while home is down. Turned back to
   blank, the next upload deletes what was kept.
 - **What is kept either way** (`Held`): the store's own random id, the last list's number, whether reminders are on, and
-  the pairs that fired or were counted in a dry run, each for two days.
+  the pairs that fired or were counted in a dry run, each for two days. It has a version, and what another version
+  kept counts as an emptied store.
+- **`fired` is not "pushed" and not "shown".** It says only that the pair was written down as gone, before any push, so
+  that it can't go twice. Whether a push service took one is said by GET `/alerts`: `failed`, as for questions, when a
+  device's last send failed, and `unsent`, `{"n","at"}`, how many reminders no push service took since one last did, and when the last was (no device with alerts
+  on, no key or another one, every send failed, a run that was cut off, or an alarm so late that the event had begun). The answer to a list has none
+  of that yet, so home can't learn it there. Whether a phone showed one, only the phone can say; the check that asks
+  that, and tells the owner, is a part of its own at home.
 - **Which list counts.** A list names the store it is for and has a number, off included. One for another store, or whose
   number isn't past the last one taken, is refused (409; off wins a tie), so a list replayed or held back can't bring back
   alerts he turned off, not even at a store that was emptied. No clock has a say, and no signing key is remembered: a
@@ -1251,13 +1258,17 @@ set for the start itself has 7 minutes more).
 - **A pair fires once**, when its minute comes by the store's own clock, whatever lists bring it, and is written down
   before its push goes. It may come late, however long, while its event has not begun (an event moved at the last
   moment, a site that was away, or reminders just turned on: then those of the day whose minute is past, in one push). One set for the start itself may go until 7 minutes after it. Two pairs due together are
-  one push. One that the next list leaves out isn't tried again. One counted dry still goes if reminders are turned on in
+  one push. One counted dry still goes if reminders are turned on in
   its window.
-- **No quiet hours**: he chose the minute himself. A send that fails is tried again 1 and 5 minutes later, to the
-  devices that missed it only, not once the event has begun. `"state":"dry"` counts what would be sent and sends nothing; `"off"` empties the list
-  and ends every try.
+- **No quiet hours**: he chose the minute himself. A send its push service refuses has one more try 3 seconds
+  later, to that device only, if reminders and alerts there are still on and the event hasn't begun. One with no answer in 10 seconds has
+  none, since it may have been taken. Then that reminder is over; no try is stored. `"state":"dry"` counts what would be sent and sends nothing; `"off"`
+  empties the list.
 - **One alarm.** The store object has a single alarm, which questions and reminders share: each sets down when it
-  next wants waking, the alarm is the sooner, and a run does only what is due.
+  next wants waking, the alarm is the sooner (one already set for sooner stays), and a run does only what is due. One of
+  them that fails stops neither the other nor the next alarm, a minute later.
+- **Not on before the phone's part is live.** With no listener for a push in its service worker a phone shows nothing, and
+  iPhones take the address away after a few such pushes. So no list may say `"on"` before that part is on the site.
 - **The log holds counts and status numbers**, as for questions: never a minute, an address or a device.
 
 **The route.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher

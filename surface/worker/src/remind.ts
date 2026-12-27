@@ -8,34 +8,40 @@
 // by each upload, and reminders come from it while home is down too. Either way the store keeps what the contract's Held
 // has (its own id, the last list's number, whether reminders are on, the pairs that fired), so a list that comes late,
 // again, or for a store that was emptied is refused, and no pair fires twice. The sending is the store's alarm's.
+//
+// Fired is written down before a push goes, so it means neither that one went nor that a phone showed it. What no push
+// service took is counted (`unsent`) and said by GET /alerts; what a phone showed is home's to ask.
 import { fromBase64, isPlainObject, type KeyEntry } from "../../shared/canonical";
 import { type Answer, closes, fire, type Held, mayPush, minuteOf, type Moment, type Moments, momentsBytes, newStore, take } from "../../shared/moments";
-import { type AlertDeps, devicesOf, goneDevices, type PushKey, type Token, tokenFor } from "./alerts";
+import { type AlertDeps, devicesOf, noteSends, type PushKey, type Token, tokenFor } from "./alerts";
 import type { DOState, DOStorage } from "./worker";
 
 export const REMIND = "remind:state";
-// How long after a failed send each next try comes, in minutes, while the event hasn't begun.
-export const RETRY_MIN = [1, 5] as const;
+// A send its service refused has one more try, this long after, in the same run. One with no answer has none: it may have been taken.
+export const AGAIN_MS = 3_000;
 const SEND_MS = 10_000;
 const MIN = 60_000;
 
-interface Owed {
-  pairs: Moment[];
-  left: string[] | null; // while sending and after a failed send, the devices still owed; null is every device
-  tries: number;
-  at: number; // when the next try comes
-}
+const V = 1;
 interface Kept {
+  v: typeof V;
   held: Held;
   list: Moment[]; // the last list's, when it is kept
-  owed: Owed | null;
+  due: Moment[]; // written down as fired by an upload, for the alarm it sets to send
+  unsent: Unsent | null;
   tokens: Record<string, Token>;
 }
-// A store with nothing in it gets its id now, and the caller writes it down before anyone is told.
-const keptOf = async (s: DOStorage): Promise<Kept> => ((await s.get(REMIND)) as Kept | undefined) ?? { held: newStore(crypto.randomUUID()), list: [], owed: null, tokens: {} };
+// How many no push service took since one last did, and when the last of them was. Set before a push goes, so a run that
+// was cut off counts.
+export interface Unsent { n: number; at: string }
+// A store with nothing in it, or with what another version kept, gets its id now, and the caller writes it down before
+// anyone is told.
+const keptOf = async (s: DOStorage): Promise<Kept> => {
+  const k = (await s.get(REMIND)) as Kept | undefined;
+  return k?.v === V ? k : { v: V, held: newStore(crypto.randomUUID()), list: [], due: [], unsent: null, tokens: {} };
+};
+export const unsentOf = async (s: DOStorage) => (await keptOf(s)).unsent;
 export const dryLine = (n: number) => `reminders: dry run, ${n} would be sent`;
-// What has just been written down as fired is owed to every device.
-const owe = (k: Kept, due: Moment[], now: number): Owed | null => (due.length && k.held.state === "on" ? { pairs: [...(k.owed?.pairs ?? []), ...due], left: null, tries: 0, at: now } : k.owed);
 
 // An upload's list, or its refusal: exactly a signed list, signed by an active key of the snapshot's own list under
 // the list's own words. Whether the list is any good, and may be taken, is the store's to say (takeList).
@@ -56,7 +62,7 @@ export async function readMoments(v: unknown, keys: readonly KeyEntry[], refused
 }
 
 // A list, under the object's lock: refused, or taken in place of the last, by the contract's own question. What it brings
-// that is due is owed at once. A push still owed for a pair it leaves out isn't tried again; off or dry ends them all.
+// that is due waits for the alarm, less what a list since leaves out.
 // `counted`: how many a dry run would have sent.
 export async function takeList(state: DOState, sent: unknown, hold: boolean, now: () => number): Promise<{ status: number; answer: Answer; counted: number }> {
   const { storage } = state;
@@ -65,94 +71,89 @@ export async function takeList(state: DOState, sent: unknown, hold: boolean, now
     const t = take(sent, at, hold, before.held);
     const k: Kept = { ...before, held: t.held };
     if (t.keep) {
-      const list = sent as Moments;
-      const pairs = list.state === "on" ? (k.owed?.pairs ?? []).filter((p) => list.moments.some((q) => q[0] === p[0] && q[1] === p[1])) : [];
+      const { moments } = sent as Moments;
       k.list = t.keep;
-      k.owed = k.owed && pairs.length ? { ...k.owed, pairs } : null;
-      k.owed = owe(k, t.due, at);
+      k.due = [...k.due.filter((p) => moments.some((q) => q[0] === p[0] && q[1] === p[1])), ...t.due];
     }
     await storage.put(REMIND, k);
     return { status: t.status, answer: t.answer, counted: k.held.state === "dry" ? t.due.length : 0 };
   });
 }
 
-// When reminders next want the alarm, or null: a try that is owed, a pair already due, or the next pair's minute.
+// When reminders next want the alarm, or null: a pair already due, or the next pair's minute.
 export async function remindAt(storage: DOStorage, now: number): Promise<number | null> {
   const k = await keptOf(storage);
   const next = k.list.find((p) => p[0] > minuteOf(now));
   const due = fire(k.list, now, k.held).due.length > 0;
-  const at = [k.owed?.at, due ? now : undefined, next && next[0] * MIN].filter((n) => typeof n === "number");
-  return at.length ? Math.min(...at) : null;
+  return k.due.length || due ? now : next ? next[0] * MIN : null;
 }
 
-// The alarm's part. One push to a device however many pairs are due together. Each device is crossed off as its push
-// is taken, so a run cut off knows whom it owes. The log has counts, and nothing else of what was sent.
+// The alarm's part. One push to a device however many pairs are due together, and nothing of it left for a later run: a
+// run cut off sends none again, and what it had is counted as unsent. The log has counts, and nothing else of what was sent.
 export async function sendReminders(state: DOState, key: PushKey | null, site: string, deps: AlertDeps): Promise<void> {
   const { storage } = state;
   const now = deps.now();
   const job = await state.blockConcurrencyWhile(async () => {
     const k = await keptOf(storage);
-    const before = JSON.stringify(k);
-    const all = Object.keys(await devicesOf(storage, key?.pub));
     const { due, held } = fire(k.list, now, k.held);
-    k.held = held;
-    k.owed = owe(k, due, now);
+    if (!due.length && !k.due.length) return null; // an alarm that rang for a question writes nothing here
     if (due.length && held.state === "dry") deps.log(dryLine(due.length));
-    const owed = k.owed;
-    if (owed) owed.pairs = owed.pairs.filter((p) => mayPush(k.held, p, minuteOf(now)));
-    if (owed && !owed.pairs.length) k.owed = null;
-    const wait = !k.owed || k.owed.at > now;
-    const to = k.owed?.left ? all.filter((d) => k.owed?.left?.includes(d)) : all;
-    if (!wait && (!key || !to.length)) k.owed = null;
-    if (k.owed && !wait) k.owed.left = to;
-    const pairs = wait || !k.owed ? [] : k.owed.pairs;
-    if (!pairs.length || !key || !to.length) {
-      // Only a change is written: an alarm that rang for a question writes nothing here.
-      if (JSON.stringify(k) !== before) await storage.put(REMIND, k);
-      return null;
+    const all = held.state === "on" ? [...k.due, ...due] : [];
+    const pairs = all.filter((p) => mayPush(held, p, minuteOf(now)));
+    const to = key ? Object.keys(await devicesOf(storage, key.pub)) : [];
+    if (key && pairs.length) {
+      const origins = new Set(to.map((d) => new URL(d).origin));
+      k.tokens = Object.fromEntries(Object.entries(k.tokens).filter(([origin]) => origins.has(origin)));
+      for (const origin of origins) {
+        const token = k.tokens[origin];
+        if (token?.pub !== key.pub || token.until <= now) k.tokens[origin] = await tokenFor(origin, key, site, now);
+      }
     }
-    const used = all.map((d) => new URL(d).origin);
-    k.tokens = Object.fromEntries(Object.entries(k.tokens).filter(([origin]) => used.includes(origin)));
-    for (const origin of new Set(to.map((d) => new URL(d).origin))) {
-      const held = k.tokens[origin];
-      if (held?.pub !== key.pub || held.until <= now) k.tokens[origin] = await tokenFor(origin, key, site, now);
-    }
-    await storage.put(REMIND, k);
-    return { to, pairs, tokens: k.tokens, pub: key.pub };
+    const unsent = all.length ? { n: (k.unsent?.n ?? 0) + all.length, at: new Date(now).toISOString() } : k.unsent;
+    await storage.put(REMIND, { ...k, held, due: [], unsent });
+    if (all.length > pairs.length) deps.log(`reminders: ${all.length - pairs.length} not sent, the event had begun`);
+    if (pairs.length && !to.length) deps.log(`reminders: ${pairs.length} not sent, ${key ? "no device has alerts on" : "alerts have no key"}`);
+    return key && pairs.length && to.length ? { store: held.store, to, pairs, tokens: k.tokens, pub: key.pub } : null;
   });
   if (!job) return;
-  const keep = (change: () => Promise<void>) => state.blockConcurrencyWhile(() => change().catch(() => deps.log("reminders: what was sent could not be written down")));
-  const ttl = String(Math.max(60, Math.floor((Math.max(...job.pairs.map(closes)) * MIN - now) / 1000)));
   const took = (n: number) => n >= 200 && n < 300;
-  const status = await Promise.all(
-    job.to.map(async (url) => {
-      const headers = { authorization: `vapid t=${job.tokens[new URL(url).origin].jwt}, k=${job.pub}`, ttl, urgency: "high", topic: "reminder" };
-      try {
-        const res = await deps.fetch(url, { method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(SEND_MS) });
-        void res.body?.cancel().catch(() => {});
-        if (took(res.status))
-          await keep(async () => {
-            const k = await keptOf(storage);
-            if (k.owed?.left) await storage.put(REMIND, { ...k, owed: { ...k.owed, left: k.owed.left.filter((d) => d !== url) } });
-          });
-        return res.status;
-      } catch {
-        return 0;
-      }
-    }),
-  );
-  const which = (f: (n: number) => boolean) => job.to.filter((_, i) => f(status[i]));
-  const gone = which((n) => n === 404 || n === 410);
-  const failed = which((n) => n !== 404 && n !== 410 && !took(n));
-  if (gone.length) deps.log(`reminders: stopped on ${gone.length}, its push service says`);
-  if (failed.length) deps.log(`reminders: ${failed.length} not sent: ${[...new Set(status.filter((n) => !took(n) && n !== 404 && n !== 410))].join(", ")}`);
-  await keep(async () => {
-    if (gone.length) await goneDevices(storage, job.pub, gone, new Date(deps.now()).toISOString());
-    const k = await keptOf(storage);
-    // Null: a pair that came due meanwhile goes to every device, at once.
-    if (!k.owed?.left) return;
-    const at = deps.now() + (RETRY_MIN[k.owed.tries] ?? 0) * MIN;
-    const again = failed.length > 0 && k.owed.tries < RETRY_MIN.length && k.owed.pairs.some((p) => mayPush(k.held, p, minuteOf(at)));
-    await storage.put(REMIND, { ...k, owed: again ? { ...k.owed, left: failed, tries: k.owed.tries + 1, at } : null });
+  const gone = (n: number) => n === 404 || n === 410;
+  const push = async (url: string, pairs: Moment[]): Promise<number> => {
+    // Held by its service until the event starts, and no longer.
+    const ttl = String(Math.max(0, Math.floor((Math.max(...pairs.map(closes)) * MIN - deps.now()) / 1000)));
+    const headers = { authorization: `vapid t=${job.tokens[new URL(url).origin].jwt}, k=${job.pub}`, ttl, urgency: "high", topic: "reminder" };
+    try {
+      const res = await deps.fetch(url, { method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(SEND_MS) });
+      void res.body?.cancel().catch(() => {});
+      return res.status;
+    } catch {
+      return 0;
+    }
+  };
+  const status = await Promise.all(job.to.map((url) => push(url, job.pairs)));
+  const refused = (n: number) => n > 0 && !took(n) && !gone(n);
+  if (status.some(refused)) {
+    await (deps.wait ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms))))(AGAIN_MS);
+    // Asked anew: he may have turned reminders off, or alerts on that device, and the event may have begun.
+    const { held } = await keptOf(storage);
+    const on = await devicesOf(storage, job.pub);
+    const pairs = held.store === job.store ? job.pairs.filter((p) => mayPush(held, p, minuteOf(deps.now()))) : [];
+    const again = async (url: string, i: number) => {
+      if (refused(status[i]) && url in on) status[i] = await push(url, pairs);
+    };
+    if (pairs.length) await Promise.all(job.to.map(again));
+  }
+  const stopped = status.filter(gone).length;
+  const failed = status.filter((n) => !took(n) && !gone(n));
+  if (stopped) deps.log(`reminders: stopped on ${stopped}, its push service says`);
+  if (failed.length) deps.log(`reminders: not sent to ${failed.length}: ${[...new Set(failed)].join(", ")}`);
+  await state.blockConcurrencyWhile(async () => {
+    try {
+      await noteSends(storage, job.pub, job.to, status, new Date(deps.now()).toISOString());
+      const k = await keptOf(storage);
+      if (k.held.store === job.store && status.some(took)) await storage.put(REMIND, { ...k, unsent: null });
+    } catch {
+      deps.log("reminders: what was sent could not be written down");
+    }
   });
 }
