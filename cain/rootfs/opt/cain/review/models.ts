@@ -55,6 +55,15 @@ export const PRICES: Record<string, Price[]> = {
   [SONAR]: [{ in: 0.25, out: 2.5 }],
 };
 const UNKNOWN: Price = { in: 10, out: 50 };   // an unknown model is priced high, never as free
+// The least a model from the record's list (picker.ts) is counted at, by family; read 2026-12-27, as above. A family that
+// isn't here counts as UNKNOWN.
+const FLOORS: [RegExp, Price][] = [
+  [/^claude-fable-/, { in: 8, out: 40 }], [/^claude-opus-/, { in: 4, out: 20 }], [/^claude-sonnet-/, { in: 2, out: 10 }],
+  [/^claude-haiku-/, { in: 0.1, out: 0.5 }], [/^gemini-[\d.]+-flash/, { in: 0.75, out: 3.75 }], [/^gemini-[\d.]+-neon/, { in: 3, out: 15 }],
+  [/^gemini-[\d.]+-carbon/, { in: 4, out: 20 }], [/^gemini-([\d.]+-)?(helium|hydrogen)/, { in: 1.5, out: 7.5 }],
+];
+export const priceFloor = (model: string, day: string): Price =>
+  PRICES[model] ? price(model, day) : FLOORS.find(([re]) => re.test(model))?.[1] ?? UNKNOWN;
 
 export function price(model: string, day: string): Price {
   const list = PRICES[model];

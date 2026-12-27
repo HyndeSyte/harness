@@ -653,8 +653,7 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
 export const CLAUDE_SEARCH_USD = 0.01;        // $10 per 1,000 searches
 export const PERPLEXITY_SEARCH_USD = 0.0025;  // web_search per call
 
-export function tokenCost(model: string, day: string, input: number, output: number): number {
-  const p = price(model, day);
+export function tokenCost(model: string, day: string, input: number, output: number, p = price(model, day)): number {
   return (input * p.in + output * p.out) / 1e6;
 }
 // Before a call: the most it could cost, from the brief's length and the output cap.
