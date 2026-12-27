@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.34
+## 0.35.35
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,11 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.34
+
+- **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
+- If you turn reminders off and your site hasn't said so in 2 minutes: "Reminders may still be on". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
 
 ## 0.35.33
 
