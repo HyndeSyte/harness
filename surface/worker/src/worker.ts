@@ -23,8 +23,8 @@ import { DEVICE_HEADER, type Names, NOT_A_DEVICE, type Sealed } from "../../shar
 import { isDeviceId } from "../../shared/v6";
 import { parcelFetch, readUpload, ROADS } from "./calendar";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
-import { MOMENTS_BYTES_MAX, MOMENTS_PATH } from "../../shared/moments";
-import { dryLine, readMoments, remindAt, sendReminders, takeList, unsentOf } from "./remind";
+import { MOMENTS_BYTES_MAX, MOMENTS_PATH, SHOWN_PATH } from "../../shared/moments";
+import { dryLine, noteShown, readMoments, remindAt, sendReminders, takeList, unconfirmed, unsentOf } from "./remind";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -502,10 +502,17 @@ export class SnapshotStore {
     await this.state.storage.delete(QUESTIONS_AT);
   }
   // The link's verified list (./remind.ts): taken or refused by what is held, and answered; the alarm does the sending.
+  // And a device's word that it showed some, and the link's read of what no phone has confirmed.
   private async remind(request: Request): Promise<Response> {
     const { now, log = console.error } = this.deps;
     try {
-      const r = await takeList(this.held, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
+      const { held } = this;
+      if (new URL(request.url).pathname === "/remind/shown") {
+        if (request.method === "POST") return Response.json(await noteShown(held, (await pushKey(this.env.PUSH_KEY))?.pub, await request.json(), { now }));
+        const t = now();
+        return Response.json({ result: "open", now: t, ...(await unconfirmed(held.storage, t)) });
+      }
+      const r = await takeList(held, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
       if (r.counted) log(dryLine(r.counted));
       // Taken is taken, and answered so, whatever the alarm does.
       await this.wake().catch(() => this.ring(now())).catch(() => log("reminders: the alarm could not be set"));
@@ -533,7 +540,7 @@ export class SnapshotStore {
     const path = new URL(request.url).pathname;
     if (Object.hasOwn(ROADS, path)) return parcelFetch(ROADS[path], this.state, request);
     if (path === "/alerts") return this.alerts(request);
-    if (path === "/remind") return this.remind(request);
+    if (path === "/remind" || path === "/remind/shown") return this.remind(request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -890,8 +897,8 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/calendar": ["GET"], "/mail": ["GET"] },
-  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], [MOMENTS_PATH]: ["PUT"], "/mail": ["PUT"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], [SHOWN_PATH]: ["POST"], "/calendar": ["GET"], "/mail": ["GET"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], [MOMENTS_PATH]: ["PUT"], [SHOWN_PATH]: ["GET"], "/mail": ["PUT"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
 // 404 or 405.
@@ -904,7 +911,7 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
 }
 // A sealed page's path is nothing else's: the site reads it, the link uploads it, no other route has that pair, and it
 // is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, the answer queue's, the alerts' and the reminders').
-export const STORE_PATHS = ["/latest", "/answers", "/alerts", "/remind"];
+export const STORE_PATHS = ["/latest", "/answers", "/alerts", "/remind", "/remind/shown"];
 export const roadRouteProblem = (path: string, routes = ROUTES) =>
   !STORE_PATHS.includes(path) && routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`;
 for (const path of Object.keys(ROADS)) {
@@ -1064,18 +1071,20 @@ export type DataRoute =
   | "GET /alerts"
   | "POST /alerts"
   | "PUT /calendar/moments"
+  | "POST /alerts/shown"
+  | "GET /alerts/shown"
   | "GET /answers"
   | "POST /answers/ack"
   | { method: "GET" | "PUT"; road: Names };
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
   // A sealed page, and only one in ROADS: the link uploads it, the owner reads it.
   if (typeof route === "object") return ROADS[route.road.path] === route.road && (route.method === "PUT" ? isPublisher(request, who, env, nowMs) : isOwner(who, env));
-  if (route === "PUT /snapshot" || route === "PUT /calendar/moments" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
+  if (route === "PUT /snapshot" || route === "PUT /calendar/moments" || route === "GET /alerts/shown" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
   // The owner's, each by name: a route nobody listed is nobody's.
-  return ["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages", "GET /alerts", "POST /alerts"].includes(route) && isOwner(who, env);
+  return ["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages", "GET /alerts", "POST /alerts", "POST /alerts/shown"].includes(route) && isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
@@ -1352,7 +1361,7 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
 }
 
 // The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.
-async function ownerAsk(name: "alerts", request: Request, env: Env, deps: Deps): Promise<{ body: unknown } | Response> {
+async function ownerAsk(name: "alerts" | "alerts/shown", request: Request, env: Env, deps: Deps): Promise<{ body: unknown } | Response> {
   if (request.method !== "POST") {
     const who = await accessClaims(request, env, deps);
     if (typeof who === "string") return json(403, { error: who });
@@ -1367,7 +1376,9 @@ async function ownerAsk(name: "alerts", request: Request, env: Env, deps: Deps):
 }
 
 // Reminders (./remind.ts). PUT /calendar/moments (ingest hostname, the exporter's service token and publisher header):
-// the link's signed list of minutes, answered with the contract's Answer.
+// the link's signed list of minutes, answered with the contract's Answer. POST /alerts/shown (app hostname, the owner,
+// guarded as his other writes): a device's word that it showed some. GET /alerts/shown (ingest hostname, the link): what
+// no phone has confirmed, and how many ended so.
 async function putMoments(request: Request, env: Env, deps: Deps): Promise<Response> {
   const who = await accessClaims(request, env, deps);
   if (typeof who === "string") return json(403, { error: who });
@@ -1381,6 +1392,24 @@ async function putMoments(request: Request, env: Env, deps: Deps): Promise<Respo
   const r = await askStore(env, new Request("https://store/remind", { method: "POST", body: JSON.stringify(sent) }));
   if (typeof r?.status !== "number") throw new Unavailable("the list could not be taken");
   return json(r.status, r.answer);
+}
+async function shown(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (request.method === "POST") {
+    const sent = await ownerAsk("alerts/shown", request, env, deps);
+    if (sent instanceof Response) return sent;
+    const v = sent.body as { url?: unknown } | null | undefined;
+    const r = await askStore(env, new Request("https://store/remind/shown", { method: "POST", body: JSON.stringify({ ...v, url: pushAddress(v?.url) ?? "" }) }));
+    if (r?.result === "refused") return json(400, { error: r.error });
+    if (r?.result === "early") return json(409, { error: "one of these hasn't gone yet: say it again later" });
+    if (r?.result !== "noted") throw new Unavailable("the word could not be written");
+    return json(200, { v: 1 });
+  }
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("GET /alerts/shown", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may read" });
+  const r = await askStore(env, new Request("https://store/remind/shown"));
+  if (r?.result !== "open") throw new Unavailable("what is open could not be read");
+  return json(200, { v: 1, now: r.now, open: r.open, ended: r.ended });
 }
 
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
@@ -1484,6 +1513,7 @@ function innerWorker(deps: Deps) {
         if (Object.hasOwn(ROADS, url.pathname)) return await (role === "app" ? getParcel : putParcel)(ROADS[url.pathname], request, env, deps);
         if (url.pathname === "/alerts") return await alerts(request, env, deps);
         if (url.pathname === MOMENTS_PATH) return await putMoments(request, env, deps);
+        if (url.pathname === SHOWN_PATH) return await shown(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });

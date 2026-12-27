@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.31)
+## What Cain keeps, and for how long (since 0.35.32)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -351,7 +351,8 @@ keep going to your site. While your choice can't be read, or isn't one of the tw
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
-you set to no reminder, an all-day one, and the drives themselves get none.
+you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
+one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
 
 In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
@@ -360,13 +361,16 @@ can undo a later one. The minutes go by the site's clock, so a wrong clock on th
 
 Off counts once the site has said so. The link keeps one word on disk for it, `/data/link/reminders-told`: what the site last said of
 the switch, written before a list that could change it goes. A list with no answer is followed by another, within seconds and then
-slower, to each 5 minutes. Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
+slower, to each 5 minutes; every 15 seconds if reminders may still be on there. At a site that keeps no list nothing would remind you
+while the App starts, so on is refused there: it goes as a dry run until the site says it keeps one.
+Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
 is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
 and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when it goes again (not if the App restarted in between). A line that can't reach him waits and
-goes again, after a minute and then slower; past 50 the oldest is dropped, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
+goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
+end, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
 event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
