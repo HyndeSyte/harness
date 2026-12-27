@@ -324,6 +324,43 @@ however many. With a site that answers nothing else for good, the message stands
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
+**Reminders on your phone.** With `site_reminders` on, your site alerts your phone for each event at the minutes your own
+calendar has for it, of several, the one nearest its start. With a drive to it, the minutes count back from when you leave, which is the
+event's start less the length of the drive, so 0 minutes means "leave now". A drive that begins at another time, as for a
+flight you are early for, brings one more, your minutes before that drive. So does one left behind by an event that moved,
+until it has moved too. An event you set to no reminder, an all-day one, and the drives themselves get none. Off as it ships.
+
+Beside each calendar, and once an hour, the link sends the site a signed list for the next 7 days: for each alert the
+minute it is due and the minute its event starts (for that one more, its drive; or a day after the alert, if that is sooner), and nothing else, no
+title, place or calendar. Whether the site keeps that list is the site's own setting. Kept, your reminders come even while
+the Pi is down. Not kept, they come only while the Pi is up. Either way the link sends the list again while one waits to be
+said sent: each minute, and to a site that keeps the list from half a minute after it was due.
+Either way the site keeps which ones it sent, for two days.
+An event moved or cancelled is in the next list, sent as the calendar changes. One learned late is still sent, at
+once, while its event hasn't started, up to a day after its minute, and one set for the start itself for 7 minutes after
+it. So turning reminders on can bring, at once, those of the day whose minute is past. Each is sent once, however
+many lists replace each other. Each list has a number, a later one each time, and names the site's store it is for. The
+site takes no other, so once you turn reminders off no earlier list can bring them back.
+Off counts once the site has said so. A site that can't be reached goes on by the list it has, for up to 7 days, so
+after 2 minutes without its answer an alert says "Not off yet on your phone", and another says when it's done. The link
+tries every 15 seconds until then. It keeps one word on disk for this, `/data/link/reminders-told`: what the site last
+said of the switch, written before a list that could change it goes. With no word there, as on a new Pi, it isn't known, so
+off isn't called off until the site has said so; but only Cain hears of it, as nothing there says reminders ever were
+on. The same goes for a Pi whose word is gone: then reminders can still come until the site is back. A word that was
+read and is damaged is no record either, so only Cain hears then too. A file that can't be read is another matter: it may
+say on, so you hear, nothing is written over it until it has been read, and no list goes meanwhile but an off. With
+reminders on, that means new ones don't come: after 2 minutes an alert says "Reminders aren't working", and "Reminders are working again" once they do.
+Otherwise, after on or dry, only Cain gets a line.
+A site from before reminders has none to end: while the switch is off it is asked once an hour, and nobody hears of it.
+When the site hasn't answered for 90 minutes the link stops sending lists that would turn reminders on and only asks, until it answers; an off always goes.
+The minutes go by the site's clock, so a wrong clock on the Pi loses none. Cain gets a line if that clock is over 2 minutes
+off, or if the site refuses a list for what it is.
+
+Your devices say when they showed one. If none has within 3 minutes, one alert comes the way the App's other alerts do (a restart of the App asks nothing again of an earlier one):
+"A reminder didn't reach your phone", with when to leave or the time of the event, never its name. `dry` counts what
+would go and sends nothing. The log has one line of counts for each day, and no times. Until your calendar App has read
+your own reminder times (its page, Your reminder times), there are none, and your site says so.
+
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
 `/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.

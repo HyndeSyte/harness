@@ -82,6 +82,12 @@
 # Since 0.35.20, "sitecalendar" (kind "site-calendar": his calendar on his site isn't updating, link/calendar.ts;
 # cleared by the next upload the site takes, "clear sitecalendar"). While it stands it is said once in each place, whatever
 # its later causes; only a removed device that is still let in is said again over another cause, and at night.
+# "sitereminder" (kind "site-reminder": no device of his showed a reminder within 3 minutes, link/reminders.ts): once
+# each time, whatever its words, and at night too; not tried again by the tick (it would come late), and never cleared.
+# "remindersoff" (kind "reminders-off": he turned them off and his site hasn't said so in 2 minutes, link/reminders.ts):
+# once in each place, at night too; cleared by the site's answer, "clear remindersoff". So for its kind "reminders-stuck":
+# they are on, and home can't read or write its word on them, so it sends none. Its end says they come again; "clear
+# remindersset" is for when he turned them off, or to a dry run, meanwhile: it ends either kind in the first one's words.
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -169,7 +175,7 @@ export TZ="${CHECKIN_TZ:-America/New_York}"
 GROUPS_ALL+=" usage signinend"   # probe/ahead.ts
 # (0.35.21) A group in this list is one the tick tries again: an alarm not yet through, held for the morning, or whose
 # notification is still to come down. One left out is tried once, at its raise. siteanswers had been left out.
-GROUPS_ALL+=" siteanswers sitecalendar"
+GROUPS_ALL+=" siteanswers sitecalendar remindersoff"
 # What can wait for the morning is neither raised nor retried from 9 PM to 9 AM. The link raises site-calendar once, so
 # that one is kept, and the tick says it at 9 (tell); not when a removed device is still let in (let_in): that never waits.
 # let_in <kind> <cause>: true when the cause is that a device off his list is, or may be, still let in to the calendar the
@@ -228,6 +234,8 @@ group_of() {
     surface-stopped) echo surfacewd ;;
     site-answers) echo siteanswers ;;
     site-calendar) echo sitecalendar ;;
+    site-reminder) echo sitereminder ;;
+    reminders-off|reminders-stuck) echo remindersoff ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -358,6 +366,12 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     site-calendar) T="Your site's calendar isn't updating"
       M="It still shows the days as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
+    site-reminder) T="A reminder didn't reach your phone"
+      M="Your site didn't show it on any device of yours. ${2:-}" ;;
+    reminders-off) T="Not off yet on your phone"
+      M="You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done." ;;
+    reminders-stuck) T="Reminders aren't working"
+      M="New reminders can't reach your phone right now. You don't need to do anything: Cain's App keeps trying, and you hear once it works." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -415,6 +429,8 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     signinend) CT="Cain is signed in anew"; CM="Cain is signed in anew, so the warning about his sign-in's end is over."; ! stands login || CM="" ;;
     surfacesetup) CT="Your site's feed setup is in place"; CM="What Cain's App was waiting on for your site is in place now." ;;
     sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
+    remindersoff) CT="Your reminders are as you set them"; CM="Your site has your change: reminders on your phone are as you set them."
+      [ "$kind" != reminders-stuck ] || { CT="Reminders are working again"; CM="New reminders reach your phone again."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -521,7 +537,7 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
   if h="$(hook)"; then
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
-    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+    if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
       else missed="${missed:+$missed and }Home Assistant"; fi
     fi
@@ -695,7 +711,7 @@ tell() {   # tell <kind> [cause] [ref]
     [ -n "$r" ] || { echo "notice: heals-unsaid needs its ref" >&2; return 2; }
     tell_heals "$g" "$c" "$r"; return
   fi
-  if load "$g" && [ "$clear" != 1 ]; then
+  if [ "$1" != site-reminder ] && load "$g" && [ "$clear" != 1 ]; then
     if [ "$kind" = "$1" ] && { [ "$cause" = "$c" ] || { [ "$1" = site-calendar ] && { let_in "$1" "$cause" || ! let_in "$1" "$c"; }; }; }; then
       # (0.35.22) The removed device is shut out and the other cause goes on: kept as that, with no new message.
       # (third review) Only the list that can't be read is that other cause: the link says it then, and nothing else over a
@@ -754,10 +770,11 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar) groups="$1" ;;
-    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers or sitecalendar" >&2; return 2 ;; esac
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|remindersoff) groups="$1" ;; remindersset) groups="remindersoff" ;;
+    *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers, sitecalendar, remindersoff or remindersset" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
+    if [ "$1" = remindersset ] && [ "$clear" != 1 ]; then kind="reminders-off"; fi
     # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
     # sending, with its time, overat), then said, then kept as said: a save that fails after it was said (exit 6, its
     # caller clears again) finds it under way and never says it twice. A save that fails before it is said says

@@ -65,6 +65,8 @@ export interface CalendarDeps {
   log: (line: string) => void;
   alarm: (cause: string) => void;                  // LATE, REMOVED, UNSURE or UNREAD: one message while it lasts, two if a removal's follows another
   clearAlarm: () => void;
+  reminding?: () => boolean;                       // whether his site has said reminders are on; call send() when that changes
+  took?: (days: DaysAhead) => void;                // each set of days taken, for the reminders (reminders.ts)
   later?: (run: () => void, ms: number) => () => void;   // the retry's timer; gives what cancels it (tests hand in their own)
 }
 const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
@@ -108,8 +110,9 @@ export class SiteCalendar {
     try { b = JSON.parse(raw); } catch { return no(400, "not JSON"); }
     const problem = daysProblem(b);
     if (problem) return no(400, problem);
-    const days = onlyKnown(b as DaysAhead);
-    if (new TextEncoder().encode(canonical(days)).length > DAYS_BYTES_MAX) return no(413, `over ${DAYS_BYTES_MAX} bytes: leave out the farthest days`);
+    // Whether reminders are on is the site's to say, never the post's; it goes in as each parcel is made (wanted).
+    const { remind: _, ...days } = onlyKnown(b as DaysAhead);
+    if (new TextEncoder().encode(canonical({ ...days, remind: true })).length > DAYS_BYTES_MAX) return no(413, `over ${DAYS_BYTES_MAX} bytes: leave out the farthest days`);
     if (Date.parse(days.made) > this.d.now() + AHEAD_MS) return no(400, "made: ahead of the link's clock");
     // The site would refuse them; an old post sent again after a restart ends here too.
     if (days.made < this.kept().at) return no(409, "made: older than the days the site holds");
@@ -117,6 +120,7 @@ export class SiteCalendar {
     if (this.days && days.made < this.days.made && Date.parse(this.days.made) <= this.d.now() + AHEAD_MS) return no(409, "made: older than the days held");
     this.days = days;
     void this.send();
+    try { this.d.took?.(days); } catch { this.log("the reminders couldn't take the days"); }
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }
 
@@ -136,7 +140,10 @@ export class SiteCalendar {
   // What the site should hold now, or null when there is nothing to send. Days older than what it holds are no use.
   private wanted(): { days: DaysAhead; boxes: Record<string, string>; key: string } | null {
     const { boxes } = this, kept = this.kept();
-    if (boxes && this.days && this.days.made >= kept.at) return { days: this.days, boxes, key: canonical([this.days, boxes]) };
+    if (boxes && this.days && this.days.made >= kept.at) {
+      const days: DaysAhead = this.d.reminding?.() ? { ...this.days, remind: true } : this.days;
+      return { days, boxes, key: canonical([days, boxes]) };
+    }
     if (boxes ? kept.for?.every((id) => Object.hasOwn(boxes, id)) : !this.ids.length || kept.for?.every((id) => this.ids.includes(id))) return null;
     // Made when the last one was, never now: days made before this went up, but after those, still replace it.
     const made = kept.at || momentOf(this.d.now()), day = made.slice(0, 10);

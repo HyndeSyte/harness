@@ -64,7 +64,7 @@ async function setup() {
   };
   const tokens = () => ({ id: "fake-client-id", secret: "fake-client-secret", token: "fake-publisher" });
   const log = (l: string) => { logs.push(l); };
-  const make = () => new SiteCalendar({ host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: async () => { await w.keyGate; return store.talk.key(store.talkLive()); }, store,
+  const make = (more: { reminding?: () => boolean } = {}) => new SiteCalendar({ ...more, host: "ingest.example.com", now: () => t.now, fetch: fetch as any, tokens, log, key: async () => { await w.keyGate; return store.talk.key(store.talkLive()); }, store,
     alarm: (c) => void alarms.raised.push(c), clearAlarm: () => void alarms.cleared++, later,
     signer: () => (w.signer ? { key_id: keyIdOf(pem), sign: (b) => sign(null, b, createPrivateKey(pem)).toString("base64") } : null) });
   const calendar = make();
@@ -1059,3 +1059,39 @@ test("the last answer and what comes next: what he is told, pair by pair", async
   // Where one may be there with no number known. "5xx 404" and "lost 404" are here since a 404 no longer forgets it.
   expect(maybe).toEqual(MAYBE);
 }, 60_000);
+
+test("the days say reminders are on only by the site's word for it, never by the post's", async () => {
+  for (const on of [true, false]) {
+    const s = await setup(), one = await s.add(A);
+    const c = s.make({ reminding: () => on });
+    c.devices({ [A]: await rawOf(one.box.publicKey) });
+    expect(s.take({ ...days(), remind: true }, c).status).toBe(200);
+    await idle(c);
+    expect(await s.open(one)).toEqual(on ? { ...days(), remind: true } : days());
+  }
+});
+
+test("the site's word comes after the days went up, or changes: the same days go again with it, once; with no days held nothing does", async () => {
+  const s = await setup(), one = await s.add(A); let on = false; const c = s.make({ reminding: () => on });
+  c.devices({ [A]: await rawOf(one.box.publicKey) }); on = true; void c.send(); await idle(c); expect(s.w.held).toBeFalsy(); on = false;
+  s.take(days(), c); await idle(c); expect(await s.open(one)).toEqual(days());
+  for (const now of [true, false, true]) {
+    const { n } = s.w.held!; on = now; void c.send(); await idle(c); expect(await s.open(one)).toEqual(now ? { ...days(), remind: true } : days());
+    const after = s.w.held!.n; expect(after).toBeGreaterThan(n); void c.send(); await idle(c); expect(s.w.held!.n).toBe(after);
+  }
+});
+
+test("minutes with no word of when his reminder settings were read are left out, and the days still go", async () => {
+  const s = await setup(), one = await s.add(A), d = days(), bare = { ...d, read: { ...d.read, alerts: null } };
+  expect(s.take({ ...bare, events: d.events.map((e) => ({ ...e, a: 30 })) }).status).toBe(200); await idle(s.calendar);
+  const got = await s.open(one); expect([got.events.length, got.events.some((e) => "a" in e)]).toEqual([d.events.length, false]);
+});
+
+test("main gives the days the reminders' own confirmed word, and sends them again when it changes", () => {
+  const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
+  for (const x of ["reminding: () => reminders.on,", "turned: () => void siteCalendar.send(),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
+  // Nothing else in the link says reminders are on: `_` drops what the post says, one sizes the days with the word, one sends it.
+  const dir = join(import.meta.dir, "../rootfs/opt/cain/link"), says = readdirSync(dir).filter((f) => f.endsWith(".ts") && f !== "site.ts").sort().flatMap((f) => [...readFileSync(join(dir, f), "utf8").matchAll(/\bremind["']?\]?\s*[:=](?!=)\s*\w+/g)].map((x) => `${f} ${x[0]}`));
+  expect(says).toEqual(["calendar.ts remind: _", "calendar.ts remind: true", "calendar.ts remind: true"]);
+  expect(readFileSync(join(dir, "reminders.ts"), "utf8")).toContain("get on(): boolean { return remindOf(this.step.known); }");
+});

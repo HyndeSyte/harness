@@ -1,0 +1,6 @@
+configuration:
+  site_reminders:
+    name: Reminders on your phone (site_reminders)
+    description: >-
+      on, off, or dry (counted, none sent). Off counts once your site has said so. If it can't be reached, some can
+      still come: an alert then says "Not off yet on your phone", and another says when it's done.

@@ -263,7 +263,8 @@ test("every group an alarm can be in is one the tick tries again, and an answers
   const body = sh.slice(sh.indexOf("\ngroup_of() {"), sh.indexOf("\n}\n", sh.indexOf("\ngroup_of() {")));
   const used = [...body.matchAll(/\) echo ([a-z]+) ;;/g)].map((m) => m[1]);
   expect(used.length).toBe(body.split("\n").filter((l) => l.includes(";;")).length - 1);   // each line but "*) return 1"
-  expect(used.filter((g) => !all.includes(g))).toEqual([]);
+  // A missed reminder alone is tried once: said later, it would come after its event.
+  expect(used.filter((g) => !all.includes(g))).toEqual(["sitereminder"]);
   expect(all.length).toBe(new Set(all).size);
   const w = world({ bot: "none", ha: false });
   expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
@@ -577,3 +578,50 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean)).toEqual(["tell signin for 0 minutes"]);
   });
 });
+
+const STUCK = "push|**Reminders aren't working** New reminders can't reach your phone right now. You don't need to do anything: Cain's App keeps trying, and you hear once it works.";
+// link/reminders.ts raises these: off that isn't off yet, on that can't work, and a reminder no device showed.
+test("reminders he turned off that his site hasn't: said once, at night too, tried again when missed, and its end said once", () => {
+  const w = world({ bot: "none" }); w.env.NOTICE_HOUR = "23";
+  expect(w.run("tell", "reminders-off", "").exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  // An App that started anew raises it again after its own 2 minutes: nothing more is said.
+  w.run("tick"); w.run("tick"); w.run("tell", "reminders-off", ""); w.run("tick"); w.run("tell", "reminders-off", "");
+  expect(w.lines("bot")).toEqual(["push|**Not off yet on your phone** You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done."]);
+  expect(w.run("clear", "remindersoff").exitCode).toBe(0); w.run("clear", "remindersoff");
+  expect(w.lines("bot").slice(1)).toEqual(["quiet|Your site has your change: reminders on your phone are as you set them."]);
+  expect(w.lines("ha")).toEqual(["on reminders-off", "clear reminders-off"]);
+  // On, and home can't send them: its own words and its own end, once, in the same place.
+  w.run("tell", "reminders-stuck", ""); w.run("tick"); w.run("tell", "reminders-stuck", ""); w.run("clear", "remindersoff");
+  expect(w.lines("bot").slice(2)).toEqual([STUCK, "quiet|New reminders reach your phone again."]);
+  expect(w.lines("ha").slice(2)).toEqual(["on reminders-stuck", "clear reminders-stuck"]);
+}, 60_000);
+
+test("reminders that can't work and an off his site hasn't, one after the other: the later one's words, at its start and at its end", () => {
+  const off = "push|**Not off yet on your phone** You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done.", set = "quiet|Your site has your change: reminders on your phone are as you set them.";
+  for (const [steps, said] of [
+    [["tell reminders-stuck", "tell reminders-off", "clear remindersset"], [STUCK, off, set]],
+    [["tell reminders-off", "tell reminders-stuck", "clear remindersoff"], [off, STUCK, "quiet|New reminders reach your phone again."]],
+    // Turned off, or to a dry run, and the site had it at once: nothing reaches his phone again, and it isn't said.
+    [["tell reminders-stuck", "clear remindersset"], [STUCK, set]],
+  ]) {
+    const w = world(); w.env.NOTICE_HOUR = "14"; for (const s of steps) { const [what, kind] = s.split(" "); expect([s, w.run(what, kind, ...(what === "tell" ? [""] : [])).exitCode]).toEqual([s, 0]); }
+    expect([steps, w.lines("bot")]).toEqual([steps, said]);
+  }
+}, 120_000);
+
+test("a missed reminder: said each time, the same words or not, day or night, tried once, never cleared", () => {
+  const w = world();
+  const at = (h: string, ...a: string[]) => { w.env.NOTICE_HOUR = h; expect(w.run(...a).exitCode).toBe(0); };
+  at("23", "tell", "site-reminder", "Leave at 2:05 PM for your 2:30 PM."); at("23", "tick");
+  at("14", "tell", "site-reminder", "Leave at 2:05 PM for your 2:30 PM."); at("14", "tick");
+  const said = "push|**A reminder didn't reach your phone** Your site didn't show it on any device of yours. Leave at 2:05 PM for your 2:30 PM.";
+  expect(w.lines("bot")).toEqual([said, said]);
+  expect(w.lines("ha")).toEqual(["on site-reminder", "on site-reminder"]);
+  // Hours late it helps no one: one that got nowhere isn't tried again.
+  const gone = world({ bot: "none", ha: false });
+  gone.run("tell", "site-reminder", "Your 2:30 PM is coming up.");
+  writeFileSync(join(gone.d, "opt", "alert.sh"), `#!/bin/bash\nprintf 'x\\n' >> "${gone.d}/bot"\n`, { mode: 0o755 });
+  gone.run("tick");
+  expect(gone.lines("bot")).toEqual([]);
+}, 60_000);

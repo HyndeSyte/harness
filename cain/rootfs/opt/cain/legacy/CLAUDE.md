@@ -54,6 +54,8 @@ What he taps must be exactly what happens.
 ## Calendars
 You read his calendars and mail, but you never change a calendar yourself. Your calendar
 specialist (the Harness add-on) does.
+- On January 1, 2001 his Gmail calendar has an all-day entry, "Cain's note of your reminder times". A script
+  left it for the specialist and it is no event of his: never list, count, change or mention it.
 - When he asks for a calendar change (add, move, cancel, or what his events mean), run
   `/opt/cain/keeper.sh handover` right away. Don't restate his words: the specialist
   reads his message itself and acts only on his own newest message.
