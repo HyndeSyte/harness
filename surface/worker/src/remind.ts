@@ -79,7 +79,8 @@ export async function takeList(state: DOState, sent: unknown, hold: boolean, now
       const { moments } = sent as Moments, m = minuteOf(at);
       // One that comes with its event begun was never to go: only one held since before is missed (sendReminders).
       k.list = t.keep.filter((p) => !closed(p, m) || before.list.some((q) => same(p, q)));
-      k.due = [...k.due.filter((p) => moments.some((q) => same(p, q))), ...t.due];
+      // One that was to be sent and whose event has begun stays, for the alarm to say that it wasn't.
+      k.due = [...k.due.filter((p) => (closed(p, m) && before.held.state === "on") || moments.some((q) => same(p, q))), ...t.due];
       const on = t.held.state === "on";
       // His list has no pair whose event has begun: such a row stays, and one the alarm never came for gets its own here.
       k.open = before.open.map((r) => ({ ...r, gone: !on || (closed(r.p, m) ? !!r.gone : !moments.some((q) => same(q, r.p))) }));
@@ -191,8 +192,7 @@ export async function unconfirmed(storage: DOStorage, now: number): Promise<{ op
 
 // A device's word that it showed these pairs, as its own copy of his calendar has them: so an event that moved isn't
 // confirmed by its old time, nor one of two in a minute by the other. Only an iPhone's counts, by the name kept here with
-// its address. "early": one of them is still to go here. The rest are noted, and the phone says it again.
-// A pair that isn't, because reminders are off or the list lacks it, never will: that word is heard and changes nothing.
+// its address. "early": one of them hasn't gone yet. The rest are noted, and the phone says it again.
 const WORD_MAX = 40;
 const isPair = (p: unknown): p is Moment => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isSafeInteger(n) && n > 0) && p[0] <= p[1];
 export async function noteShown(state: DOState, pub: string | undefined, word: unknown, deps: { now: () => number }): Promise<{ result: "noted" | "early" } | { result: "refused"; error: string }> {
@@ -207,7 +207,7 @@ export async function noteShown(state: DOState, pub: string | undefined, word: u
     const m = minuteOf(deps.now()), k = settled(await keptOf(storage), m), { held, open } = k;
     const names = (r: Row) => !r.seen && pairs.some((p) => same(p, r.p));
     if (open.some(names)) await storage.put(REMIND, { ...k, open: open.map((r) => (names(r) ? { ...r, seen: true } : r)) } satisfies Kept);
-    const early = held.state === "on" && pairs.some((p) => !closed(p, m) && k.list.some((q) => same(q, p)) && !held.fired.some((q) => same(q, p)));
+    const early = pairs.some((p) => !closed(p, m) && !held.fired.some((q) => same(q, p)));
     return { result: early ? "early" : "noted" };
   });
 }

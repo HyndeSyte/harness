@@ -1400,7 +1400,7 @@ async function shown(request: Request, env: Env, deps: Deps): Promise<Response> 
     const v = sent.body as { url?: unknown } | null | undefined;
     const r = await askStore(env, new Request("https://store/remind/shown", { method: "POST", body: JSON.stringify({ ...v, url: pushAddress(v?.url) ?? "" }) }));
     if (r?.result === "refused") return json(400, { error: r.error });
-    if (r?.result === "early") return json(409, { error: "one of these is still to go: say it again later" });
+    if (r?.result === "early") return json(409, { error: "one of these hasn't gone yet: say it again later" });
     if (r?.result !== "noted") throw new Unavailable("the word could not be written");
     return json(200, { v: 1 });
   }

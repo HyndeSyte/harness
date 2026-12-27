@@ -650,8 +650,7 @@ test("a pair that went is open until a phone says it showed that very pair; who 
   expect(await open()).toEqual([[m, m + 60, m], 0]);
   await ring((m + 1) * MIN); now += 7_000; expect(await open()).toEqual([[m, m + 60, m], [m + 1, m + 40, m + 1], 0]);
   for (const name of ["Safari on iPad", "Chrome on Android"]) { await named(TABLET, name); expect(await shown([[m, m + 60]], TABLET)).toBe(200); }   // not an iPhone's: nothing changes
-  expect(await shown([[m, m + 45]])).toBe(200); expect((await open()).length).toBe(3);  // an old copy of his calendar has another start: never to go, so no use in saying it again
-  await put([[m, m + 30], [m, m + 60], [m + 1, m + 40], [m + 9, m + 40]], "dry"); expect(await shown([[m + 9, m + 40]])).toBe(200); await put([[m, m + 30], [m, m + 60], [m + 1, m + 40], [m + 9, m + 40]]); expect(await shown([[m + 9, m + 40]])).toBe(409);
+  expect(await shown([[m, m + 45]])).toBe(409); expect((await open()).length).toBe(3);  // an old copy of his calendar has another start
   for (const _ of [1, 2]) expect(await shown([[m, m + 30], [m + 1, m + 40]])).toBe(200);
   expect([await open(), logged]).toEqual([[[m, m + 60, m], 0], []]);
   for (const bad of [null, [], [m], [[m]], [[m, m + 60, 1]], [[m, m - 1]], [[0, m]], [[String(m), m + 60]], [[m + 0.5, m + 60]], Array(41).fill([m, m + 60])]) expect(await shown(bad)).toBe(400);
@@ -685,7 +684,22 @@ test("one the alarm never comes for: open from its own minute, then ended, by re
     await put([]); was = (await read()).ended;
   }
   // His list still has it when its event has begun; and what his own page says of it.
-  now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 3]; await put([p]); now += 4 * MIN; await put([p]); expect(await open()).toEqual([[...p, m + 1], was]); expect(await shown([p])).toBe(200); now += 6 * MIN; expect(await shown([[m, m + 90]])).toBe(200); expect(await open()).toEqual([was + 1]); await ring(); expect([await open(), logged.at(-1)]).toEqual([[was + 1], "reminders: 1 not sent, the event had begun"]);
+  await ring(); now += 60 * MIN; const m = M(), p: Moment = [m + 1, m + 3]; await put([p]); now += 4 * MIN; await put([p]); expect(await open()).toEqual([[...p, m + 1], was]); expect(await shown([p])).toBe(200); now += 6 * MIN; expect(await shown([[m, m + 90]])).toBe(409); expect(await open()).toEqual([was + 1]); await ring(); expect([await open(), logged.at(-1)]).toEqual([[was + 1], "reminders: 1 not sent, the event had begun"]);
+});
+
+test("a phone that is ahead of home: 409 for a pair that is only counted yet, or that no list has, and its word said again once that went confirms it", async () => {
+  await named(PHONE, "Safari on iPhone");
+  for (const before of ["dry", "off", "lacks it"] as const) {
+    now += 60 * MIN; const m = M(), p: Moment = [m, m + 30]; await put(before === "dry" ? [p] : [], before === "lacks it" ? "on" : before);
+    expect([before, await shown([p])]).toEqual([before, 409]); await put([p]); expect(await open()).toEqual([[...p, m], 0]); expect([before, await shown([p]), await open()]).toEqual([before, 200, [0]]);
+  }
+});
+
+test("one the alarm never came for is said not sent, once, though a list without it came first", async () => {
+  await device(PHONE); const m = M(); await put([[m + 1, m + 3]]); alarm = null; now += 12 * MIN; await put([]); await ring(); await put([]); alarm = now; await ring();
+  expect([logged, await open(), (await unsent())?.n, sent]).toEqual([["reminders: 1 not sent, the event had begun"], [1], 1, []]);
+  // One that was only to be counted was never to be sent.
+  now += 60 * MIN; const d = M(); await put([[d, d + 3]], "dry"); alarm = null; now += 12 * MIN; await put([]); await ring(); expect([logged.slice(1), await open()]).toEqual([["reminders: dry run, 1 would be sent"], [1]]);
 });
 
 test("the alarm's own write drops what is over", async () => {
