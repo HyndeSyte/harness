@@ -1551,9 +1551,11 @@ is about today, a week or a holiday, and any email, about school or not, whose o
 whose day is today or tomorrow, or may be, is said at once. The rest come in one message a day. While `children` is empty, you're
 asked for the names once a week, and that stands for all mail from school or about a child with a day in it.
 
-What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it,
-addresses, links, attachments, the names and numbers in a signature, a disclaimer and an older email quoted below are taken
-out first, and so is any sentence with a video call's link, number or passcode. Any other name inside the email's own sentences is not taken out.
+What is sent is the subject, the day it was sent and the email's own words, up to 5,000 characters. Who sent it, email
+addresses, links, attachments, a disclaimer and an older email quoted below are taken out first, and so is any sentence with
+a video call's link, number or passcode. Nothing under "--" is sent, and nothing under a short closing line, like "Thanks," or
+"Thanks, Ana". Any other name inside the email's own sentences is sent, and so are a name and a phone number at the end of
+an email with no such line. An email that opens "Thank you for your order" ends there, so you get a line with its day, not a card.
 
 With `mail_dates` off, no email is read for dates and none is sent. Turned on again, it carries on from the last email
 it had read. (Judging what each email asks of you is a different option, `mail_judge`, off unless you turn it on.)
@@ -1657,9 +1659,8 @@ that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email with more than the 5,000 characters that are sent always asks. So does one with anything
 struck through, another email attached, a quoted email or a disclaimer with any words in it, or video call details that say
-more, since no reader is sent those. What stands under a signature or a closing word is sent, but for lines that are only a
-name, a role, an address or a phone number. One right beside a date is sent too: it may be what is on then. A word like
-"cancelled" anywhere there makes a card, and so does a word of a found date's name in a line that isn't sent.
+more, since no reader is sent those. So does one with any word under "--" or a closing like "Thanks,", or beside it on its
+line, even a name alone.
 
 When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so.
 

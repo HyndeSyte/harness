@@ -505,11 +505,6 @@ def judged(m, f, a: dict | None, found=()):
     return replace(f, direct=on, at="" if whole else f.at, whole_day=whole)
 
 
-def named_below(m, found) -> bool:
-    """Whether a line it's signed with, which no reader is sent, has a word of the name of anything found: "Concert Off"."""
-    return any(_named(f.what, m.signed) & _telling(m.signed) for f in found)
-
-
 def _batch(row: dict) -> str:
     """One email from one sender."""
     return GROUP + hashlib.sha256(f"{row['message_id']}|{row['sender']}".encode()).hexdigest()[:16]

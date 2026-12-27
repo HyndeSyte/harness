@@ -176,41 +176,50 @@ def test_any_words_that_no_reader_is_sent_make_a_card_whatever_they_say(s, monke
     assert s.second.asked == [] and only_a_card(s) and rest.splitlines()[-1] not in "".join(first)
 
 
-@pytest.mark.parametrize("rest, sent", [
-    ("Thanks\nMs. Lane\nPS no concert this year after all", "PS no concert this year after all"),
-    ("-- \nMs. Lane\nUpdate: hats for all, gym flooded\n555-010-0199", "Update: hats for all, gym flooded"),
-    ("Thanks,\nMs. Lane\nNothing Tonight Sorry", "Nothing Tonight Sorry"), ("Thanks,\nMs. Lane\n2026-12-11", "2026-12-11"),
-    ("Thanks,\nMs. Lane\nThis Christmas", "This Christmas"), ("Thanks,\nMs. Lane\nWeek Two", "Week Two"),
-    ("Thanks,\nMs. Lane\nSchool Closed", "School Closed"), ("-- \nMs. Lane\nNO CLASS", "NO CLASS"),
-    ("Thanks\nMs. Lee" + "\nBring a red hat." * 8, "Ms. Lee"),                                     # too long for a signature
-    ("Thanks everyone no concert\nMs. Lane", "Thanks everyone no concert"), ("Thanks no concert\nMs. Lane", "Thanks no concert"),
-    ("Thanks,\nMs. Lane\nNo Concert This Winter", "No Concert This Winter"), ("Thanks,\nMs. Lane\nSorry no concert", "Sorry no concert"), ("Thanks,\nMs. Lane\n\nHat Day\nNov 12", "Hat Day\nNov 12")])
-def test_a_line_under_a_signature_goes_to_both_readers_and_the_names_beside_it_do_not(s, monkeypatch, rest, sent):
-    first = spy(s, monkeypatch)
-    s.second.says["Winter concert"] = {"open": True, "doubt": "a line below"}
-    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
-    for user in (first[-1], s.second.sent[-1]):
-        assert sent in user and "Ms. Lane" not in user and "0199" not in user
-    assert family(s) == []
+CELL = "555-201-3344"
 
 
 @pytest.mark.parametrize("line", [
-    "Ms. Rosa Lane, Grade 2 Teacher", "Rosa Lane | Room 4 | 555-010-0199 ext. 12", "(555) 010-0199", "12 Oak Street, Maple Town", "lane@maple.example", "Maple School",
-    "\n".join(f"Room {n}" for n in range(12))])
-def test_a_line_that_is_only_a_name_a_role_an_address_or_a_number_stays_and_holds_no_date(s, monkeypatch, line):
+    # What reviews of the change before this one got past it: contact details that went out, and news that stayed unsaid.
+    f"cell {CELL}", f"mobile: {CELL}", "Parent of Sam", "Anna van Dyke", f"Ana Lopez's mom, {CELL}", f"Ms. Lane, {CELL}\nDec 17",
+    f"Dec 17\nMs. Lane\n{CELL}", "Hat Day\nFriday", "Event Off", "All Off", "Parent Meeting Off", "Off Until Spring", "Gym Flooded", "Concert Off",
+    # A name alone, a sentence, a day, a link; and something 23 lines down.
+    "Ms. Lane", "Room 4", "PS no concert this year after all", "2026-12-11", "https://maple.example/s", "\n" * 22 + CELL, "Hats\n" * 22 + CELL])
+@pytest.mark.parametrize("sign", ["Thanks,", "Warm regards", "THANK YOU SO MUCH!", "-- "])
+def test_nothing_under_a_signature_is_sent_and_any_word_there_makes_a_card(s, monkeypatch, sign, line):
     first = spy(s, monkeypatch)
-    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n-- \n{line}", CONCERT)
-    assert family(s) == PUT and len(first) == len(s.second.sent) == 1
-    assert not [x for x in first + s.second.sent if line.split()[-1] in x.split(CONCERT_TEXT)[1]]
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{sign}\n{line}", CONCERT)
+    assert [x.split(CONCERT_TEXT)[1].split() for x in first] == [["</email>"]] and s.second.sent == [] and only_a_card(s)
 
 
-@pytest.mark.parametrize("what, line, on_", [
-    ("Winter concert", "Thanks,\nConcert Off", False), ("Winter concert", "Thanks,\nAll Cancelled", False), ("Winter concert", "Thanks concert families", False),
-    ("Winter concert", "Thanks,\nDrama Teacher", True), ("Maple School concert", "Thanks,\nMaple School", True), ("Ms. Lane's concert", "Thanks,\nMs. Lane", True)])
-def test_a_name_that_stays_makes_a_card_when_it_has_a_word_of_a_date_or_says_it_is_off(s, what, line, on_):
-    s.second.says[what] = {"quote": CONCERT_TEXT}
-    arrives(s, "News", f"{CONCERT_TEXT}\n\n{line}", item(what, "2026-12-10", "18:30"))
-    assert len(family(s)) == on_ and len(s.second.asked) == on_
+@pytest.mark.parametrize("line", ["Thanks no concert", "Thanks everyone no concert", "Best Ana", "Love from Room 4", f"Thank you {CELL}",
+    "Thanks, Ana", "Thanks, Ms. Lane", f"Thanks, Ana Lopez\ncell {CELL}", "Best - Ana's mom"])
+def test_another_word_on_the_closing_line_counts_like_one_under_it(s, monkeypatch, line):
+    first = spy(s, monkeypatch)
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{line}", CONCERT)
+    assert first and line.split()[-1] not in "".join(first).split(CONCERT_TEXT)[1] and s.second.sent == [] and only_a_card(s)
+
+
+def test_a_forward_ends_at_its_closing_line_too(s, monkeypatch):
+    first = spy(s, monkeypatch)
+    arrives(s, "Fwd: Maple School news", f"{CONCERT_TEXT}\n\nThanks,\ncell {CELL}", CONCERT)
+    assert len(first) == 1 and CELL not in first[0] and s.second.sent == [] and only_a_card(s)
+
+
+@pytest.mark.parametrize("line", [
+    "Thanks,", "Thank you so much!", "Very truly yours,", "With warm regards", "All the best,", "Best wishes", "-- ", "--\n\n", "Thanks,\n\n-- \n"])
+def test_a_bare_closing_with_nothing_after_it_holds_no_date(s, line):
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{line}", CONCERT)
+    assert family(s) == PUT and len(s.second.sent) == 1
+
+
+def test_a_day_that_only_a_line_under_the_first_closing_word_has_is_said(s, monkeypatch):
+    """Also when the email opens with it: there is no line, and no depth, at which the rule isn't so."""
+    first = spy(s, monkeypatch)
+    arrives(s, "Maple School news", f"Thank you!\n{CONCERT_TEXT}", CONCERT, hello="")
+    [(line, buttons)] = told(s)
+    assert first == s.second.sent == family(s) == buttons == [] and "Thu Dec 10" in line
+    assert mail_gate.own(f"Thank you!\n{CONCERT_TEXT}") == ("", True)        # on the very first line
 
 
 @pytest.mark.parametrize("line, more, on_", [
@@ -223,10 +232,6 @@ def test_a_lists_line_with_another_day_and_nothing_of_its_own_holds_the_date_abo
     assert ("fair" in str(family(s))) is on_
 
 
-def test_a_closing_that_calls_something_off_stays_in_for_the_readers():
-    assert "called off" in mail_gate.own(f"{CONCERT_TEXT}\n\nThanks,\nMs. Lane\nPS the concert is now called off, all")[0]
-
-
 @pytest.mark.parametrize("text", [
     "Hats.\n" + "Thanks\n" * 30000, "Hats.\n-- \n" + "Lane\n" * 40000, "Hats.\n-- \n" + "Lane, " * 30000, "Hats.\n-- \n" + "1 (" * 60000])
 def test_a_very_long_signature_is_read_in_a_moment(text):
@@ -236,8 +241,8 @@ def test_a_very_long_signature_is_read_in_a_moment(text):
 
 
 @pytest.mark.parametrize("html, on_", [
-    ("<div class='gmail_signature'>Ms. Lane</div>", True), ("<div class='gmail_quote'></div>", True), ("<div class='gmail_quote'>ok</div>", False)])
-def test_an_html_quote_makes_a_card_and_an_html_signature_of_names_does_not(s, html, on_):
+    ("<div class='gmail_signature'>Ms. Lane</div>", False), ("<div class='gmail_signature'></div>", True), ("<div class='gmail_quote'></div>", True), ("<div class='gmail_quote'>ok</div>", False)])
+def test_an_html_quote_or_signature_with_any_word_makes_a_card(s, html, on_):
     arrives(s, "Maple School news", f"<p>{CONCERT_TEXT}</p>{html}", CONCERT, kind="html")
     assert (family(s) == PUT) is on_ and "Lane" not in "".join(s.second.sent)
 
@@ -698,7 +703,7 @@ def test_the_sentences_only_a_reader_can_catch_reach_it_whole_and_its_doubt_asks
         assert tap(s, "Leave it") if told(s) else False, said
 
 
-@pytest.mark.parametrize("rest, asks", [("-- \nMs. Lane\nRoom 4", False), ("On Mon, Lane wrote:\n> The concert is off.", True)])
+@pytest.mark.parametrize("rest, asks", [("Warmly,", False), ("-- \nMs. Lane\nRoom 4", True), ("On Mon, Lane wrote:\n> The concert is off.", True)])
 def test_a_date_asks_when_what_was_cut_off_says_something(s, rest, asks):
     get(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
     assert (family(s) == []) is asks and [b for _, b in told(s)] == [["Apply", "Leave it"] if asks else ["Undo"]]

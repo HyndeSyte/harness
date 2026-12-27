@@ -233,8 +233,7 @@ Please mark your calendars:
   * Food drive on Friday, November 13th
   * 11/20: Spirit day (wear green!)
 
-Thank you,
-The Maple School office"""
+Thank you!"""
 IN_BULLETS = [item("Picture day", "2026-11-02", "09:15"), item("Science night", "2026-11-17", "18:00"),
               item("Food drive", "2026-11-13"), item("Spirit day", "2026-11-20")]
 PARAGRAPH = """Hello families! It has been a busy fall. Our field trip to the farm is on Monday,

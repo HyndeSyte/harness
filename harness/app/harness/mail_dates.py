@@ -369,7 +369,6 @@ class Message:
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
-    signed: str = ""                      # the names and numbers under it, not sent
     cut: bool = False                     # more to it than `own` shows, so its dates ask
 
 
@@ -718,7 +717,7 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
-        m.own, says, m.signed = mail_gate.own(m.lines, m.subject)
+        m.own, says = mail_gate.own(m.lines, m.subject)
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
         m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
         return text_of(raw)
@@ -1242,8 +1241,6 @@ class MailDates:
         takes for ordinary classes are left off, and said in one line for the email (school_dates.hold)."""
         out, left, until = [], [], self.monotonic() + CHECK_FOR_S
         listed, on = self.school.lists(m), self.school.option_on() and self.family_on()
-        if school_dates.named_below(m, found):
-            found = [f if f.change else replace(f, direct=False) for f in found]
         for f in found:
             day = f.day.isoformat()
             if f.direct and not (listed and on):       # it can only be a card: no question
