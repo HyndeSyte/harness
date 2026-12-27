@@ -645,7 +645,7 @@ def test_no_mail_of_the_longest_size_fetched_can_hold_up_the_app(s, kind, unit):
     text = ("Hat day " + unit * mail_dates.MAX_BYTES)[:mail_dates.MAX_BYTES]
     mail = t.raw(1, "Hats", text + ">" * (kind == "closed"), kind="plain" if kind == "plain" else "html")
     start = time.perf_counter()
-    own, _ = mail_gate.own(mail_dates.text_of(mail, own=True), "Hats")
+    own, *_ = mail_gate.own(mail_dates.text_of(mail, own=True), "Hats")
     lines = mail_dates.text_of(mail, own=True)
     for words in (own, lines, mail_dates.text_of(mail)):
         mail_gate.ahead(words, SENT, TODAY), mail_gate.private(words), mail_gate.about_school(OFFICE, words, words)

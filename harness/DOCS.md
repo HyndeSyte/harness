@@ -1659,8 +1659,12 @@ that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email with more than the 5,000 characters that are sent always asks. So does one with anything
 struck through, another email attached, a quoted email or a disclaimer with any words in it, or video call details that say
-more, since no reader is sent those. So does one with any word under "--" or a closing like "Thanks,", or beside it on its
-line, even a name alone.
+more, since no reader is sent those. So does one with any word beside a closing like "Thanks," on its line, even a name
+alone, or under that or "--", until its sender's lines there are known. Harness knows a line once the same one stood under a signature in
+an earlier, different email that Gmail proves is from that sender in `school_senders`; spaces and capitals don't count. One
+new line makes a card, and a line with a day in it, or one that says something is off or moved, always does. An email that asks for
+another reason too teaches nothing. Harness keeps only a scrambled mark of each line, never its words, on the Pi, for 180 days after
+the line last came: 40 lines for each of 40 senders. If that's lost or damaged, you get cards again until it has learned.
 
 When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so.
 

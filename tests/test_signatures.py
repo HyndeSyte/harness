@@ -1,0 +1,171 @@
+"""The lines a school's sender always has under a signature (signatures.py). On test_school_dates.py's rig, where both readers
+are tables. All mail is made up. Today is Wed Oct 21, 2026, 9 AM; each email here is sent a minute after the one before."""
+import json
+import re
+from contextlib import suppress
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from harness import mail_gate
+from harness.engines import EngineError
+from harness.signatures import KEEP, MAX_LINES, MAX_SENDERS, META, Signatures
+from test_family_add import on, rig  # noqa: F401
+from test_family_gmail import g  # noqa: F401
+from test_mail_gate import NOTICE, arrives, reads, spy
+from test_school_dates import TEACHER, family, item, no_network, options, s, told  # noqa: F401
+
+SIGN = "-- \nMs. Lane\nRoom 4, the red door"
+TODAY = date(2026, 10, 21)
+
+
+def comes(s, name, under=SIGN, *, at=None, **kw):
+    """An email with one date, on December 1 to 9, and what is under it. True: it went on Family. False: he was asked."""
+    n = len(s.inbox.mail) + 1
+    arrives(s, f"{name} news", f"The {name} is on December {n}.\n\n{under}", item(name, f"2026-12-0{n}"),
+            sent=f"Wed, 21 Oct 2026 08:{n if at is None else at:02}:00 -0400", **kw)
+    [buttons] = [b for _, b in told(s)]
+    assert buttons in (["Undo"], ["Apply", "Leave it"]) and any(name in x for x in family(s)) == (buttons == ["Undo"])
+    return buttons == ["Undo"]
+
+
+def mail(minute=0, under=("Ms. Lane", "Room 4"), words=None, who="office@maple.example"):
+    return SimpleNamespace(proven=who, under=list(under), lines=words or f"Words {minute}",
+                           sent=datetime(2026, 10, 21, 8, tzinfo=timezone.utc) + timedelta(minutes=minute))
+
+
+def after(*mails, today=TODAY):
+    """What is kept once these were read."""
+    kept = Signatures(None, today)
+    for m in mails:
+        kept.learn(m)
+    return kept.text()
+
+
+def test_a_date_goes_on_once_its_senders_lines_came_before_and_a_new_line_asks(s, monkeypatch):
+    sent = spy(s, monkeypatch)
+    assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
+    assert not comes(s, "art show", f"{SIGN}\nThe gym door is locked")
+    assert comes(s, "spring play", "Thanks,\nThe gym door is locked\n  ROOM 4,   the red door ")     # another order, spaces and case
+    assert not comes(s, "hat day", "-- \nMs. Lane\nRoom 5, the red door")
+    assert len(sent) == 5 and s.second.sent and not [x for x in ("Lane", "Room", "ROOM", "gym door") if x in str(sent + s.second.sent)]
+
+
+@pytest.mark.parametrize("first", [{"frm": TEACHER}, {"proven": False}])
+def test_only_mail_proven_to_be_from_the_same_sender_teaches(s, first):
+    assert [comes(s, "bake sale", **first), comes(s, "book fair"), comes(s, "art show")] == [False, False, True]
+
+
+def test_mail_not_proven_or_from_no_listed_sender_gets_and_teaches_nothing(s):
+    assert not comes(s, "bake sale", proven=False) and not s.ledger.get_meta(META)
+    assert [comes(s, "hat day"), comes(s, "book fair", proven=False)] == [False, False]
+    options(s, school_senders=TEACHER)
+    kept = s.ledger.get_meta(META)
+    assert not comes(s, "school art show", f"{SIGN}\nBuilding B") and s.ledger.get_meta(META) == kept
+
+
+def test_an_email_read_twice_never_teaches_itself(s):
+    comes(s, "bake sale")
+    for n in (2, 3):
+        s.md._future = None                                                               # nothing on its way
+        with s.ledger.tx() as db:
+            db.execute("DELETE FROM mail_dates")
+            s.ledger.set_meta("mail_last_uid", "", db)
+        reads(s, 2)
+        assert family(s) == [] and len(s.engine.asked) == n
+    told(s)
+    assert comes(s, "book fair")
+
+
+@pytest.mark.parametrize("read, now, known", [
+    ([], mail(1), False), ([mail(0)], mail(1), True), ([mail(0)], mail(0), False),
+    ([mail(0)], mail(5, words="WORDS  0"), False),                                        # a second copy, sent later
+    ([mail(0), mail(5, words="Words 0")], mail(5, words="Words 0"), False),               # both copies, read again
+    ([mail(0), mail(1), mail(2)], mail(0), False), ([mail(0), mail(1), mail(2)], mail(1), True),       # all of them again
+    ([mail(3)], mail(1), False), ([mail(3), mail(1)], mail(3), True),                     # read out of order
+    ([mail(0, ["Ms. Lane"]), mail(1, ["Room 4"])], mail(2), True), ([mail(0, ["Ms. Lane"])], mail(2), False),
+    ([mail(0, ["Ms. Lane Room 4"])], mail(2), False), ([mail(0)], mail(1, []), False)])
+def test_every_line_needs_an_earlier_different_email(read, now, known):
+    assert Signatures(after(*read), TODAY).knows(now) is known
+
+
+def test_an_email_that_failed_teaches_nothing(s, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(s.engine, "complete", lambda **k: (_ for _ in ()).throw(EngineError("retryable", "busy")))
+        arrives(s, "Hats", f"Hat day is December 2.\n\n{SIGN}")
+        reads(s, 4)
+    assert "couldn't read this email" in str(told(s)) and s.ledger.get_meta("mail_last_uid") == "1" and not s.ledger.get_meta(META)
+    assert [comes(s, "book fair"), comes(s, "art show")] == [False, True]
+
+
+@pytest.mark.parametrize("key", [META, "mail_last_uid"])
+def test_what_was_learned_and_the_mark_that_it_was_read_are_saved_together_or_not_at_all(s, monkeypatch, key):
+    real, seen = s.ledger.set_meta, []
+
+    def stops(k, value, *db):
+        real(k, value, *db)
+        if k == key and value:
+            seen.append(k)
+            raise OSError("the power went")
+    monkeypatch.setattr(s.ledger, "set_meta", stops)
+    with suppress(OSError):
+        arrives(s, "Hats", f"Hat day is December 2.\n\n{SIGN}", item("Hat day", "2026-12-02"))
+    assert seen and not s.ledger.get_meta(META) and not s.ledger.get_meta("mail_last_uid")
+
+
+@pytest.mark.parametrize("line", [
+    "The concert is now December 12", "Out on Friday", "See you tomorrow", "Closed the 12th", "Back 12/4", "Closed May 3", "Office shut next week",
+    "Closed for Thanksgiving", "The fair is off", "The fair is cancelled", "No school", "Moved to the gym", "No\nschool", "Closed December\n12",
+    "> Room 4", "---- Forwarded message ----", "On behalf of Ana, Bo wrote:", "---- Original message ----", NOTICE])
+def test_a_line_with_a_day_a_change_a_quote_or_a_notice_asks_however_often_it_came(s, line):
+    under = f"{SIGN}\n{line}"
+    assert mail_gate.own(f"Hats on.\n{under}") == ("Hats on.", True, [])
+    assert [comes(s, x, under) for x in ("bake sale", "book fair", "art show")] == [False] * 3 and not s.ledger.get_meta(META)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("Room 4, the red door", "plain"),                                                    # the email's own words
+    ("On Mon, Oct 19, Ana wrote:\nRoom 4, the red door", "plain"), ("From: Ana\nTo: Bo\nSubject: Hats\nRoom 4, the red door", "plain"),
+    ("<div class='gmail_quote'><p>Room 4, the red door</p></div>", "html"), ("Thanks, all of you\nRoom 4, the red door", "plain"),
+    ("> Hm\n-- \nRoom 4, the red door", "plain"), (f"{NOTICE}\n\n-- \nRoom 4, the red door", "plain")])
+def test_only_what_stood_under_a_signature_and_was_all_that_asked_is_learned(s, text, kind):
+    comes(s, "bake sale", text, kind=kind)
+    assert not s.ledger.get_meta(META) and not comes(s, "book fair", "-- \nRoom 4, the red door")
+
+
+def test_other_reasons_to_ask_stay_with_a_signature_he_has_had_before(s):
+    assert [comes(s, "bake sale"), comes(s, "book fair")] == [False, True]
+    for name, before in (("art show", "> When is it?\n\n"), ("spring play", f"{NOTICE}\n\n"), ("hat day", "Bring a coat. " * 500 + "\n")):
+        assert not comes(s, name, before + SIGN)
+
+
+def test_only_salted_hashes_are_kept(s):
+    comes(s, "bake sale")
+    kept = s.ledger.get_meta(META)
+    assert not [x for x in ("lane", "room", "door", "maple", "office", "bake") if x in kept.lower()]
+    assert set(json.loads(after(mail()))["senders"]).isdisjoint(json.loads(after(mail()))["senders"])
+    a, b = json.loads(after(mail(who="a@maple.example"), mail(who="b@maple.example")))["senders"].values()
+    assert set(a).isdisjoint(b)                                                           # nor that two have the same line
+
+
+def test_a_line_is_forgotten_after_a_while_and_only_so_many_are_kept():
+    assert Signatures(after(mail()), TODAY + KEEP).knows(mail(1)) and not Signatures(after(mail()), TODAY + KEEP + timedelta(days=1)).knows(mail(1))
+    assert not Signatures(after(mail()), TODAY - timedelta(days=1)).knows(mail(1))         # a clock that was wrong
+    kept = Signatures(after(mail(0, map(str, range(MAX_LINES))), mail(1, ["0", "new"])), TODAY)
+    assert [kept.knows(mail(2, [x])) for x in ("0", "1", "2", "new")] == [True, False, True, True]
+    kept = Signatures(after(*(mail(0, who=str(n)) for n in range(MAX_SENDERS)), mail(1, who="0"), mail(1, who="new")), TODAY)
+    assert [kept.knows(mail(2, who=x)) for x in ("0", "1", "2", "new")] == [True, False, True, True]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda x: "", lambda x: x[:-9], lambda x: "[]", lambda x: "null", lambda x: re.sub('"salt": "[0-9a-f]+"', '"salt": ""', x), lambda x: x.replace('"salt"', '"s"'),
+    lambda x: x[:-2] + ', "a": 5}}', lambda x: x.replace("[17", '["x", 17'), lambda x: x.replace("2026-10-21", "soon")])
+def test_a_memory_that_cannot_be_read_whole_is_an_empty_one(s, damage):
+    assert not comes(s, "bake sale")
+    broken = damage(s.ledger.get_meta(META))
+    assert broken != s.ledger.get_meta(META)
+    with s.ledger.tx() as db:
+        s.ledger.set_meta(META, broken, db)
+    assert Signatures(broken, TODAY).senders == {}
+    assert [comes(s, "book fair"), comes(s, "art show")] == [False, True]

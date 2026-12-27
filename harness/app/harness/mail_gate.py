@@ -88,6 +88,11 @@ _SPOKEN = re.compile(
 _VAGUE = re.compile(r"(?i)\btoday\b(?!['\u2019]s)|\b(?:next|this|the coming) (?:coming )?(?:week(?:end)?|month)\b(?!['\u2019]s)|"
                     r"\b(?:halloween|thanksgiving|christmas|new year|election day)\b")
 
+# Any day in a line under a signature, also one gone by, or a month's name with a number. And what _OFF leaves to the readers.
+_DAY = re.compile(rf"(?i)\b(?:{dates._WEEKDAY}|{dates._MONTH}[ .-]{{0,3}}\d{{1,2}}\b|\d{{1,2}}(?:st|nd|rd|th)?[ .-]{{0,3}}{dates._MONTH}|"
+                  rf"of {dates._MONTH}|20\d\d-\d\d-\d\d\b|the \d{{1,2}}(?:st|nd|rd|th)\b(?! (?:grade|floor)))|"
+                  r"\b(?:(?:is|are) (?:now )?off|no (?:school|class(?:es)?))\b")
+
 
 def _undotted(text: str) -> str:
     """On one line, without the dots of "6 p.m. on Dec. 10"."""
@@ -234,20 +239,37 @@ def title(subject: str) -> str:
     return bare(" ".join(_uncalled([subject])[0]))
 
 
-def own(text: str, subject: str = "") -> tuple[str, bool]:
+def _ends(lines: list[str], i: int) -> bool:
+    """Whether an older email starts on this line."""
+    line = lines[i]
+    return bool(_END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
+        _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2))
+
+
+def _plain(lines: list[str]) -> bool:
+    """Whether what is under a signature is only that: no quote, no legal notice, and no line that gives a day or calls
+    something off, also over two lines."""
+    return not (any(x.startswith(">") or _FORWARDED.match(x.strip("- ")) or _DISCLAIMER.search(x) or _ends(lines, i)
+                    for i, x in enumerate(lines))
+                or any(p.search(x) for x in (*lines, " ".join(" ".join(lines).split()))
+                       for p in (_DAY, _SPOKEN, _VAGUE, _OFF, dates._DATE)))
+
+
+def own(text: str, subject: str = "") -> tuple[str, bool, list[str]]:
     """The email's own words, on their lines, up to "--" or a closing word; and whether its dates have to ask, since words
-    were taken out that no reader is sent, or it passes on someone else's."""
-    out, cut = [], []
+    were taken out that no reader is sent, or it passes on someone else's. Then, when nothing but the lines under its
+    signature makes them ask, those lines (signatures.py)."""
+    out, cut, under, quoted = [], [], [], False
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
     for i, line in enumerate(lines):
         passed_on = passed_on or bool(_FORWARDED.match(line.strip("- ")))
         skip = bool(line) and (skip or bool(_DISCLAIMER.search(line)))      # to the end of its paragraph
-        ends = _END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
-            _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2)
+        ends = _ends(lines, i)
         closes = line == "--" or _CLOSING.match(line)
         if closes or ends and not passed_on:
-            cut += [_THANKS.sub("", line) if closes else line] + lines[i + 1:]
+            cut.append(_THANKS.sub("", line) if closes else line)
+            under, quoted = lines[i + 1:], not closes
             break
         if line.startswith(">") and not passed_on or skip:
             cut.append(line)
@@ -258,7 +280,9 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
     call += "\n" + _uncalled([subject])[1]
     asks = (passed_on or any(re.search(r"\w", x) for x in cut if x != _QUOTED) or _says(call.splitlines())
             or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks
+    said = [x for x in under if x != _QUOTED and re.search(r"\w", x)]
+    return (re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks or bool(said),
+            said if not (asks or quoted) and _plain(under) else [])
 
 
 def _unlinked(text: str) -> str:

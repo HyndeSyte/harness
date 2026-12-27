@@ -142,7 +142,7 @@ def test_a_day_that_only_a_line_under_the_first_closing_word_has_is_said(s, monk
     arrives(s, "Maple School news", f"Thank you!\n{CONCERT_TEXT}", CONCERT, hello="")
     [(line, buttons)] = told(s)
     assert first == s.second.sent == family(s) == buttons == [] and "Thu Dec 10" in line
-    assert mail_gate.own(f"Thank you!\n{CONCERT_TEXT}") == ("", True)        # on the very first line
+    assert mail_gate.own(f"Thank you!\n{CONCERT_TEXT}") == ("", True, [])      # on the very first line
 
 
 @pytest.mark.parametrize("line, more, on_", [

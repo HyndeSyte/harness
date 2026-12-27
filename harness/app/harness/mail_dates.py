@@ -71,7 +71,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates, signatures
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -370,6 +370,7 @@ class Message:
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
     cut: bool = False                     # more to it than `own` shows, so its dates ask
+    under: list | tuple = ()              # the lines under its signature, when only they make it `cut` (signatures.py)
 
 
 @dataclass(frozen=True)
@@ -717,8 +718,9 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
-        m.own, says = mail_gate.own(m.lines, m.subject)
-        m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
+        m.own, says, under = mail_gate.own(m.lines, m.subject)
+        more = len(raw) >= MAX_BYTES or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
+        m.cut, m.under = more or says, () if more else under
         m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
         return text_of(raw)
 
@@ -893,6 +895,7 @@ class Read:
     skip_problem: str = ""                 # fifteenth round: why mail_skip.json was ignored, or ""
     asked: tuple = ()                      # a look-up of these emails again, for their addresses
     why: str = ""                          # an unexpected failure's kind of exception, for the log only
+    signed: signatures.Signatures | None = None    # with what this read learned
     invites: list | None = None            # 0.28.0: (seen key, From address, imip.Invite, authenticated) of each
                                            # invitation update (authenticated: imip.sender's third value)
 
@@ -1077,7 +1080,8 @@ class MailDates:
             self._read, self.address(), self.password(), engine, self.budget_left(policy.SCHOOL_CHECK.provider),
             int(self.ledger.get_meta("mail_last_uid") or 0), self.ledger.get_meta("mail_validity"),
             self.ledger.now().astimezone(ZoneInfo(self.tz)).date(), self._seen(),
-            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0))
+            int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0),
+            self.ledger.get_meta(signatures.META))
 
     def _seen(self) -> frozenset[str]:
         return frozenset(r["message_id"] for r in self.ledger.db.execute(
@@ -1131,12 +1135,12 @@ class MailDates:
             box.close()
 
     def _read(self, address, password, engine, left: float, last_uid, validity, today, seen,
-              stuck_uid=0, stuck_tries=0) -> Read:
+              stuck_uid=0, stuck_tries=0, signed: str | None = None) -> Read:
         """In a worker: mail and the engine both take time. It touches no ledger: what it did comes
         back, spend included, whatever went wrong. `left`: what this month's budget has when it starts."""
         self._left = left
         box = self.mailbox(address, password)
-        r = Read(validity or "", last_uid, [], [], [], 0, passed=[])
+        r = Read(validity or "", last_uid, [], [], [], 0, passed=[], signed=signatures.Signatures(signed, today))
         kinds, r.skip_problem = skip_file_check(self.data_dir)
         r.skipped_list = []
 
@@ -1165,6 +1169,9 @@ class MailDates:
                         r.more = True
                         break
                     found, (given, why, days) = [], self._gate(text_of, m, today)
+                    proven = m.proven == sender_of(m.sender) and self.school.lists(m)
+                    if proven and r.signed.knows(m):
+                        m.cut = False
                     if given and not why:
                         out = self._call(engine, user_content(m, today), r)
                         r.sent_to_engine += 1
@@ -1182,6 +1189,8 @@ class MailDates:
                             r.stuck_uid = m.uid
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
+                    elif proven:
+                        r.signed.learn(m)              # used first, learned after: signatures.py
                     if why:
                         r.unread += ({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
                                       "days": [d.isoformat() for d in days]},)
@@ -1515,6 +1524,8 @@ class MailDates:
             for when in r.script_failed:
                 self.ledger.set_meta("work_script_failed_at", iso(when), db)
             self.ledger.set_meta("mail_last_uid", str(r.last_uid), db)
+            if r.signed is not None and r.signed.learned:
+                self.ledger.set_meta(signatures.META, r.signed.text(), db)
             self._keep_invites(r.invites or [], db)
             if r.validity:
                 self.ledger.set_meta("mail_validity", r.validity, db)
