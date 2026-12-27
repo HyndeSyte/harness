@@ -16,7 +16,7 @@ export const INGEST_PLACEHOLDER = "ingest-hostname.invalid";
 // The only routes the Worker is bound to: the snapshot's two paths and the site's two answer posts
 // (/answers, /devices), outage count (/outages), alerts (/alerts) and sealed pages (/calendar, /mail) on the app hostname, and the whole ingest hostname (the Pi's GET /answers and
 // POST /answers/ack included).
-export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, ...Object.keys(ROADS).map((p) => `${app}${p}`), `${ingest}/*`];
+export const routesFor = (app: string, ingest: string) => [`${app}/snapshot`, `${app}/snapshot/digest`, `${app}/answers`, `${app}/devices`, `${app}/outages`, `${app}/alerts`, `${app}/alerts/shown`, ...Object.keys(ROADS).map((p) => `${app}${p}`), `${ingest}/*`];
 
 // What is wrong with a parsed config's routes and hostname settings for these two hostnames.
 export function routesProblems(config: Record<string, unknown>, app: string, ingest: string): string[] {
