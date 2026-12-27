@@ -48,7 +48,7 @@ function midnight(day: string, tz: string): number {
   return t - (wall(near, tz) - near);
 }
 export const plusDays = (day: string, n: number) => nameOf(utcOf(day) + n * 24 * HOUR);
-export const todayAt = (days: DaysAhead, now: Date) => nameOf(wall(now.getTime(), days.tz));
+export const todayAt = (days: Pick<DaysAhead, "tz">, now: Date) => nameOf(wall(now.getTime(), days.tz));
 // Whose clock the times are on, said when this device's isn't home's.
 export function awayLine(days: DaysAhead, now: Date): string | null {
   const h = Math.round((wall(now.getTime(), days.tz) - now.getTime()) / 60_000 + now.getTimezoneOffset()) / 60;
@@ -96,7 +96,7 @@ export function entries(days: DaysAhead): Entry[] {
 }
 
 // Which calendars were read whole and lately: as of now, or in an old copy (no `now`) as of when it was made.
-export type Read = Record<keyof DaysAhead["read"], boolean>;
+export type Read = Record<"me" | "family" | "work", boolean>; // his reminder settings (read.alerts) are no calendar
 export function readOf(days: DaysAhead, now: Date | null): Read {
   const ok = (at: string | null, hours: number) => !!at && (now?.getTime() ?? Date.parse(days.made)) - Date.parse(at) <= hours * HOUR;
   return { me: ok(days.read.me, 0.75), family: ok(days.read.family, 0.75), work: ok(days.read.work, 3) };
@@ -387,11 +387,13 @@ export function homeRow(c: Pick<Calendar, "state" | "days" | "reason" | "offline
 
 // --- what is missing --------------------------------------------------------------------------------------
 
+// Any sealed page's body: the mail he owes uses these three as his calendar does.
+type Made = Pick<DaysAhead, "made">;
 // A new parcel comes at least every 15 minutes; an hour without one means changes may be missing.
-export const late = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
+export const late = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > HOUR;
 // Past a day old it is an old copy, never the plan.
-export const stale = (days: DaysAhead, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
-export const aged = (days: DaysAhead, now: Date) => `${cap(asOf(days.made, now))}. ${stale(days, now) ? "It may be wrong about today." : "Changes since may be missing."}`;
+export const stale = (days: Made, now: Date) => now.getTime() - Date.parse(days.made) > 24 * HOUR;
+export const aged = (days: Made, now: Date) => `${cap(asOf(days.made, now))}. ${stale(days, now) ? "It may be wrong about today." : "Changes since may be missing."}`;
 
 // Why the newest isn't shown, and that it is tried again: never something for him to do.
 export const FAILED: Record<Exclude<Trouble, "signin">, string> = {
@@ -405,12 +407,12 @@ export const FAILED: Record<Exclude<Trouble, "signin">, string> = {
 };
 export const AGAIN = "It's tried again every few minutes.";
 
-export function calendarNotice(days: DaysAhead, reason: Trouble | null, offline: boolean, now: Date): { text: string; action: NoticeAction } | null {
+export function calendarNotice(days: Made, reason: Trouble | null, offline: boolean, now: Date, why = FAILED): { text: string; action: NoticeAction } | null {
   if (!reason && !offline && !late(days, now)) return null;
   const when = madeWhen(days.made, now).replace(/^(at|on) /, "");
   const of = `This is from ${when}${stale(days, now) ? ", so it may be wrong about today" : late(days, now) ? ", and changes since may be missing" : ""}.`;
   if (reason === "signin") return { text: `Your sign-in ran out. ${of}`, action: "signin" };
-  return { text: `${offline ? FAILED.offline : reason ? FAILED[reason] : "No update has come for a while."} ${of} ${AGAIN}`, action: "retry" };
+  return { text: `${offline ? FAILED.offline : reason ? why[reason] : "No update has come for a while."} ${of} ${AGAIN}`, action: "retry" };
 }
 
 // The calendars that weren't, by the same rule.

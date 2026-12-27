@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.35.28
+
+- **Groundwork for calendar reminders on your phone. Nothing sends yet**, and you will see no difference. This settles the rules that home, your site and your phone will all go by.
+- **When a reminder will come:** your own minutes before you have to leave, or before the event starts if there is no drive. If the event or its drive moves, you get one for the new time.
+- **How long it is still worth sending:** until the event starts. After that it won't come.
+- **What off will mean:** reminders count as off only once your site has said so, never by a guess.
+
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
+
 ## 0.35.26
 
 - **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.
