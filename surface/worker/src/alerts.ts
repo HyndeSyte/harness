@@ -67,10 +67,10 @@ export async function pushKey(setting: string | undefined): Promise<PushKey | nu
 
 // Who is sending, signed (RFC 8292). One is kept per push service and used for 12 hours: Apple asks for no more
 // than one new one an hour.
-interface Token { pub: string; until: number; jwt: string }
+export interface Token { pub: string; until: number; jwt: string }
 const TOKEN_MS = 12 * 60 * 60_000;
 // `sub` is the site's plain https origin, no slash or space around it: Apple refuses one that isn't a URL or mailto:.
-async function tokenFor(origin: string, key: PushKey, site: string, now: number): Promise<Token> {
+export async function tokenFor(origin: string, key: PushKey, site: string, now: number): Promise<Token> {
   const part = (v: unknown) => b64(new TextEncoder().encode(JSON.stringify(v)));
   const until = now + TOKEN_MS;
   const body = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud: origin, exp: Math.floor(until / 1000) + 3600, sub: new URL(site.trim()).origin })}`;
@@ -107,7 +107,7 @@ const above = (a: string, b: string) => BigInt(a) > BigInt(b);
 // (`pub`) those before it are nobody's, and each device gives a new one the next time he opens the site there.
 // `had`: how many were on when the key went and their addresses with it.
 interface Devices { pub?: string; on: Record<string, string>; had?: number }
-const devicesOf = async (s: DOStorage, pub: string | undefined) => {
+export const devicesOf = async (s: DOStorage, pub: string | undefined) => {
   const held = (await s.get(DEVICES)) as Devices | undefined;
   return held?.pub === pub ? (held?.on ?? {}) : {};
 };
@@ -186,6 +186,19 @@ export async function lastAlert(storage: DOStorage, pub: string | undefined, now
   const bad = on.filter((d) => !url || d === url).flatMap((d) => s?.bad?.[d] ?? []);
   const stopped = Object.fromEntries(Object.entries(s?.stopped ?? {}).filter(([, at]) => now - Date.parse(at) < STOPPED_MS));
   return { last: s?.sent ?? [], devices: on.length, had, failed: bad.sort((a, b) => (a.at < b.at ? 1 : -1))[0] ?? null, stopped };
+}
+
+// Devices whose push service said, to a push that wasn't a question's (./remind.ts), that the address is no more:
+// off the list, and named as stopped the way sendAlerts names its own.
+export async function goneDevices(storage: DOStorage, pub: string, gone: readonly string[], at: string): Promise<void> {
+  const on = await devicesOf(storage, pub);
+  const ended = gone.flatMap((d) => on[d] ?? []);
+  for (const d of gone) delete on[d];
+  await storage.put(DEVICES, { pub, on } satisfies Devices);
+  const s = await stateOf(storage);
+  if (!s) return;
+  for (const n of ended) if (!Object.values(on).includes(n)) s.stopped = { ...s.stopped, [n]: at };
+  await storage.put(STATE, s);
 }
 
 // --- sending -------------------------------------------------------------------------------------------

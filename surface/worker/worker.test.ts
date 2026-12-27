@@ -2366,7 +2366,7 @@ describe("round 2 of pull request 109, item 2: each hostname's table of method a
   test("the table is exactly the owner's routes on the app hostname and the exporter's on the ingest hostname, each sealed page (ROADS) on both", () => {
     expect(ROUTES).toEqual({
       app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/calendar": ["GET"], "/mail": ["GET"] },
-      ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/mail": ["PUT"] },
+      ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/calendar/moments": ["PUT"], "/mail": ["PUT"] },
     });
   });
 

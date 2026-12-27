@@ -49,21 +49,21 @@ test("every route in the table is somebody's: each method and path pair that isn
         walked.push(`${role} ${method} ${path}: ${who}`);
         expect([role, method, path, who]).toEqual([role, method, path, role === "ingest" ? "link" : "owner"]);
       }
-  expect(walked.length).toBe(12);
+  expect(walked.length).toBe(13);
 });
 
-test("every route: an upload is only on the link's hostname, only the snapshot's or a sealed page's, and every sealed page has exactly its pair", () => {
+test("every route: an upload is only on the link's hostname, only the snapshot's, the reminder minutes' or a sealed page's, and every sealed page has exactly its pair", () => {
   const puts = Object.entries(ROUTES).flatMap(([role, table]) => Object.entries(table).filter(([, methods]) => methods.includes("PUT")).map(([path]) => `${role} ${path}`));
-  expect(puts.sort()).toEqual(["ingest /snapshot", ...Object.keys(ROADS).map((p) => `ingest ${p}`)].sort());
+  expect(puts.sort()).toEqual(["ingest /snapshot", "ingest /calendar/moments", ...Object.keys(ROADS).map((p) => `ingest ${p}`)].sort());
   for (const path of Object.keys(ROADS)) expect([path, roadRouteProblem(path), ROUTES.app[path], ROUTES.ingest[path]]).toEqual([path, null, ["GET"], ["PUT"]]);
   const paths = [...new Set(Object.values(ROUTES).flatMap((t) => Object.keys(t)))];
   expect(paths.filter((p) => !roadRouteProblem(p)).sort()).toEqual(Object.keys(ROADS).sort());
   // A page listed on a path another route has, or with no route of its own, stops the Worker from loading.
-  for (const p of ["/snapshot", "/snapshot/digest", "/answers", "/answers/ack", "/devices", "/outages", "/alerts", "/other"]) expect(roadRouteProblem(p)).toBe(`${p} is not a sealed page's route`);
+  for (const p of ["/snapshot", "/snapshot/digest", "/answers", "/answers/ack", "/devices", "/outages", "/alerts", "/calendar/moments", "/other"]) expect(roadRouteProblem(p)).toBe(`${p} is not a sealed page's route`);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET"] }, ingest: { "/other": ["PUT"] } })).toBeNull();
   // Nor a path the store itself is asked on, even with a page's pair of routes.
   for (const p of STORE_PATHS) expect(roadRouteProblem(p, { app: { [p]: ["GET"] }, ingest: { [p]: ["PUT"] } })).toBe(`${p} is not a sealed page's route`);
-  expect(STORE_PATHS).toEqual(["/latest", "/answers", "/alerts"]);
+  expect(STORE_PATHS).toEqual(["/latest", "/answers", "/alerts", "/remind"]);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET", "DELETE"] }, ingest: { "/other": ["PUT"] } })).not.toBeNull();
 });
 

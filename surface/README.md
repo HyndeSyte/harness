@@ -1227,6 +1227,48 @@ site shows a view newer than that, and only then roll anything back. The older W
 would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
 
+### Reminders: the Worker's part
+
+A reminder he set on an event in his own calendar reaches his phone as the same empty push a question brings; the
+phone finds the words in its own sealed copy of the calendar. All the Worker is ever handed is **minutes, in pairs**
+(`shared/moments.ts`): when to alert, and when the event starts. No name, place, calendar, kind or time zone, and
+`momentsProblem` refuses a list with any other field. The second minute is there so a reminder is given up once
+its event has begun: the push service is told to hold it no longer than that, and no try is made after it (an alert
+set for the start itself has 7 minutes more).
+`worker/src/remind.ts`; made-up lists both halves test against are in `shared/__tests__/moments-vectors.json`.
+
+- **One setting, `REMIND_HOLD`, blank as it ships.** Blank: a list is asked what is due and then dropped, and Cain's link
+  sends it again each minute while a reminder waits, so reminders come only while home is up. `"on"`: the list (at most
+  400 pairs, 7 days ahead) is kept, replaced by each upload, and reminders still come while home is down. Turned back to
+  blank, the next upload deletes what was kept.
+- **What is kept either way** (`Held`): the store's own random id, the last list's number, whether reminders are on, and
+  the pairs that fired or were counted in a dry run, each for two days.
+- **Which list counts.** A list names the store it is for and has a number, off included. One for another store, or whose
+  number isn't past the last one taken, is refused (409; off wins a tie), so a list replayed or held back can't bring back
+  alerts he turned off, not even at a store that was emptied. No clock has a say, and no signing key is remembered: a
+  leaked one is retired in `public-keys.txt`. At the highest number there is, only off gets through; no clock gives such a
+  number, and the remedy is to empty the store.
+- **A pair fires once**, when its minute comes by the store's own clock, whatever lists bring it, and is written down
+  before its push goes. It may come late, however long, while its event has not begun (an event moved at the last
+  moment, a site that was away, or reminders just turned on: then those of the day whose minute is past, in one push). One set for the start itself may go until 7 minutes after it. Two pairs due together are
+  one push. One that the next list leaves out isn't tried again. One counted dry still goes if reminders are turned on in
+  its window.
+- **No quiet hours**: he chose the minute himself. A send that fails is tried again 1 and 5 minutes later, to the
+  devices that missed it only, not once the event has begun. `"state":"dry"` counts what would be sent and sends nothing; `"off"` empties the list
+  and ends every try.
+- **One alarm.** The store object has a single alarm, which questions and reminders share: each sets down when it
+  next wants waking, the alarm is the sooner, and a run does only what is due.
+- **The log holds counts and status numbers**, as for questions: never a minute, an address or a device.
+
+**The route.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher
+header: `{"list":{"v":1,"store","n","state","moments":[[at,start],...]},"key_id","sig"}`, up to 16 KB, signed by the
+snapshot's key over `heycain-moments-upload v1\n` and the canonical `{key_id, list}` (so neither a snapshot's nor the
+calendar parcel's signature passes for it). Every list is answered with
+`{"store","n","state","now","holds","fired"}`: the store's id, the number it holds, whether reminders are on there, its
+clock, whether it keeps lists, and the pairs that fired and are still of use. The house calls them off only by that
+`"state"`, since a store that keeps a list goes on by it while the house can't reach it. 200: taken. 409, with `"error"`: for another store, or not newer. 400, with
+`"error"`: wrong by itself.
+
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1581,7 +1623,7 @@ a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every oth
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
 `/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar` and PUT `/mail`. Any other path is 404 and any other method 405
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments` and PUT `/mail`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -2034,6 +2076,8 @@ repository or GitHub.
   (Outages, above). Without it the answer is `off`.
 - `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
   above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+- `REMIND_HOLD` (variable, in `wrangler.toml`, blank): `on` keeps the whole list of reminder minutes at Cloudflare
+  (Reminders: the Worker's part, above). Anything else keeps no list.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the

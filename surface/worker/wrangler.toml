@@ -55,6 +55,9 @@ STORE_NAME = "latest"
 # them back through the API.
 APP_ORIGIN = "https://app-hostname.invalid"
 INGEST_HOSTNAME = "ingest-hostname.invalid"
+# Reminders (src/remind.ts). "on": the list of reminder minutes, minutes and nothing else, is kept at Cloudflare, so
+# reminders still come while home is down. Blank, as here: no list is kept, and they come only while home is up.
+REMIND_HOLD = ""
 # SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
 # app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 

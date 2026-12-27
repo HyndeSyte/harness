@@ -23,6 +23,8 @@ import { DEVICE_HEADER, type Names, NOT_A_DEVICE, type Sealed } from "../../shar
 import { isDeviceId } from "../../shared/v6";
 import { parcelFetch, readUpload, ROADS } from "./calendar";
 import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
+import { MOMENTS_BYTES_MAX, MOMENTS_PATH } from "../../shared/moments";
+import { dryLine, readMoments, remindAt, sendReminders, takeList } from "./remind";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -419,16 +421,62 @@ async function notePage(storage: DOStorage, reads: number, version: number): Pro
 // The Durable Object class (wrangler.toml binds it as STORE). Reached only through the Worker, which
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
 // and writes, DELETE resets, and POST /answers/... runs the answer queue (queueFetch).
+const QUESTIONS_AT = "alerts:at";
 export class SnapshotStore {
   constructor(
     private state: DOState,
     private env: Partial<Env> = {},
     private deps: Deps = { fetch: (u, init) => fetch(u, init), now: () => Date.now() },
   ) {}
-  // Set by an upload that brought a new question (./alerts.ts).
+  // The object has one alarm, and two things want it: questions (./alerts.ts) and reminders (./remind.ts). Each says
+  // when it next wants waking; the alarm is set for the sooner (wake), and a run does only what is due, so neither
+  // brings the other's next try forward. What alerts.ts is handed sets its time down here in place of the alarm.
+  private asks: DOState = {
+    blockConcurrencyWhile: (f) => this.state.blockConcurrencyWhile(f),
+    storage: {
+      get: (k) => this.state.storage.get(k),
+      put: (k, v) => this.state.storage.put(k, v),
+      delete: (k) => this.state.storage.delete(k),
+      setAlarm: async (at) => {
+        // A store that can't write it down still rings: the alarm is then the questions' own, as it was before.
+        const kept = await this.state.storage.put(QUESTIONS_AT, at).then(() => true, () => false);
+        await (kept ? this.wake() : this.state.storage.setAlarm?.(at));
+      },
+    },
+  };
+  private async wake(): Promise<void> {
+    const { storage } = this.state;
+    const at = [await storage.get(QUESTIONS_AT), await remindAt(storage, this.deps.now())].filter((n) => typeof n === "number");
+    if (at.length) await storage.setAlarm?.(Math.min(...at));
+  }
   async alarm(): Promise<void> {
     const { fetch, now, log = console.error } = this.deps;
-    await sendAlerts(this.state, await pushKey(this.env.PUSH_KEY), this.env.APP_ORIGIN ?? "", () => this.unanswered(), { fetch, now, log });
+    const { storage } = this.state;
+    const key = await pushKey(this.env.PUSH_KEY);
+    const site = this.env.APP_ORIGIN ?? "";
+    // With no time set down (an alarm from before reminders, or a run that threw) questions are looked at too.
+    const at = await storage.get(QUESTIONS_AT);
+    if (!(typeof at === "number" && at > now())) {
+      await storage.delete(QUESTIONS_AT);
+      await sendAlerts(this.asks, key, site, () => this.unanswered(), { fetch, now, log });
+    }
+    await sendReminders(this.state, key, site, { fetch, now, log });
+    await this.wake();
+  }
+  private async forget(): Promise<void> {
+    await forget(this.state.storage);
+    await this.state.storage.delete(QUESTIONS_AT);
+  }
+  // The link's verified list (./remind.ts): taken or refused by what is held, and answered; the alarm does the sending.
+  private async remind(request: Request): Promise<Response> {
+    try {
+      const r = await takeList(this.state, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", this.deps.now);
+      if (r.counted) (this.deps.log ?? console.error)(dryLine(r.counted));
+      await this.wake();
+      return Response.json(r);
+    } catch {
+      return Response.json({ result: "failed" });
+    }
   }
   // The questions still waiting on him: those in the held snapshot, less any whose answer from the site is on its way.
   private async unanswered(): Promise<string[]> {
@@ -449,6 +497,7 @@ export class SnapshotStore {
     const path = new URL(request.url).pathname;
     if (Object.hasOwn(ROADS, path)) return parcelFetch(ROADS[path], this.state, request);
     if (path === "/alerts") return this.alerts(request);
+    if (path === "/remind") return this.remind(request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -476,8 +525,7 @@ export class SnapshotStore {
         return Response.json({ result: "failed" });
       const next = c.candidate;
       const note = async (before?: Stored) => {
-        const { storage } = this.state;
-        await (this.env.PUSH_KEY ? noteQuestions(storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : forget(storage));
+        await (this.env.PUSH_KEY ? noteQuestions(this.asks.storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : this.forget());
       };
       return Response.json(await compareAndWrite(this.state, next, active, note));
     }
@@ -542,6 +590,9 @@ export interface Env {
   OUTAGES_READ_KEY?: string;
   // The key alerts are sent with (./alerts.ts). Optional: alerts aren't set up without it. A secret.
   PUSH_KEY?: string;
+  // "on": the whole list of reminder minutes is kept here, so reminders still come while home is down (./remind.ts).
+  // Anything else, as it ships: no list is kept, and reminders come only while home is up.
+  REMIND_HOLD?: string;
 }
 
 export interface Deps {
@@ -804,7 +855,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
   app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/calendar": ["GET"], "/mail": ["GET"] },
-  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/mail": ["PUT"] },
+  ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], [MOMENTS_PATH]: ["PUT"], "/mail": ["PUT"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
 // 404 or 405.
@@ -816,8 +867,8 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
   return null;
 }
 // A sealed page's path is nothing else's: the site reads it, the link uploads it, no other route has that pair, and it
-// is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, the answer queue's and the alerts').
-export const STORE_PATHS = ["/latest", "/answers", "/alerts"];
+// is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, the answer queue's, the alerts' and the reminders').
+export const STORE_PATHS = ["/latest", "/answers", "/alerts", "/remind"];
 export const roadRouteProblem = (path: string, routes = ROUTES) =>
   !STORE_PATHS.includes(path) && routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`;
 for (const path of Object.keys(ROADS)) {
@@ -976,13 +1027,14 @@ export type DataRoute =
   | "GET /outages"
   | "GET /alerts"
   | "POST /alerts"
+  | "PUT /calendar/moments"
   | "GET /answers"
   | "POST /answers/ack"
   | { method: "GET" | "PUT"; road: Names };
 export function routeAllows(route: DataRoute, request: Request, who: Identity, env: Env, nowMs: number): boolean {
   // A sealed page, and only one in ROADS: the link uploads it, the owner reads it.
   if (typeof route === "object") return ROADS[route.road.path] === route.road && (route.method === "PUT" ? isPublisher(request, who, env, nowMs) : isOwner(who, env));
-  if (route === "PUT /snapshot" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
+  if (route === "PUT /snapshot" || route === "PUT /calendar/moments" || route === "GET /answers" || route === "POST /answers/ack") return isPublisher(request, who, env, nowMs);
   // The digest: the owner on the app hostname, the exporter on the ingest hostname.
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
@@ -1277,6 +1329,23 @@ async function ownerAsk(name: "alerts", request: Request, env: Env, deps: Deps):
   return { body: (bytes && parseJson(bytes)?.value) ?? undefined };
 }
 
+// Reminders (./remind.ts). PUT /calendar/moments (ingest hostname, the exporter's service token and publisher header):
+// the link's signed list of minutes, answered with the contract's Answer.
+async function putMoments(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const who = await accessClaims(request, env, deps);
+  if (typeof who === "string") return json(403, { error: who });
+  if (!routeAllows("PUT /calendar/moments", request, who, env, deps.now())) return json(403, { error: "only the exporter's service token, with the publisher header, may upload" });
+  const bytes = await readCapped(request, MOMENTS_BYTES_MAX);
+  if (!bytes) return json(413, { error: "too large" });
+  const parsed = parseJson(bytes);
+  if (!parsed) return json(400, { error: "not JSON" });
+  const sent = await readMoments(parsed.value, (await keyList(env.SNAPSHOT_PUBLIC_KEYS || "")) ?? [], SIGNATURE_REFUSED);
+  if ("error" in sent) return json(sent.status, { error: sent.error });
+  const r = await askStore(env, new Request("https://store/remind", { method: "POST", body: JSON.stringify(sent) }));
+  if (typeof r?.status !== "number") throw new Unavailable("the list could not be taken");
+  return json(r.status, r.answer);
+}
+
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
 // An answer is kept in memory 5 minutes, an unknown one 1, so the app's looks don't each ask the service.
 export const OUTAGES_API = "https://healthchecks.io/api/v3/checks/";
@@ -1377,6 +1446,7 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
         if (Object.hasOwn(ROADS, url.pathname)) return await (role === "app" ? getParcel : putParcel)(ROADS[url.pathname], request, env, deps);
         if (url.pathname === "/alerts") return await alerts(request, env, deps);
+        if (url.pathname === MOMENTS_PATH) return await putMoments(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });

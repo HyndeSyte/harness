@@ -11,6 +11,7 @@ import { sign } from "node:crypto";
 import { Miniflare } from "miniflare";
 import { buildSnapshot, buildSnapshotV3, makeKeyPair, makePolicy, privateKey, signSnapshot } from "../../export/lib";
 import { canonical, signedBytes, toBase64 } from "../../shared/canonical";
+import { minuteOf, type Moment, type Moments, momentsBytes } from "../../shared/moments";
 import { snapshotId } from "../../shared/snapshot";
 import { DOWNGRADE_V6, REVISION_REQUIRED, SAME_REVISION, SAME_REVISION_TIME, SIGNATURE_REFUSED } from "../src/worker";
 import { keysLine, keysOfFile } from "../../check-keys";
@@ -621,6 +622,31 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     expect((await dispatch(OUTAGES)).status).toBe(403);
     const res = await dispatch(OUTAGES, { headers: { "cf-access-jwt-assertion": await jwt({ email: OWNER }) } });
     expect([res.status, res.headers.get("cache-control"), await bodyOf(res)]).toEqual([200, "private, no-store", { v: 1, state: "off" }]);
+  });
+
+  test("reminders: the link's list on the ingest hostname, once, and none from before it", async () => {
+    const MOMENTS = "https://ingest.example.com/calendar/moments";
+    const link = async () => ({ "cf-access-jwt-assertion": await jwt({ common_name: CLIENT_ID }), "x-surface-publisher": PUBLISHER });
+    const m = minuteOf(Date.now());
+    let n = Date.now(), store = "";
+    const signed = (state: Moments["state"], moments: Moment[]) => {
+      const list: Moments = { v: 1, store, n: ++n, state, moments };
+      const key_id = keys.publicEntry.split(":")[0];
+      return JSON.stringify({ list, key_id, sig: toBase64(new Uint8Array(sign(null, momentsBytes(list, key_id), privateKey(keys.privatePem)))) });
+    };
+    const up = async (body: string, url = MOMENTS) => dispatch(url, { method: "PUT", body, headers: await link() });
+    const first = await up(signed("on", []));
+    store = String((await bodyOf(first)).store);
+    expect([first.status, store.length]).toEqual([409, 36]);
+    const taken = await up(signed("on", [[m + 5, m + 35]]));
+    expect([taken.status, await bodyOf(taken)]).toEqual([200, { store, n, state: "on", now: expect.any(Number), holds: false, fired: [] }]);
+    // One due now: no device has alerts on here, so none is pushed to, and nothing goes out.
+    const now = signed("on", [[m, m + 30]]);
+    expect((await bodyOf(await up(now))).fired).toEqual([[m, m + 30]]);
+    const again = await up(now);
+    expect([again.status, (await bodyOf(again)).error]).toEqual([409, "n: not after the last one taken"]);
+    expect((await up(signed("on", [[m + 5, m + 35]]), "https://surface.example.com/calendar/moments")).status).toBe(404);
+    expect((await up(signed("on", [[m + 5, m + 35]]).replace(String(m + 35), String(m + 36)))).status).toBe(403);
   });
 
   test("site answers: queued from the app hostname, read and acked from the ingest hostname, kept across a restart", async () => {
