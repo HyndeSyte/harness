@@ -3,5 +3,5 @@ configuration:
     name: Reminders on your phone (site_reminders)
     description: >-
       off, or dry: Cain's App counts the reminders it would send, and sends none. In a dry run the minutes they are due
-      go to your site at Cloudflare, with no names or places. Turning them on comes later. Your choice counts once the App
-      has restarted: press Restart when Home Assistant asks after you save. Until then a dry run keeps sending its minutes.
+      go to your site at Cloudflare, with no names or places. Turning them on comes later. Saving keeps your
+      choice, and it counts once you restart this App; until then a dry run goes on.

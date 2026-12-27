@@ -4,29 +4,31 @@
 // the Pi's own.
 //
 // The switch is the App's site_reminders option: off (as it ships) or dry (the site gets the minutes and sends no
-// reminder; here they are counted). `on` isn't there yet, nor what only it needs. A choice counts from the App's next
-// start: only then does Home Assistant write the options file. It is read each turn all the same. The last choice read
-// stands while it can't be; before the first the switch is neither, and nothing goes. One word is on disk
-// (reminders-told), what the site last said of the switch, kept by moments.ts's LinkStep, which every list goes through.
+// reminder; here they are counted). `on` isn't there yet, nor what only it needs. It is read each turn, and while it can't
+// be, or has another value, his choice isn't known and nothing goes. Home Assistant writes the file only when the App
+// starts, so a new choice counts from then. One word is on disk (reminders-told), what the site last said of the switch,
+// kept by moments.ts's LinkStep, which every list goes through. No word: no list ever went from here.
 // One clock says how long what should have gone hasn't, whatever the reason: after LATE_MS Cain gets a line.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
 import type { DayEvent, DaysAhead } from "../surface/shared/calendar";
 import { type Due, dueOf } from "../surface/shared/due";
-import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf } from "../surface/shared/moments";
+import { AGAIN_MIN, dueNow, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf } from "../surface/shared/moments";
 import { type SignedMoments, siteNow, skewed, type State, stuck, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import type { Signer } from "./calendar";
 import type { Tokens } from "./site";
 
-// Of the App's options as read; null: they couldn't be. Options without this one, or with a word it doesn't have, say off.
-export const reminderState = (options: unknown): State | null => (!isPlainObject(options) ? null : options.site_reminders === "dry" ? "dry" : "off");
+// Of the App's options as read; null: his choice isn't known. Options without this one say off.
+export const reminderState = (options: unknown): State | null =>
+  !isPlainObject(options) ? null : options.site_reminders === undefined ? "off" : (["off", "dry"] as const).find((s) => s === options.site_reminders) ?? null;
 export const TICK_MS = 5_000;
 const MIN = 60_000, WAIT_MS = 15_000, RETRY_MS = 15_000, RETRY_MAX_MS = 5 * MIN;
 const ANEW_MAX = 4; // lists in one turn
 export const NONE_MS = 30 * MIN; // with no reminder settings: twice as long as the calendar App takes to send its days
 export const LATE_MS = 10 * MIN;
+export const LINES_MAX = 50; // that wait for Cain; past it the oldest is dropped
 
 export interface RemindersDeps {
   host: string;
@@ -36,13 +38,13 @@ export interface RemindersDeps {
   fetch: typeof fetch;
   tokens: () => Tokens | null;
   signer: () => Signer | null;
-  state: () => State | null;                       // null: the options can't be read now
+  state: () => State | null;                       // null: not known now
   log: (line: string) => void;
-  health: (line: string) => void;                  // a line for Cain; one that throws is said again
+  health: (line: string) => void;                  // a line for Cain; one that throws goes again
 }
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.';
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
-export const NO_OPTIONS = "the App's options can't be read, so his choice isn't known";
+export const NO_OPTIONS = "his choice can't be read in the App's options";
 export const NO_WORD = "the word in the App's folder can't be read or written";
 export const lateLine = (why: string) => `His reminders and his site haven't been in step for 10 minutes (${why}). The site goes on by what it has, and the link keeps trying. ${LOG}`;
 export const STEP_LINE = "His reminders and his site are in step again.";
@@ -58,22 +60,22 @@ export class Reminders {
   private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read in this run
   private lacks = false;                           // the days came without them
   private run: LinkStep | null = null;
-  private state: State | null = null;              // the last choice read
+  private state: State | null = null;              // the last choice known, only to see that it changed
   private fresh = true;                            // a list is to go: new days, or none sent yet
   private tried = 0;                               // when the last one went, by the steady clock
   private fails = 0;                               // tries since the site last took one
   private why: string | null = null;               // why the last wasn't taken
-  private refused = false;                         // for what it is: another at once would be refused too
   private since: number | null = null;             // the one clock: since when what should be there isn't
-  private owed = false;                            // Cain was told, and not yet that it goes again
   private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
   private over = new Set<string>();                // in a dry run: the pairs counted, or from before it
   private count = 0;
   private day = "";
-  private open = new Map<string, boolean>();       // what is wrong now; true once Cain was told
+  private wrong = new Set<string>();               // what is wrong now
+  private lines: string[] = [];                    // for Cain, in order; each stays until it went
   private busy: Promise<void> | null = null;
-  constructor(private d: RemindersDeps) { this.began = d.steady(); }
+  private file: string;
+  constructor(private d: RemindersDeps) { this.began = d.steady(); this.file = join(d.dir, "reminders-told"); }
   private log(line: string) { this.d.log(`[cain] link: reminders: ${line}`); }
 
   // The days the calendar's own upload took; never throws. Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
@@ -82,79 +84,79 @@ export class Reminders {
       const lacks = days.read.alerts == null, minutes = lacks ? this.minutes : new Map(days.events.map((e) => [e.k, e.a]));
       if (!minutes) return;
       this.due = dueOf(lacks ? days.events.map((e) => ({ ...e, a: minutes.get(e.k) })) : days.events);
-      Object.assign(this, { minutes, lacks, tz: days.tz });
-      if (this.state !== "off") this.fresh = true;
+      Object.assign(this, { minutes, lacks, tz: days.tz, fresh: true });
     });
     void this.tick();
   }
   idle = async () => { await this.busy; };
   // Every few seconds. Never two at once, never throws.
   tick(): Promise<void> {
-    this.busy ??= this.turn().then(() => { this.open.delete("turn"); }, () => this.own("turn")).finally(() => { this.busy = null; });
+    this.busy ??= this.turn().then(() => this.is("turn", false), () => this.is("turn", true, OWN_LINE("turn"))).finally(() => { this.tell(); this.busy = null; });
     return this.busy;
   }
   private async turn(): Promise<void> {
-    const state = this.d.state() ?? this.state;
-    if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0, why: null });
+    const state = this.d.state(); let why: string | null = NO_OPTIONS;
     if (state) {
-      this.run ??= new LinkStep(this.disk, state, this.d.steady());
-      this.run.turn(state, this.d.steady());       // a file that can be read again is read
-      this.part("the day's count", () => this.daily(state, this.run!));
-      try { await this.list(state, this.run); } catch { this.failed("an error of its own"); }
+      if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0 });
+      const run = (this.run ??= new LinkStep(this.disk, state, this.d.steady()));
+      run.turn(state, this.d.steady());            // a file that can be read again is read
+      this.part("the day's count", () => this.daily(state, run));
+      try { await this.list(state, run); } catch { this.failed("an error of its own"); }
+      why = this.why ?? (run.kept ? null : NO_WORD);
     }
-    const t = this.d.steady(), dry = state === "dry", why = !state ? NO_OPTIONS : this.why ?? (this.run!.kept ? null : NO_WORD);
-    this.part("its clock", () => {
-      if (!why) this.since = null;
-      else if (this.since === null) { this.since = t; this.open.delete("late"); }
-      if (why && t - this.since! >= LATE_MS) { this.say("late", true, lateLine(why)); this.owed = true; }
-      // With no settings yet nothing is to go, so nothing has gone again either.
-      if (!why && this.owed && !(dry && !this.minutes)) { this.d.health(STEP_LINE); this.owed = false; }
-    });
-    this.part("the settings", () => this.say("none", dry && !this.minutes && t - this.began >= NONE_MS, NONE_LINE));
-    this.part("the minutes", () => this.say("lacks", dry && this.lacks, MINUTES_LINE));
-    this.part("home's clock", () => this.say("skew", this.skew, CLOCK_LINE));
+    const t = this.d.steady(), bare = state === "dry" && !this.minutes;
+    // With no settings yet nothing is to go, which neither starts the clock nor stops it.
+    if (why) this.since ??= t; else if (!bare) this.since = null;
+    if (why || !bare) this.is("late", !!why && t - this.since! >= LATE_MS, lateLine(why ?? ""), STEP_LINE);
+    if (state) {
+      this.is("none", bare && t - this.began >= NONE_MS, NONE_LINE);
+      this.is("lacks", state === "dry" && this.lacks, MINUTES_LINE);
+    }
+    this.is("skew", this.skew, CLOCK_LINE);
   }
-  // Each on its own: none that throws stops another. Cain hears once each time one begins to.
   private part(name: string, f: () => void): void {
-    try { f(); this.open.delete(name); } catch { this.own(name); }
+    try { f(); this.is(name, false); } catch { this.is(name, true, OWN_LINE(name)); }
   }
-  private own(name: string): void {
-    try { this.say(name, true, OWN_LINE(name)); } catch { /* the log has it, and it is said again */ }
+  // A line for Cain each time something begins to be wrong, and of some when it ends.
+  private is(what: string, now: boolean, begins = "", ends = ""): void {
+    if (now === this.wrong.has(what)) return;
+    if (now) this.wrong.add(what); else this.wrong.delete(what);
+    const line = now ? begins : ends;
+    if (line) { this.log(line.replace(` ${LOG}`, "")); this.lines = [...this.lines, line].slice(-LINES_MAX); }
   }
-  // A line for Cain, once each time `is` begins; told when health() has come back.
-  private say(what: string, is: boolean, line: string): void {
-    if (!is) { this.open.delete(what); return; }
-    if (!this.open.has(what)) { this.open.set(what, false); this.log(line.replace(` ${LOG}`, "")); }
-    if (this.open.get(what)) return;
-    this.d.health(line); this.open.set(what, true);
+  private tell(): void {
+    try { while (this.lines.length) { this.d.health(this.lines[0]); this.lines.shift(); } } catch { /* it stays the first */ }
   }
-  private get disk(): WordDisk {
-    const file = join(this.d.dir, "reminders-told");
-    const read = () => { try { return readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw e; } };
-    return { read, write: (word) => writeSynced(file, word) };
+  // The word on disk. Only a file that isn't there is none: any other failure throws, and says nothing of what is there.
+  private disk: WordDisk = {
+    read: () => { try { return readFileSync(this.file, "utf8"); } catch (e) { if ((e as { code?: string }).code === "ENOENT") return null; throw e; } },
+    write: (word) => writeSynced(this.file, word),
+  };
+  private none(): boolean { try { return this.disk.read() === null; } catch { return false; } }
+  // Before the first list from here: LinkStep takes no word for "-", so an off wouldn't know there is one to end.
+  private marked(): boolean {
+    try { if (this.none()) this.disk.write("-"); return true; } catch { return false; }
   }
 
-  // Sends what is true now when something changed or an hour went by. One that wasn't taken is followed by another at the
-  // next tick, then after 15 seconds and slower, to each 5 minutes. No dry list goes until this run has read his reminder
-  // settings: it would empty the site's. Off always may.
+  // Sends what is true now when something changed or, in a dry run, an hour went by. One that wasn't taken is followed by
+  // another at the next tick, then after 15 seconds and slower, to each 5 minutes. No dry list goes until this run has read
+  // his reminder settings: it would empty the site's. Off goes only when there is a list to end, or the word can't say so.
   private async list(state: State, step: LinkStep): Promise<void> {
+    if (state === "off" && (step.known.word === "off" || this.none())) { this.why = null; return; }
     if (state !== "off" && !this.minutes) return;
-    const again = this.refused || !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), RETRY_MAX_MS);
-    // New days don't hurry a site that doesn't answer; one that refused the last list has them at once.
-    if (!(this.fresh && (!this.fails || this.refused)) && this.d.steady() - this.tried < again) return;
+    const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), RETRY_MAX_MS);
+    // New days don't hurry a site that didn't take the last.
+    if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again) return;
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady();
-      const signer = this.d.signer(), sent = signer && step.next(this.due, this.d.steady());
+      const signer = this.d.signer(), sent = signer && this.marked() && step.next(this.due, this.d.steady());
       const r = !signer ? "the signing key can't be read" : !sent ? NO_WORD : await this.put(sent, signer);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.
       const own = [200, 400, 409].includes(status), other = own && (body?.v ?? 1) !== 1;
       const a = sent && own && !other && isAnswer(body) && step.answered(sent, body, this.d.steady()) ? body : null;
       if (a) this.skew = skewed(a, this.d.now());
-      // Off, and a site from before reminders has none to end: its Worker's "not found", exactly that, is taken for done
-      // unless something here says they may be on there. It is the one reply read that isn't the contract's own.
-      const none = state === "off" && status === 404 && hears(state, step.known) === "cain" && JSON.stringify(body) === '{"error":"not found"}';
-      if (none || (a && !a.error && step.known.word === state)) {
+      if (a && !a.error && step.known.word === state) {
         if (this.why) this.log("it goes again");
         this.why = null; this.fails = 0;
         return;
@@ -162,15 +164,14 @@ export class Reminders {
       // It was for another store, or not newer: another goes at once, with what is true by then, but only so many.
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
-      if (anew && !this.fails) this.fails = 1;     // it had its second try
       this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
-        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`, full || (!!a && status === 400));
+        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`);
       return;
     }
   }
-  private failed(why: string, refused = false): void {
+  private failed(why: string): void {
     if (why !== this.why) this.log(`the list wasn't taken (${why}); trying again`);
-    this.why = why; this.refused = refused; this.fails++;
+    this.why = why; this.fails++;
   }
 
   // In a dry run: how many would have gone, one line for each day that had any. By the site's clock, so from its first
