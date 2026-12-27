@@ -10,10 +10,11 @@ export type ReviewRound = "first" | "later" | "cut" | "consequential" | "selftes
 // seats of a brief that names none; one that names its seats keeps them.
 export type Runs = "yes" | "facts" | "stand-in" | "no";
 export type Effort = "low" | "medium" | "high";
-export type Pick = { model: string; effort: Effort; runs: Runs };
+export type Pick = { model: string; effort?: Effort; runs: Runs };
 
-const CODEX = "gpt-6.2-sol", OPUS = "claude-opus-5-5", FLASH = "gemini-3.8-flash", SONAR = "perplexity/sonar";
-const row = (model: string, effort: Effort, runs: Runs = "yes"): Pick => ({ model, effort, runs });
+// OpenAI isn't pinned: a name for the record, never passed as -m.
+const CODEX = "Codex default model (ChatGPT plan)", OPUS = "claude-opus-5-5", FLASH = "gemini-3.8-flash", SONAR = "perplexity/sonar";
+const row = (model: string, effort?: Effort, runs: Runs = "yes"): Pick => ({ model, effort, runs });
 
 export const MODELS: Record<SeatName, Record<ReviewRound, Pick>> = {
   openai: {
@@ -23,11 +24,11 @@ export const MODELS: Record<SeatName, Record<ReviewRound, Pick>> = {
   gemini: {
     first: row(FLASH, "low"), later: row(FLASH, "low", "stand-in"), cut: row(FLASH, "low", "stand-in"),
     // Google sends calls for the earlier flagship, gemini-4-argon, to this one since Dec 15, 2026, at the same rates.
-    consequential: row("gemini-4-carbon", "low"), selftest: row(FLASH, "low"),
+    consequential: row("gemini-4-carbon"), selftest: row(FLASH, "low"),
   },
   perplexity: {
-    first: row(SONAR, "low", "facts"), later: row(SONAR, "low", "facts"), cut: row(SONAR, "low", "no"),
-    consequential: row(SONAR, "low", "facts"), selftest: row(SONAR, "low"),
+    first: row(SONAR, undefined, "facts"), later: row(SONAR, undefined, "facts"), cut: row(SONAR, undefined, "no"),
+    consequential: row(SONAR, undefined, "facts"), selftest: row(SONAR),
   },
   claude: {
     // Later rounds: medium is what the API used when no effort was sent.

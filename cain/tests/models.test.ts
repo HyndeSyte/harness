@@ -9,7 +9,7 @@ import { DEFAULTS, Runner, loadReview, saveReview, type RunnerConfig } from "../
 import type { SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { claudeSeat } from "../rootfs/opt/cain/review/seats/claude.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
-import { codexModelRefused, codexSeat, type Exec } from "../rootfs/opt/cain/review/seats/openai.ts";
+import { codexSeat, type Exec } from "../rootfs/opt/cain/review/seats/openai.ts";
 import { perplexitySeat } from "../rootfs/opt/cain/review/seats/perplexity.ts";
 
 const REVIEW = join(import.meta.dir, "../rootfs/opt/cain/review");
@@ -33,7 +33,9 @@ describe("the table", () => {
       if (s !== "openai") expect(price(p.model, "2027-01-02").out).toBeGreaterThan(0);
     }
     expect(price("some-new-model", "2027-01-02").out).toBe(50);
-    expect(price(MODELS.gemini.first.model, "2027-01-01").out).toBe(7.5);
+    const f = MODELS.gemini.first.model;
+    expect(price(f, "2026-12-31")).toMatchObject({ in: 0.75, out: 3.75 });
+    expect(price(f, "2027-01-01")).toEqual({ in: 1.5, out: 7.5 });
   });
   test("who runs, by round", () => {
     const seats = (b: Brief, kind?: "full" | "fixes") => seatsFor(b, kind).map((s) => s.seat);
@@ -60,51 +62,43 @@ describe("what each seat sends", () => {
     const fetch = (reply: any) => async (u: string, i: RequestInit) => { url = u; body = JSON.parse(String(i.body)); return Response.json(reply); };
     await claudeSeat({ key: "k", fetch: fetch({ stop_reason: "end_turn", content: [{ type: "text", text: ok }] }) })(input({ brief: later }));
     expect(body).toMatchObject({ model: MODELS.claude.later.model, output_config: { effort: "medium", format: { type: "json_schema" } } });
-    await geminiSeat({ key: "k", fetch: fetch({ candidates: [{ content: { parts: [{ text: ok }] }, finishReason: "STOP" }] }) })(input({ brief: brief({ consequential: true }) }));
-    expect(url).toContain(`/${MODELS.gemini.consequential.model}:`);
+    const gemini = geminiSeat({ key: "k", fetch: fetch({ candidates: [{ content: { parts: [{ text: ok }] }, finishReason: "STOP" }] }) });
+    await gemini(input());
     expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+    await gemini(input({ brief: brief({ consequential: true }) }));
+    expect(url).toContain(`/${MODELS.gemini.consequential.model}:`);
+    expect(body.generationConfig.thinkingConfig).toBeUndefined();
     await perplexitySeat({ key: "k", fetch: fetch({ output_text: ok }) })(input());
-    expect(body).toMatchObject({ model: MODELS.perplexity.first.model, reasoning: { effort: "low" } });
+    expect(body.model).toBe(MODELS.perplexity.first.model);
+    expect(body.reasoning).toBeUndefined();
   });
 
-  const REFUSED = "The model is not supported when using Codex with a ChatGPT account.";
   const codex = (run: (cmd: string[]) => { code: number; stdout?: string; stderr?: string }) => {
     const home = tmp(), cmds: string[][] = [];
     writeFileSync(join(home, "auth.json"), "{}");
     const exec: Exec = async (c) => { cmds.push(c); writeFileSync(c[c.indexOf("-o") + 1], ok); return { stdout: "", stderr: "", ...run(c) }; };
     return { seat: codexSeat({ home, exec }), cmds };
   };
-  const failed = (message: string) => ({ code: 1, stdout: JSON.stringify({ type: "turn.failed", error: { message } }) });
-
-  test("Codex is given the model and the effort; one it was moved to is named", async () => {
-    const c = codex(() => ({ code: 0, stdout: JSON.stringify({ type: "item.completed", item: { type: "error", message: "model rerouted: a -> gpt-x (Busy)" } }) }));
-    const a = await c.seat(input({ brief: later }));
-    expect(c.cmds[0][c.cmds[0].indexOf("-m") + 1]).toBe(MODELS.openai.later.model);
+  const moved = JSON.stringify({ type: "item.completed", item: { type: "error", message: "model rerouted: a -> gpt-x (Busy)" } });
+  test("Codex is given the effort, never a model; one it was moved to is named, on a failure too", async () => {
+    const c = codex(() => ({ code: 0 }));
+    expect((await c.seat(input({ brief: later }))).model).toBe("Codex default model (ChatGPT plan)");
+    expect(c.cmds[0]).not.toContain("-m");
     expect(c.cmds[0]).toContain('model_reasoning_effort="medium"');
-    expect(a.model).toBe(`${MODELS.openai.later.model} (answered as gpt-x)`);
-  });
-  test("a model the plan refuses runs once more on Codex's default, and says so, failed or not", async () => {
-    const note = `Codex default model (${MODELS.openai.first.model} was refused)`;
-    const c = codex((cmd) => (cmd.includes("-m") ? failed(REFUSED) : { code: 0 }));
-    expect((await c.seat(input())).model).toBe(note);
-    expect(c.cmds).toHaveLength(2);
-    expect(c.cmds[1]).not.toContain("-m");
-    const both = codex(() => failed(REFUSED));
-    await expect(both.seat(input())).rejects.toMatchObject({ kind: "transient", model: note });
-    expect(both.cmds).toHaveLength(2);
-  });
-  test("a usage limit, a sign-in failure or a busy model is not a refusal", async () => {
-    for (const m of ["You've hit your usage limit. Switch to another model now", "401 Unauthorized: this model is not available", "Selected model is at capacity. Please try a different model."])
-      expect(codexModelRefused(m)).toBe(false);
-    for (const m of [REFUSED, "The 'gpt-9.9-x' model requires a newer version of Codex.", "The model `gpt-9.9` does not exist or you do not have access to it."])
-      expect(codexModelRefused(m)).toBe(true);
-    const c = codex(() => failed("You've hit your usage limit."));
-    await expect(c.seat(input())).rejects.toMatchObject({ kind: "quota" });
-    expect(c.cmds).toHaveLength(1);
+    expect((await codex(() => ({ code: 0, stdout: moved })).seat(input())).model).toBe("gpt-x");
+    const bad = codex(() => ({ code: 1, stdout: moved, stderr: "The model is not available right now." }));
+    await expect(bad.seat(input())).rejects.toMatchObject({ kind: "transient", model: "gpt-x" });
+    expect(bad.cmds).toHaveLength(1);
   });
 });
 
 describe("the runner", () => {
+  test("the self-test is estimated at its own model's price", () => {
+    const b = brief(), cfg = { ...DEFAULTS, queueDir: tmp(), spendFile: join(tmp(), "s.json"), caps: { ...DEFAULTS.caps, claude: 0.01 } } as RunnerConfig;
+    const runner = new Runner(cfg, { seats: {}, now: () => new Date("2026-12-27T15:00:00Z"), log: () => {} });
+    expect(runner.capCheck("claude", b, 0, true)).toBeNull();
+    expect(runner.capCheck("claude", b, 0)).toMatchObject({ kind: "cap" });
+  });
   const says: SeatFn = async () => ({ verdict: "approve", findings: [], model: "answered", cost_usd: 0.01 });
   const down = (kind: any): SeatFn => async () => { throw new SeatError(kind, "down"); };
   async function run(seats: Partial<Record<SeatName, SeatFn>>, over: Partial<Brief> = {}, kind: "full" | "fixes" = "fixes") {

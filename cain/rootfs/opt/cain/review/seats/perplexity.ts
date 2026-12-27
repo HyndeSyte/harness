@@ -14,12 +14,12 @@ export function perplexitySeat(o: PerplexityOptions): SeatFn {
   const base = o.base ?? "https://api.perplexity.ai";
   const fetcher = o.fetch ?? fetch;
   return async (input) => {
-    const { model, effort } = pick("perplexity", input.brief, input.selftest);
+    const { model } = pick("perplexity", input.brief, input.selftest);
     const p = prompt(input.brief, input.role === "reviewer" ? "facts" : input.role);
     const body: any = {
       model, input: p.user, instructions: p.system,
       response_format: { type: "json_schema", json_schema: { name: "review", schema: ANSWER_SCHEMA } },
-      max_output_tokens: input.maxOutputTokens, reasoning: { effort },
+      max_output_tokens: input.maxOutputTokens,
     };
     if (!input.selftest) body.tools = [{ type: "web_search" }];
     const j = await postJson(fetcher, `${base}/v1/agent`, { authorization: `Bearer ${o.key}` }, body, input.signal, [o.key]);

@@ -232,7 +232,7 @@ export class Runner {
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, pick(seat, b).model, b, selftest ? 2_048 : maxOut, this.day());
+    const est = estimate(seat, pick(seat, b, selftest).model, b, selftest ? 2_048 : maxOut, this.day());
     const cap = this.cfg.caps[seat];
     if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };

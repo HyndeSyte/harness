@@ -232,8 +232,9 @@ describe("his MCP allowlist lets every claude.ai connector load (0.13.3)", () =>
 });
 
 // Cain 0.35.33: what he runs is written down, not left to an account default.
-test("his model, effort and history size are pinned; his helpers' model is a default, never forced", () => {
-  expect(settings).toMatchObject({ model: "claude-opus-5-5", effortLevel: "high", autoCompactWindow: 300_000 });
+test("his effort and history size are pinned, not his model; his helpers' model is a default, never forced", () => {
+  expect(settings).toMatchObject({ effortLevel: "high", autoCompactWindow: 400_000 });
+  expect(settings.model).toBeUndefined();
   const session = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/session.sh"), "utf8");
   expect(session).toMatch(/^export CLAUDE_CODE_SUBAGENT_MODEL=sonnet$/m);
   // These would beat the settings above, or a helper's own limit.

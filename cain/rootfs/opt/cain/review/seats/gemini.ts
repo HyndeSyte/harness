@@ -27,7 +27,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const body: any = {
       systemInstruction: { parts: [{ text: p.system }] },
       contents: [{ role: "user", parts: [{ text: p.user }] }],
-      generationConfig: { maxOutputTokens: input.maxOutputTokens, thinkingConfig: { thinkingLevel: effort.toUpperCase() }, ...schema },
+      generationConfig: { maxOutputTokens: input.maxOutputTokens, ...(effort ? { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } : {}), ...schema },
     };
     if (b.needs_facts && !input.selftest) body.tools = [{ googleSearch: {} }];
     const j = await postJson(fetcher, `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
