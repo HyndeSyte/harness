@@ -41,7 +41,7 @@ async function pages(one: (after: string) => Promise<{ ids: string[]; next?: unk
 // Every row must name its model: one that doesn't is an error too, not a row to skip.
 const rows = (v: unknown, key: string): any[] => {
   if (!Array.isArray(v)) throw new Error("not a list of models");
-  if (!v.every((m) => typeof m?.[key] === "string" && /^\S+$/.test(m[key]))) throw new Error("a model with no name on the list");
+  if (!v.every((m) => typeof m?.[key] === "string" && m[key])) throw new Error("a model with no name on the list");
   return v;
 };
 
