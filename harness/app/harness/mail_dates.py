@@ -71,7 +71,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import caldav, choices, drive, google_cal, imip, mail_gate, policy, render, school_dates
+from . import caldav, choices, drive, google_cal, imip, mail_gate, net, policy, render, school_dates
 from .engines import CallOutcome, call_with_retries
 from .ledger import Ledger, iso
 
@@ -1000,7 +1000,6 @@ class MailDates:
         self.tz = tz
         self.budget_ok = budget_ok
         self.budget_left = budget_left     # () -> what this month's budget has left, read before each read
-        self._left = 0.0
         self.family = family               # caldav.FamilyCalDav, read only, or None
         self.mailbox = mailbox
         # Where mail_skip.json is: the App's data folder unless told (fourteenth round).
@@ -1073,9 +1072,8 @@ class MailDates:
                          "Claude isn't set up" if engine is None else
                          "this month's Claude budget for reading email is used up")
             return
-        self._left = self.budget_left(policy.SCHOOL_CHECK.provider)
         self._future = self.executor.submit(
-            self._read, self.address(), self.password(), engine,
+            self._read, self.address(), self.password(), engine, self.budget_left(policy.SCHOOL_CHECK.provider),
             int(self.ledger.get_meta("mail_last_uid") or 0), self.ledger.get_meta("mail_validity"),
             self.ledger.now().astimezone(ZoneInfo(self.tz)).date(), self._seen(),
             int(self.ledger.get_meta("mail_stuck_uid") or 0), int(self.ledger.get_meta("mail_stuck_tries") or 0))
@@ -1131,10 +1129,11 @@ class MailDates:
         finally:
             box.close()
 
-    def _read(self, address, password, engine, last_uid, validity, today, seen,
+    def _read(self, address, password, engine, left: float, last_uid, validity, today, seen,
               stuck_uid=0, stuck_tries=0) -> Read:
         """In a worker: mail and the engine both take time. It touches no ledger: what it did comes
-        back, spend included, whatever went wrong."""
+        back, spend included, whatever went wrong. `left`: what this month's budget has when it starts."""
+        self._left = left
         box = self.mailbox(address, password)
         r = Read(validity or "", last_uid, [], [], [], 0, passed=[])
         kinds, r.skip_problem = skip_file_check(self.data_dir)
@@ -1237,15 +1236,14 @@ class MailDates:
 
     def _checked(self, m: Message, found: list[Found], today: date, r: Read) -> list[Found]:
         """What was found, each school date judged by the second reader when it could go on (could). With no answer from it, a
-        card, and so for one it goes wrong with, or that comes up after CHECK_FOR_S or past the month's budget. The days it
+        card, and so for one it goes wrong with, or that CHECK_FOR_S or the month's budget has no room for. The days it
         takes for ordinary classes are left off, and said in one line for the email (school_dates.hold)."""
         out, left, until = [], [], self.monotonic() + CHECK_FOR_S
         for f in found:
             day = f.day.isoformat()
             if f.direct:
                 try:
-                    more = self.monotonic() < until and sum(x.usd for x in r.spend) < self._left
-                    f = school_dates.judged(m, f, self._second(m, f, found, today, r) if more else None, self.school.lists(m))
+                    f = school_dates.judged(m, f, self._second(m, f, found, today, r, until), self.school.lists(m))
                 except Exception as e:                 # this date's trouble, not the email's
                     log.warning("a school date couldn't be checked: %s", type(e).__name__)
                     f = replace(f, direct=False)
@@ -1258,15 +1256,22 @@ class MailDates:
                           "subject": m.subject[:100], "days": sorted(left)},)
         return out
 
-    def _second(self, m: Message, f: Found, found: list[Found], today: date, r: Read) -> dict | None:
-        """The second reader's answer on this date. None without one, or unasked, since its sentences alone make it a card."""
+    def _second(self, m: Message, f: Found, found: list[Found], today: date, r: Read, until: float) -> dict | None:
+        """The second reader's answer on this date. None without one by `until`, or unasked: when its sentences alone make it a
+        card, or what this call can cost at most is more than the month has left."""
         engine, asks = self.check_fn(), school_dates.hedges(m)
         if engine is None or asks is None:
             return None
         twice = f.at and sum((o.what, o.day) == (f.what, f.day) for o in found) > 1    # two children's times
-        got = self._call(engine, f"What: {_quoted(f.what)}{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, "
-                         f"{f.day.year}\n\n{user_content(m, today)}{_numbered(asks)}",
-                         r, school_dates.SYSTEM, school_dates.schema()).result
+        what = _HEAD.sub(chr(0x203a) + " ", _quoted(" ".join(f.what.split())))
+        user = (f"What: {what}{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, {f.day.year}\n\n"
+                f"{user_content(m, today)}{_numbered(asks)}")
+        most = school_dates.worst_usd(user)
+        if self.monotonic() >= until or sum(x.usd for x in r.spend) + most > self._left:
+            return None
+        with net.deadline(until - self.monotonic()):
+            got = self._call(engine, user, r, school_dates.SYSTEM, school_dates.schema()).result
+        self._left -= most if got is None else 0                                       # cut off, it may be billed all the same
         return got.output if got is not None and got.status == "ok" else None
 
     def _invites_in(self, box, m: Message, r: Read) -> None:

@@ -1580,18 +1580,18 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   second, stronger model then reads the email afresh for each date, and is sent no more of it than the
   first one (the numbered sentences below are its own words again). It says whether the thing is on that day, is for these families, and has nothing in the email that leaves
   it open: moved, called off, corrected, or passed on from someone else. "Details to follow" leaves the day itself
-  settled. If the second one can't be reached, the date keeps its card. So does one that comes up when this month's Claude
-  budget is used up, or after three minutes on the same email, or that something goes wrong with; the email's other dates
-  go on as they would. A date that can only be a card (a sender that isn't proven, a reply, a part that wasn't sent, a number
+  settled. If the second one can't be reached, the date keeps its card. So does one that comes up when what's left of this
+  month's Claude budget may not pay for the answer, or that has no answer when three minutes on the same email are over, or
+  that something goes wrong with; the email's other dates go on as they would. A date that can only be a card (a sender that isn't proven, a reply, a part that wasn't sent, a number
   or an address in its name) isn't put to it at all.
 - The second reader quotes the words that put the thing on that day, and Harness checks that those words are in the
   email and have that day in them. A date has to be on the weekday it's written with, and to have its year when it's
   more than 180 days off. A day in words has to be the only one they can mean, counted from the day the email was sent:
   "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
-  isn't. The quote is read where it stands in the email, with all of the date
-  around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
-  keeps the card. The time goes on only when it's in the quote too. If it isn't, the event is for the whole day and the message
-  says its time wasn't clear.
+  isn't. The quote has to hold the whole date itself, and the sentence of the email that it's from can name no other day:
+  "Rehearsal Nov 9, concert Nov 10" keeps the card for both, and so does "Nov 9 or 10" or "the week of Nov 9". The time goes on
+  only when it's in the quote too, with no second one beside it. If not, the event is for the whole day and the message says its
+  time wasn't clear.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
   header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
