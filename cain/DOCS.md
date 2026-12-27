@@ -345,10 +345,10 @@ is asked. If the App's folder is lost in a dry run, a later off isn't sent: the 
 and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
-when it goes again (not if the App restarted in between). A line that can't reach him waits, up to 50;
-past that the oldest is dropped, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
+when it goes again (not if the App restarted in between). A line that can't reach him waits and
+goes again, after a minute and then slower; past 50 the oldest is dropped, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
-event then keeps the minutes last read, and a new one has none. If none have come in the half hour after the App started, he hears that
+event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.

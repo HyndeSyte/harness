@@ -73,6 +73,8 @@ export class Reminders {
   private day = "";
   private wrong = new Set<string>();               // what is wrong now
   private lines: string[] = [];                    // for Cain, in order; each stays until it went
+  private quiet = 0;                               // none goes before then, by the steady clock
+  private misses = 0;
   private busy: Promise<void> | null = null;
   private file: string;
   constructor(private d: RemindersDeps) { this.began = d.steady(); this.file = join(d.dir, "reminders-told"); }
@@ -97,7 +99,7 @@ export class Reminders {
   private async turn(): Promise<void> {
     const state = this.d.state(); let why: string | null = NO_OPTIONS;
     if (state) {
-      if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0 });
+      if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0, why: null });
       const run = (this.run ??= new LinkStep(this.disk, state, this.d.steady()));
       run.turn(state, this.d.steady());            // a file that can be read again is read
       this.part("the day's count", () => this.daily(state, run));
@@ -105,9 +107,9 @@ export class Reminders {
       why = this.why ?? (run.kept ? null : NO_WORD);
     }
     const t = this.d.steady(), bare = state === "dry" && !this.minutes;
-    // With no settings yet nothing is to go, which neither starts the clock nor stops it.
-    if (why) this.since ??= t; else if (!bare) this.since = null;
-    if (why || !bare) this.is("late", !!why && t - this.since! >= LATE_MS, lateLine(why ?? ""), STEP_LINE);
+    if (why) this.since ??= t; else this.since = null;
+    // The end of one that was told waits for a list that was taken: with no settings yet none goes.
+    if (why ? t - this.since! >= LATE_MS : !bare) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     if (state) {
       this.is("none", bare && t - this.began >= NONE_MS, NONE_LINE);
       this.is("lacks", state === "dry" && this.lacks, MINUTES_LINE);
@@ -125,7 +127,9 @@ export class Reminders {
     if (line) { this.log(line.replace(` ${LOG}`, "")); this.lines = [...this.lines, line].slice(-LINES_MAX); }
   }
   private tell(): void {
-    try { while (this.lines.length) { this.d.health(this.lines[0]); this.lines.shift(); } } catch { /* it stays the first */ }
+    if (this.d.steady() < this.quiet) return;
+    // One that throws stays the first. It may have landed all the same, so it goes again after a minute, then slower, to 30.
+    try { for (; this.lines.length; this.misses = 0) { this.d.health(this.lines[0]); this.lines.shift(); } } catch { this.quiet = this.d.steady() + Math.min(2 ** this.misses++, 30) * MIN; }
   }
   // The word on disk. Only a file that isn't there is none: any other failure throws, and says nothing of what is there.
   private disk: WordDisk = {
@@ -149,8 +153,8 @@ export class Reminders {
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again) return;
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady();
-      const signer = this.d.signer(), sent = signer && this.marked() && step.next(this.due, this.d.steady());
-      const r = !signer ? "the signing key can't be read" : !sent ? NO_WORD : await this.put(sent, signer);
+      const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && this.marked() && step.next(this.due, this.d.steady());
+      const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.
       const own = [200, 400, 409].includes(status), other = own && (body?.v ?? 1) !== 1;
@@ -191,15 +195,10 @@ export class Reminders {
     }
   }
 
-  private put(list: Moments, signer: Signer): Promise<Reply> {
+  private async put(list: Moments, signer: Signer, t: Tokens): Promise<Reply> {
     const body: SignedMoments = { list, key_id: signer.key_id, sig: signer.sign(momentsBytes(list, signer.key_id)) };
-    return this.ask(MOMENTS_PATH, { method: "PUT", body: JSON.stringify(body) });
-  }
-  private async ask(path: string, init: RequestInit): Promise<Reply> {
-    const t = this.d.tokens();
-    if (!t) return "the site's tokens aren't set up";
     try {
-      const r = await this.d.fetch(`https://${this.d.host}${path}`, { ...init, redirect: "manual", signal: AbortSignal.timeout(WAIT_MS),
+      const r = await this.d.fetch(`https://${this.d.host}${MOMENTS_PATH}`, { method: "PUT", body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(WAIT_MS),
         headers: { "CF-Access-Client-Id": t.id, "CF-Access-Client-Secret": t.secret, "x-surface-publisher": t.token, "content-type": "application/json" } });
       return { status: r.status, body: await r.json().catch(() => null) };
     } catch { return "no answer"; }
