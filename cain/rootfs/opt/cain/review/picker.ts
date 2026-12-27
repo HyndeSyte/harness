@@ -91,7 +91,7 @@ function place(p: any, job: string, entries: Entry[]): Place | string {
   if (effort !== undefined && !(USABLE.includes(effort) && (e.efforts.includes(effort) || (p.effort === undefined && !e.efforts.length)))) return "an effort it can't use";
   // A costly-to-undo decision never gets less thought than the table gives it. Where the table sends no effort, the
   // vendor's own default is the least, and nothing here says how high that is: none may be named.
-  if (job === JOB.consequential && effort !== undefined && (!least || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
+  if (job === JOB.consequential && effort !== undefined && (!least || !USABLE.includes(least) || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
   return { entry: e, effort };
 }
 
@@ -118,8 +118,9 @@ export function readList(raw: string | null | undefined): List | null {
   return out;
 }
 
-// The price on a day for a text this long, never under the one in code: a wrong price in the list can't stretch a cap. A
-// model the code has no price for counts as an unknown one, the dearest, until its price is added there.
+// The price on a day for a text this long, never under the one in code. A model the code has no price for counts as an
+// unknown one (models.ts: $10 and $50 per million tokens) until its price is added there. That is a floor, not a ceiling: for
+// a model dearer than that, the list's own price has to be right.
 export function priceOn(e: Entry, on: string, input: number): Price | null {
   const p = e.prices.find((x) => (!x.until || on <= x.until) && (!x.up_to_input || input <= x.up_to_input));
   if (!p) return null;
@@ -164,6 +165,7 @@ export function stops(c: Cand, a: Ask, route = ROUTES[a.seat].route): Stop | nul
   else if (idOk(a.seat, c.model) && !onList(a.live, c.model)) return "gone";   // Codex's own default has no id to look for
   if (a.needsFacts && c.entry?.search === false) return "facts";
   if (!c.price || a.input > (c.entry?.max_input ?? Infinity)) return "size";
+  if (!ROUTES[a.seat].paid) return null;                       // the plan's own seat costs nothing, whatever is left
   return (a.input * c.price.in + a.output * c.price.out) / 1e6 + searchCost(a.seat, a.needsFacts) > a.usdLeft ? "cost" : null;
 }
 
