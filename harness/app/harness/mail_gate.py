@@ -22,9 +22,11 @@ _FORWARDED = re.compile(r"(?i)^\W*(?:begin )?forwarded message\b")
 # Where an HTML email marks its signature, or the older one it quotes.
 _HTML_END = re.compile(r"(?i)<\w[^<>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
                        r"id=[\"']?signature|type=[\"']?cite)")
+_QUOTED = "Original message"           # the line `marked` puts above a quoted one
+_PHONE = re.compile(r"(?i)[+(]?\d[\d ().-]{6,}\d(?:,? ?(?:x|ext)\.? ?\d+)?")
 _STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
 _HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
-_END = re.compile(r"(?i)^(?:--|[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
+_END = re.compile(r"(?i)^(?:[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
 _DISCLAIMER = re.compile(
     r"(?i)\bconfidentiality (?:notice|statement)|\bintended recipient|\b(?:received|sent) (?:to you )?(?:this .{0,40})?in error|"
     r"\bthis (?:e-?mail|message|communication|transmission)\b.{0,80}\b(?:confidential|privileged|intended (?:only|solely))")
@@ -66,9 +68,10 @@ _PRIVATE = re.compile(
     r"confidential|private(?:ly)?|nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
     r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
     r"disabilit\w+|neuro\w+|autis\w+)\b")
-_OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
-                  r"(?:won['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
-                  r"(?:moved|pushed|switched|changed) (?:back |up )?(?:to|until))\b")
+_OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|scrapped|delay(?:s|ed)?|moved|there will be no|"
+                  r"(?:it|this|that)(?: is|['\u2019]s) (?:now )?off|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
+                  r"(?:(?:won|isn|aren)['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
+                  r"(?:pushed|switched|changed) (?:back |up )?(?:to|until))\b")
 # A day in words. A short weekday only with its capital: "sat" and "sun" are words too.
 _SPOKEN = re.compile(
     r"(?i)\b(?:(?P<after>day after tomorrow)|(?P<tomorrow>tomorrow)|(?P<tonight>tonight|this (?:afternoon|evening))|"
@@ -185,7 +188,7 @@ def private(text: str) -> bool:
 
 def marked(html: str) -> str:
     """An HTML email with a line where its signature or a quoted email starts, for `own` to cut at."""
-    return _HTML_END.sub(lambda m: "<br>-- <br>" + m[0], html)
+    return _HTML_END.sub(lambda m: f"<br>{'-- ' if 'signature' in m[0].lower() else _QUOTED}<br>" + m[0], html)
 
 
 def apart(msg) -> bool:
@@ -219,7 +222,7 @@ def _uncalled(lines: list[str]) -> tuple[list[str], str]:
         held += took
         if left:
             out.append(" ".join(left))
-    return out, " ".join(held)
+    return out, "\n".join(held)
 
 
 def title(subject: str) -> str:
@@ -227,9 +230,10 @@ def title(subject: str) -> str:
     return bare(" ".join(_uncalled([subject])[0]))
 
 
-def own(text: str, subject: str = "") -> tuple[str, bool]:
-    """The email's own words, on their lines; and whether what was cut off says something, a sentence or a day, or
-    someone else's email is passed on in it."""
+def own(text: str, subject: str = "") -> tuple[str, bool, str]:
+    """The email's own words, on their lines; whether its dates have to ask, since words were taken out that no reader is
+    sent, or it passes on someone else's; and the names and numbers it's signed with (_signs), taken out line by line under
+    "--" or a closing word. One beside a date stays in: it may be what is on then."""
     out, cut = [], []
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -239,22 +243,38 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         ends = _END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
             _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2)
         if ends and not passed_on:
-            cut += lines[i:]
+            cut += [x for x in lines[i:] if x != _QUOTED]
             break
         if line.startswith(">") and not passed_on or skip:
             cut.append(line)
         elif not (passed_on and (ends or _HEADER.match(line))):
             out.append(line)
     out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
-    for i in range(len(out) - 1, 0, -1):
-        signed = [x for x in out[i:] if x]
-        if len(signed) > 9:               # a closing word, and eight lines at most
-            break
-        if _CLOSING.match(out[i]) and not _says(signed):
-            del out[i:]
-    out, call = _uncalled(out)
-    call += " " + _uncalled([subject])[1]
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), passed_on or _says(cut) or _says([call])
+    end = out.index("--") if "--" in out else len(out)
+    # The closing word, with eight lines under it at most.
+    end = next((i for i in [i for i in range(1, end) if out[i]][-9:] if _CLOSING.match(out[i])), end)
+    at = [i for i in range(end + 1, len(out)) if out[i] and out[i] != "--"]
+    dated = [False, *(bool(dates._DATE.search(out[i]) or len(out[i].split()) < 3 and _SPOKEN.search(out[i])) for i in at), False]
+    signed = {i for n, i in enumerate(at) if _signs(out[i]) and not any(dated[n:n + 3])}
+    signed |= {i for i in range(end, len(out))[:1] if len(out[i].split()) < 4 and _signs(out[i].title())}
+    names, below = "\n".join(out[i] for i in sorted(signed)), "\n".join(out[end:])
+    out, call = _uncalled([x for i, x in enumerate(out) if x != "--" and i not in signed])
+    call += "\n" + _uncalled([subject])[1]
+    asks = (passed_on or any(re.search(r"\w", x) for x in cut) or bool(_OFF.search(below)) or _says(call.splitlines())
+            or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks, names
+
+
+def _unlinked(text: str) -> str:
+    return _ADDRESS.sub(" ", _LINK.sub(" ", text))
+
+
+def _signs(line: str) -> bool:
+    """Whether a line is shaped like names, roles, a room, an address or a phone number, with no day, week, "no" or "closed" in
+    it: between its commas and bars three words at most, each with a capital or a digit first."""
+    parts = [x.split() for x in re.split(r"[,|\u2022\u00b7]", _PHONE.sub(" ", _unlinked(line)))]
+    return not (_SPOKEN.search(line) or _VAGUE.search(line) or re.search(r"(?i)\b(?:week|no\b|closed\b)|\b20\d\d-\d\d-\d\d\b", line)) and all(
+        len(x) < 4 and not any(re.match(r"\W*[a-z]", w) for w in x) for x in parts)
 
 
 def _says(lines: list[str]) -> bool:
