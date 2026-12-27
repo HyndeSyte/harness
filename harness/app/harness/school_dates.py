@@ -1,9 +1,11 @@
 """Dates from the kids' school or a teacher go from his mail straight onto Family, with no tap (0.29.4).
 
-His words, Dec 22: "Yes, no tap". DOCS.md (Dates from your mail) has the whole rule. The model reads whose it is; code
-asks for a proven sender (proof) he lists (_trusted), a day and time the email writes out (stated), nothing like it
-already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being done, then done), fam_theirs
-(changed by someone), fam_done (over).
+His words, Dec 22: "Yes, no tap". DOCS.md (Dates from your mail) has the whole rule. One model finds the dates
+(mail_dates.SYSTEM). A second, reading the email afresh for each date (SYSTEM), judges whether anything is open and
+whether it's just a class meeting as usual, and answers for each sentence with a conditional word (hedges). Code asks for
+a plain no to each of those, a proven sender (proof) he lists (_trusted), the second one's quote in the email with the day
+in it (judged), nothing like it already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being
+done, then done), fam_theirs (changed by someone), fam_done (over).
 """
 from __future__ import annotations
 
@@ -52,8 +54,6 @@ DONE = {"fam_add": "fam_live", "fam_undo": "undone"}
 _WORKING = f"state IN {tuple(DONE)}"
 _ASK = (("Apply", "mail_dates_family"), ("Leave it", "mail_dates_skip"))
 _PASSED_ON = re.compile(r"(?i)^\s*(re|fwd?|aw)\s*:")
-_QUOTED = re.compile(r"(?i)\bon .{4,120}? wrote:|\b(original|forwarded) message\b|"
-                     r"\bfrom: .{3,120}? (sent|date|to|subject): ")
 _ODD_TITLE = re.compile(r"\d[\d\s().-]{5,}\d|@|www\.")
 _WEAK = frozenset({"school", "class", "clas", "grade", "student", "kid"})
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
@@ -251,14 +251,6 @@ def listed(option, sender: str) -> tuple[bool, int]:
     entries = [e.removeprefix("@") for e in re.split(r"[\s,;]+", str(option or "").lower()) if e]
     fit = [e for e in entries if imip._ADDRESS.fullmatch(e) or imip._DOMAIN.fullmatch(e) and not shared("@" + e)]
     return bool(sender) and (sender in fit or sender.rpartition("@")[2] in fit), len(entries) - len(fit)
-
-
-def shown(m, what: str, day: date, at: str, today: date, others) -> bool:
-    """Everything the email itself must show."""
-    return bool(m.proven and m.proven == mail_dates.sender_of(m.sender) and not _PASSED_ON.match(m.subject)
-                and not m.cut and not _QUOTED.search(m.text) and not _ODD_TITLE.search(what)
-                # m.subject goes in as stated()'s subject.
-                and stated(m.lines, day, at, today, what, others, m.subject))
 
 
 SYSTEM = """\
@@ -568,11 +560,12 @@ class SchoolDates:
         db.execute(f"UPDATE mail_dates SET {', '.join(c + '=?' for c in cols)} WHERE key=?", (*cols.values(), key))
 
     def keep(self, key: str, f, db) -> None:
-        """A date just read that may go on, or a change to one (_changed). `shown` keeps a move's old day."""
+        """A date just read that may go on, or a change to one (_changed). `shown` keeps a move's old day, or "day" for a new
+        date that goes on for the whole day since its time isn't sure (_work says so)."""
         if self.option_on() and self.md.family_on():
             db.execute("UPDATE mail_dates SET state=?, shown=?, told=? WHERE key=? AND state='found'",
-                       ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new", f.was,
-                        "unproven" if f.change and not f.proven else "", key))
+                       ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new",
+                        "day" if f.whole_day and not f.change else f.was, "unlisted" if not f.listed else "unproven" if f.change and not f.proven else "", key))
         elif f.cancelled:
             self._set(key, db, state="skipped")
 
@@ -593,9 +586,22 @@ class SchoolDates:
     def lists(self, m) -> bool:
         return self._trusted(mail_dates.sender_of(m.sender))
 
+    def hold(self, new, db) -> None:
+        """Keeps these for _unread to say. A class day is kept once for each email, also when it's read again."""
+        kept, left = json.loads(self.ledger.get_meta(UNREAD) or "[]"), json.loads(self.ledger.get_meta(_LEFT) or "[]")
+        for u in new:
+            if u["why"] == "class":
+                marks = {hashlib.sha256(f"{u['id']}|{u['sender']}|{d}".encode()).hexdigest()[:16]: d for d in u["days"]}
+                u = {**u, "days": [d for k, d in marks.items() if k not in left]}
+                left += [k for k in marks if k not in left]
+            if u["days"] or u["why"] != "class":
+                kept.append(u)
+        self.ledger.set_meta(UNREAD, json.dumps(kept), db)
+        self.ledger.set_meta(_LEFT, json.dumps(left[-500:]), db)
+
     def _unread(self) -> None:
-        """Says each email no model read once: at once when its day may be today or tomorrow, else in the day's one
-        message. While the children's names aren't in the option, he's asked for them once a week instead."""
+        """Says each email no model read, and the class days left off, once: at once when its day may be today or tomorrow,
+        else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return
@@ -606,11 +612,12 @@ class SchoolDates:
             if not self.children() and (asked is None or self.ledger.now() - asked >= timedelta(days=7)):
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
-            for i in range(0, len(now), 5):        # as many as fit in one message
+            for some in (now[i:i + 4] for i in range(0, len(now), 4)):        # as many as fit in one message
                 self._say("\n\n".join(
                     f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
-                    + (f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
-                    for u in now[i:i + 5]) + "\n\nNone of this went on a calendar.", db)
+                    + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
+                       f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
+                    for u in some) + "\n\nNone of this went on a calendar." * any(u["why"] not in ("class", "off") for u in some), db)
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)
@@ -635,13 +642,14 @@ class SchoolDates:
             elif seen == "there":
                 self._set(row["key"], state="known")
             elif seen or now - datetime.fromisoformat(row["created_at"]) >= mail_dates.CHECK_WAIT:
-                self._set(row["key"], state="found")
+                self._set(row["key"], state="found", shown="")
         if not mail:
             return
         midnight = iso(self.local.replace(hour=0, minute=0, second=0, microsecond=0))   # both in UTC: iso
         today = len(self._rows("batch LIKE ? AND wrote_at>=?", GROUP + "%", midnight))
         sender = (rows + close)[0]["sender"]  # one for all of them: _batch
-        trusted, on = self._trusted(sender), self.option_on()
+        # One that wasn't listed when it was read wasn't put to the second reader: listed since, it asks all the same.
+        trusted, on = self._trusted(sender) and not any(r["told"] == "unlisted" for r in rows + close), self.option_on()
         go = on and trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
         if go:
             ask, batch = close, mail + "n"
@@ -654,8 +662,8 @@ class SchoolDates:
                 "dates go on by themselves once its address is in the list; any other sender asks every time")
         with self.ledger.tx() as db:
             for row in rows if go else []:
-                self._set(row["key"], db, state="fam_add", batch=mail, told_batch=mail, told="school_added",
-                          wrote_at=iso(now))
+                self._set(row["key"], db, state="fam_add", batch=mail, told_batch=mail, wrote_at=iso(now),
+                          told="school_day" if row["shown"] == "day" else "school_added")
             for row in ask:
                 self._set(row["key"], db, state="fam_ask", batch=batch, told_batch=batch, told="", wrote_at="")
             if ask:

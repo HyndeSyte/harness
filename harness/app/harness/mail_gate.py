@@ -22,14 +22,19 @@ _FORWARDED = re.compile(r"(?i)^\W*(?:begin )?forwarded message\b")
 # Where an HTML email marks its signature, or the older one it quotes.
 _HTML_END = re.compile(r"(?i)<\w[^<>]*(?:gmail_(?:quote|signature)|yahoo_quoted|moz-(?:cite|signature)|divRplyFwdMsg|"
                        r"id=[\"']?signature|type=[\"']?cite)")
+_QUOTED = "Original message"           # the line `marked` puts above a quoted one
 _STRUCK = re.compile(rb"(?i)<(?:s|strike|del)\b|line-through")
 _HEADER = re.compile(r"(?i)^(?:from|to|cc|sent|date|subject|reply-to):\s")
-_END = re.compile(r"(?i)^(?:--|[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
+_END = re.compile(r"(?i)^(?:[-_\s]*original message\b.*|on .{4,150}? wrote:.*)$")
 _DISCLAIMER = re.compile(
     r"(?i)\bconfidentiality (?:notice|statement)|\bintended recipient|\b(?:received|sent) (?:to you )?(?:this .{0,40})?in error|"
     r"\bthis (?:e-?mail|message|communication|transmission)\b.{0,80}\b(?:confidential|privileged|intended (?:only|solely))")
 _CLOSING = re.compile(r"(?i)^(?:(?:very |many |with |all )?(?:my |our |the )?(?:warm(?:ly|est)?|sincerely|best|kind|"
-                      r"thanks|thank you|regards|respectfully|gratefully|gratitude|cheers|love|yours)\b[\w ]{0,20})[,.!]?$")
+                      r"thanks|thank you|regards|respectfully|gratefully|gratitude|cheers|love|yours)\b"
+                      r"(?:[\w ,!'\u2019-]|(?<=[^\W\d])\.){0,20})[,.!]?$")
+# The words of the closing itself: any other on its line counts like one under it.
+_THANKS = re.compile(r"(?i)\b(?:very|many|with|all|my|our|the|warm(?:ly|est)?|sincerely|best|kind|thanks?|you|regards|respectfully|"
+                     r"gratefully|gratitude|cheers|love|yours|wishes|so|much|again|truly|and)\b")
 _SAID = re.compile(r"[^\s.!?] (?:[^\s.!?]+ ){2}[^\s.!?]+[.!?]+(?:\s|$)")     # a sentence, not a name or a title
 # A video call's link, number or passcode.
 _CALL = re.compile(r"(?i)\b(?:zoom\.(?:us|com)|zoomgov\.com|meet\.google\.com|meet\.jit\.si|"
@@ -66,9 +71,10 @@ _PRIVATE = re.compile(
     r"confidential|private(?:ly)?|nurse|health|medic\w+|allerg\w+|ill|illness|sick|fever|lice|vomit\w*|rash|concussion|"
     r"injur\w+|hurt|hospital|doctor|diagnos\w+|therap\w+|vaccin\w+|immuni\w+|anxi\w+|disorders?|"
     r"disabilit\w+|neuro\w+|autis\w+)\b")
-_OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
-                  r"(?:won['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
-                  r"(?:moved|pushed|switched|changed) (?:back |up )?(?:to|until))\b")
+_OFF = re.compile(r"(?i)\b(?:cancel\w*|postpon\w*|reschedul\w*|scrapped|delay(?:s|ed)?|moved|there will be no|"
+                  r"(?:it|this|that)(?: is|['\u2019]s) (?:now )?off|(?:call|put)(?:ed|ing|ting)? (?:\w+ ){0,3}off|"
+                  r"(?:(?:won|isn|aren)['\u2019]t|will not|not|no longer) (?:be |going )?(?:meet(?:ing)?|held|tak(?:e|ing) place|happen(?:ing)?)|no longer on|"
+                  r"(?:pushed|switched|changed) (?:back |up )?(?:to|until))\b")
 # A day in words. A short weekday only with its capital: "sat" and "sun" are words too.
 _SPOKEN = re.compile(
     r"(?i)\b(?:(?P<after>day after tomorrow)|(?P<tomorrow>tomorrow)|(?P<tonight>tonight|this (?:afternoon|evening))|"
@@ -186,7 +192,7 @@ def private(text: str) -> bool:
 
 def marked(html: str) -> str:
     """An HTML email with a line where its signature or a quoted email starts, for `own` to cut at."""
-    return _HTML_END.sub(lambda m: "<br>-- <br>" + m[0], html)
+    return _HTML_END.sub(lambda m: f"<br>{'-- ' if 'signature' in m[0].lower() else _QUOTED}<br>" + m[0], html)
 
 
 def apart(msg) -> bool:
@@ -220,7 +226,7 @@ def _uncalled(lines: list[str]) -> tuple[list[str], str]:
         held += took
         if left:
             out.append(" ".join(left))
-    return out, " ".join(held)
+    return out, "\n".join(held)
 
 
 def title(subject: str) -> str:
@@ -229,7 +235,8 @@ def title(subject: str) -> str:
 
 
 def own(text: str, subject: str = "") -> tuple[str, bool]:
-    """The email's own words, on their lines; and whether what was cut off says something, a sentence or a day."""
+    """The email's own words, on their lines, up to "--" or a closing word; and whether its dates have to ask, since words
+    were taken out that no reader is sent, or it passes on someone else's."""
     out, cut = [], []
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -238,24 +245,26 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         skip = bool(line) and (skip or bool(_DISCLAIMER.search(line)))      # to the end of its paragraph
         ends = _END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
             _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2)
-        if ends and not passed_on:
-            cut += lines[i:]
+        closes = line == "--" or _CLOSING.match(line)
+        if closes or ends and not passed_on:
+            cut += [_THANKS.sub("", line) if closes else line] + lines[i + 1:]
             break
-        if line.startswith(">") and not passed_on:
+        if line.startswith(">") and not passed_on or skip:
             cut.append(line)
-        elif not (skip or passed_on and (ends or _HEADER.match(line))):
+        elif not (passed_on and (ends or _HEADER.match(line))):
             out.append(line)
     out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
-    for i in range(len(out) - 1, 0, -1):
-        signed = [x for x in out[i:] if x]
-        if len(signed) > 9:               # a closing word, and eight lines at most
-            break
-        if _CLOSING.match(out[i]) and not _says(signed):
-            del out[i:]
     out, call = _uncalled(out)
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), _says(cut) or _says([call])
+    call += "\n" + _uncalled([subject])[1]
+    asks = (passed_on or any(re.search(r"\w", x) for x in cut if x != _QUOTED) or _says(call.splitlines())
+            or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks
+
+
+def _unlinked(text: str) -> str:
+    return _ADDRESS.sub(" ", _LINK.sub(" ", text))
 
 
 def _says(lines: list[str]) -> bool:
     text = _undotted(" ".join(lines))
-    return bool(dates._DATE.search(text) or _SAID.search(text))
+    return bool(dates._DATE.search(text) or _SAID.search(text) or _OFF.search(text) or _SPOKEN.search(text))

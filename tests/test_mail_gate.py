@@ -108,7 +108,7 @@ def test_all_mail_from_a_sender_he_lists_is_read_whatever_its_subject_and_from_n
 
 @pytest.mark.parametrize("proven, button, there", [(True, "Undo", PUT), (False, "Apply", [])])
 def test_a_date_from_a_sender_he_lists_takes_the_road_of_any_school_date_when_no_word_says_school(s, proven, button, there):
-    arrives(s, "Hello", t.rows(CONCERT_TEXT), CONCERT, *t.GONE, frm=TEACHER, name="R Lane", proven=proven)
+    arrives(s, "Hello", CONCERT_TEXT, CONCERT, frm=TEACHER, name="R Lane", proven=proven)
     [(_, buttons)] = told(s)
     assert buttons[0] == button and family(s) == there
 
@@ -395,36 +395,38 @@ def test_many_lines_waiting_are_all_said(s):
     ("Dec 10: Winter concert", "We hope to hold a concert.", ""), ("Dec 10: Winter concert", "Pending approval", ""),
     ("Dec 10: Winter concert", "", "Weather permitting."), ("Dec 10: Winter concert", "", "It should be fun."), ("Dec 10: Winter concert", "", "Awaiting the hall."),
     ("Dec 10: Winter concert", "", "It is not yet booked."), ("Dec 10: Winter concert", "", "The hall is not confirmed."),
-    # on something else: any such word in the email asks
-    ("Dec 10: Winter concert", "", "If you have any questions, call us."), ("Dec 10: Winter concert", "", "Hats may be worn in class.")])
-def test_a_school_date_with_anything_conditional_in_the_mail_asks_though_the_model_is_sure(s, line, before, after):
+    ("Dec 10: Winter concert, contingent on the hall", "", ""), ("Dec 10: Winter concert, pencilled in", "", ""),
+    ("Dec 10: Winter concert, T B C", "", ""), ("Dec 10: Winter concert", "", "It is not\nyet booked.")])
+def test_a_condition_anywhere_in_the_mail_is_put_to_the_second_reader_and_asks_when_it_says_so(s, line, before, after):
+    s.second.opens = [""]                                               # yes to each it's asked about; to none, it would go on
     text = "\n\n".join(x for x in (before, f"Oct 1: Acorn hunt\n{line}\nOct 2: Cider stand", after) if x)
-    arrives(s, "Maple School news", text, item("Winter concert", "2026-12-10"), *t.GONE)
+    arrives(s, "Maple School news", text, item("Winter concert", "2026-12-10"))
     [(_, buttons)] = told(s)
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
 
 
 def test_a_school_date_with_a_conditional_subject_asks(s):
-    arrives(s, "Maple School news, tentative", t.rows(CONCERT_TEXT), CONCERT, *t.GONE)
+    s.second.opens = ["tentative"]
+    arrives(s, "Maple School news, tentative", CONCERT_TEXT, CONCERT)
     [(_, buttons)] = told(s)
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
 
 
 @pytest.mark.parametrize("after", ["Hats are on sale.", "Hat day was May 5.", ""])
 def test_a_mail_with_nothing_conditional_in_it_still_goes_on_family(s, after):
-    arrives(s, "Maple School news", f"Oct 1: Acorn hunt\nDec 10: Winter concert\nOct 2: Cider stand\n\n{after}", item("Winter concert", "2026-12-10"), *t.GONE)
+    arrives(s, "Maple School news", f"Oct 1: Acorn hunt\nDec 10: Winter concert\nOct 2: Cider stand\n\n{after}", item("Winter concert", "2026-12-10"))
     [(_, buttons)] = told(s)
     assert len(family(s)) == 1 and buttons == ["Undo"]
 
 
-def test_a_list_in_a_mail_longer_than_what_is_sent_asks(s):
-    arrives(s, "Maple School news", t.rows(CONCERT_TEXT) + "\n\n" + "Hats are on sale.\n" * 400, CONCERT, *t.GONE)
+def test_a_date_in_a_mail_longer_than_what_is_sent_asks(s):
+    arrives(s, "Maple School news", CONCERT_TEXT + "\n\n" + "Hats are on sale.\n" * 400, CONCERT)
     [(_, buttons)] = told(s)
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
 
 
 def test_every_other_part_of_the_road_to_family_stands(s):
-    arrives(s, "Maple School news", t.rows(CONCERT_TEXT), CONCERT, *t.GONE)
+    arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
     assert family(s) == PUT and [b for _, b in told(s)] == [["Undo"]]
 
 
@@ -459,9 +461,9 @@ def test_only_the_subject_and_its_own_words_are_sent(s, monkeypatch, kind):
 
 
 @pytest.mark.parametrize("rest, asks", [
-    ("-- \nMs. Lane\nRoom 4", False), ("Thanks,\nMs. Lane", False), ("> Can you tell me when the concert is?", True),
+    ("-- \nMs. Lane\nRoom 4", True), ("Thanks,\nMs. Lane", True), ("Thanks,", False), ("> Can you tell me when the concert is?", True),
     ("On Mon, Oct 19, Ana wrote:\n> When is it?\n> I heard it may move to another night.", True),
-    ("-- \nMs. Lane\nThe concert is off until we hear more.", True), ("-- \nMs. Lane\nDec 17", True)])
+    ("> ok", True), (NOTICE, True), ("Yesterday's note was sent in error\nas you know", True)])
 def test_what_is_cut_off_is_not_sent_and_asks_when_it_says_something(s, monkeypatch, rest, asks):
     sent = spy(s, monkeypatch)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
@@ -470,17 +472,17 @@ def test_what_is_cut_off_is_not_sent_and_asks_when_it_says_something(s, monkeypa
 
 
 @pytest.mark.parametrize("rest, asks", [
-    ("-- \nMs. Lane\nRoom 4", False), ("-- \nMs. Lane\nThe concert is off until we hear more.", True)])
-def test_a_date_in_a_list_asks_when_what_was_cut_off_says_something(s, rest, asks):
-    arrives(s, "Maple School news", f"{t.rows(CONCERT_TEXT)}\n\n{rest}", CONCERT, *t.GONE)
+    ("Warmly,", False), ("> The concert is off until we hear more.", True)])
+def test_a_date_asks_when_what_was_cut_off_says_something(s, rest, asks):
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
     assert (family(s) == []) is asks and [b for _, b in told(s)] == [["Apply", "Leave it"] if asks else ["Undo"]]
 
 
 @pytest.mark.parametrize("rest, asks", [
     ("<p>Hats on</p>", False), ("<p><s>Hats on</s></p>", True), ("<p style='text-decoration: line-through'>Hats on</p>", True)])
 def test_a_mail_with_anything_struck_through_asks(s, rest, asks):
-    rows = "".join(f"<p>{x}</p>" for x in t.rows(CONCERT_TEXT).split("\n"))
-    arrives(s, "Maple School news", rows + rest, CONCERT, *t.GONE, kind="html")
+    rows = f"<p>{CONCERT_TEXT}</p>"
+    arrives(s, "Maple School news", rows + rest, CONCERT, kind="html")
     assert (family(s) == []) is asks and [b for _, b in told(s)] == [["Apply", "Leave it"] if asks else ["Undo"]]
 
 
@@ -644,8 +646,9 @@ def test_no_mail_of_the_longest_size_fetched_can_hold_up_the_app(s, kind, unit):
     mail = t.raw(1, "Hats", text + ">" * (kind == "closed"), kind="plain" if kind == "plain" else "html")
     start = time.perf_counter()
     own, _ = mail_gate.own(mail_dates.text_of(mail, own=True), "Hats")
-    lines = mail_dates.text_of(mail, lines=True)
+    lines = mail_dates.text_of(mail, own=True)
     for words in (own, lines, mail_dates.text_of(mail)):
         mail_gate.ahead(words, SENT, TODAY), mail_gate.private(words), mail_gate.about_school(OFFICE, words, words)
         mail_gate.many(words), mail_gate.title(words), mail_gate._says([words]), school_dates._IF.search(words)
+    school_dates.hedges(mail_dates.Message(1, "1", OFFICE, "Hats", SENT, lines=lines, own=own[:mail_dates.MAX_TEXT]))
     assert time.perf_counter() - start < 5
