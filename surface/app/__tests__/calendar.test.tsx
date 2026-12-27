@@ -551,8 +551,8 @@ describe("the page", () => {
     expect(screen.getAllByText(says)).toHaveLength(2);
     // Home says it of today, whatever it names.
     const row = (events: DayEvent[]) => homeRow({ state: "open", reason: null, offline: false, days: { ...only, events } }, now)!;
-    expect([row([]).title, row([]).line]).toEqual([`${none} today`, `${says} today. As of 8:59 AM.`]);
-    expect([row([ev("a", at(5, 10), at(5, 11))]).title, row([ev("a", at(5, 10), at(5, 11))]).line]).toEqual(["Thing a at 10:00 AM", `${says} today. As of 8:59 AM.`]);
+    expect([row([]).title, row([]).line]).toEqual([`${none} today`, `${says} today. As of 8:59\u00a0AM.`]);
+    expect([row([ev("a", at(5, 10), at(5, 11))]).title, row([ev("a", at(5, 10), at(5, 11))]).line]).toEqual(["Thing a at 10:00 AM", `${says} today. As of 8:59\u00a0AM.`]);
   });
 
   test("a day with only work still says what may be missing, on the week and in the five weeks", () => {
