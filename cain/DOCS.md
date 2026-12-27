@@ -597,6 +597,48 @@ updates are shorter than 5 minutes and say nothing.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix.
 
+### Which model reads what (since 0.35.33)
+
+One table, `review/models.ts`, says which model each reviewer uses in each kind of round, how hard it thinks and
+whether it runs. Nothing else in the review service names a model.
+
+| Reviewer | First round | Later, fix-only rounds | Cut check | Costly to undo |
+| --- | --- | --- | --- | --- |
+| OpenAI (the model your ChatGPT plan picks) | high effort | medium | medium | high |
+| Claude (Opus) | high | medium | never | high |
+| Gemini | low, the Flash model | only when OpenAI is down | only when OpenAI is down | the big model |
+| Perplexity | only when facts are needed | the same | never | the same |
+
+When OpenAI is down in a later round, Gemini answers instead and counts as an independent reviewer; Claude
+stands in only if Gemini is down too. A decision that is costly to undo still needs OpenAI and Gemini both, in every
+round. A brief that names its reviewers keeps them. OpenAI's model isn't set here, only its
+effort. Each review's record says which model and effort every
+reviewer it called was set to, a failed one too.
+
+**The picker (since 0.35.36).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
+we know, and for each review job the approved ones in order, the leader first. In 0.35.36 nothing calls it yet, and the
+table above answers every review. Each reviewer takes its own vendor's models in that order. A model we aren't connected to can be in the list, but never in an order. What text a connection may take, the
+spending limits, the connections and who must answer are set in the code, and an entry that tries to change them is dropped
+and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
+it, the text fits, and the most it is estimated to cost fits what is left. There are two exceptions to "still lists it": the
+table's model may answer while its vendor's list has never been read, and OpenAI's own default has no name to look for. A
+model that only a limit stops is named as stopped, never sent. A model whose price isn't in the code counts at $10 and $50
+per million tokens, whatever the list says below that. Without a usable list, the table above answers.
+
+Since 0.35.37 the runner picks for the whole round in one step. A costly-to-undo review that can't have two outside
+families ends incomplete before anything is sent, and Cain is told. The most each call could cost is set aside while it is
+out. A refused or gone model is followed by the next in order, which counts as a try. Each switch after a failed try, or away from a
+reviewer that is down, is counted by reason in the review's result and the month's spend file. A model passed over before
+any try isn't counted there; the result says why it was passed over. The result also names the models we aren't connected to.
+
+Once a day the App asks each service for its own list of models (`review/vendors.ts`). A failed check keeps the last good
+answer and is tried again an hour later; a model missing from a good answer isn't used. What changed, a price step within
+14 days and a list older than 8 days are kept in `/data/review-models.json` and told to Cain, 30 at a time; one that
+couldn't be sent goes with the next check.
+
+Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
+Sonnet unless he, or the helper's own file, names another model.
+
 ### The privacy backstop (since 0.18.1)
 
 Before anything goes to a seat, the review runner checks it in code and fails closed. Over the

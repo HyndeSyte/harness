@@ -2,6 +2,8 @@
 // Cain writes a brief; seats (outside models) read it independently and answer
 // in one fixed shape; the runner (runner.ts) keeps one record per review.
 import { createHash } from "node:crypto";
+import { MODELS, price, roundOf, type Price } from "./models.ts";
+export { price };
 
 export const SEATS = ["openai", "gemini", "perplexity", "claude"] as const;
 export type SeatName = typeof SEATS[number];
@@ -581,11 +583,12 @@ function promptToday(b: Outbound, role: Role): { system: string; user: string } 
 
 // ---- Failures ----
 
-export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap";
+export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap" | "no_model";
 export class SeatError extends Error {
   // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
   public auth_version?: string;
-  constructor(public kind: ErrorKind, message: string, public cost_usd = 0) { super(message); }
+  // model: the model that really failed, when it isn't simply the one asked for (0.35.33).
+  constructor(public kind: ErrorKind, message: string, public cost_usd = 0, public model?: string) { super(message); }
 }
 
 export function classifyHttp(status: number, text: string): ErrorKind {
@@ -641,43 +644,27 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
   if (kind === "quota") return "rate limited; it is retried on its own";
   if (kind === "bad_output") return "answered in the wrong shape twice; retried next time, logged for a build session if it repeats";
   if (kind === "timeout") return `no answer in time; tried again on its own, ${PAID_TRIES} times at most`;
+  if (kind === "no_model") return "no model this seat has may take it; bring state/models.json up to date";
   if (kind === "refused") return "the request was refused as malformed; logged for a build session";
   return "a network or service error; retried on its own";
 }
 
 // ---- Cost ----
 
-type Price = { in: number; out: number; until?: string };
-// USD per 1M tokens, read 2026-11-08 (aistudio.google.com/docs/pricing,
-// platform.claude.com models overview, docs.perplexity.ai agent-api models).
-const PRICES: Record<string, Price[]> = {
-  "gemini-3.8-flash": [{ in: 0.75, out: 3.75, until: "2026-12-31" }, { in: 1.5, out: 7.5 }],
-  "gemini-4-argon": [{ in: 2, out: 10, until: "2026-11-30" }, { in: 4, out: 20 }],
-  "claude-opus-5-5": [{ in: 4, out: 20 }],
-  "claude-sonnet-5-5": [{ in: 2, out: 10 }],
-  "claude-haiku-5-5": [{ in: 0.1, out: 0.5 }],
-  "perplexity/sonar": [{ in: 0.25, out: 2.5 }],
-};
-const UNKNOWN: Price = { in: 10, out: 50 };   // an unknown model is priced high, never as free
 export const CLAUDE_SEARCH_USD = 0.01;        // $10 per 1,000 searches
 export const PERPLEXITY_SEARCH_USD = 0.0025;  // web_search per call
 
-export function price(model: string, day: string): Price {
-  const list = PRICES[model];
-  if (!list) return UNKNOWN;
-  return list.find((p) => !p.until || day <= p.until) ?? list[list.length - 1];
-}
-export function tokenCost(model: string, day: string, input: number, output: number): number {
-  const p = price(model, day);
+export function tokenCost(model: string, day: string, input: number, output: number, p = price(model, day)): number {
   return (input * p.in + output * p.out) / 1e6;
 }
+export const inputTokens = (b: Outbound) => Math.ceil(([b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length + 2_000) / 3);
 // Before a call: the most it could cost, from the brief's length and the output cap.
-export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
+export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string, use?: { price?: Price }): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
-  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
-  const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
-  return tokenCost(model, day, input, maxOut) + searches;
+  return tokenCost(model, day, inputTokens(b), maxOut, use?.price) + searchCost(seat, b.needs_facts);
 }
+export const searchCost = (seat: SeatName, facts: boolean) =>
+  seat === "claude" && facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
 
 // ---- One record per review ----
 
@@ -685,7 +672,9 @@ export type SeatState = "queued" | "running" | "done" | "failed" | "blocked" | "
 export type SeatRun = {
   key: string; seat: SeatName; role: Role; stands_in_for?: SeatName;
   state: SeatState; provider: string; family: string; counts: boolean;
-  model?: string; attempts: number; next_at?: string; started_at?: string; finished_at?: string;
+  model?: string; effort?: string;   // what its last call used, a failed one too (0.35.33)
+  route?: string; picked?: string; skip?: string[];  // why that one (picker.ts), and the models that refused this review (0.35.37)
+  attempts: number; next_at?: string; started_at?: string; finished_at?: string;
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
@@ -717,6 +706,9 @@ export type Review = {
   // Cain 0.26.0: a cut check (cut.ts), never a round: the held change, the head its last round reviewed and the cut
   // head (both from the runner's own record and fetch), that round's Reviewed line, and where it was fetched from.
   cut?: CutInfo;
+  // Cain 0.35.37 (picker.ts): switches to another model or seat, counted by what was left and why; the models the list
+  // knows and we aren't connected to; and that too few outside families have a model that may take it.
+  switches?: Record<string, number>; not_connected?: string[]; short?: boolean;
 };
 export type CutInfo = { key: string; pr: string; reviewed: string; head: string; last: string; last_id: string;
   owner: string; repo: string; base: string };
@@ -747,8 +739,10 @@ export function seatRun(seat: SeatName, role: Role, standsInFor?: SeatName): Sea
   return r;
 }
 
-export function seatsFor(b: Brief): SeatRun[] {
-  let want: SeatName[] = b.seats ? [...b.seats] : ["openai", "gemini", "claude"];
+// kind: the round the runner admitted it as, which picks the seats of a brief that names none (models.ts).
+export function seatsFor(b: Brief, kind: RoundKind = "full"): SeatRun[] {
+  const round = roundOf({ consequential: b.consequential, round_kind: kind });
+  let want: SeatName[] = b.seats ? [...b.seats] : SEATS.filter((s) => MODELS[s][round].runs === "yes");
   if (b.consequential) for (const j of JUDGES) if (!want.includes(j)) want.push(j);
   // Sonar is for fresh facts only, and only when the brief needs them.
   want = want.filter((s) => s !== "perplexity");
@@ -757,10 +751,10 @@ export function seatsFor(b: Brief): SeatRun[] {
   return want.sort((a, c) => order(a) - order(c)).map((s) => seatRun(s, s === "perplexity" ? "facts" : "reviewer"));
 }
 
-export function newReview(b: Brief, now: Date, waitHours = 24): Review {
+export function newReview(b: Brief, now: Date, waitHours = 24, kind: RoundKind = "full"): Review {
   const at = now.toISOString();
   return { id: b.id, brief: b, digest: digest(b), created_at: at, updated_at: at, status: "queued",
-    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b), cost_usd: 0,
+    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b, kind), cost_usd: 0,
     ...(b.consequential ? { wait_until: new Date(now.getTime() + waitHours * 3_600_000).toISOString() } : {}) };
 }
 
@@ -832,7 +826,7 @@ export function verdictsMd(r: Review): string {
     const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? `Down (${s.error?.kind ?? "failed"}), stand-in ran` : human(s.state);
     const note = s.counts ? "" : s.seat === "claude" && !s.stands_in_for ? " (Claude: not independent)" : s.stands_in_for ? " (substituted: not independent)" : "";
     const detail = s.state === "done" ? String(s.findings?.length ?? 0) : cell(s.error?.detail ?? "");
-    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
+    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")}${s.model && s.effort ? `, ${s.effort}` : ""} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
   });
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
     const list = (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
@@ -858,13 +852,13 @@ export function resultJson(r: Review): string {
   const out = {
     id: shownId(r), topic: topicOf(r), digest: r.digest, status: r.status, consequential: r.consequential, needs_facts: r.needs_facts,
     created_at: r.created_at, finished_at: r.finished_at, cost_usd: Number(r.cost_usd.toFixed(4)),
-    independent: independent(r),
+    independent: independent(r), switches: r.switches, not_connected: r.not_connected,
     ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.round_kind ?? "full",
       ...(r.round_kind === "fixes" ? { serious_left: seriousLeft(r).length } : {}) } : {}),
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
-      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, attempts: s.attempts,
+      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, route: s.route, picked: s.picked, attempts: s.attempts,
       tries: s.tries,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
@@ -943,7 +937,7 @@ export function relayLine(r: Review): string {
   const where = `Verdicts in reviews/${recordDir(r)}/verdicts.md.`;
   const head = r.status === "incomplete"
     ? (r.consequential
-      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
+      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${r.short ? "that have a model that may take it" : judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
       : `Review ${shownId(r)} incomplete: no seat answered.`)
     : `Review ${shownId(r)} done: ${tally || "no verdicts"}${who ? ` (${who})` : ""}.`;
   const line = sayLine(r);

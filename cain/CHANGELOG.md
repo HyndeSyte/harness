@@ -1,21 +1,39 @@
 # Changelog
 
-## 0.35.36
+## 0.35.39
 
 - **Reminders on your phone: a restart no longer starts the wait for your alert again, before `on` is offered.** You will see no difference now. With them on, the App would keep the time all was last well. So a restart while they can't be relied on wouldn't begin its 10 minutes anew.
 
-## 0.35.35
+## 0.35.38
 
 - **Reminders on your phone: a word when one may not have shown, before `on` is offered.** You will see no difference now. With them on, Home Assistant and your bot would tell you of a reminder that your iPhone hasn't confirmed 4 minutes after it went, and where to look in your calendar. You would also hear when your site stops saying which were shown.
 
-## 0.35.34
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
+
+## 0.35.36
+
+- **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
+
+## 0.35.35
 
 - **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
 
-## 0.35.33
+## 0.35.34
 
 - **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
 - If you turn reminders off and your site hasn't said so in 2 minutes: "Reminders may still be on". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
+
+## 0.35.33
+
+- **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
+- **Gemini sits out later rounds unless OpenAI is down.** Then it answers as an independent reviewer; Claude stands in only if Gemini fails too. A decision that is costly to undo still needs both.
+- **Each review's record says which model and effort every reviewer it called was set to**, failed ones too.
+- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His own model still follows your account's default. His helpers use Sonnet unless he names another model.
 
 ## 0.35.32
 

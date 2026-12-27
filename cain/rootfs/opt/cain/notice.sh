@@ -431,7 +431,7 @@ cleared_text() {   # sets CT and CM, what a cleared alarm of a group says
     sitecalendar) CT="Your site's calendar can update again"; CM="Cain's App can update the calendar on your site again." ;;
     remindersoff) CT="Your reminders are as you set them"; CM="Your site has your change: reminders on your phone are as you set them."
       [ "$kind" != reminders-stuck ] || { CT="Your site has your reminders again"; CM="Your site has your reminders again."; }
-      [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="Your reminders are set another way now, so it no longer applies."; } ;;
+      [ "$cause" != changed ] || { CT="Ignore the last reminders alert"; CM="It no longer applies."; } ;;
     siteanswers) CT="Answers from your site reach home again"; CM="Cain's App fetches the answers you send from your site again." ;;
     *) CT="Cain is back"; CM="Cain is running again." ;; esac
 }
@@ -694,9 +694,10 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
     unsure) [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ] || { ease; return; }
       echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day" ;; esac; fi
   # His bot's end of a reminders' alert: owed until it went. Kept as under way first: found so, it may have been said.
+  # What is kept says changed: he may turn the switch before a later try, so that one says only that the alert is over.
   if [ "$G:$discord" = remindersoff:1 ] && [ "$over" != sending ]; then
-    over=sending; save || return 1
     [ "$cause" != changed ] || CM="$(printf '**%s**\n%s' "$CT" "$CM")"   # this one says little without its title
+    over=sending; cause=changed; save || return 1
     if ! discord_send "$CM" quiet; then
       over=owed; save; echo "[cain] alarm '$kind' is over, but his bot couldn't say so: tried again in 10 minutes" >&2; return 1
     fi
@@ -798,7 +799,7 @@ tell_heals() {   # tell_heals <group> <cause> <ref>: 0 once delivered, 5 kept bu
   return 5
 }
 clear_groups() {   # clear_groups running|switched|screen|delivered|phone
-  local groups g rc=0 bad
+  local groups g rc=0 bad was
   case "$1" in running) groups="stop session" ;; switched) groups="stop session switch" ;; screen) groups="screen" ;;
     usage|signinend) groups="$1" ;;
     delivered) groups="deliver" ;; phone) groups="phone" ;; probe) groups="probe" ;; login) groups="login" ;; restarts) groups="restarts" ;;
@@ -848,9 +849,10 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
       fi
     elif [ "$clear" != 1 ]; then
       cleared_text "$G"
-      clear=1
+      clear=1; was="$cause"; [ "$G" != remindersoff ] || cause=changed   # kept so for a later try (finish_clear)
       # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
       save || { case $G in login|usage|signinend) rc=6 ;; *) rc=1 ;; esac; continue; }
+      cause="$was"
       if [ "$discord" = 1 ] && [ -n "$CM" ] && [ "$G" != remindersoff ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
