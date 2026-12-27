@@ -17,7 +17,7 @@ preview_urls = false
 
 # Round 2 of pull request 109, item 2: the Worker's routes, here and nowhere else. On the app hostname,
 # exactly the data paths the app and the owner use, /snapshot and /snapshot/digest, and the site's two
-# answer posts, /answers and /devices (site answers, org/projects/surface/answer-on-site-spec.md), /outages, /calendar and /mail (no wildcard:
+# answer posts, /answers and /devices (site answers, org/projects/surface/answer-on-site-spec.md), /outages, /alerts, /calendar and /mail (no wildcard:
 # Cloudflare matches a route against the whole URL, query string included, so /snapshot?x and every other
 # path on the app hostname are served by Pages, behind the same Access application). A Worker route takes
 # precedence over the hostname's other origin for the paths it matches (surface/README.md, Access: two
@@ -30,6 +30,7 @@ routes = [
   "app-hostname.invalid/answers",
   "app-hostname.invalid/devices",
   "app-hostname.invalid/outages",
+  "app-hostname.invalid/alerts",
   "app-hostname.invalid/calendar",
   "app-hostname.invalid/mail",
   "ingest-hostname.invalid/*",
@@ -54,6 +55,9 @@ STORE_NAME = "latest"
 # them back through the API.
 APP_ORIGIN = "https://app-hostname.invalid"
 INGEST_HOSTNAME = "ingest-hostname.invalid"
+# Reminders (src/remind.ts). "on": the list of reminder minutes, minutes and nothing else, is kept at Cloudflare, so
+# reminders still come while home is down. Blank, as here: no list is kept, and they come only while home is up.
+REMIND_HOLD = ""
 # SNAPSHOT_PUBLIC_KEYS is not set here: it comes only from surface/public-keys.txt, the one key list the
 # app's build reads too (surface/check-keys.ts fails CI if this file sets it).
 
@@ -69,3 +73,4 @@ INGEST_HOSTNAME = "ingest-hostname.invalid"
 #   INGEST_ACCESS_AUD     the ingest hostname's Access application audience tag
 #   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
 #   OUTAGES_READ_KEY      optional: the outside watching service's read-only API key (GET /outages)
+#   PUSH_KEY              optional: the key alerts are sent with, from surface/worker/push-key.ts (/alerts)

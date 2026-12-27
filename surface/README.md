@@ -1188,6 +1188,98 @@ Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a
 files. A worker that never answers an opening holds back its own replacement, the off switch included (tried
 in Edge), so every wait in both has a limit and a change must keep it (`app/scripts/make-sw.test.ts`).
 
+### Alerts
+
+A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
+else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set.
+
+- **What sends one**: an upload whose Needs you holds a question posted in Discord after
+  the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
+  question send none, and nor does a question already waiting when the key was set. Several at once are one
+  alert. The object's own alarm sends it, never the upload, so a slow push service can't slow one down. It
+  looks again first: a question answered meanwhile, here or in Discord, sends none (one answered here counts at once,
+  before Cain's next upload).
+- **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
+  if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
+  out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
+- **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
+  it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too.
+- **A push carries no payload**, so neither the push service nor a lock screen
+  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+  sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
+  never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
+  one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
+  address. A device is named only in the site's own fixed words ("Safari on iPhone"). Any other failure is
+  tried again after 1, 5, 30 and 120 minutes, for the devices it failed on only; the log line is a count and the
+  status numbers. A send with no answer in 10 seconds may still have been taken, so that try can buzz a device twice.
+  Each device is crossed off as its push is taken, so a send that is cut off is finished for the
+  others, not started again.
+- **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
+  and are sent nothing.
+
+To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
+kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
+
+**Going back** to a Worker from before alerts: delete the key first, see GET `/alerts` answer `"key":null`, wait until the
+site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
+would leave them stored. Never go back past the version that brought the key with the key still set: assume that
+loses the key.
+
+### Reminders: the Worker's part
+
+A reminder he set on an event in his own calendar reaches his phone as the same empty push a question brings; the
+phone finds the words in its own sealed copy of the calendar. All the Worker is ever handed is **minutes, in pairs**
+(`shared/moments.ts`): when to alert, and when the event starts. No name, place, calendar, kind or time zone, and
+`momentsProblem` refuses a list with any other field. The second minute is there so a reminder is given up once
+its event has begun: the push service is told to hold it no longer than that, a few seconds if that is what is left, and none is sent after it
+(an alert set for the start itself has 7 minutes more).
+`worker/src/remind.ts`; made-up lists both halves test against are in `shared/__tests__/moments-vectors.json`.
+
+- **One setting, `REMIND_HOLD`, blank as it ships.** Blank: a list is asked what is due and then dropped, and Cain's link
+  sends it again each minute while a reminder waits, so reminders come only while home is up. `"on"`: the list (at most
+  400 pairs, 7 days ahead) is kept, replaced by each upload, and reminders still come while home is down. Turned back to
+  blank, the next upload deletes what was kept.
+- **What is kept either way** (`Held`): the store's own random id, the last list's number, whether reminders are on, and
+  the pairs that fired or were counted in a dry run, each for two days. It has a version, and what another version
+  kept counts as an emptied store.
+- **`fired` is not "pushed" and not "shown".** It says only that the pair was written down as gone, before any push, so
+  that it can't go twice. GET `/alerts` says what a push service took: `failed`, as for questions, when a device's last
+  send failed, and `unsent`, `{"n","at","late"}`: the last run with a reminder none took, how many, when, and how many of
+  those because their event had begun before the alarm came. The rest had no device on, no key or another one, a send
+  that failed everywhere, or a run that was cut off. No later success takes it away; it goes after two days. Home can't
+  learn it from the answer to a list, nor whether a phone showed one: the check that asks that is a part of its own.
+- **Which list counts.** A list names the store it is for and has a number, off included. One for another store, or whose
+  number isn't past the last one taken, is refused (409; off wins a tie), so a list replayed or held back can't bring back
+  alerts he turned off, not even at a store that was emptied. No clock has a say, and no signing key is remembered: a
+  leaked one is retired in `public-keys.txt`. At the highest number there is, only off gets through; the
+  remedy is to empty the store.
+- **A pair fires once**, when its minute comes by the store's own clock, whatever lists bring it, and is written down
+  before its push goes. It may come late, however long, while its event has not begun (an event moved at the last
+  moment, a site that was away, or reminders just turned on: then all past ones of the day, in one push). One set for the start itself may go until 7 minutes after it. Two pairs due together are
+  one push, held as long as either is of use: the phone looks up by its own clock which still is. One counted dry still goes if reminders are turned on in
+  its window.
+- **No quiet hours**: he chose the minute himself. One push a device and no second one,
+  whatever its service answers. The pushes start in the locked step that reads the list, the switch and the devices, so
+  nothing changes in between. `"state":"dry"` counts what would be sent and sends nothing; `"off"`
+  empties the list.
+- **One alarm.** The store object has a single alarm, which questions and reminders share: each sets down when it
+  next wants waking, the alarm is the sooner (one already set for sooner stays), and a run does only what is due. One
+  that fails stops neither the other nor the next alarm, a minute later.
+- **Not on before the phone's part is live.** With no listener for a push a phone shows nothing, and iPhones take the
+  address away after a few of those. So no list may say `"on"` before that.
+- **The log holds counts and status numbers**, as for questions: never a minute, an address or a device.
+
+**The route.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher
+header: `{"list":{"v":1,"store","n","state","moments":[[at,start],...]},"key_id","sig"}`, up to 16 KB, signed by the
+snapshot's key over `heycain-moments-upload v1\n` and the canonical `{key_id, list}` (so neither a snapshot's nor the
+calendar parcel's signature passes for it). Every list is answered with
+`{"store","n","state","now","holds","fired"}`: the store's id, the number it holds, whether reminders are on there, its
+clock, whether it keeps lists, and the pairs that fired and are still of use. The house calls them off only by that
+`"state"`, since a store that keeps a list goes on by it while the house can't reach it. 200: taken. 409, with `"error"`: for another store, or not newer. 400, with
+`"error"`: wrong by itself.
+
 ### Areas
 
 Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
@@ -1513,11 +1605,11 @@ application on his own hostname.
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
   served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts`: Alerts, above, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1534,15 +1626,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar` and PUT `/mail`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments` and PUT `/mail`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1676,6 +1768,15 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
   the first 8 characters of `unique_key`, `timeout` and `grace` in the service's own list, `GET /api/v3/checks/` with the project's read-only key),
   and `COUNT_FROM`, a UTC time. The key reads one project, so both checks are in that project. Changing a
   value or a 10 minute rule once counting is on needs a new `COUNT_FROM`: `outages.test.ts` pins them together.
+
+**The alerts route.** GET `/alerts` answers the owner `{"v":1,"key":<the public half, or null>,"on":false,
+"last":[<ids the last alert was about>],"devices":<how many alerts are on for>,"had":<how many were on for the key before this one, while none is on for it>,"failed":<null, or the {"status","at"} of the last
+send that failed>,"stopped":{<a device's name>:<when>}}`, a
+status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
+or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
+last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
+`X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
+key, 507 with 10 devices already on.
 
 **Which answers a data path on the app hostname: the Worker, not Pages.** Cloudflare's Workers docs
 (Routes, as of December 2026) say a route takes precedence over a Custom Domain configured on the same
@@ -1984,6 +2085,10 @@ repository or GitHub.
   the end time, `wrangler secret delete PUBLISHER_TOKEN_PREVIOUS` and put `none`.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
+- `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
+  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+- `REMIND_HOLD` (variable, in `wrangler.toml`, blank): `on` keeps the whole list of reminder minutes at Cloudflare
+  (Reminders: the Worker's part, above). Anything else keeps no list.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
   are taken on, and the one Origin the owner's reset is taken from.
 - `INGEST_HOSTNAME` (variable, in the deploy file): `<ingest hostname>`, lower case: the hostname the
