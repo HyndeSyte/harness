@@ -606,6 +606,15 @@ spending limits, the connections and who must answer are set in the code, and an
 and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
 it, the text fits, and the most it could cost fits what is left. Without a usable list, the table above answers.
 
+Since 0.35.35 the runner picks for the whole round in one step. A costly-to-undo review that can't have two outside
+families ends incomplete before anything is sent, and Cain is told. The most each call could cost is set aside while it is
+out. A refused or gone model is followed by the next in order, which counts as a try; each switch is counted by reason in the
+review's result and the month's spend file. The result also names the models we aren't connected to.
+
+Once a day the App asks each service for its own list of models (`review/vendors.ts`). A failed check keeps the last good
+answer and is tried again an hour later; a model missing from a good answer isn't used. What changed, a price step within
+14 days and a list older than 8 days are kept in `/data/review-models.json` and told to Cain once.
+
 Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
 Sonnet unless he, or the helper's own file, names another model.
 
