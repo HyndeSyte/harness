@@ -354,7 +354,9 @@ can't be read or written, so no list goes (after 2 minutes); or for 10 minutes n
 calendar of yours wasn't read whole, your reminder times can't be read and a new event is there (or, after 15 minutes, none were read since
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert. So do 7 minutes in
-which your site hasn't said what your phone showed, if a reminder came due in them. If the script fails 3 times in a row, Cain gets a line.
+which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, in `/data/link/reminders-well`.
+If the script fails 3 times in a row, Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
 gets one line after an hour without an answer. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
