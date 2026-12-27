@@ -234,9 +234,9 @@ def title(subject: str) -> str:
     return bare(" ".join(_uncalled([subject])[0]))
 
 
-def own(text: str, subject: str = "") -> tuple[str, bool]:
-    """The email's own words, on their lines, up to "--" or a closing word; and whether its dates have to ask, since words
-    were taken out that no reader is sent, or it passes on someone else's."""
+def own(text: str, subject: str = "") -> tuple[str, bool, str]:
+    """The email's own words, on their lines, up to "--" or a closing word; whether its dates have to ask, since words were
+    taken out that no reader is sent, or it passes on someone else's; and what was taken out."""
     out, cut = [], []
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -244,21 +244,19 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         passed_on = passed_on or bool(_FORWARDED.match(line.strip("- ")))
         skip = bool(line) and (skip or bool(_DISCLAIMER.search(line)))      # to the end of its paragraph
         ends = _END.match(line) or _END.match(f"{line} {lines[i + 1] if i + 1 < len(lines) else ''}".strip()) or (
-            _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 2)
+            _HEADER.match(line) and sum(bool(_HEADER.match(x)) for x in lines[i:i + 6]) > 1)
         closes = line == "--" or _CLOSING.match(line)
         if closes or ends and not passed_on:
             cut += [_THANKS.sub("", line) if closes else line] + lines[i + 1:]
             break
-        if line.startswith(">") and not passed_on or skip:
-            cut.append(line)
-        elif not (passed_on and (ends or _HEADER.match(line))):
-            out.append(line)
+        gone = line.startswith(">") and not passed_on or skip or passed_on and (ends or _HEADER.match(line))
+        (cut if gone else out).append(line)
     out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
     out, call = _uncalled(out)
     call += "\n" + _uncalled([subject])[1]
     asks = (passed_on or any(re.search(r"\w", x) for x in cut if x != _QUOTED) or _says(call.splitlines())
             or any(len(re.findall(r"[^\W\d]{2,}", _unlinked(x))) > 3 for x in call.splitlines()))
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), asks, bare("\n".join([*cut, call]))
 
 
 def _unlinked(text: str) -> str:

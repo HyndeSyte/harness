@@ -1592,16 +1592,18 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
   isn't, and none is in an email sent before 4 AM. When its sentence writes the date, the quote needs all of it. The quote is read where it stands in the email, with all of the date
   around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
-  keeps the card. The time goes on only when it's in the quote too. If it isn't, the event is for the whole day and the message
-  says its time wasn't clear, and so it is when the quote has two times.
+  keeps the card.
+- The time goes on only when both readers give the same start and the email's own words by the quote give that one and no other,
+  as a start: "at 6 PM" or "6 to 8 PM", never "until 3 PM" or "due by 5 PM". The second reader isn't told what the first
+  one read. Otherwise the event is for the whole day, and the message says its time wasn't clear.
 - The month's budget has room for the most an answer can cost.
 - The quote's sentence has no second day, as far as Harness has words for days: "Rehearsal Nov 9, concert Nov 10" keeps both
   cards. A weekday with no date has no "next week" or "week of" above it, and no date just above it.
 - When the email has more than one day, the sentence has a word of the thing's name, or the one right before it does, if that
-  has no day. Words like "day", "class" or the school's name don't count. No other sentence has all of those words with another
-  day, and the next line isn't one with another day and nothing of its own, like "Nov 16: new date".
-- No word like "cancelled", "moved" or "delayed" stands in that sentence, the next one, or any with the day or a word of the
-  name. Harness knows a fixed list of these. Any other way to say it is for the two readers to catch.
+  has no day. Words like "day", "class" or the school's name don't count. Every other day in the email has to belong to a
+  date that was found in the same way. One that doesn't, like "Nov 16: new date", keeps the card for all of the email's dates.
+- No word like "cancelled", "moved" or "delayed" stands anywhere in the email's own words or its subject. One keeps the card
+  for all of its dates. Harness knows a fixed list of these. Any other way to say it is for the two readers to catch.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
   header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
@@ -1617,14 +1619,14 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Nothing like it is on Family or your Gmail that day, by the same name, a name that shares a word, or
   another event on at that time, and your mail didn't give it before. One you undid, left off or took off
   isn't added again. The same name at another time, or with another number (two children's conferences), is
-  never passed over: both go on from one email, and from two emails a card asks.
+  never passed over: with another number both go on from one email. At two times on one day each asks, and so does a
+  second one from another email.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
-- Every sentence with a conditional word gets a plain no from the second reader. Code finds each sentence of the email, its
-  subject too, that has a word like "if", "may", "should", "tentative", "to be confirmed", "weather" or "rain date", numbers
-  them, and asks whether that sentence leaves the thing, its day or whether it happens open. The word itself decides nothing,
-  so "if you have questions, email me" holds no date. A yes, or a number that's missing, extra, given twice or not a plain
-  yes or no, keeps the card. So do more than 12 such sentences, or such a word only in a part that wasn't sent.
+- Every sentence gets a plain no from the second reader. Code numbers each sentence of what is sent, the subject too, and
+  asks whether that one leaves the thing, its day or whether it happens open. No word decides it, so "if you have questions,
+  email me" holds no date. A yes, or a number that's missing, extra, given twice or not a plain yes or no, keeps the card.
+  So do more than 40 sentences.
 
 **What's left off on purpose:** a class or session that meets as usual, with nothing for the family to do or bring. It
 gets no event and no card, since the school days are already on Family. You're still told: one line for each email, with
@@ -1662,7 +1664,9 @@ struck through, another email attached, a quoted email or a disclaimer with any 
 more, since no reader is sent those. So does one with any word under "--" or a closing like "Thanks,", or beside it on its
 line, even a name alone.
 
-When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so.
+When a school email has a word like "cancelled" and none of the dates found in it is a change, the day's one message says so,
+once for each email. It also says so when an email was read but a part that wasn't sent gives a day to come, like a second
+date under "Thank you for your support!".
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

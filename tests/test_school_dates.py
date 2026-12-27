@@ -90,7 +90,8 @@ class Second:
         quote = max(parts, key=lambda p: len(set(re.findall(r"\w+", what.lower())) & set(re.findall(r"\w+", p.lower()))),
                     default="")
         rows = numbered(user)
-        return EngineResult("ok", {"happening": True, "for_them": True, "kind": "date", "open": False, "quote": quote,
+        starts = school_dates._start(school_dates._blank(school_dates._undotted(quote))[2])
+        return EngineResult("ok", {"happening": True, "starts": starts, "for_them": True, "kind": "date", "open": False, "quote": quote,
                                    "doubt": "", "sentences": [{"number": n, "open": any(w in x for w in self.opens)} for n, x in rows],
                                    **says}, "claude", "opus", 100, 20, 0.02)
 
@@ -408,10 +409,18 @@ def test_a_strangers_mail_with_the_same_message_id_stands_on_its_own_sender(s):
 @pytest.mark.parametrize("second", ["4:20", "4:10"])
 def test_two_children_at_one_event_both_get_on(s, second):
     at = f"16:{second[-2:]}"
-    get(s, "Conferences", f"One parent conference is Nov 12 at 4:00 PM. The other parent conference is Nov 12 at {second} PM.",
-        item("Parent conference", "2026-11-12", "16:00", kind="appointment"),
-        item("Parent conference", "2026-11-12", at, kind="appointment"))
+    get(s, "Conferences", f"The Grade 2 conference is Nov 12 at 4:00 PM. The Grade 3 conference is Nov 12 at {second} PM.",
+        item("Grade 2 conference", "2026-11-12", "16:00", kind="appointment"),
+        item("Grade 3 conference", "2026-11-12", at, kind="appointment"))
     assert len(family(s)) == 2 and "4:00 PM" in (text := told(s)[0][0]) and f"{second} PM" in text
+
+
+def test_two_times_by_one_name_on_one_day_ask_for_both(s):
+    """Nothing says which child each is for, or that the second isn't the first one's new time."""
+    get(s, "Conferences", "One parent conference is Nov 12 at 4:00 PM. The other parent conference is Nov 12 at 4:20 PM.",
+        item("Parent conference", "2026-11-12", "16:00"), item("Parent conference", "2026-11-12", "16:20"))
+    said = str(told(s))
+    assert family(s) == [] and "4:00 PM" in said and "4:20 PM" in said
 
 
 @pytest.mark.parametrize("second", ["4:00", "4:10", "4:20"])
@@ -552,11 +561,11 @@ def test_spirit_days_a_wrong_old_day_moves_nothing(s):
 
 
 def test_two_childrens_cancelled_conference_is_said_and_both_stay(s):
-    get(s, "Conferences", "Ana's parent conference is Nov 12 at 4:00 PM. Ben's parent conference is Nov 12 at 4:20 PM.",
-        item("Parent conference", "2026-11-12", "16:00"), item("Parent conference", "2026-11-12", "16:20"))
+    get(s, "Conferences", "The Grade 2 conference is Nov 12 at 4:00 PM. The Grade 3 conference is Nov 12 at 4:20 PM.",
+        item("Grade 2 conference", "2026-11-12", "16:00"), item("Grade 3 conference", "2026-11-12", "16:20"))
     told(s)
-    get(s, "Conference off", "The parent conference on Nov 12 at 4:20 PM is cancelled.",
-        item("Parent conference", "2026-11-12", "16:20", cancelled=True))
+    get(s, "Conference off", "The Grade 3 conference on Nov 12 at 4:20 PM is cancelled.",
+        item("Grade 3 conference", "2026-11-12", "16:20", cancelled=True))
     assert len(family(s)) == 2 and "calls this off" in told(s)[0][0]
 
 
@@ -570,7 +579,7 @@ def test_changes_in_one_email_are_one_message_for_each_kind_beside_its_new_dates
     get(s, "Maple School changes", "The play is Nov 9. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
         "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True),
         item("Hat day", "2026-11-17", moved=True), concert(cancelled=True))
-    assert family(s) == ["20261109 On: Play", *PUT]
+    assert family(s) == PUT                                          # the play asks, as something in the email is off
     said = told(s)
     assert len(said) == 3 and sum("Gala" in t and "Hat day" in t for t, _ in said) == 1
     assert sum("calls this off" in t for t, _ in said) == 1
@@ -774,7 +783,7 @@ def test_4_one_his_tap_approved_still_goes_on_with_the_option_off(s):
 @pytest.mark.parametrize("landed", [True, False])
 def test_5_a_day_that_passes_during_retries_is_told_in_the_morning_and_never_written_late(s, landed):
     back = failing(s, "GET", "PUT", after=landed) if landed else failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21. The play is Nov 9.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Hat day is Wednesday, Oct 21.", item("Hat day", "2026-10-21"))
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     back()
@@ -878,8 +887,8 @@ def test_r2_1_the_same_event_turning_up_before_the_write_is_there_and_never_doub
 
 
 def test_r2_1_the_emails_own_other_writes_are_left_out_only_by_their_own_uid(s):
-    get(s, "Conferences", "One parent conference is Nov 12 at 4:00 PM. The other parent conference is Nov 12 at 4:20 PM.",
-        item("Parent conference", "2026-11-12", "16:00"), item("Parent conference", "2026-11-12", "16:20"))
+    get(s, "Conferences", "The Grade 2 conference is Nov 12 at 4:00 PM. The Grade 3 conference is Nov 12 at 4:20 PM.",
+        item("Grade 2 conference", "2026-11-12", "16:00"), item("Grade 3 conference", "2026-11-12", "16:20"))
     assert len(family(s)) == 2
 
 
@@ -899,8 +908,8 @@ def old_row(s, at):
 def test_r2_4_an_old_row_with_its_time_takes_only_that_slot_and_the_other_is_kept(s):
     old, got = old_row(s, "16:00")
     [new] = set(got) - {old}
-    assert got[old]["state"] == "ask" and got[new]["at"] == "16:20" and got[new]["state"] == "fam_ask"
-    assert "4:20 PM" in only_a_card(s)                              # one by that name at another time: it asks
+    assert got[old]["state"] == "ask" and got[new]["at"] == "16:20" and got[new]["state"] == "ask"
+    assert "4:20 PM" in only_a_card(s)                              # two by that name on one day: it asks
 
 
 def test_r2_4_an_old_row_with_no_time_and_two_slots_asks(s):
@@ -910,7 +919,7 @@ def test_r2_4_an_old_row_with_no_time_and_two_slots_asks(s):
 
 def test_r2_5_a_past_day_whose_read_fails_is_kept_and_retried_then_told_with_undo(s):
     back = failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21. The play is Nov 9.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Hat day is Wednesday, Oct 21.", item("Hat day", "2026-10-21"))
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     tick(s, minutes=2)
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []

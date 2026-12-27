@@ -2,9 +2,9 @@
 
 His words, Dec 22: "Yes, no tap". DOCS.md (Dates from your mail) has the whole rule. One model finds the dates
 (mail_dates.SYSTEM). A second, reading the email afresh for each date (SYSTEM), judges whether anything is open and
-whether it's just a class meeting as usual, and answers for each sentence with a conditional word (hedges). Code asks for
+whether it's just a class meeting as usual, gives the start it reads, and answers for each sentence (asked). Code asks for
 a plain no to each of those, a proven sender (proof) he lists (_trusted), the second one's quote in the email with the day
-in it (judged), nothing like it already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being
+in it, no other day it doesn't know and no word for off or moved (judged), nothing like it already (_seen), and the caps. States: NEW (just read), fam_ask (on a card), DONE's (being
 done, then done), fam_theirs (changed by someone), fam_done (over).
 """
 from __future__ import annotations
@@ -35,7 +35,14 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
         "undated": "This email from school or about a child says something on today or a week, or that something is off or moved, but "
                    "gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
-                 "signature or a video call's details"}
+                 "signature or a video call's details",
+        "rest": "I read this email, but a part that isn't sent to be read gives a day too, such as a quoted email, what's under "
+                "a closing or a video call's details",
+        "off": "This school email says something is called off or moved, and I couldn't tell which of its days that's about, so "
+               "none goes on Family without your tap",
+        "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
+_READ = ("rest", "off", "class")      # of these the rest of the email was read, and may be on a calendar
+_LEFT = "mail_class_said"             # which email's days were kept to be said for a _READ reason: a hash each, the last 500
 _UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
           "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
 _FOLDED, _ASKED = "mail_unread_folded", "mail_children_asked"     # when each was last said
@@ -95,6 +102,7 @@ _SPANS = r"\b(?:(?:open|close|run|end|begin|start)s?|kicks off|on display|comes 
 _ON = re.compile(rf"(?i){_TAIL}|{_SPANS}")
 _LEADS = re.compile(rf"(?i){_TAIL}|{_SPANS}\W*$")       # an undated line that reads on into the next
 _HEAD = {"added": "From school mail, now on Family",
+         "day": "From school mail, now on Family for the whole day, as its time wasn't clear",
          "there": "Already on your calendars",
          "theirs": "Left as it is on Family, since someone changed it",
          "unsure": "Not confirmed on Family, so don't count on it",
@@ -610,15 +618,16 @@ class SchoolDates:
         return self._trusted(mail_dates.sender_of(m.sender))
 
     def hold(self, new, db) -> None:
-        """Keeps these for _unread to say. A class day is kept once for each email, also when it's read again."""
+        """Keeps these for _unread to say. One of _READ is kept once for each of an email's days, also when it's read again."""
         kept, left = json.loads(self.ledger.get_meta(UNREAD) or "[]"), json.loads(self.ledger.get_meta(_LEFT) or "[]")
         for u in new:
-            if u["why"] == "class":
-                marks = {hashlib.sha256(f"{u['id']}|{u['sender']}|{d}".encode()).hexdigest()[:16]: d for d in u["days"]}
-                u = {**u, "days": [d for k, d in marks.items() if k not in left]}
-                left += [k for k in marks if k not in left]
-            if u["days"] or u["why"] != "class":
-                kept.append(u)
+            if u["why"] in _READ:
+                marks = {hashlib.sha256(f"{u['why']}|{u['id']}|{u['sender']}|{d}".encode()).hexdigest()[:16]: d for d in u["days"] or [""]}
+                new_ = {k: d for k, d in marks.items() if k not in left}
+                if not new_:
+                    continue
+                u, left = {**u, "days": [d for d in new_.values() if d]}, [*left, *new_]
+            kept.append(u)
         self.ledger.set_meta(UNREAD, json.dumps(kept), db)
         self.ledger.set_meta(_LEFT, json.dumps(left[-500:]), db)
 
@@ -636,11 +645,11 @@ class SchoolDates:
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
             for some in (now[i:i + 4] for i in range(0, len(now), 4)):        # as many as fit in one message
-                self._say("\n\n".join(
-                    f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
-                    + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
-                       f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
-                    for u in some) + "\n\nNone of this went on a calendar." * any(u["why"] not in ("class", "off") for u in some), db)
+                say = [(u["why"] in _READ, f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
+                        + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
+                           f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")) for u in some]
+                none = [x for read, x in say if not read]              # the closing words stand right under these
+                self._say("\n\n".join([*none, *["None of this went on a calendar."] * bool(none), *(x for read, x in say if read)]), db)
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)

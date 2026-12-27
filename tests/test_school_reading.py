@@ -2,6 +2,7 @@
 code sends them and does with their answers. How the real models read is measured apart (the pull request has the
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
 import ast
+import json
 import time
 from dataclasses import replace
 from datetime import date, datetime
@@ -42,7 +43,7 @@ def test_a_date_goes_on_only_when_the_second_reader_says_a_plain_yes_with_its_wo
     ("The fair is Friday 23.", "2026-10-23", False)])
 def test_a_quote_that_does_not_settle_the_day_asks_though_both_readers_are_sure(s, words, day, on_):
     s.second.says["Fair"] = {"quote": words}
-    get(s, "Maple School news", f"{words} Hats are due on October 30.", item("Fair", day))
+    get(s, "Maple School news", f"{words} {'We meet October 23.' if words == 'The fair is Friday 23.' else 'Hats are fun.'}", item("Fair", day))
     assert len(family(s)) == on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
 
 
@@ -55,8 +56,8 @@ def test_a_subject_with_another_day_for_the_same_thing_makes_a_card(s):
 @pytest.mark.parametrize("text, on_", [
     ("The winter concert on December 10 is cancelled.", False), ("The winter concert on December 10 won't take place.", False),
     ("The winter concert on December 10 has been moved to the spring.", False), ("The winter concert on December 10 is on us. It is postponed.", False),
-    ("The winter concert on December 10 is on us. Bring a friend. The bake sale is cancelled.", True),
-    # In any sentence with the day or a word of the name, before it or after.
+    ("The winter concert on December 10 is on us. Bring a friend. The bake sale is cancelled.", False),
+    # In any sentence, whatever it is about, before it or after.
     ("The winter concert on December 10 is on us. Bring a friend. The concert is cancelled.", False),
     ("All of Dec 10 is cancelled. Bring a friend. The winter concert on December 10 is on us.", False),
     # Each way to say it that Harness knows.
@@ -88,6 +89,7 @@ def test_any_words_that_no_reader_is_sent_make_a_card_whatever_they_say(s, monke
 
 
 CELL = "555-0199"
+HELLO = "Hello Maple School families!"
 
 
 @pytest.mark.parametrize("line", [
@@ -100,7 +102,10 @@ CELL = "555-0199"
 def test_nothing_under_a_signature_is_sent_and_any_word_there_makes_a_card(s, monkeypatch, sign, line):
     first = spy(s, monkeypatch)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{sign}\n{line}", CONCERT)
-    assert [x.split(CONCERT_TEXT)[1].split() for x in first] == [["</email>"]] and s.second.sent == [] and only_a_card(s)
+    assert [x.split(CONCERT_TEXT)[1].split() for x in first] == [["</email>"]] and s.second.sent == [] and family(s) == []
+    said = told(s)                                                                  # and a line, when a day to come is cut off
+    assert [b for _, b in said if b] == [["Apply", "Leave it"]] and all("isn't sent to be read" in x for x, b in said if not b)
+    assert (len(said) == 2) is any(x in line for x in ("Dec 17", "Friday", "2026-12-11"))
 
 
 @pytest.mark.parametrize("line", ["Thanks no concert", "Thanks everyone no concert", "Best Ana", "Love from Room 4", f"Thank you {CELL}",
@@ -142,14 +147,14 @@ def test_a_day_that_only_a_line_under_the_first_closing_word_has_is_said(s, monk
     arrives(s, "Maple School news", f"Thank you!\n{CONCERT_TEXT}", CONCERT, hello="")
     [(line, buttons)] = told(s)
     assert first == s.second.sent == family(s) == buttons == [] and "Thu Dec 10" in line
-    assert mail_gate.own(f"Thank you!\n{CONCERT_TEXT}") == ("", True)        # on the very first line
+    assert mail_gate.own(f"Thank you!\n{CONCERT_TEXT}")[:2] == ("", True)        # on the very first line
 
 
 @pytest.mark.parametrize("line, more, on_", [
     ("Nov 16: new date", [], False), ("Mon, Nov 16 - new date", [], False), ("- 11/16: new date", [], False), ("Nov 16: Hats", [item("Hats", "2026-11-16")], True),
-    ("Nov 16: Caps on", [item("Hats", "2026-11-16")], True), ("Nov 16: Hats", [item("Hats", "2026-11-23")], True),
-    ("Nov 16: fair, new date", [], False), ("Nov 9: 6 PM", [], True), ("Oct 5: new date", [], True), ("Hats on Nov 16", [], True)])
-def test_a_lists_line_with_another_day_and_nothing_of_its_own_holds_the_date_above_it(s, line, more, on_):
+    ("Nov 16: Caps on", [item("Hats", "2026-11-16")], False), ("Nov 16: Hats", [item("Hats", "2026-11-23")], False),
+    ("Nov 16: fair, new date", [], False), ("Nov 9: 6 PM", [], True), ("Oct 5: new date", [], True), ("Hats on Nov 16", [], False)])
+def test_a_lists_line_with_a_day_of_nothing_found_holds_the_date_above_it(s, line, more, on_):
     s.second.says["Spring fair"] = {"quote": "Nov 9: Spring fair"}
     arrives(s, "News", f"Nov 9: Spring fair\n{line}", item("Spring fair", "2026-11-09"), *more)
     assert ("fair" in str(family(s))) is on_
@@ -208,8 +213,117 @@ def test_a_school_date_from_an_unproven_sender_asks_and_never_goes_on_his_own_ca
 def test_something_called_off_that_no_date_found_is_about_is_said(s, text, items, line):
     arrives(s, "Maple School news", text, *items)
     said = [x for x, _ in told(s) if "called off or moved, and I couldn't tell" in x]
-    assert len(said) == line and "Picture day" in str(family(s))
-    assert not line or "It writes Thu Nov 19." in said[0] and "None of this" not in said[0]
+    assert len(said) == line and ("Picture day" in str(family(s))) is ("cancelled" not in text)
+    assert not line or "It writes Thu Nov 19." in said[0] and "None of this" not in said[0] and "without your tap" in said[0]
+
+
+# -- what the first outside review of this change got past it -----------------------------------------------------------
+
+def hold(s, *new):
+    """Keeps these to be said, and gives all that is kept."""
+    with s.ledger.tx() as db:
+        s.md.school.hold(new, db)
+    return json.loads(s.ledger.get_meta(school_dates.UNREAD) or "[]")
+
+
+def rest(s):
+    return [x for x, b in told(s) if not b and "a part that isn't sent to be read gives a day too" in x]
+
+
+@pytest.mark.parametrize("below, days", [
+    ("Thank you for your support!\nThe book fair is Dec 17.", "It writes Thu Dec 17."), ("Thanks,\nBook fair Dec 17, hats Dec 18", "It writes Thu Dec 17, Fri Dec 18."),
+    ("Thanks,\nThe concert is Dec 10", "It writes Thu Dec 10."), ("Thanks,\nThe fair was Oct 5", ""), ("Thanks,\nMs. Lane", "")])
+def test_a_day_under_a_closing_is_said_though_the_rest_was_read(s, monkeypatch, below, days):
+    first = spy(s, monkeypatch)
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{below}", CONCERT)
+    assert len(first) == 1 and below.splitlines()[-1] not in first[0]
+    said = told(s)
+    assert [b for _, b in said if b] == [["Apply", "Leave it"]] and family(s) == []
+    lines = [x for x, b in said if not b]
+    assert len(lines) == bool(days) and all(days in x and "isn't sent to be read" in x and "None of this" not in x for x in lines)
+
+
+@pytest.mark.parametrize("subject, more, line", [
+    ("News", " Hats are fun." * 400 + " Book fair Dec 17.", "It writes Thu Dec 17."), ("News", "\n\nNobody sings on Dec 17 passcode: lilac7", "It writes Thu Dec 17."),
+    ("Fwd: News", "\n\nFrom: Pat Jones\nSubject: Outing on Dec 17\nBring a hat.", "It writes Thu Dec 17."),
+    ("News", "\n\nThanks,\nHats next Friday", "isn't sent to be read"), ("News", "\n\nThanks,\nHats", "")])
+def test_a_day_in_any_part_that_was_not_sent_is_said(s, subject, more, line):
+    arrives(s, subject, f"{CONCERT_TEXT}{more}", CONCERT)
+    lines = rest(s)
+    assert len(lines) == bool(line) and all(line in x and x.count("Dec") == ("Dec" in line) for x in lines)
+
+
+def test_his_other_mails_cut_part_is_said_only_for_a_day_the_rest_does_not_give(s):
+    for n, below in enumerate(("Return it by Nov 9", "Return the box by Nov 12", "Hats next Friday")):
+        arrives(s, f"Your order {n}", f"Return it by Nov 9.\n\nThanks,\n{below}", item(f"Return {n}", "2026-11-09", kind="deadline", school=False),
+                frm="shop@store.example", name="Shop", hello="")
+        tick(s, hours=24)
+        assert len(rest(s)) == (n == 1)
+
+
+def test_two_header_lines_are_a_pasted_email_and_one_is_not(s, monkeypatch):
+    first = spy(s, monkeypatch)
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\nFrom: Pat Jones\nSubject: Outing\nThe outing is Nov 12", CONCERT)
+    assert "Pat" not in first[0] and "outing" not in first[0] and family(s) == [] and "Thu Nov 12" in str(told(s))
+    assert "To: all" in mail_gate.own(f"{CONCERT_TEXT}\nTo: all\nHats")[0]
+
+
+@pytest.mark.parametrize("why", ["off", "rest"])
+def test_a_line_about_an_email_that_was_read_is_said_once(s, why):
+    m = SimpleNamespace(message_id="<a@maple.example>", uid=1, sender=OFFICE, subject="News")
+    for days, kept in (([date(2026, 11, 19)], 1), ([date(2026, 11, 19)], 1), ([date(2026, 11, 19), date(2026, 11, 20)], 2), ([], 3), ([], 3)):
+        assert len(hold(s, mail_dates._unread(why, m, days))) == kept
+    assert len(hold(s, mail_dates._unread("rest" if why == "off" else "off", m, [date(2026, 11, 19)]))) == 4      # another thing to say of it
+    assert len(hold(s, mail_dates._unread(why, SimpleNamespace(**{**vars(m), "message_id": "<b@maple.example>"}), [date(2026, 11, 19)]))) == 5
+
+
+def test_none_of_this_stands_under_the_mail_it_is_true_of(s):
+    m = SimpleNamespace(message_id="<a@maple.example>", uid=1, sender=OFFICE, subject="Read one")
+    hold(s, mail_dates._unread("rest", m, [date(2026, 11, 19)]), {**mail_dates._unread("below", m, [date(2026, 11, 20)]), "subject": "Unread one"})
+    tick(s, minutes=24 * 60)
+    [text] = [x for x, _ in told(s) if "Unread one" in x]
+    assert text.index("Unread one") < text.index("None of this went on a calendar.") < text.index("Read one")
+
+
+def test_the_second_reader_is_told_no_time_and_when_the_email_was_sent(s):
+    s.second.says["Winter concert"] = {"starts": ""}
+    arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
+    asked = s.second.sent[0].split("<email>")[0]
+    assert ":30" not in asked and "PM" not in asked and "Sent: Wednesday, 2026-10-21" in s.second.sent[0]
+    assert family(s) == [f"{date(2026, 12, 10):%Y%m%d} On: Winter concert"] and "its time wasn't clear" in str(told(s))
+
+
+def test_an_error_in_the_checks_is_a_card(s, monkeypatch):
+    def broken(*a):
+        raise ValueError("no")
+    monkeypatch.setattr(school_dates, "_against", broken)
+    arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
+    assert only_a_card(s)
+
+
+def test_every_date_read_says_whether_its_sender_is_listed(s):
+    for who, listed in ((OFFICE, True), ("desk@hall.example", False)):
+        s.engine.answers[""] = [CONCERT, item("Fair", "2026-11-09", cancelled=True)]
+        seen, real = [], s.md._checked
+        s.md._checked = lambda *a, real=real: seen.extend(real(*a) or []) or seen
+        arrives(s, "Maple School news", f"{CONCERT_TEXT} The fair on Nov 9 is cancelled.", CONCERT, item("Fair", "2026-11-09", cancelled=True), frm=who)
+        s.md._checked = real
+        assert [f.listed for f in seen] == [listed] * 2, who
+
+
+# Six more, of the same review: what it says, and what each reader or the code makes of it.
+@pytest.mark.parametrize("subject, text, says, more, on_", [
+    ("News", "The winter concert is Dec 10. Bring a friend. Please note it will be a week later than that.", {"open": True}, [], ""),
+    ("Postponed", "The winter concert is Dec 10.", {}, [], ""),
+    ("News", "The winter concert is Dec 10 until 8 PM.", {"starts": ""}, [], "day"),
+    ("News", "The winter concert is Dec 10 and runs until 8 PM.", {"starts": "20:00"}, [], "day"),
+    ("News", "The winter concert is Dec 10. Teachers train on Dec 11.", {}, [], ""),
+    ("News", "The winter concert is Dec 10 at 6 PM. Doors open at 5:30 PM.", {}, [], "18:00")])
+def test_a_later_word_an_end_a_staff_day_and_a_part_of_it(s, subject, text, says, more, on_):
+    s.second.says["Winter concert"] = says
+    arrives(s, subject, text, item("Winter concert", "2026-12-10", "20:00" if "8 PM" in text else "18:00" if "6 PM" in text else ""), *more)
+    assert ("Winter concert" in str(family(s))) is bool(on_)
+    assert ("its time wasn't clear" in str(told(s))) is (on_ == "day")
 
 
 def test_his_other_mail_that_says_something_is_off_gets_no_such_line(s):
@@ -316,16 +430,16 @@ def test_one_email_is_asked_about_for_three_minutes_and_the_rest_of_its_dates_as
     assert s.second.asked[2:] == ["Pie day"] and len(family(s)) == 2
 
 
-# -- the sentences with a conditional word ------------------------------------------------------------------------------
+# -- every sentence that is sent -----------------------------------------------------------------------------------------
 
-def test_each_sentence_with_a_conditional_word_is_put_to_the_second_reader_whole_and_with_its_number(s):
+def test_each_sentence_is_put_to_the_second_reader_whole_and_with_its_number(s):
     get(s, "Maple School news, maybe", f"If the hall is free:\n\n{CONCERT_TEXT} Weather permitting. Hats are on sale.\n"
         "Families who come early can sit in the front rows of the hall, and we\nwould love to see you.\nThe hall is not\ncertain.\n"
         "It is T. B. C.\nIt is pencilled in.\nIt is contingent on the hall.", CONCERT)
     assert numbered(s.second.sent[0]) == [
-        (1, "Maple School news, maybe"), (2, "If the hall is free:"), (3, "Weather permitting."),
-        (4, "Families who come early can sit in the front rows of the hall, and we would love to see you."), (5, "The hall is not certain."),
-        (6, "It is T. B. C."), (7, "It is pencilled in."), (8, "It is contingent on the hall.")]
+        (1, "Maple School news, maybe"), (2, HELLO), (3, "If the hall is free:"), (4, CONCERT_TEXT), (5, "Weather permitting."),
+        (6, "Hats are on sale."), (7, "Families who come early can sit in the front rows of the hall, and we would love to see you."),
+        (8, "The hall is not certain."), (9, "It is T."), (10, "B."), (11, "C."), (12, "It is pencilled in."), (13, "It is contingent on the hall.")]
 
 
 @pytest.mark.parametrize("subject, text, said", [
@@ -333,19 +447,21 @@ def test_each_sentence_with_a_conditional_word_is_put_to_the_second_reader_whole
     ("Maple School news", "Farm trip Oct 30, providing the hall is free.", "Farm trip Oct 30, providing the hall is free."),
     ("Maple School news", "Farm trip Oct 30.\n\nHats are on sale.\n\nWe only go if the bus is fixed.", "We only go if the bus is fixed."),
     ("Maple School news, tentative", "Farm trip Oct 30.", "Maple School news, tentative"),
-    ("Maple School news", "Dates to be confirmed:\n\nFarm trip Oct 30.", "Dates to be confirmed:")])
+    ("Maple School news", "Dates to be confirmed:\n\nFarm trip Oct 30.", "Dates to be confirmed:"),
+    # And with none of the words that Harness knows.
+    ("Maple School news", "Farm trip Oct 30. The gym still has to say yes.", "The gym still has to say yes.")])
 def test_a_date_asks_when_the_second_reader_says_one_of_those_sentences_leaves_it_open(s, subject, text, said):
     trip = item("Farm trip", "2026-10-30")
     s.second.opens = [said]
     get(s, subject, text, trip)
-    assert [x for _, x in numbered(s.second.sent[0])] == [said]
+    assert said in [x for _, x in numbered(s.second.sent[0])]
     assert family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
 @pytest.mark.parametrize("more", ["If you have questions, email me.", "Bring a coat if it's cold.", "Hats may be worn in class."])
 def test_a_conditional_word_about_something_else_holds_no_date(s, more):
     get(s, "Maple School news", f"{CONCERT_TEXT} {more}", CONCERT)
-    assert [x for _, x in numbered(s.second.sent[0])] == [more]
+    assert [x for _, x in numbered(s.second.sent[0])] == ["Maple School news", HELLO, CONCERT_TEXT, more]
     assert family(s) == PUT and [b for _, b in told(s)] == [["Undo"]]
 
 
@@ -354,26 +470,20 @@ NO1, NO2 = {"number": 1, "open": False}, {"number": 2, "open": False}
 
 @pytest.mark.parametrize("answer, on_", [
     ([NO1, NO2], True), ([NO2, NO1], True), ([NO1], False), ([], False), (None, False), ({}, False), ("no", False),
-    ([NO1, NO2, {"number": 3, "open": False}], False), ([NO1, NO1], False), ([NO1, NO2, NO2], False), ([NO1, {"number": 0, "open": False}], False),
+    ([NO1, NO2, {"number": 4, "open": False}], False), ([NO1, NO1], False), ([NO1, NO2, NO2], False), ([NO1, {"number": 0, "open": False}], False),
     ([NO1, {"number": 2, "open": True}], False), ([NO1, {"number": 2, "open": "no"}], False), ([NO1, {"number": 2, "open": None}], False),
     ([NO1, {"number": 2}], False), ([NO1, {"open": False}], False), ([NO1, {"number": "2", "open": False}], False),
     ([{"number": True, "open": False}, NO2], False), ([NO1, 2], False), ([NO1, NO2, None], False)])
 def test_a_date_goes_on_only_with_one_plain_no_for_every_number(s, answer, on_):
-    s.second.says["Winter concert"] = {"sentences": answer}
-    get(s, "Maple School news", f"{CONCERT_TEXT} If you have questions, call us. Hats may be worn.", CONCERT)
+    s.second.says["Winter concert"] = {"sentences": [*answer, {"number": 3, "open": False}] if isinstance(answer, list) else answer}
+    get(s, "Winter concert", CONCERT_TEXT, CONCERT)
     assert (family(s) == PUT) is on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
 
 
-def test_an_answer_about_a_sentence_nobody_asked_about_asks(s):
-    s.second.says["Winter concert"] = {"sentences": [NO1]}
-    get(s, "Maple School news", CONCERT_TEXT, CONCERT)
-    assert "numbered" not in s.second.sent[0] and family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
-
-
-@pytest.mark.parametrize("n, on_", [(12, True), (13, False)])
+@pytest.mark.parametrize("n, on_", [(37, True), (38, False)])
 def test_more_of_those_sentences_than_it_can_answer_for_ask_and_the_list_is_never_cut(s, n, on_):
     get(s, "Maple School news", f"{CONCERT_TEXT} " + " ".join(f"Hat {i} may be red." for i in range(n)), CONCERT)
-    assert [len(numbered(x)) for x in s.second.sent] == [n] * on_                  # past that it isn't asked at all
+    assert [len(numbered(x)) for x in s.second.sent] == [n + 3] * on_              # past that it isn't asked at all
     assert (family(s) == PUT) is on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
 
 
@@ -406,7 +516,7 @@ def test_with_no_second_reader_every_school_date_asks(s):
 
 
 def test_the_second_reader_is_asked_afresh_for_each_date_and_never_told_what_the_first_thought(s):
-    get(s, "Maple School news", f"{CONCERT_TEXT} Hat day is Nov 9. The play has moved to Nov 16.", CONCERT,
+    get(s, "Maple School news", f"{CONCERT_TEXT} Hat day is Nov 9. The play is on Nov 16.", CONCERT,
         item("Hat day", "2026-11-09"), item("Play", "2026-11-16", moved=True), item("Lamp sale", "2026-11-09", school=False))
     assert s.second.asked == ["Winter concert", "Hat day"]          # a change, or another's date, asks him anyway
     assert "What: Winter concert\nDay: Thursday, December 10, 2026\n\n" in s.second.sent[0] and "18:30" not in s.second.sent[0]
@@ -488,7 +598,7 @@ def test_a_class_that_may_not_meet_keeps_its_card_though_the_second_reader_calls
     s.second.opens, s.second.says["Pottery class"] = [opens], {"kind": "class", "quote": text}
     get(s, "Maple School news", text, item("Pottery class", "2026-10-23"))
     [card] = [x for x, b in told(s) if b == ["Apply", "Leave it"]]                      # and a line, when it says it's off
-    assert s.second.asked == ["Pottery class"] and "Pottery class" in card and family(s) == []
+    assert s.second.asked == ["Pottery class"] * (opens == "if the kiln") and "Pottery class" in card and family(s) == []
 
 
 @pytest.mark.parametrize("why", ["not listed", "not proven", "a reply"])
@@ -521,7 +631,7 @@ def test_a_class_day_that_is_left_off_is_said_in_the_days_one_message(s):
     assert told(s) == []
     tick(s, hours=24)
     [(said, buttons)] = told(s)
-    assert not buttons and f"{LEFT}Clay news\n" in said and ":</b> Shoes\n" in said and said.endswith("\n\nNone of this went on a calendar.")
+    assert not buttons and f"{LEFT}Clay news\n" in said and said.index(":</b> Shoes\n") < said.index("None of this went on a calendar.") < said.index("Clay news")
 
 
 def test_several_class_days_in_one_email_are_one_line_with_every_day(s):
@@ -629,7 +739,7 @@ def test_the_sentences_only_a_reader_can_catch_reach_it_whole_and_its_doubt_asks
 @pytest.mark.parametrize("rest, asks", [("Warmly,", False), ("-- \nMs. Lane\nRoom 4", True), ("On Mon, Lane wrote:\n> The concert is off.", True)])
 def test_a_date_asks_when_what_was_cut_off_says_something(s, rest, asks):
     get(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
-    assert (family(s) == []) is asks and [b for _, b in told(s)] == [["Apply", "Leave it"] if asks else ["Undo"]]
+    assert (family(s) == []) is asks and [b for _, b in told(s) if b] == [["Apply", "Leave it"] if asks else ["Undo"]]
     assert len(s.second.sent) == (not asks) and "Lane" not in "".join(s.second.sent)
 
 

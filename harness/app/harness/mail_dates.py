@@ -358,6 +358,12 @@ def _numbered(sentences: list[str] | None) -> str:
     return f"\n\nSentences of that email again, numbered, quoted data too:\n<email>\n{rows}\n</email>" if rows else ""
 
 
+def _unread(why: str, m: "Message", days) -> dict:
+    """An email, or some days of one, for school_dates.hold to keep and _unread to say."""
+    return {"why": why, "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80], "subject": m.subject[:100],
+            "days": sorted(d.isoformat() for d in days)}
+
+
 @dataclass
 class Message:
     uid: int
@@ -370,6 +376,8 @@ class Message:
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
     cut: bool = False                     # more to it than `own` shows, so its dates ask
+    rest: str = ""                        # what was cut off
+    unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
 
 
 @dataclass(frozen=True)
@@ -717,9 +725,9 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
-        m.own, says = mail_gate.own(m.lines, m.subject)
+        m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
-        m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
+        m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:MAX_TEXT], f"{m.rest}\n{m.own[MAX_TEXT:]}"
         return text_of(raw)
 
     def calendar_raw(self, m: Message) -> bytes | None:
@@ -1183,8 +1191,9 @@ class MailDates:
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
                     if why:
-                        r.unread += ({"why": why, "sender": m.sender[:80], "subject": m.subject[:100],
-                                      "days": [d.isoformat() for d in days]},)
+                        r.unread += (_unread(why, m, days),)
+                    elif m.unread is not None:
+                        r.unread += (_unread("rest", m, m.unread),)
                     r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
             else:
@@ -1229,6 +1238,9 @@ class MailDates:
         if given:                              # and stays all the same: mail_gate.py
             words, children = f"{m.subject}\n{m.own}", self.school.children()
             why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
+            more, gives = mail_gate.ahead(m.rest, m.sent, today)
+            more = [d for d in more if school or d not in days]
+            m.unread = more if more or gives and school else None
             return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
         if school and mail_gate.undated(title, m.own, m.sent):
             return False, "undated", []
@@ -1242,12 +1254,12 @@ class MailDates:
         out, left, until = [], [], self.monotonic() + CHECK_FOR_S
         listed, on = self.school.lists(m), self.school.option_on() and self.family_on()
         for f in found:
-            day = f.day.isoformat()
+            day, f = f.day, replace(f, listed=listed)
             if f.direct and not (listed and on):       # it can only be a card: no question
-                f = replace(f, direct=on, listed=listed)
+                f = replace(f, direct=on)
             elif f.direct:
                 try:
-                    f = school_dates.judged(m, f, self._second(m, f, found, today, r, until), found)
+                    f = school_dates.judged(m, f, self._second(m, f, today, r, until), found)
                 except Exception as e:                 # this date's trouble, not the email's
                     log.warning("a school date couldn't be checked: %s", type(e).__name__)
                     f = replace(f, direct=False)
@@ -1256,22 +1268,19 @@ class MailDates:
             else:
                 out.append(f)
         if left:
-            r.unread += ({"why": "class", "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80],
-                          "subject": m.subject[:100], "days": sorted(left)},)
+            r.unread += (_unread("class", m, left),)
         if (listed or any(f.school for f in found)) and not any(f.change for f in found) and mail_gate.off(m.subject, m.own):
-            r.unread += ({"why": "off", "sender": m.sender[:80], "subject": m.subject[:100],
-                          "days": sorted({f.day.isoformat() for f in found})},)
+            r.unread += (_unread("off", m, {f.day for f in found}),)
         return out
 
-    def _second(self, m: Message, f: Found, found: list[Found], today: date, r: Read, until: float) -> dict | None:
-        """The second reader's answer on this date. None without one by `until`, or unasked: when its sentences alone make it a
+    def _second(self, m: Message, f: Found, today: date, r: Read, until: float) -> dict | None:
+        """The second reader's answer on this date. It isn't told the time the first one read. None without one by `until`, or unasked: when its sentences alone make it a
         card, or what this call can cost at most is more than the month has left."""
-        engine, asks = self.check_fn(), school_dates.hedges(m)
-        if engine is None or asks is None:
+        engine, (asks, why) = self.check_fn(), school_dates.asked(m)
+        if engine is None or why:
             return None
-        twice = f.at and sum((o.what, o.day) == (f.what, f.day) for o in found) > 1    # two children's times
         what = _HEAD.sub(chr(0x203a) + " ", _quoted(" ".join(f.what.split())))
-        user = (f"What: {what}{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, {f.day.year}\n\n"
+        user = (f"What: {what}\nDay: {f.day:%A, %B} {f.day.day}, {f.day.year}\n\n"
                 f"{user_content(m, today)}{_numbered(asks)}")
         most = school_dates.worst_usd(user)
         if self.monotonic() >= until or sum(x.usd for x in r.spend) + most > self._left:
