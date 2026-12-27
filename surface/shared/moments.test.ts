@@ -397,20 +397,36 @@ describe("the kept word, over a restart that finds only the disk", () => {
     const y = house(true); y.s.held = held({ n: 5, state: "on" }); y.h.disk.word = "off"; y.h.deaf = Infinity; y.restart("off"); y.h.then = () => { y.h.gate = true; }; y.turn(); expect([y.h.heard?.state, y.s.held.state]).toEqual(["on", "on"]);
     y.h.deaf = 0; y.turn(); expect([y.h.known.word, hears("off", y.h.known), y.h.disk.word]).toEqual(["?", "him", "?"]);
   });
-  test("485: the word is said as kept only when the disk has what is known: after a write that failed it is read again, since it may have landed", () => {
-    const disk = { word: "off" as string, fails: false, lands: false }, h = held({ n: 5 }), one = new LinkStep({ read: () => disk.word, write: (w) => { if (disk.lands || !disk.fails) disk.word = w; if (disk.fails) throw new Error("no write"); } }, "on", 0);
+  test("485: the word is said as kept only when the disk is known to hold it: one that landed though its write failed is written again, however it reads", () => {
+    const disk = { word: "off" as string, fails: false, lands: false, writes: 0 }, h = held({ n: 5 }), one = new LinkStep({ read: () => disk.word, write: (w) => { disk.writes++; if (disk.lands || !disk.fails) disk.word = w; if (disk.fails) throw new Error("no write"); } }, "on", 0);
     const ask = one.next([], 0)!; one.answered(ask, take(ask, NOW, true, h).answer, 0); expect([one.known.word, one.kept]).toEqual(["off", true]);
     // The on's word lands though its write says it failed: the list doesn't go, and the switch goes back.
     Object.assign(disk, { fails: true, lands: true }); expect([one.next([], 1), one.known.word, disk.word, one.kept]).toEqual([null, "off", "?", false]);
-    disk.lands = false; one.turn("off", 2); expect([one.next([], 2)?.state, one.kept]).toEqual(["off", false]);     // off goes all the same; nothing written is nothing kept
-    disk.fails = false; one.turn("off", 3); expect([disk.word, one.kept]).toEqual(["off", true]);
+    // "off" lands the same way: it reads as it should, and may still be lost with the power, so it isn't kept until a write went well.
+    one.turn("off", 2); expect([disk.word, one.kept]).toEqual(["off", false]); one.turn("off", 3); expect([disk.word, one.kept]).toEqual(["off", false]);
+    disk.lands = false; expect([one.next([], 3)?.state, one.kept]).toEqual(["off", false]);     // off goes all the same
+    disk.fails = false; one.turn("off", 4); expect([disk.word, one.kept]).toEqual(["off", true]); const n = disk.writes; one.turn("off", 5); expect([one.next([], 5)?.state, disk.writes]).toEqual(["off", n]);
+  });
+  test("485: a file that can be read again while an off is on its way is read when its answer comes, and written then", () => {
+    const disk = { word: "on" as string, deaf: true }, h = held({ n: 5, state: "on" }), one = new LinkStep({ read: () => { if (disk.deaf) throw new Error("no read"); return disk.word; }, write: (w) => { disk.word = w; } }, "off", 0);
+    const ask = one.next([], 0)!; one.answered(ask, take(ask, NOW, true, h).answer, 0); const l = one.next([], 1)!, late = one.next([], 1)!; expect([disk.word, one.kept]).toEqual(["on", false]);
+    disk.deaf = false; expect([one.answered(l, take(l, NOW, true, h).answer, 2), disk.word, one.kept]).toEqual([false, "on", false]);     // another went since: nothing of it counts
+    expect([one.answered(late, take(late, NOW, true, h).answer, 2), disk.word, one.kept, one.known]).toEqual([true, "off", true, { word: "off", sure: true }]);
+  });
+  test("485: a list that couldn't go is no try: after any number of them the next has the number it would have had, and goes", () => {
+    for (const fails of [1, 998, 5000]) for (const how of ["full", "deaf"]) {
+      const h = held({ n: NOW + 9e6 }), disk = { word: "off" as string, bad: how === "deaf" }, no = () => { if (disk.bad) throw new Error(how); };
+      const one = new LinkStep({ read: () => { if (how === "deaf") no(); return disk.word; }, write: (w) => { no(); disk.word = w; } }, "on", 0); one.heard = { ...take(null, NOW, true, h).answer, read: 0 };
+      disk.bad = true; for (let i = 0; i < fails; i++) expect(one.next([], i)).toBeNull(); expect([how, one.tries]).toEqual([how, 0]);
+      disk.bad = false; const l = one.next([], fails)!; expect([how, fails, l.store, l.n, one.tries, one.kept]).toEqual([how, fails, "store1", NOW + 9e6 + 1000, 1, true]); expect(take(l, NOW, true, h).status).toBe(200);
+    }
   });
   test("479: the days say reminders are on only when the site said so in this run", () => {
     for (const [word, sure, is] of [["on", true, true], ["on", false, false], ["off", true, false], ["dry", true, false], ["?", false, false], ["-", false, false]] as const) expect([word, sure, remindOf({ word, sure })]).toEqual([word, sure, is]);
   });
-  test("479: a list whose word can't be kept was never made: not its number, nor its place as the last; each is a try, and said as not kept", () => {
+  test("479: a list whose word can't be kept was never made: not its number, nor its place as the last, nor a try; and it is said as not kept", () => {
     const h = house(true); h.send("off"); const one = h.h.step, n = one.heard!.n, last = one.last, tries = one.tries; h.h.full = true; one.turn("on", 0);
-    for (let i = 1; i <= 3; i++) expect([one.next([], 1), one.heard!.n, one.last, one.tries, one.kept]).toEqual([null, n, last, tries + i, false]);
+    for (let i = 1; i <= 3; i++) expect([one.next([], 1), one.heard!.n, one.last, one.tries, one.kept]).toEqual([null, n, last, tries, false]);
     h.h.full = false; expect([one.next([], 1)!.n > n, one.kept]).toEqual([true, true]);
     // The answer's word can't be written: known here, and said as not kept.
     const o = house(true); o.send("on"); const two = new LinkStep({ read: () => "?", write: () => { throw new Error("no write"); } }, "off", 0);
@@ -549,7 +565,7 @@ describe("the step's limits", () => {
     const { step: one, disk } = step("on", 100); expect([one.turn("on", 5000), one.since]).toEqual([false, 100]); expect([one.turn("off", 7000), one.since, one.state]).toEqual([true, 7000, "off"]);
     expect([one.unheard(7000 + 2 * MIN)]).toEqual([false]); one.turn("on", 8000); expect([one.unheard(8000 + 2 * MIN - 1), one.unheard(8000 + 2 * MIN)]).toEqual([false, true]);
     const h = held({ n: 5 }); one.answered(one.next(due, 8000)!, take(null, NOW, true, h).answer, 8000); disk.full = true;
-    expect([one.next(due, 8000), one.known.word, one.tries]).toEqual([null, "off", 1]); one.turn("off", 9000); expect(one.next(due, 9000)!.state).toBe("off");
+    expect([one.next(due, 8000), one.known.word, one.tries]).toEqual([null, "off", 0]); one.turn("off", 9000); expect(one.next(due, 9000)!.state).toBe("off");
   });
 });
 
