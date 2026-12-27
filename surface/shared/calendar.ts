@@ -44,7 +44,7 @@ export interface DayEvent {
   f?: true; // marked free: listed, but nothing he has to be at
   o?: string; // a drive's or a school run's: the k of the event it is for, when that is in the parcel
   // How many minutes before it his own calendar alerts him: the pop-up nearest its start, or his calendar's usual one.
-  // null: he chose none. Left out: not known, as when read.alerts is.
+  // null: he chose none. Left out: not known, as when read.alerts is: onlyKnown drops it then.
   a?: number | null;
 }
 export interface DaysAhead {
@@ -62,7 +62,8 @@ export interface DaysAhead {
 }
 const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work", "remind"] as const;
 const READ_FIELDS = ["me", "family", "work"] as const;
-const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o"] as const;
+const ALERT_MAX_MIN = 28 * 24 * 60; // Google's most
+const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o", "a"] as const;
 
 export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 // ASCII, so every language sorts it alike.
@@ -109,7 +110,6 @@ export function daysProblem(d: unknown): string | null {
     if (place < last) return `events[${i}]: not by s, then k`;
     keys.add(x.k);
     last = place;
-    if (x.a !== undefined && read.alerts == null) return `events[${i}]: a: his reminder settings weren't read`;
   }
   if (d.remind !== undefined && d.remind !== true) return "remind: not true or left out";
   if (!Array.isArray(d.work) || d.work.length > WORK_MAX) return `work: not at most ${WORK_MAX}`;
@@ -126,7 +126,7 @@ export function daysProblem(d: unknown): string | null {
 // house. Call it on a body daysProblem passed.
 export function onlyKnown(d: DaysAhead): DaysAhead {
   const pick = <T extends object>(o: T, fields: readonly (keyof T)[]): T => Object.fromEntries(fields.filter((k) => Object.hasOwn(o, k)).map((k) => [k, o[k]])) as T;
-  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, [...READ_FIELDS, "alerts"]), events: d.events.map((e) => pick(e, EVENT_FIELDS)) };
+  return { ...pick(d, DAYS_FIELDS), read: pick(d.read, [...READ_FIELDS, "alerts"]), events: d.events.map((e) => pick(e, d.read.alerts == null ? EVENT_FIELDS.filter((f) => f !== "a") : EVENT_FIELDS)) };
 }
 
 // --- the parcel (sealed.ts) ----------------------------------------------------------------------------

@@ -33,7 +33,11 @@ describe("the days ahead", () => {
     // How long before it he is alerted: minutes, none (null), or not known (left out); and when that was last read.
     for (const a of [0, 30, 40320, null]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = MADE; })).toBeNull();
     expect(edit((d) => (d.read.alerts = null))).toBeNull();
-    for (const a of [0, 30, null]) for (const alerts of [null, undefined]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = alerts; })).toBe("events[2]: a: his reminder settings weren't read");
+    for (const a of [0, 30, null]) for (const alerts of [null, undefined]) {   // his reminder settings weren't read: the minutes go, the days don't
+      expect(edit((d) => { d.events[2].a = a; d.read.alerts = alerts; })).toBeNull();
+      const d = days(); d.events[2].a = a; d.read.alerts = alerts; const kept = onlyKnown(d); expect([kept.events.length, kept.events.some((e) => "a" in e)]).toEqual([d.events.length, false]);
+      d.read.alerts = MADE; expect(onlyKnown(d).events[2].a).toBe(a);
+    }
     for (const a of [-1, 1.5, 40321, "30"]) expect(edit((d) => (d.events[2].a = a))).toStartWith("events[2]: a:");
     expect(edit((d) => (d.read.alerts = "today"))).toStartWith("read:");
     expect([edit((d) => (d.remind = true)), edit((d) => (d.remind = false)), edit((d) => (d.remind = "on"))]).toEqual([null, "remind: not true or left out", "remind: not true or left out"]);
@@ -68,6 +72,9 @@ describe("the days ahead", () => {
     const d = days({ events: [{ k: "a", t: "Game", s: "2027-01-05", e: "2027-01-06", c: "family", h: true }, { k: "b", t: "Note", s: "2027-01-05", e: "2027-01-06", c: "me", f: true }] });
     expect(daysProblem(d)).toBeNull();
     expect(onlyKnown(d)).toEqual(d);
+    // Each beside his reminder minutes too: neither takes the other's place.
+    const both = { ...d, read: { ...d.read, alerts: d.made }, events: d.events.map((e) => ({ ...e, a: 30 })), remind: true as const };
+    expect([daysProblem(both), onlyKnown(both)]).toEqual([null, both]);
   });
   test("a field nobody decided on doesn't stop a reader, and is never sealed", async () => {
     const more = { ...loose(), extra: "x" };

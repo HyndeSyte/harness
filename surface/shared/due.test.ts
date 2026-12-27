@@ -102,6 +102,7 @@ test("the cases: usual, a flight, moved later before and after it went, moved ea
     ["the calendar can't be written, moved two hours", move("08:30", "12:00"), ["09:00", "11:00"]],
     ["the calendar can't be written, moved earlier", move("08:30", "09:50"), ["08:50", "09:00"]],
     ["the calendar can't be written, moved earlier than its drive", move("08:00", "09:20"), ["08:20"]],
+    ["the same, its minute past", move("08:30", "09:20"), ["08:30"]],
     ["the calendar can't be written, a long drive, from 12:00 to 9:00", [{ ...noon, at: FIRST }, { ...noon, at: m("05:00"), start: m("09:00") }], ["06:00"]],
     ["the same, once he should have left", [{ ...noon, at: FIRST }, { ...noon, at: m("07:00"), start: m("09:00") }], ["07:00"]],
   ] as [string, Has[], string[]][]) expect([name, lived(day, 30).map(hm)]).toEqual([name, went]);
