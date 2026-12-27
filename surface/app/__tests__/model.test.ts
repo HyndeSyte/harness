@@ -198,11 +198,11 @@ describe("one clock: everything against made_at", () => {
   });
   test("an old snapshot's titles say when they were true", () => {
     expect(motionTitles(fx, later(H))).toEqual({ moving: "Moving now", still: "Not moving" });
-    expect(motionTitles(fx, later(4 * H))).toEqual({ moving: "Moving as of 2:02 PM", still: "Not moving as of 2:02 PM" });
+    expect(motionTitles(fx, later(4 * H))).toEqual({ moving: "Moving as of 2:02\u00a0PM", still: "Not moving as of 2:02\u00a0PM" });
     expect(motionTitles(fx, later(5 * DAY))).toEqual({ moving: "Moving as of Thursday", still: "Not moving as of Thursday" });
     expect(motionSummary(fx, later(H)).title).toBe("2 moving now");
     expect(motionSummary(fx, later(5 * DAY)).title).toBe("2 moving as of Thursday");
-    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }), later(26 * H)).title).toBe("Nothing moving as of yesterday at 2:02 PM");
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }), later(26 * H)).title).toBe("Nothing moving as of yesterday at 2:02\u00a0PM");
   });
 });
 

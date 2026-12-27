@@ -158,8 +158,8 @@ describe("instants, elapsed spans and as of", () => {
     expect(elapsedAgo(90 * D)).toBe("three months ago");
   });
   test("as of, in the bar's words", () => {
-    expect(asOf(ago(4 * H), now)).toBe("as of 10:02 AM");
-    expect(asOf(ago(D), now)).toBe("as of yesterday at 2:02 PM");
+    expect(asOf(ago(4 * H), now)).toBe("as of 10:02\u00a0AM");
+    expect(asOf(ago(D), now)).toBe("as of yesterday at 2:02\u00a0PM");
     expect(asOf(ago(5 * D), now)).toBe("as of Saturday");
     expect(asOf(ago(20 * D), now)).toBe("as of Nov 13");
   });
