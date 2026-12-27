@@ -263,7 +263,7 @@ test("every group an alarm can be in is one the tick tries again, and an answers
   const body = sh.slice(sh.indexOf("\ngroup_of() {"), sh.indexOf("\n}\n", sh.indexOf("\ngroup_of() {")));
   const used = [...body.matchAll(/\) echo ([a-z]+) ;;/g)].map((m) => m[1]);
   expect(used.length).toBe(body.split("\n").filter((l) => l.includes(";;")).length - 1);   // each line but "*) return 1"
-  expect(used.filter((g) => !all.includes(g))).toEqual([]);
+  expect(used.filter((g) => !all.includes(g))).toEqual(["remindermissed"]);                // keeps no state: link/shown.ts asks again
   expect(all.length).toBe(new Set(all).size);
   const w = world({ bot: "none", ha: false });
   expect(w.run("tell", "site-answers", "no answer for 10 minutes").exitCode).toBe(0);
@@ -651,4 +651,13 @@ test("reminders: an end his bot didn't take is owed: the tick says it, once, and
   bot(k, kill); code(k, "none", "on"); expect(held()).toMatch(/^over sending$/m); bot(k, ""); k.run("tick"); expect([k.lines("bot"), k.lines("ha")]).toEqual([["cut", "cut"], ["on reminders-stuck", "clear reminders-stuck"]]);
   for (const a of [["off", "on"], ["stuck", "off"], ["none", ""], ["keep", "zebra"]]) expect([a, code(k, ...a)]).toEqual([a, 2]);
   expect([k.run("clear", "remindersset").exitCode, k.run("clear", "reminderssetx").exitCode]).toEqual([2, 2]);
+}, 120_000);
+
+test("reminders: one his phone hasn't confirmed goes to both, at night too, each time it is asked; taken if either took it, and nothing of it is kept or logged", () => {
+  for (const [bot, ha, code] of [["ok", true, 0], ["none", true, 0], ["ok", false, 0], ["none", false, 5]] as const) {
+    const w = world({ bot, ha }); w.env.NOTICE_HOUR = "23"; const r = w.run("tell", "reminder-missed", "for 4:20 PM"); w.run("tick");
+    expect([bot, ha, r.exitCode, w.lines("bot"), w.lines("ha")]).toEqual([bot, ha, code, bot === "ok" ? ["push|**Your phone hasn't confirmed a reminder** Look at your calendar for 4:20 PM. If this keeps happening, open your site on your phone."] : [], ha ? ["on reminder-missed"] : []]);
+    expect([existsSync(join(w.d, "c1", "notice.d", "remindermissed")), /4:20/.test(`${r.stdout}${r.stderr}`)]).toEqual([false, false]);
+  }
+  const w = world(); w.run("tell", "reminder-missed", ""); w.run("tell", "reminder-missed", ""); expect(w.lines("bot")).toEqual(Array(2).fill("push|**Your phone hasn't confirmed a reminder** Look at your calendar. If this keeps happening, open your site on your phone."));
 }, 120_000);

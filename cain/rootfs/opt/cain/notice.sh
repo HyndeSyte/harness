@@ -86,6 +86,8 @@
 # "reminders-stuck": they are on and can't be relied on, whatever the reason; link/reminders.ts):
 # once in each place, at night too, however often it is raised; cleared by the site's answer, "clear remindersoff".
 # "clear remindersset" with on, off or dry at its end ends only one that isn't of that switch: it says he changed it.
+# "remindermissed" (kind "reminder-missed": his phone hasn't confirmed a reminder; link/shown.ts) keeps no state: once to
+# both, and its caller says when again. The tick knows nothing of it.
 # Within a group a newer
 # alarm replaces the last.
 # Each says what happened and the way back, in plain words: it reaches him as it is. When one
@@ -233,6 +235,7 @@ group_of() {
     site-answers) echo siteanswers ;;
     site-calendar) echo sitecalendar ;;
     reminders-off|reminders-stuck) echo remindersoff ;;
+    reminder-missed) echo remindermissed ;;
     self-off) echo watchdog ;;
     self-refused|self-loops) echo selfrestart ;;
     nginx) echo panel ;;
@@ -365,6 +368,8 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="It still shows the days as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
     reminders-off) T="Reminders may still be on"
       M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
+    reminder-missed) T="Your phone hasn't confirmed a reminder"
+      M="Look at your calendar${2:+ $2}. If this keeps happening, open your site on your phone." ;;
     reminders-stuck) T="Your reminders can't be relied on right now"
       M="Look at your calendar. You hear when this is over." ;;
     site-answers) T="Answers from your site are waiting"
@@ -710,6 +715,14 @@ reminders() {   # tell reminders off|stuck|none|keep on|off|dry|unknown
   kind="reminders-$1"; discord=1; save || return 1
   discord=0; deliver
 }
+missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
+  local took=5
+  G="$(group_of reminder-missed)"; kind=reminder-missed; alarm "$kind" "$1"
+  if discord_send "$(dm_text "$kind" "$T" "$M" "")"; then took=0; fi
+  if ha_send on "$T" "$M"; then took=0; fi
+  echo "[cain] alarm '$kind': $([ "$took" = 0 ] && echo sent || echo "neither his bot nor Home Assistant took it")"
+  return "$took"
+}
 
 # Within a group, an alarm doesn't give way to a lesser one while it stands: a breach isn't
 # replaced by the App stopping itself after it, say (C1 fourth outside round). Its repeats run
@@ -721,6 +734,7 @@ rank() {
 tell() {   # tell <kind> [cause] [ref]
   local g c r=""
   [ "$1" != reminders ] || { reminders "${2:-}" "${3:-}"; return; }
+  [ "$1" != reminder-missed ] || { missed "$(plain "${2:-}")"; return; }
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
   if waits "$1" "$c" && [ "$1" != site-calendar ]; then return 4; fi

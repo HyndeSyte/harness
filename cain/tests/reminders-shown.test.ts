@@ -1,0 +1,133 @@
+// Did his phone show each reminder (link/shown.ts), with both real halves: the link's Reminders, and the Worker's own list,
+// alarm and count (remind.ts), from an empty store. The network, the store under the Worker, his phone and notice.sh are
+// stand-ins. Made-up values only.
+import { afterAll, expect, test } from "bun:test";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OWN_LINE, Reminders, TICK_MS } from "../rootfs/opt/cain/link/reminders";
+import { ANEW_LINE, lostLine } from "../rootfs/opt/cain/link/shown";
+import type { DayEvent } from "../rootfs/opt/cain/surface/shared/calendar";
+import type { State } from "../rootfs/opt/cain/surface/shared/moments";
+import { setDevice } from "../../surface/worker/src/alerts";
+import { noteShown, readMoments, remindAt, sendReminders, takeList, unconfirmed } from "../../surface/worker/src/remind";
+
+const MIN = 60_000, PUB = "made-up-key", PHONE = "https://push.example.com/phone";
+// Afternoon in New York, 5 hours behind: T("15:50") is 3:50 PM there.
+const T = (s: string) => Date.parse(`2027-01-05T${s.length > 5 ? s : `${s}:00`}-05:00`), min = (s: string) => T(s) / MIN;
+const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
+const ev = (k: string, start: string, a: number, days = 0): DayEvent => ({ k, t: "Zebra haircut", s: iso(T(start) + days * 24 * 60 * MIN), e: iso(T(start) + days * 24 * 60 * MIN + 30 * MIN), c: "me", a, p: null });
+const dirs: string[] = [];
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+async function setup(state: State | null = "on", at = "15:30") {
+  const dir = mkdtempSync(join(tmpdir(), "shown-")), pair = generateKeyPairSync("ed25519"); dirs.push(dir);
+  const raw = new Uint8Array(createPublicKey(pair.privateKey).export({ format: "der", type: "spki" }).subarray(-32));
+  const t = { now: T(at) }, now = () => t.now, w = { state, asked: [] as string[], mute: false, hang: false, waits: false, asleep: false, free: () => {}, broken: null as null | ((b: any) => Response), events: [] as DayEvent[] };
+  let kept = new Map<string, unknown>();
+  const store = { storage: { get: async (k: string) => structuredClone(kept.get(k)), put: async (k: string, v: unknown) => void kept.set(k, structuredClone(v)), delete: async (k: string) => kept.delete(k) }, blockConcurrencyWhile: <R>(f: () => Promise<R>) => f() };
+  const add = (name = "Safari on iPhone") => setDevice(store, PUB, PHONE, true, name as any);
+  await add();
+  // What reached him: his one alert, and each reminder told by itself. took: whether anything took that.
+  const x = { him: [] as string[], up: "", told: [] as string[], took: true as boolean | "throws" | "waits", go: () => {} };
+  const health: string[] = [], logs: string[] = [];
+  const fetch = async (url: string, init: { method: string; redirect: string; headers: Record<string, string>; body?: string }) => {
+    const h = init.headers; expect([init.redirect, h["x-surface-publisher"], h["CF-Access-Client-Id"], h["CF-Access-Client-Secret"]]).toEqual(["manual", "fake-publisher", "fake-id", "fake-secret"]);
+    if (init.method === "GET") {
+      expect(url).toBe("https://ingest.example.com/alerts/shown"); w.asked.push(iso(t.now)); if (w.mute) throw new Error("no answer");       const body = { v: 1, now: t.now, ...(await unconfirmed(store.storage, t.now)) }; if (w.hang) return new Promise<Response>((ok) => { w.free = () => ok(Response.json(body)); }); return w.broken ? w.broken(body) : Response.json(body);
+    }
+    if (w.asleep) throw new Error("no answer"); expect([init.method, url]).toEqual(["PUT", "https://ingest.example.com/calendar/moments"]);
+    const read = await readMoments(JSON.parse(init.body!), [{ id: "k1", raw, retired: false } as any], "refused"); if (!("list" in read)) throw new Error(read.error);
+    const a = await takeList(store, read.list, true, now); return Response.json({ v: 1, ...a.answer }, { status: a.status });
+  };
+  const make = () => new Reminders({ host: "ingest.example.com", dir, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => w.state, log: (l) => void logs.push(l), health: (l) => void health.push(l),
+    alert: async (what) => { if (what !== null && what !== x.up) { x.up = what; x.him.push(`${what || "end"} ${clock()}`); } return true; },
+    missed: async (words) => { x.told.push(`${clock()} ${words}`); if (x.took === "throws") throw new Error("x"); if (x.took === "waits") await new Promise<void>((ok) => { x.go = ok; }); return !!x.took; },
+    tokens: () => ({ id: "fake-id", secret: "fake-secret", token: "fake-publisher" }), signer: () => ({ key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") }) });
+  const clock = () => new Date(t.now - 5 * 60 * MIN).toISOString().slice(11, 16);
+  let r = make(), fed = 0;
+  const turn = async () => { const p = r.tick(); if (x.took === "waits" || w.waits) { await p; await new Promise((ok) => setTimeout(ok, 5)); } else { await p; await r.idle(); } };
+  // His days, as the calendar App sends them: at a change, and each 15 minutes.
+  const give = async (events = w.events) => { w.events = events; fed = t.now; r.take({ v: 1, made: iso(t.now), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now), family: iso(t.now), work: null, alerts: iso(t.now) }, events, work: [] } as any); await turn(); await turn(); };
+  const run = async (to: string) => { while (t.now < T(to)) { t.now += TICK_MS; const next = await remindAt(store.storage, t.now); if (!w.asleep && next !== null && next <= t.now) await sendReminders(store, null, "https://example.com", { fetch: async () => new Response(), now, log: () => {} }); if (t.now - fed >= 15 * MIN) await give(); await turn(); } };
+  const word = (at: string, start: string) => noteShown(store, PUB, { url: PHONE, pairs: [[min(at), min(start)]] }, { now });
+  return { w, x, t, store: store.storage, dir, health, logs, add, give, run, word, turn, restart: () => { r = make(); }, empty: async () => { kept = new Map(); await add(); }, get r() { return r; } };
+}
+
+test("from an empty store: one his phone showed is never told; one it didn't is told once, 4 minutes after, and nothing is taken back", async () => {
+  const s = await setup(); await s.give([ev("a", "16:20", 30), ev("b", "16:40", 30)]); await s.run("15:50:20");
+  expect(await s.word("15:50", "16:20")).toEqual({ result: "noted" });
+  await s.run("16:13:55"); expect(s.x.told).toEqual([]); await s.run("16:39"); expect(s.x.told).toEqual(["16:14 for 4:40 PM"]);
+  await s.run("17:30"); expect([s.x.told.length, s.x.him, s.health]).toEqual([1, [], [lostLine(1, 1)]]);
+  expect([readFileSync(join(s.dir, "reminders-ended"), "utf8"), /Zebra/.test(s.logs.join() + s.health.join())]).toEqual(["1", false]);
+  // The site's alarm was 3 minutes late, with no list taken meanwhile: his phone has its 4 minutes from then.
+  const z = await setup(); await z.give([ev("b", "16:20", 30), ev("c", "16:20", 29)]); z.w.asleep = true; await z.run("15:53"); z.w.asleep = false; await z.run("15:56:50"); expect(z.x.told).toEqual([]); await z.run("15:59"); expect(z.x.told).toEqual([expect.stringMatching(/^\S+ for 4:20 PM$/)]);
+  // A word that comes late, but before he was told; one that isn't an iPhone's counts for nothing.
+  for (const [name, told] of [["Safari on iPhone", []], ["Safari on iPad", ["16:14 for 4:40 PM"]]] as const) {
+    const l = await setup(); await l.add(name); await l.give([ev("b", "16:40", 30)]); await l.run("16:12"); await l.word("16:10", "16:40"); await l.run("16:30"); expect([name, l.x.told]).toEqual([name, [...told]]);
+  }
+});
+
+test("where he looks is his calendar's own time: at the start itself, days ahead, two at once, a drive; and with days that lack it", async () => {
+  const s = await setup(); await s.give([ev("a", "15:40", 0), ev("b", "09:00", 2 * 24 * 60 - 7 * 60, 2), ev("c", "16:05", 20), ev("d", "16:25", 40)]); await s.run("16:10");
+  expect(s.x.told).toEqual(["15:44 for 3:40 PM", "15:49 for 4:05 PM and for 4:25 PM", "16:04 for 9:00 AM on Thursday, January 7"]);
+  // Restarted, and no days have come: no time zone, so no time. Then days without that event: from the reminder's own minute.
+  const n = await setup(); await n.give([ev("a", "16:20", 30)]); await n.run("15:51"); n.restart(); expect((n.r as any).words(min("15:50"), min("16:20"))).toBe("");
+  await n.give([ev("z", "18:00", 30)]);
+  expect((n.r as any).words(min("15:50"), min("16:20"))).toBe("from 3:50 PM on");
+});
+
+test("one called off or moved is not told; nor any with off or in a dry run, where the site isn't even asked", async () => {
+  const s = await setup(); await s.give([ev("a", "16:20", 30), ev("b", "16:25", 35)]); await s.run("15:52"); await s.give([ev("b", "17:25", 35)]); await s.run("16:30"); expect([s.x.told, s.health]).toEqual([[], []]);
+  for (const state of ["off", "dry"] as const) { const q = await setup(state); await q.give([ev("a", "16:20", 30)]); await q.run("16:30"); expect([state, q.w.asked, q.x.told, readdirSync(q.dir)]).toEqual([state, [], [], ["reminders-told"]]); }
+  // Turned off: asked until the site has said so, then no more.
+  const o = await setup(); await o.give([ev("a", "16:20", 30)]); await o.run("15:51"); o.w.state = "off"; await o.run("15:52"); const n = o.w.asked.length; await o.run("16:30"); expect([o.w.asked.length - n, o.x.told]).toEqual([0, []]);
+  // On again: the time it wasn't asked is no silence.
+  await o.give([ev("c", "16:48", 15)]); o.w.mute = true; o.w.state = "on"; await o.run("16:34"); expect(o.x.him).toEqual([]); await o.run("16:39"); expect(o.x.him.length).toBe(1);
+  // An answer that comes back once the site has said off: nothing of it is told.
+  const g = await setup(); g.x.took = false; await g.give([ev("a", "16:20", 30)]); await g.run("15:56"); const { length } = g.x.told; expect(length > 0).toBe(true); g.w.hang = g.w.waits = true; await g.run("15:57:10"); g.w.state = "off"; await g.run("15:58"); g.w.free(); await g.run("15:59"); expect(g.x.told.length).toBe(length);
+  // His choice can't be read: it goes on asking.
+  const u = await setup(); await u.give([ev("a", "16:20", 30)]); u.w.state = null; await u.run("15:55"); expect(u.x.told).toEqual(["15:54 for 4:20 PM"]);
+  const k = await setup(); await k.give([]); await k.run("15:40"); const { asked } = k.w; expect([asked.length >= 9, asked.length <= 11]).toEqual([true, true]);
+  // A question that never comes back: no second one beside it, and his list goes on.
+  const h = await setup(); await h.give([]); h.w.hang = true; h.w.waits = true; await h.run("15:33"); const n2 = h.w.asked.length; await h.give([ev("a", "16:20", 30)]); await h.run("15:40"); expect([h.w.asked.length - n2, (await remindAt(h.store, h.t.now)) !== null]).toEqual([0, true]);
+});
+
+test("neither took it: tried each minute while it is open; one that throws is an error of its own; one that comes back late counts for nothing", async () => {
+  const s = await setup(); s.x.took = false; await s.give([ev("a", "16:20", 30)]); await s.run("15:58"); const n = s.x.told.length; expect([n >= 3, n <= 5]).toEqual([true, true]);
+  s.x.took = true; await s.run("16:30"); expect([s.x.told.length, s.health]).toEqual([n + 1, [lostLine(1, 1)]]);
+  const f = await setup(); f.x.took = false; await f.give([ev("a", "16:20", 30)]); await f.run("16:30"); expect(f.health).toEqual([lostLine(1, 0)]);
+  const e = await setup(); e.x.took = "throws"; await e.give([ev("a", "16:20", 30)]); await e.run("15:58"); expect(e.health).toEqual([OWN_LINE("telling him of one")]);
+  // While notice.sh is at work no second one starts, and the list goes on.
+  const w = await setup(); w.x.took = "waits"; await w.give([ev("a", "15:58", 18), ev("b", "16:20", 30)]); await w.run("16:01"); expect(w.x.told).toEqual(["15:44 for 3:58 PM"]);   // that one is over
+  w.x.took = true; w.x.go(); await w.run("16:03"); expect([w.x.told.slice(1), w.health]).toEqual([[expect.stringContaining("for 4:20 PM")], [lostLine(1, 0)]]);
+});
+
+test("one whose time can't be said leaves the others as they are, and is still told once it can be", async () => {
+  const s = await setup(), r = s.r as any, { words } = r; r.words = (at: number, end: number) => { if (end === min("16:20")) throw new Error("x"); return words.call(r, at, end); };
+  await s.give([ev("a", "16:20", 30), ev("b", "16:25", 35)]); await s.run("16:00"); expect([s.x.told, s.health]).toEqual([["15:54 for 4:25 PM"], [OWN_LINE("a reminder's time")]]);
+  r.words = words; await s.run("16:02"); expect(s.x.told.slice(1)).toEqual([expect.stringContaining("for 4:20 PM")]);
+});
+
+test("how many ended unconfirmed: each said once to Cain, over a restart, with a disk that fails, and at a store begun again", async () => {
+  const s = await setup(); await s.give([ev("a", "15:45", 10), ev("b", "15:46", 10), ev("c", "16:20", 20)]); await s.run("15:50"); expect(s.health).toEqual([lostLine(1, 1), lostLine(1, 1)]);
+  // Restarted while one is open: it can be told twice, and what was counted isn't said again.
+  await s.run("16:05"); s.restart(); await s.give(); await s.run("16:21"); expect([s.x.told.slice(-2), s.health.length]).toEqual([["16:04 for 4:20 PM", "16:05 for 4:20 PM"], 3]);
+  await s.empty(); s.restart(); await s.give([]); await s.run("16:30"); expect(s.health.slice(3)).toEqual([ANEW_LINE]);
+  const d = await setup(); mkdirSync(join(d.dir, "reminders-ended")); await d.give([ev("a", "15:45", 10)]); await d.run("16:00"); expect(d.health).toEqual([lostLine(1, 1), OWN_LINE("what his phone showed")]);
+});
+
+test("7 minutes with no answer that counts, and one of his came due: his one alert, until the site says it again", async () => {
+  const bad: [string, (s: Awaited<ReturnType<typeof setup>>) => void][] = [["no answer", (s) => { s.w.mute = true; }], ["status", (s) => { s.w.broken = (b) => Response.json(b, { status: 500 }); }], ["version", (s) => { s.w.broken = (b) => Response.json({ ...b, v: 2 }); }], ["no body", (s) => { s.w.broken = () => new Response("x"); }]];
+  for (const [how, breaks] of bad) {
+    const s = await setup(); await s.give([ev("a", "16:20", 35)]); await s.run("15:40"); breaks(s); await s.run("15:46"); expect([how, s.x.him]).toEqual([how, []]); await s.run("15:50"); expect([how, s.x.him.length, s.x.him[0]?.slice(0, 5)]).toEqual([how, 1, "stuck"]);
+    await s.give([]); await s.run("16:10"); expect([how, s.x.him.length]).toEqual([how, 1]);
+    s.w.mute = false; s.w.broken = null; await s.run("16:12"); expect([how, s.x.him.length, s.x.him[1]?.slice(0, 3)]).toEqual([how, 2, "end"]);
+  }
+  // None came due: nothing to tell. It comes due later: at once.
+  const n = await setup(); await n.give([ev("a", "16:20", 20)]); n.w.mute = true; await n.run("15:59:50"); expect(n.x.him).toEqual([]); await n.run("16:00:30"); expect(n.x.him).toEqual(["stuck 16:00"]);
+  // A restart meanwhile isn't its end: that is the site's word alone.
+  const r = await setup(); await r.give([ev("a", "16:20", 35)]); await r.run("15:40"); r.w.mute = true; await r.run("15:48"); r.restart(); await r.give(); await r.run("15:53"); expect(r.x.him.length).toBe(1); r.w.mute = false; await r.run("15:56"); expect(r.x.him.map((h) => h.slice(0, 3))).toEqual(["stu", "end"]);
+  const p = await setup(); await p.give([ev("a", "16:20", 35)]); for (const to of ["15:44", "15:46", "16:10"]) { p.restart(); await p.give(); await p.run(to); } expect(p.x.him).toEqual([]);
+});

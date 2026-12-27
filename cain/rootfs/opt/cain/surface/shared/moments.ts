@@ -358,3 +358,5 @@ export interface Unconfirmed {
   open: { at: number; end: number; from: number }[]; // minutes
   ended: number;
 }
+export const isUnconfirmed = (d: unknown): d is Unconfirmed => isPlainObject(d) && d.v === MOMENTS_V && isCount(d.now) && (d.ended === 0 || isCount(d.ended)) && Array.isArray(d.open)
+  && d.open.every((r) => isPlainObject(r) && isCount(r.at) && isCount(r.end) && isCount(r.from) && r.at <= r.from && r.at < r.end);
