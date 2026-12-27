@@ -655,7 +655,7 @@ describe("the Worker under workerd, with a real Durable Object", () => {
     mf = new Miniflare({ ...plain, outboundService, bindings: { ...plain.bindings, STORE_NAME: "reminded", PUSH_KEY: JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)) } });
     await mf.ready;
     const headers = { "cf-access-jwt-assertion": await jwt({ email: OWNER }), origin: "https://surface.example.com", "x-surface-reset": "alerts", "content-type": "application/json" };
-    expect((await bodyOf(await dispatch(ALERTS, { method: "POST", headers, body: JSON.stringify({ url: PHONE, on: true }) }))).on).toBe(true);
+    expect((await bodyOf(await dispatch(ALERTS, { method: "POST", headers, body: JSON.stringify({ url: PHONE, on: true, name: "Safari on iPhone" }) }))).on).toBe(true);
     store = String((await bodyOf(await up(signed("on", [])))).store);
     // Taken; refused; gone; and then no device is on. The object's own alarm sends each time.
     for (const [i, [answer, pushed, unsent, devices]] of ([[201, 1, 0, 1], [500, 2, 1, 1], [410, 3, 1, 0], [201, 3, 1, 0]] as const).entries()) {
@@ -665,6 +665,10 @@ describe("the Worker under workerd, with a real Durable Object", () => {
       for (let k = 0; k < 40 && !(unsent ? Date.parse(s.unsent?.at ?? "") >= from : pushes.length); k++) { await Bun.sleep(100); s = await bodyOf(await dispatch(ALERTS, { headers })); }
       await Bun.sleep(300);
       expect([answer, pushes.length, s.unsent?.n ?? 0, s.devices]).toEqual([answer, pushed, unsent, devices]);
+      if (i) continue;
+      const read = async () => bodyOf(await dispatch("https://ingest.example.com/alerts/shown", { headers: await link() })), before = await read();
+      const word = await dispatch(`${ALERTS}/shown`, { method: "POST", headers: { ...headers, "x-surface-reset": "alerts/shown" }, body: JSON.stringify({ url: PHONE, pairs: [[m - 4, m + 30]] }) });
+      expect([before.open, word.status, (await read()).open]).toEqual([[{ at: m - 4, end: m + 30, from: expect.any(Number) }], 200, []]);
     }
     expect([...new Set(pushes)]).toEqual(["reminder"]);
   }, 60_000);
