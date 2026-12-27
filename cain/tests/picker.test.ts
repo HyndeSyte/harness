@@ -134,6 +134,8 @@ describe("the pick", () => {
   test("the table's model costs the higher of the list's and the code's; searches count toward the limit", () => {
     const at = (i: number, o: number) => choose(list([entry(table, { status: "trial", prices: [{ in: i, out: o }] })]), ask({ live: [table] })).price;
     expect(at(9, 90)).toEqual({ in: 9, out: 90 }); expect(at(1, 1)).toEqual({ in: 4, out: 20 });
+    expect(choose(null, ask({ seat: "openai", live: null, usdLeft: -1 })).stop).toBeUndefined();   // over the limit already: the plan's seat still answers
+    expect(choose(null, ask({ live: [table], usdLeft: -1 })).stop).toBe("cost");
     const usdLeft = 0.36 + searchCost("claude", true) / 2;        // 10,000 in and 16,000 out at the table's price is $0.36
     expect(choose(null, ask({ live: [table], usdLeft })).stop).toBeUndefined();
     expect(choose(null, ask({ live: [table], usdLeft, needsFacts: true })).stop).toBe("cost");
