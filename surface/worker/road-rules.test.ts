@@ -34,7 +34,7 @@ test("a sealed page's GET is the owner's alone and its PUT the link's alone; one
   for (const road of [OTHER, { ...CALENDAR }] as Names[]) expect([allowed({ method: "GET", road }), allowed({ method: "PUT", road })]).toEqual(["", ""]);
   for (const route of ["GET /calendar", "PUT /calendar", "GET /mail", "PUT /mail", "GET /nope", "PUT /nope", ""]) expect([route, allowed(route as DataRoute)]).toEqual([route, ""]);
   // The routes that were there keep who they had.
-  expect(["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages"].map((r) => allowed(r as DataRoute))).toEqual(Array(5).fill("owner"));
+  expect(["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages", "GET /alerts", "POST /alerts"].map((r) => allowed(r as DataRoute))).toEqual(Array(7).fill("owner"));
   expect(["PUT /snapshot", "GET /answers", "POST /answers/ack"].map((r) => allowed(r as DataRoute))).toEqual(Array(3).fill("link"));
   expect([allowed("GET /snapshot/digest"), allowed("GET /snapshot/digest", "ingest.example.com")]).toEqual(["owner", "link"]);
 });
@@ -49,7 +49,7 @@ test("every route in the table is somebody's: each method and path pair that isn
         walked.push(`${role} ${method} ${path}: ${who}`);
         expect([role, method, path, who]).toEqual([role, method, path, role === "ingest" ? "link" : "owner"]);
       }
-  expect(walked.length).toBe(10);
+  expect(walked.length).toBe(12);
 });
 
 test("every route: an upload is only on the link's hostname, only the snapshot's or a sealed page's, and every sealed page has exactly its pair", () => {
@@ -59,11 +59,11 @@ test("every route: an upload is only on the link's hostname, only the snapshot's
   const paths = [...new Set(Object.values(ROUTES).flatMap((t) => Object.keys(t)))];
   expect(paths.filter((p) => !roadRouteProblem(p)).sort()).toEqual(Object.keys(ROADS).sort());
   // A page listed on a path another route has, or with no route of its own, stops the Worker from loading.
-  for (const p of ["/snapshot", "/snapshot/digest", "/answers", "/answers/ack", "/devices", "/outages", "/other"]) expect(roadRouteProblem(p)).toBe(`${p} is not a sealed page's route`);
+  for (const p of ["/snapshot", "/snapshot/digest", "/answers", "/answers/ack", "/devices", "/outages", "/alerts", "/other"]) expect(roadRouteProblem(p)).toBe(`${p} is not a sealed page's route`);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET"] }, ingest: { "/other": ["PUT"] } })).toBeNull();
   // Nor a path the store itself is asked on, even with a page's pair of routes.
   for (const p of STORE_PATHS) expect(roadRouteProblem(p, { app: { [p]: ["GET"] }, ingest: { [p]: ["PUT"] } })).toBe(`${p} is not a sealed page's route`);
-  expect(STORE_PATHS).toEqual(["/latest", "/answers"]);
+  expect(STORE_PATHS).toEqual(["/latest", "/answers", "/alerts"]);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET", "DELETE"] }, ingest: { "/other": ["PUT"] } })).not.toBeNull();
 });
 

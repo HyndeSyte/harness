@@ -22,6 +22,7 @@ import { DOWNGRADE_V7 } from "../../shared/v7";
 import { DEVICE_HEADER, type Names, NOT_A_DEVICE, type Sealed } from "../../shared/sealed";
 import { isDeviceId } from "../../shared/v6";
 import { parcelFetch, readUpload, ROADS } from "./calendar";
+import { deviceName, forget, lastAlert, noteQuestions, pushAddress, pushKey, questionsOf, sendAlerts, setDevice, settle } from "./alerts";
 import { countOutages, pickCheck, refuse, Refused, RULES, startOf, type Outages, type Rules } from "./outages";
 
 // --- the store: one Durable Object --------------------------------------------------------------
@@ -447,6 +448,7 @@ export class SnapshotStore {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (Object.hasOwn(ROADS, path)) return parcelFetch(ROADS[path], this.state, request);
+    if (path === "/alerts") return this.alerts(request);
     if (path.startsWith("/answers/")) return request.method === "POST" ? queueFetch(this.state, path, request) : new Response(null, { status: 405 });
     if (request.method === "GET") {
       let held: unknown;
@@ -801,7 +803,7 @@ export function publisherSecrets(env: Pick<Env, "PUBLISHER_TOKEN" | "PUBLISHER_T
 // - any other hostname (a workers.dev host, a preview or alias host) is a plain 404, checked first of all.
 export type HostRole = "app" | "ingest";
 export const ROUTES: Readonly<Record<HostRole, Readonly<Record<string, readonly string[]>>>> = {
-  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/calendar": ["GET"], "/mail": ["GET"] },
+  app: { "/snapshot": ["GET", "DELETE"], "/snapshot/digest": ["GET"], "/answers": ["POST"], "/devices": ["POST"], "/outages": ["GET"], "/alerts": ["GET", "POST"], "/calendar": ["GET"], "/mail": ["GET"] },
   ingest: { "/snapshot": ["PUT"], "/snapshot/digest": ["GET"], "/answers": ["GET"], "/answers/ack": ["POST"], "/calendar": ["PUT"], "/mail": ["PUT"] },
 };
 // The table's answer for one request on a served hostname: null when the pair is in the table, else the
@@ -814,8 +816,8 @@ export function routeRefusal(role: HostRole, method: string, path: string): Resp
   return null;
 }
 // A sealed page's path is nothing else's: the site reads it, the link uploads it, no other route has that pair, and it
-// is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, and the answer queue's).
-export const STORE_PATHS = ["/latest", "/answers"];
+// is none of the paths the store itself is asked on (SnapshotStore: the snapshot's, the answer queue's and the alerts').
+export const STORE_PATHS = ["/latest", "/answers", "/alerts"];
 export const roadRouteProblem = (path: string, routes = ROUTES) =>
   !STORE_PATHS.includes(path) && routes.app[path]?.join() === "GET" && routes.ingest[path]?.join() === "PUT" ? null : `${path} is not a sealed page's route`;
 for (const path of Object.keys(ROADS)) {
@@ -985,7 +987,7 @@ export function routeAllows(route: DataRoute, request: Request, who: Identity, e
   if (route === "GET /snapshot/digest")
     return hostRole(new URL(request.url), env) === "ingest" ? isPublisher(request, who, env, nowMs) : isOwner(who, env);
   // The owner's, each by name: a route nobody listed is nobody's.
-  return ["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages"].includes(route) && isOwner(who, env);
+  return ["GET /snapshot", "DELETE /snapshot", "POST /answers", "POST /devices", "GET /outages", "GET /alerts", "POST /alerts"].includes(route) && isOwner(who, env);
 }
 
 async function get(request: Request, env: Env, deps: Deps): Promise<Response> {
@@ -1235,6 +1237,46 @@ async function getParcel(road: Names, request: Request, env: Env, deps: Deps): P
   return Object.hasOwn(parcel.keys, device) ? json(200, parcel) : json(410, { error: NOT_A_DEVICE });
 }
 
+// /alerts (app hostname, the owner; ./alerts.ts). GET: the public key a device turns alerts on with, null while they
+// aren't set up, the questions the last alert was about, how many devices alerts are on for (never which), or with none how many were for the key before (had), how the last
+// send failed ({status, at}, null once one goes through), and by name the devices whose alerts stopped, with when. POST {url, on?, name?}, with the same guard as
+// the other writes: turns the device with that push address on or off, or with no `on` only says whether it is on; what
+// failed is then that device's own. POST {opened: true}: he opened what the last alert was about, or {opened: [ids]}:
+// he saw these on the site, so they aren't told again in the morning; it answers as GET does.
+export const DEVICES_FULL = "too many devices have alerts on: turn one off first";
+async function alerts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const sent = await ownerAsk("alerts", request, env, deps);
+  if (sent instanceof Response) return sent;
+  const v = sent.body as { url?: unknown; on?: unknown; name?: unknown; opened?: unknown } | null | undefined;
+  const url = pushAddress(v?.url), seen = v?.opened;
+  let ask: { url?: string; on?: boolean; name?: string; opened?: true | string[] } = {};
+  if (seen === true || (Array.isArray(seen) && seen.every((id) => /^\d{15,22}$/.test(String(id))))) ask = { opened: seen === true || seen.map(String) };
+  else if (v !== null) {
+    if (!url || !(v?.on === undefined || typeof v.on === "boolean")) return json(400, { error: "the body must be a push address, and on or off" });
+    ask = { url, on: v?.on, name: deviceName(v?.name) };
+  }
+  const key = (await pushKey(env.PUSH_KEY))?.pub ?? null;
+  if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
+  const r = await askQueue(env, "/alerts", ask);
+  if (r?.on === "full") return json(507, { error: DEVICES_FULL });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped });
+}
+
+// The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.
+async function ownerAsk(name: "alerts", request: Request, env: Env, deps: Deps): Promise<{ body: unknown } | Response> {
+  if (request.method !== "POST") {
+    const who = await accessClaims(request, env, deps);
+    if (typeof who === "string") return json(403, { error: who });
+    return routeAllows(`GET /${name}`, request, who, env, deps.now()) ? { body: null } : json(403, { error: "not the owner" });
+  }
+  const refused = await ownerWriteRefusal(`POST /${name}`, request, env, deps);
+  if (refused) return refused;
+  if ((request.headers.get(RESET_HEADER) ?? "").trim() !== name) return json(403, { error: `the ${RESET_HEADER} header must be "${name}" on this route` });
+  if (!JSON_TYPE.test(request.headers.get("content-type") ?? "")) return json(415, { error: "the body must be JSON (Content-Type application/json)" });
+  const bytes = await readCapped(request, 2048);
+  return { body: (bytes && parseJson(bytes)?.value) ?? undefined };
+}
+
 // GET /outages (app hostname, the owner): the outage count (./outages.ts). Off with no start time or no key.
 // An answer is kept in memory 5 minutes, an unknown one 1, so the app's looks don't each ask the service.
 export const OUTAGES_API = "https://healthchecks.io/api/v3/checks/";
@@ -1334,6 +1376,7 @@ function innerWorker(deps: Deps) {
         if (url.pathname === "/answers") return await getAnswers(request, env, deps);
         if (url.pathname === "/answers/ack") return await ackAnswers(request, env, deps);
         if (Object.hasOwn(ROADS, url.pathname)) return await (role === "app" ? getParcel : putParcel)(ROADS[url.pathname], request, env, deps);
+        if (url.pathname === "/alerts") return await alerts(request, env, deps);
         if (url.pathname === "/outages") {
           const who = await accessClaims(request, env, deps);
           if (typeof who === "string") return json(403, { error: who });
