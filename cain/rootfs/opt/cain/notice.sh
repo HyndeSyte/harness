@@ -539,8 +539,11 @@ ha_deliver() {   # ha_deliver <now>: the loaded alarm to Home Assistant, daily o
     # The switch-off alarm goes once (Cain 0.15.0), and so does the session stop signal (one signal per
     # stop), the sign-in alarm and each site feed alarm (0.21.0): again only when the hook changes.
     if [ "$fp" != "$(hash16 "$h")" ] || { [ $((now - sent)) -ge "$DAY" ] && { case "$kind" in self-off|needs-signin|signin-ends|usage-*|frozen|frozen-*|surface-*|site-answers|site-calendar|reminders-*|heals-unsaid|fresh-lock) [ "$sent" = 0 ] ;; *) true ;; esac; }; }; then
+      # One of his reminders' that his bot has is kept as taken before it goes: a kill on the way doesn't ring his phone twice.
+      local was="$sent $fp"
+      if [ "$G:$discord" = remindersoff:1 ]; then sent="$now"; fp="$(hash16 "$h")"; save || { sent="${was% *}"; fp="${was#* }"; missed="Home Assistant"; return 0; }; fi
       if ha_send on "$T" "$M"; then sent="$now"; fp="$(hash16 "$h")"; shown=1; said="${said:+$said and }Home Assistant"
-      else missed="${missed:+$missed and }Home Assistant"; fi
+      else sent="${was% *}"; fp="${was#* }"; missed="${missed:+$missed and }Home Assistant"; fi
     fi
   else missed="${missed:+$missed and }Home Assistant (no notice_hook set)"; fi
 }
@@ -552,8 +555,10 @@ deliver() {   # a group's raised alarm: Discord once, Home Assistant daily or wh
   if [ "$discord" != 1 ]; then
     # (0.27.2) In a moment (tells), his bot's message waits for the moment's others: sent once, all together.
     # Each alarm's own text is held, two of one group included; only the very same text isn't held twice.
+    # His reminders' two are kept as said before they go: after a kill on the way his bot isn't told twice, and Home Assistant still is.
+    if [ "$G" = remindersoff ]; then discord=1; save || return 1; fi
     if [ -n "$HOLD" ]; then held=1; hold_text "$G" "$dm" "${q:-push}"
-    elif discord_send "$dm" "$q"; then discord=1; told="$(date +%s)"; said="his bot"; else missed="his bot"; fi
+    elif discord_send "$dm" "$q"; then discord=1; told="$(date +%s)"; said="his bot"; else discord=0; missed="his bot"; fi
   fi
   now="$(date +%s)"
   # (0.27.2) A quiet alarm his bot took (or holds for this moment's message) skips Home Assistant's push. One
@@ -710,9 +715,7 @@ reminders() {   # tell reminders off|stuck|none|keep on|off|dry|unknown
   elif load remindersoff && [ "$clear" = 1 ]; then finish_clear || return 1; fi
   case "$1" in none) clear_groups remindersoff; return ;; keep) return 0 ;; esac
   if load remindersoff; then return 0; fi
-  # Kept as said before it goes: after a kill on the way his bot isn't told twice, and Home Assistant still is.
-  kind="reminders-$1"; discord=1; save || return 1
-  discord=0; deliver
+  kind="reminders-$1"; deliver
 }
 missed() {   # tell reminder-missed [where to look]: 0 once his bot or Home Assistant took it, 5 when neither did
   local took=5
