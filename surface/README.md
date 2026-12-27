@@ -1112,7 +1112,7 @@ page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hos
   raising it is seen at once.
 - Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
   retry promised.
-- A copy home made more than 3 days ago by the device's own clock (`src/calendar-keep.ts`) isn't drawn and is taken out of the app's cache,
+- A copy home made more than 3 days ago by the device's own clock (`src/sealed-keep.ts`) isn't drawn and is taken out of the app's cache,
   whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
   back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
   to the 3 days, and one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
@@ -1511,19 +1511,19 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages` and `<app hostname>/calendar`, so the app reads
+  hostname>/outages`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET `/calendar`: His calendar, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, and PUT `/calendar`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar` and PUT `/mail`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1534,15 +1534,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages` and GET `/calendar`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack` and PUT `/calendar`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar` and PUT `/mail`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1566,7 +1566,7 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
   in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
   contiguous.
 
-**His calendar** (`shared/calendar.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
+**His calendar** (`shared/calendar.ts`, `shared/sealed.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
 own, never in the snapshot, so a paused feed never ages them. The Worker can't read it: the calendar is sealed for each
 added device. What whoever runs the host can see, and nothing else:
 
@@ -1592,6 +1592,63 @@ The routes:
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held
   back on an old one can still show its true age.
+
+**The mail he owes** (`shared/mail.ts`, `shared/sealed.ts`). The open matters go up as a second sealed parcel, at
+`/mail`, on the calendar's road: the same keys, checks, answers and refusals as PUT and GET `/calendar` above, from one
+table (`ROADS` in `worker/src/calendar.ts`), with a purpose, a key label and a signature prefix of its own, so neither
+opens or uploads as the other. It is kept under `parcel:mail`. An upload is at most 48 KB. What whoever runs the host
+can see is the calendar's list with one difference: every list is padded to the same 24 KB, so its size says nothing,
+not even whether it is empty. When uploads come still shows.
+
+What travels, sealed for his own added devices and opened by nothing else (not the Worker, not whoever runs the host),
+for each matter and nothing more:
+
+- the sender's name as the mailbox shows it;
+- the newest email's subject, as the sender wrote it. It is how he knows a mail and finds it in his mail app, so it
+  stays, and it can hold whatever the sender put in a subject: an amount, a case number, a health word;
+- one line of what he has to do, written by the judge;
+- the day it came and its last day, who waits and what happens if he does nothing as fixed words, and whether it is
+  unsure, replied to, archived or gone;
+- a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
+
+What never travels: an address of its own, an email's text, an attachment or its name, a mailbox's id. What the shape
+refuses, and no more than this. In every line: a character that hides, reorders or draws as nothing (all that Unicode
+says to ignore, every format and control character, the line and paragraph separators, half a surrogate pair, the
+empty braille pattern, the object mark), and what leads somewhere: `www.`, a scheme (`://`, a word, a colon and a
+letter or a slash with no space, or a known one such as `tel:` before anything), and a site or IPv4 host followed by a
+path, a query, a fragment or a port. Look-alike dots, slashes and letters are read as a browser reads them. In the
+name also an at sign. A store's name, a file's name or an address stays in a subject and in the judge's line, because
+it is what they are about; the page shows them as plain text. So one odd mail never stops the list, `cleanMail` turns
+breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its length, leaves out
+a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It gives back counts
+by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended but refused.
+`sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may be before
+the day the mail came. What is still refused is thrown with a field and a place only, for the sender to raise as an
+alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a
+problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape
+itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list
+yet.
+
+The page is at `/owed` (`app/src/app/owed.tsx`, `src/owed.ts`), because the Worker answers `/mail` on the same host.
+It only shows: nothing on it sends a reply or changes a mail. Each matter is one line to do, its last day with what
+follows in fixed words, and who waits since when, read as one stop by a screen reader; three show, the rest fold, the
+unsure sit lower and never reach Home. Opening one says how to find the mail by its subject and sender; a button that
+opens the mail waits behind one constant (`OPEN_MAIL` in `src/owed.ts`) until a link is proven to land in his mail
+app. It never says nothing is waiting unless the mail was read in the last two hours and this device's copy is under
+an hour old, both by the clock now: otherwise the title is the list's age and the reason is said. A matter he replied
+to or archived still counts as waiting, and its line says so; one that is settled has left. Home has one row, naming
+one sender; once this device has shown him the list, on the page itself, in front and not in doubt, the row is one
+quiet line until a matter comes, goes or changes state, the number kept at home changes, or a last day is within three
+days. Only what was drawn counts as shown: while the fold is closed, a matter in it keeps the row a card that names it,
+unless it is one that stepped back. What was shown is kept under the device's id, through a reload and a list that
+can't be shown, and goes when the device starts over, when home's signed list no longer names it, or when it names
+another here. On a device that once opened a list, Home says quietly that it isn't here whenever it can't be shown:
+not fetched, not opened, too old, or none on the site any more. On one that never opened a list, on one being added,
+and on one that was removed, Home says nothing; the page says why. A site name in a line is plain text: the page makes no link
+of it, and the page's head asks the phone to make none of a number, a date, an address or an email (`format-detection`
+in `app/public/index.html`, on every page). The
+device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the calendar's
+(`src/sealed-live.ts`).
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1753,7 +1810,7 @@ It prints one plain line per check:
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
    GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
-   GET `/calendar` there;
+   GET `/calendar` and GET `/mail` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own

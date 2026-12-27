@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.27
+## 0.35.28
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,12 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
 
 ## 0.35.26
 
