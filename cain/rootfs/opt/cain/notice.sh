@@ -783,7 +783,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
   for g in $groups; do
     load "$g" || continue
     if [ "$clear" != 1 ]; then case "$1:$kind" in
-      reminderssetoff:reminders-off|remindersseton:reminders-stuck|remindersseton:reminders-blind) continue ;; remindersset*) cause=changed ;; esac; fi
+      reminderssetoff:reminders-off|reminderssetdry:reminders-off|remindersseton:reminders-stuck|remindersseton:reminders-blind) continue ;; remindersset*) cause=changed ;; esac; fi
     # (0.35.8) The sign-in alarm's end, said to his bot once. Kept first as over with its saying under way (over
     # sending, with its time, overat), then said, then kept as said: a save that fails after it was said (exit 6, its
     # caller clears again) finds it under way and never says it twice. A save that fails before it is said says
@@ -963,7 +963,7 @@ case "${1:-}" in tell|tells|clear|tick|probe|login-move) ;; text) alarm "${2:-}"
 # without the lock.
 mkdir -p "$DIR" 2>/dev/null && exec 9>"$DIR/.lock" \
   || { echo "[cain] alarms: no place for their state ($DIR)" >&2; exit 75; }
-flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept the lock; this one is raised again by its caller or the next tick" >&2; exit 75; }
+flock -w "${NOTICE_LOCK_S:-30}" 9 || { echo "[cain] alarms: another writer kept the lock; this one is raised again by its caller or the next tick" >&2; [ "$1:${2:-}" != tell:site-reminder ] || exit 5; exit 75; }
 case "$1" in
   tell) tell "${2:-}" "${3:-}" "${4:-}" ;;
   tells) shift; tells "$@" ;;

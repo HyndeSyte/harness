@@ -38,7 +38,7 @@ export interface RemindersDeps {
   signer: () => Signer | null;
   state: () => State;
   log: (line: string) => void;
-  miss: (text: string) => boolean;                 // the one alert (notice.sh, site-reminder). False: it reached nobody
+  miss: (text: string) => boolean;                 // the one alert (notice.sh, site-reminder). False: nobody took it, for sure
   // His one alert on them all (notice.sh): off isn't off yet, on can't work, or the site can't be asked; "" ends it, and
   // "switch" only one that isn't of the switch as it is now. False: not taken.
   alert: (what: Said | "switch", state: State) => boolean;
@@ -51,9 +51,11 @@ export const STUCK = "the number is the highest there is, so only off gets throu
 export const CLOCK_LINE = `Home's clock is over 2 minutes off the site's. His reminders go by the site's, so none is lost, but what else goes by the clock at home is off too. ${LOG}`;
 export const unheardLine = (says: string) => `His reminders switch: ${says}. The site hasn't said so in 2 minutes, and goes on as it was. The link keeps trying. ${LOG}`;
 export const UNKEPT_LINE = `The App can't read or write its one word on his reminders in its folder, so it sends no list that could turn them on; off still goes. ${LOG}`;
-export const BLIND_LINE = `His site hasn't said for 5 minutes whether his reminders were shown, so some may not reach his phone. The link asks each minute, and he was told once. ${LOG}`;
+export const BLIND_LINE = `His site can't be asked whether his reminders were shown, so some may not reach his phone. The link asks each minute, and he was told once. ${LOG}`;
+export const CLEAR_LINE = `An old alert on his reminders couldn't be ended (notice.sh), so it may still stand. It is tried again, less and less often. ${LOG}`;
 export const HEARD_LINE = "His reminders switch: the site has it now.";
-const none = () => ({ due: 0, shown: 0, late: 0, missed: 0 });
+const none = () => ({ due: 0, shown: 0, late: 0, missed: 0, unknown: 0 });
+const isRow = (r: any): r is ShownRow => !!r && Number.isSafeInteger(r.m) && Number.isSafeInteger(r.at) && typeof r.late === "boolean";
 type Said = "off" | "stuck" | "blind" | "";
 type Reply = { status: number; body: any } | string; // a string: why there is none
 
@@ -66,7 +68,7 @@ export class Reminders {
   private unsaid: State | "" = "";                 // the state Cain was told isn't heard
   private alert: Said | null = null;               // his that stands; null: another run's may
   private changed = true;                          // one of another state may stand
-  private later = 0;                               // an alert not taken is tried again from here, by the steady clock
+  private untaken = new Map<string, { n: number; from: number }>(); // an alert notice.sh didn't take: how often, and tried again from when
   private fresh = true;                            // a list is to go: new days, a new state, or none sent yet
   private tried = 0;                               // when the last one went, by the steady clock
   private sent = 0;                                // and its minute, by the site's
@@ -78,8 +80,13 @@ export class Reminders {
   private astray = 0;                              // drives that don't end where their events start, as last logged
   private began: number;                           // when this run did, by the steady clock
   private before = true;                           // what came due before this run is still to be set aside
-  private watch = new Map<number, { since: number; late?: number }>(); // a reminder's minute; since when a device should have shown it; and since when its alert is late
-  private blind: number | null = null;             // since when the site can't be asked of those
+  // A reminder's minute; since when a device should have shown it; whether it had its one extra minute; since when nobody
+  // took its miss; and whether an outage alert stood for it.
+  private watch = new Map<number, { since: number; extra?: boolean; lost?: number; told?: boolean }>();
+  // The site: the first check that failed, until two in a row went well; how many did; and whether he is to know.
+  private blind: number | null = null;
+  private good = 0;
+  private out = false;
   private look = 0;                                // it is asked again from here
   private over = new Set<number>();                // the minutes settled: shown, told, or passed while not on
   private count = none();
@@ -117,14 +124,16 @@ export class Reminders {
   }
   private async turn(): Promise<void> {
     const state = this.d.state();
-    if (this.step.turn(state, this.d.steady())) { this.fresh = this.changed = true; this.watch.clear(); this.blind = null; }
-    this.daily(state);
-    this.notice(state);
-    await this.list();
+    if (this.step.turn(state, this.d.steady())) { this.fresh = this.changed = true; this.alert = this.blind = null; this.out = false; this.watch.clear(); }
+    // Each on its own: none that throws stops another.
+    const own = async (f: () => unknown) => { try { await f(); } catch { this.once("an error of its own"); } };
+    await own(() => this.daily(state));
+    await own(() => this.notice(state));
+    await own(() => this.list());
     if (this.step.kept === this.unkept) { this.unkept = !this.step.kept; if (this.unkept) this.d.health(UNKEPT_LINE); }
     if (this.on !== this.had) { this.had = this.on; this.d.turned(); }
-    if (state === "on") await this.misses();
-    this.heed(state);
+    if (state === "on") await own(() => this.misses());
+    await own(() => this.heed(state));
   }
 
   // This run of the link by the contract, made at the first turn.
@@ -139,20 +148,22 @@ export class Reminders {
     if (late && this.unsaid !== state) { this.unsaid = state; this.log(`the switch is ${state}, and the site hasn't said so in 2 minutes`); this.d.health(unheardLine(this.step.says())); }
     // On with a word that can't be kept sends nothing at all: he would wait for reminders that don't come. Either stands
     // until the site has the switch.
-    const stands = !heard && !this.changed && (this.alert === "off" || this.alert === "stuck");
-    const what = late && hears(state, this.step.known) === "him" ? "off" : late && state === "on" && !this.step.kept ? "stuck" : stands ? this.alert!
-      : this.blind !== null && this.d.steady() - this.blind >= BLIND_MS ? "blind" : "";
-    if (this.d.steady() < this.later) return;
-    if (this.changed) { if (!this.tell("switch", state)) return; this.changed = false; this.alert = null; }
-    // Another run's may stand: it ends only when the site has said the switch in this one.
-    if (what === this.alert || (what === "" && this.alert === null && !(state === "on" ? this.on : heard))) return;
-    if (!this.tell(what, state)) return;
-    this.alert = what; if (what === "blind") this.d.health(BLIND_LINE);
+    const stands = !heard && (this.alert === "off" || this.alert === "stuck");
+    const what = late && hears(state, this.step.known) === "him" ? "off" : late && state === "on" && !this.step.kept ? "stuck" : stands ? this.alert! : this.out ? "blind" : "";
+    if (this.changed && this.tell("switch", state)) this.changed = false;
+    // Another run's may stand: it ends once the site has said the switch in this one, and what was shown.
+    if (what === this.alert || (what === "" && this.alert === null && !(state === "on" ? this.on && this.good > 1 : heard)) || !this.tell(what, state)) return;
+    this.alert = what; this.changed = false; if (what === "blind") this.d.health(BLIND_LINE);
   }
+  // One not taken is tried again a minute later; an end waits longer each time, to an hour, and holds back no other.
   private tell(what: Said | "switch", state: State): boolean {
-    const took = this.d.alert(what, state);
-    if (!took) { this.later = this.d.steady() + CHECK_MS; this.once("an alert of his wasn't taken; tried again"); }
-    return took;
+    const t = this.d.steady(), end = what === "" || what === "switch", { n, from } = this.untaken.get(what) ?? { n: 0, from: t };
+    if (t < from) return false;
+    if (this.d.alert(what, state)) return this.untaken.delete(what) || true;
+    this.untaken.set(what, { n: n + 1, from: t + CHECK_MS * (end ? Math.min(2 ** n, 60) : 1) });
+    if (!n) this.log("an alert of his wasn't taken; tried again");
+    if (end && n === 2) this.d.health(CLEAR_LINE);
+    return false;
   }
 
   // Sends what is true now, when there is a reason to: something changed, an hour went by, or a reminder waits to be said
@@ -211,36 +222,37 @@ export class Reminders {
       if (state === "on") this.watch.set(at, { since: this.d.steady() }); else this.over.add(at);
     }
   }
+  // What each answer does in each state is a table in the tests.
   private async misses(): Promise<void> {
-    const settle = (at: number) => { this.watch.delete(at); this.over.add(at); };
-    const t = this.d.steady(), ripe = [...this.watch].filter(([, w]) => t - w.since >= MISS_MS).map(([at]) => at);
-    if (t < this.look) return;
-    if (!ripe.length && this.alert !== "blind") { this.blind = null; return; }
+    const t = this.d.steady(), ripe = [...this.watch].filter(([, w]) => t - w.since >= MISS_MS);
+    if (this.alert === "blind") for (const [, w] of ripe) w.told = true;
+    if (t < this.look || (!ripe.length && (this.good > 1 || this.step.known.word !== "on"))) return;
     this.look = t + CHECK_MS;
-    const a = await this.ask(`${SHOWN_PATH}?since=${Math.min(minuteOf(this.time()), ...ripe) - 5}`, { method: "GET" }), now = this.time();
-    const rows: ShownRow[] | null = typeof a !== "string" && a.status === 200 && Array.isArray(a.body?.shown) ? a.body.shown : null;
-    if (!rows) {
-      this.once(`couldn't ask what was shown (${typeof a === "string" ? a : `status ${a.status}`}); asked again each minute`);
-      for (const at of ripe) if (!this.due.some((d) => d.at === at)) settle(at); // moved or cancelled since
-      this.blind ??= t;
-      return;
-    }
-    // It answers again: what isn't shown yet may be on its way, so it has a minute more.
-    const back = this.blind !== null;
-    this.blind = null;
-    for (const at of ripe) {
-      const row = rows.find((r) => r?.m === at), these = this.due.filter((d) => d.at === at), w = this.watch.get(at)!;
-      if (row) { settle(at); this.count.shown++; if (row.late) this.count.late++; continue; }
-      if (!these.length || !this.days) { settle(at); continue; }
-      if (back) { w.late = t; continue; }
-      // Late, it is said only while it is of use, and for 10 minutes.
-      let done = w.late !== undefined && (t - w.late >= HANDOFF_MS || !dueNow(momentsOf(these, now), now, []).length);
-      w.late ??= t;
-      done ||= this.d.miss(these.slice(0, 2).map((d) => this.words(d, now)).join(" "));
-      if (done) { settle(at); this.count.missed++; } else this.once("couldn't raise the alert");
+    const a = await this.ask(`${SHOWN_PATH}?since=${Math.min(minuteOf(this.time()), ...ripe.map(([at]) => at)) - 5}`, { method: "GET" }), now = this.time();
+    const rows: ShownRow[] | null = typeof a !== "string" && a.status === 200 && Array.isArray(a.body?.shown) && a.body.shown.every(isRow) ? a.body.shown : null;
+    const shaky = this.blind !== null;
+    if (rows) { if (++this.good > 1) { this.blind = null; this.out = false; } }
+    else { this.good = 0; this.blind ??= t; this.once(`couldn't ask what was shown (${typeof a === "string" ? a : `status ${a.status}`}); asked again each minute`); }
+    for (const [at, w] of ripe) {
+      const row = rows?.find((r) => r.m === at), these = this.due.filter((d) => d.at === at);
+      const settle = (as?: "shown" | "missed" | "unknown") => { this.watch.delete(at); this.over.add(at); if (as) this.count[as]++; };
+      if (row) { settle("shown"); if (row.late) this.count.late++; continue; }
+      if (!these.length) { settle(); continue; }                           // moved or cancelled since
+      // The first start, and the last. One before the first check, or at the reminder's own minute, leaves 8 minutes.
+      const ends = these.map((d) => (d.end > at + MISS_MS / MIN ? d.end : at + 8) * MIN), begun = now >= Math.max(...ends), last = now + CHECK_MS + 4 * TICK_MS >= Math.min(...ends);
+      if (begun && (w.told || w.lost !== undefined)) { settle(rows || w.lost !== undefined ? "missed" : "unknown"); continue; }
+      if (w.lost === undefined) {
+        if (!rows) { if (last || t - this.blind! >= BLIND_MS) this.out = true; continue; }
+        // After a failure the site may be sending it just now: one minute more, once, and none at the last check.
+        if (shaky && !last && !w.extra) { w.extra = true; continue; }
+      }
+      if (t - (w.lost ??= t) >= HANDOFF_MS || this.d.miss(these.slice(0, 2).map((d) => this.words(d, now)).join(" "))) settle("missed"); else this.once("couldn't raise the alert");
     }
   }
   private words(d: Due, now: number): string {
+    try { return this.timed(d, now); } catch { return `An event of yours ${now >= d.start * MIN ? "has started" : "is coming up"}.`; }
+  }
+  private timed(d: Due, now: number): string {
     const said = (min: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: this.days!.tz, ...o }).format(min * MIN).replace(/\s/g, " ");
     const time = (min: number) => said(min, { hour: "numeric", minute: "2-digit" }), day = (min: number) => said(min, { weekday: "long", month: "short", day: "numeric" });
     const what = `your ${time(d.start)}${day(d.start) === day(minuteOf(now)) ? "" : ` on ${day(d.start)}`}`;
@@ -255,7 +267,7 @@ export class Reminders {
     const day = new Intl.DateTimeFormat("en-US", { timeZone: this.days?.tz ?? "UTC", month: "short", day: "numeric" }).format(now);
     if (day === this.day) return;
     const c = this.count;
-    if (c.due) this.log(`${this.day}${state === "dry" ? `, dry run: ${c.due} would have gone` : `: ${c.due} due, ${c.shown} shown (${c.late} after its start), ${c.missed} missed`}`);
+    if (c.due) this.log(`${this.day}${state === "dry" ? `, dry run: ${c.due} would have gone` : `: ${c.due} due, ${c.shown} shown (${c.late} after its start), ${c.missed} missed${c.unknown ? `, ${c.unknown} not known` : ""}`}`);
     this.day = day; this.count = none();
     const old = minuteOf(now) - 2 * 24 * 60;
     for (const at of this.over) if (at < old) this.over.delete(at);

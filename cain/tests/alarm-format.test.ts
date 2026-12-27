@@ -610,7 +610,7 @@ test("reminders that can't work and an off his site hasn't, one after the other:
     [["tell reminders-off", "tell reminders-stuck", "clear remindersoff"], [off, STUCK, "quiet|New reminders reach your phone again."]],
     // Turned off, on, or to a dry run: an alert that isn't of that is over, and says nothing of the site, which may be away.
     [["tell reminders-blind", "clear reminderssetoff", "clear remindersoff"], [BLIND, CHANGED]],
-    [["tell reminders-off", "clear remindersseton"], [off, CHANGED]], [["tell reminders-off", "clear reminderssetdry"], [off, CHANGED]],
+    [["tell reminders-off", "clear remindersseton"], [off, CHANGED]], [["tell reminders-off", "clear reminderssetdry", "clear remindersoff"], [off, set]],
     [["tell reminders-stuck", "clear remindersseton"], [STUCK]],
   ]) {
     const w = world(); w.env.NOTICE_HOUR = "14"; for (const s of steps) { const [what, kind] = s.split(" "); expect([s, w.run(what, kind, ...(what === "tell" ? [""] : [])).exitCode]).toEqual([s, 0]); }
@@ -631,6 +631,9 @@ test("a missed reminder: said each time, the same words or not, day or night, tr
   const gone = world({ bot: "none", ha: false });
   const none = gone.run("tell", "site-reminder", "Your 2:30 PM is coming up.");
   expect([none.exitCode, /2:30/.test(none.stdout.toString() + none.stderr.toString())]).toEqual([5, false]);     // the link raises it again
+  // Nobody took it either when another writer kept the lock; an alert on the switch says so as any other.
+  writeFileSync(join(gone.d, "bin", "flock"), "#!/bin/bash\nexit 1\n", { mode: 0o755 }); expect([gone.run("tell", "site-reminder", "x").exitCode, gone.run("tell", "reminders-off", "").exitCode]).toEqual([5, 75]);
+  writeFileSync(join(gone.d, "bin", "flock"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(gone.d, "opt", "alert.sh"), `#!/bin/bash\nprintf 'x\\n' >> "${gone.d}/bot"\n`, { mode: 0o755 });
   gone.run("tick");
   expect(gone.lines("bot")).toEqual([]);

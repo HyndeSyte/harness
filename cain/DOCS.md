@@ -358,8 +358,9 @@ off, or if the site refuses a list for what it is.
 
 Your devices say when they showed one. If your site says none has within 3 minutes, one alert comes the way the App's other alerts do (a restart of the App asks nothing again of an earlier one):
 "A reminder didn't reach your phone", with when to leave or the time of the event, never its name; the App keeps neither. A site that can't be asked
-is asked each minute. After 5 minutes one alert says "Can't check your reminders", for all of them, and "Your reminders are being checked again" ends it.
-A minute later one that wasn't shown is said if its event hasn't started; the rest are counted. `dry` counts what
+is asked each minute. After 5 minutes, or before the event starts if that comes sooner, one alert says "Can't check your reminders", for all of them.
+"Your reminders are being checked again" ends it, after two good answers in a row. After a failed check a reminder gets one minute more, once, whatever fails later;
+then the first answer without it says it. Begun by then, with that alert given, it is only counted; so is one never known. `dry` counts what
 would go and sends nothing. The log has one line of counts for each day, and no times. Until your calendar App has read
 your own reminder times (its page, Your reminder times), there are none, and your site says so.
 
