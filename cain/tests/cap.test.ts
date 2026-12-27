@@ -2,6 +2,7 @@
 // guard.ts, plan-usage.ts, link/cap.ts, hooks/remote-trigger.ts). The owner's rule: at most three outside
 // review rounds a change; if the third still finds something serious, one decision (ship it with that
 // risk, or hold it), never a fourth round. And "other" work never spends the reserve.
+import { MODELS } from "../rootfs/opt/cain/review/models.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -884,9 +885,9 @@ describe("C: fix-only re-reviews, and the serious or follow-up sort", () => {
     const t = runnerRig();
     const b = outbound(brief({ id: "go-1" }));
     const day = "2026-11-21";
-    const full = estimate("gemini", DEFAULTS.models.gemini, b, 32_768, day);
-    const old = estimate("gemini", DEFAULTS.models.gemini, b, 8_192, day);
-    const self = estimate("gemini", DEFAULTS.models.gemini, outbound(brief({ id: "go-1" })), 2_048, day);
+    const full = estimate("gemini", MODELS.gemini.first.model, b, 32_768, day);
+    const old = estimate("gemini", MODELS.gemini.first.model, b, 8_192, day);
+    const self = estimate("gemini", MODELS.gemini.first.model, outbound(brief({ id: "go-1" })), 2_048, day);
     expect(full).toBeGreaterThan(old);
     // A full round's estimate is the 32,768 one: a per-review limit between the two refuses it, one just above lets it by.
     t.cfg.reviewLimit = (old + full) / 2;

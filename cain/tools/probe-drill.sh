@@ -113,12 +113,12 @@ kill_exact() {
 # The exact processes the steps end: the plugin's server as the broker starts it, and Claude Code as
 # session.sh starts it.
 PLUGIN_SERVER=(/usr/local/bin/bun /usr/local/bin/bun /opt/cain/discord/plugin/server.ts)
-CLAUDE_CODE=(/usr/local/bin/claude claude --permission-mode auto --channels plugin:discord@claude-plugins-official)
+CLAUDE_CODE=(/usr/local/bin/claude claude --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official)
 # Since 0.35.4 session.sh gives each session an id of its own, kept in his folder: read again before each kill.
 claude_code() {
   local id
   id="$(as_cain cat /run/cain/tmux/claude.sid 2>/dev/null | tr -cd '0-9a-f-')"
-  CLAUDE_CODE=(/usr/local/bin/claude claude ${id:+--session-id "$id"} --permission-mode auto --channels plugin:discord@claude-plugins-official)
+  CLAUDE_CODE=(/usr/local/bin/claude claude ${id:+--session-id "$id"} --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official)
 }
 say "the Cain container: $C"
 
