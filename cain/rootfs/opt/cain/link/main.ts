@@ -395,7 +395,7 @@ const remindersAre = reminderState(options()?.site_reminders);
 const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => remindersAre,
   log: (line) => console.log(line), miss: (text) => raiseAlarm(text, capLog, "site-reminder"), health: (line) => link.relayLine(line),
   turned: () => void siteCalendar.send(),
-  notOff: (on, off) => (on ? raiseAlarm("", capLog, off ? "reminders-off" : "reminders-stuck") : clearAlarm(capLog, off ? "remindersset" : "remindersoff")) });
+  alert: (what, state) => (what === "switch" ? clearAlarm(capLog, `remindersset${state}`) : what ? raiseAlarm("", capLog, `reminders-${what}`) : clearAlarm(capLog, "remindersoff")) });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, reminding: () => reminders.on, took: (days) => reminders.take(days),

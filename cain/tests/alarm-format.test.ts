@@ -580,6 +580,8 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
 });
 
 const STUCK = "push|**Reminders aren't working** New reminders can't reach your phone right now. You don't need to do anything: Cain's App keeps trying, and you hear once it works.";
+const BLIND = "push|**Can't check your reminders** Your site isn't answering, so reminders may not reach your phone. You don't need to do anything: Cain's App keeps trying, and you hear once it works.";
+const CHANGED = "quiet|You changed your reminders since the last alert about them, so that one is over.";
 // link/reminders.ts raises these: off that isn't off yet, on that can't work, and a reminder no device showed.
 test("reminders he turned off that his site hasn't: said once, at night too, tried again when missed, and its end said once", () => {
   const w = world({ bot: "none" }); w.env.NOTICE_HOUR = "23";
@@ -595,15 +597,21 @@ test("reminders he turned off that his site hasn't: said once, at night too, tri
   w.run("tell", "reminders-stuck", ""); w.run("tick"); w.run("tell", "reminders-stuck", ""); w.run("clear", "remindersoff");
   expect(w.lines("bot").slice(2)).toEqual([STUCK, "quiet|New reminders reach your phone again."]);
   expect(w.lines("ha").slice(2)).toEqual(["on reminders-stuck", "clear reminders-stuck"]);
+  // The site can't be asked: one alert for the outage, and its own end.
+  w.run("tell", "reminders-blind", ""); w.run("tick"); w.run("tell", "reminders-blind", ""); w.run("clear", "remindersseton"); expect(w.lines("bot").slice(4)).toEqual([BLIND]); w.run("clear", "remindersoff");
+  expect(w.lines("bot").slice(5)).toEqual(["quiet|Your site answers again."]);
+  expect(w.lines("ha").slice(4)).toEqual(["on reminders-blind", "clear reminders-blind"]);
 }, 60_000);
 
 test("reminders that can't work and an off his site hasn't, one after the other: the later one's words, at its start and at its end", () => {
   const off = "push|**Not off yet on your phone** You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done.", set = "quiet|Your site has your change: reminders on your phone are as you set them.";
   for (const [steps, said] of [
-    [["tell reminders-stuck", "tell reminders-off", "clear remindersset"], [STUCK, off, set]],
+    [["tell reminders-stuck", "clear reminderssetoff", "tell reminders-off", "clear reminderssetoff", "clear remindersoff"], [STUCK, CHANGED, off, set]],
     [["tell reminders-off", "tell reminders-stuck", "clear remindersoff"], [off, STUCK, "quiet|New reminders reach your phone again."]],
-    // Turned off, or to a dry run, and the site had it at once: nothing reaches his phone again, and it isn't said.
-    [["tell reminders-stuck", "clear remindersset"], [STUCK, set]],
+    // Turned off, on, or to a dry run: an alert that isn't of that is over, and says nothing of the site, which may be away.
+    [["tell reminders-blind", "clear reminderssetoff", "clear remindersoff"], [BLIND, CHANGED]],
+    [["tell reminders-off", "clear remindersseton"], [off, CHANGED]], [["tell reminders-off", "clear reminderssetdry"], [off, CHANGED]],
+    [["tell reminders-stuck", "clear remindersseton"], [STUCK]],
   ]) {
     const w = world(); w.env.NOTICE_HOUR = "14"; for (const s of steps) { const [what, kind] = s.split(" "); expect([s, w.run(what, kind, ...(what === "tell" ? [""] : [])).exitCode]).toEqual([s, 0]); }
     expect([steps, w.lines("bot")]).toEqual([steps, said]);
@@ -618,9 +626,11 @@ test("a missed reminder: said each time, the same words or not, day or night, tr
   const said = "push|**A reminder didn't reach your phone** Your site didn't show it on any device of yours. Leave at 2:05 PM for your 2:30 PM.";
   expect(w.lines("bot")).toEqual([said, said]);
   expect(w.lines("ha")).toEqual(["on site-reminder", "on site-reminder"]);
+  expect(existsSync(join(w.d, "c1", "notice.d", "sitereminder"))).toBe(false);     // its time is kept nowhere
   // Hours late it helps no one: one that got nowhere isn't tried again.
   const gone = world({ bot: "none", ha: false });
-  gone.run("tell", "site-reminder", "Your 2:30 PM is coming up.");
+  const none = gone.run("tell", "site-reminder", "Your 2:30 PM is coming up.");
+  expect([none.exitCode, /2:30/.test(none.stdout.toString() + none.stderr.toString())]).toEqual([5, false]);     // the link raises it again
   writeFileSync(join(gone.d, "opt", "alert.sh"), `#!/bin/bash\nprintf 'x\\n' >> "${gone.d}/bot"\n`, { mode: 0o755 });
   gone.run("tick");
   expect(gone.lines("bot")).toEqual([]);

@@ -3,7 +3,7 @@
 ## 0.35.30
 
 - Cain's App can send your calendar's reminders to your phone through your site, at the minutes your own calendar uses, counted back from when you leave if there is a drive. It ships off, and nothing is sent until you switch it on.
-- If one doesn't reach your phone, Cain tells you. If they are on and can't work, Cain tells you that too, and again when they do. If you turn them off while your site can't be reached, Cain tells you they aren't off yet, and again when they are.
+- If one doesn't reach your phone, Cain tells you. If your site can't be asked for 5 minutes, he tells you that once, and again when it answers. If they are on and can't work, Cain tells you that too, and again when they do. If you turn them off while your site can't be reached, Cain tells you they aren't off yet, and again when they are.
 
 ## 0.35.29
 

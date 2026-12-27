@@ -356,8 +356,10 @@ When the site hasn't answered for 90 minutes the link stops sending lists that w
 The minutes go by the site's clock, so a wrong clock on the Pi loses none. Cain gets a line if that clock is over 2 minutes
 off, or if the site refuses a list for what it is.
 
-Your devices say when they showed one. If none has within 3 minutes, one alert comes the way the App's other alerts do (a restart of the App asks nothing again of an earlier one):
-"A reminder didn't reach your phone", with when to leave or the time of the event, never its name. `dry` counts what
+Your devices say when they showed one. If your site says none has within 3 minutes, one alert comes the way the App's other alerts do (a restart of the App asks nothing again of an earlier one):
+"A reminder didn't reach your phone", with when to leave or the time of the event, never its name; the App keeps neither. A site that can't be asked
+is asked each minute. After 5 minutes one alert says "Can't check your reminders", for all of them, and "Your reminders are being checked again" ends it.
+A minute later one that wasn't shown is said if its event hasn't started; the rest are counted. `dry` counts what
 would go and sends nothing. The log has one line of counts for each day, and no times. Until your calendar App has read
 your own reminder times (its page, Your reminder times), there are none, and your site says so.
 
