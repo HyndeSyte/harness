@@ -92,7 +92,7 @@ import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -391,8 +391,13 @@ const siteSigner = (): Signer | null => {
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
 // Reminders on his phone (reminders.ts).
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "40", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
 const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
-  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
+  log: (line) => console.log(line), health: (line) => link.relayLine(line),
+  alert: async (what, state) => {
+    const set = state === null || await notice("clear", `remindersset${state}`); // one that isn't of the switch as it is now
+    return (what === null || (await (what ? notice("tell", `reminders-${what}`, "") : notice("clear", "remindersoff")))) && set;
+  } });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),

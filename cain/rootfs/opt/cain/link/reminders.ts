@@ -12,6 +12,7 @@
 // goes as on until the site has said in this run that it keeps one, and after a no it goes as dry. One word is on disk (reminders-told), what the site
 // last said of the switch, kept by moments.ts's LinkStep, which every list goes through. No word: no list ever went from here.
 // One clock says how long something has been wrong, whatever the reason: after LATE_MS Cain gets a line.
+// He himself has two alerts (notice.sh): off isn't off yet, and his reminders can't be relied on (heed).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
@@ -47,7 +48,12 @@ export interface RemindersDeps {
   state: () => State | null;                       // null: not known now
   log: (line: string) => void;
   health: (line: string) => void;                  // a line for Cain; one that throws goes again
+  // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet, so only one
+  // that isn't of this switch ends; with no switch known either, none does. True once notice.sh has taken it; it says
+  // nothing twice.
+  alert: (what: Said | null, state: State | null) => Promise<boolean>;
 }
+type Said = "off" | "stuck" | "";
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.';
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
 export const NO_OPTIONS = "his choice can't be read in the App's options";
@@ -78,11 +84,18 @@ export class Reminders {
   private fails = 0;                               // tries since the site last took one
   private why: string | null = null;               // why the last wasn't taken
   private since: number | null = null;             // the one clock: since when what should be there isn't
+  private missed = false;                          // a reminder of his came due since then
+  private choice: State | null = null;             // his, as last known in this run; `state` is what goes to the site
   private keeps: boolean | null = null;            // whether the site keeps lists; null: it hasn't said so in this run
   private until = 0;                               // a try with on found that it doesn't: none again before
   private bad = 0;                                 // when the first of these tries failed
   private holding = false;                         // the site keeps the last list that it answered
   private sent = 0;                                // the minute the last one went, by the site's clock
+  private want: Said | null = null;                // his alert that should stand; null: not known yet
+  private took: Said | null | undefined;           // the last that notice.sh took in this run
+  private tells = 0;                               // how often this one was tried
+  private next = 0;                                // when it is again
+  private telling: Promise<void> | null = null;
   private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
   private over = new Set<string>();                // in a dry run: the pairs counted, or from before it
@@ -111,14 +124,17 @@ export class Reminders {
     });
     void this.tick();
   }
-  idle = async () => { await this.busy; };
+  idle = async () => { await this.busy; await this.telling; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
   tick(): Promise<void> {
     this.busy ??= this.turn().then(() => this.is("turn", false), () => this.is("turn", true, OWN_LINE("turn"))).finally(() => { this.tell(); this.busy = null; });
     return this.busy;
   }
   private async turn(): Promise<void> {
-    const choice = this.d.state(), on = choice === "on", refused = this.keeps === false || this.d.steady() < this.until, state = on && refused ? "dry" : choice; let why: string | null = NO_OPTIONS;
+    const choice = this.d.state(), refused = this.keeps === false || this.d.steady() < this.until, state = choice === "on" && refused ? "dry" : choice;
+    // Not known in this run at all: the site may be on, by the word on disk, and then he hears as if it were.
+    const on = (this.choice = choice ?? this.choice) ? this.choice === "on" : this.perhaps(); let why: string | null = NO_OPTIONS, his: string | null = NO_OPTIONS;
+    if (on && !state) this.run ??= new LinkStep(this.disk, "on", this.d.steady());
     if (state) {
       if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0, why: null });
       const run = (this.run ??= new LinkStep(this.disk, state, this.d.steady()));
@@ -126,14 +142,19 @@ export class Reminders {
       this.part("the day's count", () => this.daily(state, run));
       try { await this.list(state, run); } catch { this.failed("an error of its own"); }
       const now = this.time(run.heard);
-      why = this.why ?? (!run.kept ? NO_WORD : state === "off" ? null : this.partial ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
-        : !this.minutes && this.d.steady() - this.began >= DAYS_MS ? NO_DAYS : null);
+      his = !run.kept ? NO_WORD : state === "off" ? null : this.partial ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
+        : !this.minutes && this.d.steady() - this.began >= DAYS_MS ? NO_DAYS : null;
+      why = this.why ?? his;
     }
-    const t = this.d.steady(), { known } = this.run ?? {};
+    const t = this.d.steady(), now = this.time(this.run?.heard ?? null), { known } = this.run ?? {};
     // The site has the switch as he chose it, by its own word in this run; off with no word has nothing to end.
     const settled = choice === "off" ? known?.word === "off" || this.none() : !!known?.sure && known.word === choice;
     if (why) this.since ??= t; else this.since = null;
-    if (why ? why === NO_DAYS || t - this.since! >= LATE_MS : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
+    const down = t - (this.since ?? t), long = down >= LATE_MS || his === NO_DAYS;
+    // The list the site has may be an old one: he hears of that once a reminder of his came due meanwhile.
+    this.missed = !!why && (this.missed || this.due.some(({ at }) => at * MIN > now - down && at * MIN <= now));
+    try { if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && why), long && (!!his || this.missed)); } catch { this.alerts(false); }
+    if (why ? long : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     // While his choice isn't known these two stand as they were.
     if (state) {
       this.is("none", choice === "dry" && !this.minutes && t - this.began >= NONE_MS, NONE_LINE);
@@ -164,6 +185,20 @@ export class Reminders {
     // One that throws stays the first. It may have landed all the same, so it goes again after a minute, then slower, to 30.
     try { for (; this.lines.length; this.misses = 0) { this.d.health(this.lines[0][1]); this.lines.shift(); } } catch { this.quiet = this.d.steady() + Math.min(2 ** this.misses++, 30) * MIN; }
   }
+  // His own alerts. Nothing here waits for notice.sh, which can take 40 seconds: what it didn't take is tried again after 1,
+  // 2, 4 minutes and so on, then each hour until it does, an end like a raise.
+  // "stuck" is the one alert that his reminders can't be relied on, whatever the reason: wrong for LATE_MS, or, with a word
+  // that can't be kept, so that nothing goes at all, as soon as an off is. Either stands until the site has the switch, an
+  // on with nothing wrong.
+  private heed(state: State, step: LinkStep, well: boolean, stuck: boolean): void {
+    const { known, kept } = step, t = this.d.steady(), late = step.unheard(t);
+    const want = state === "on" && (stuck || (late && !kept)) ? "stuck" : late && hears(state, known) === "him" ? "off" : well ? "" : null;
+    if (want !== this.want) { this.want = want; this.tells = 0; this.next = t; }
+    if (this.telling || this.took === want || t < this.next) return;
+    this.next = t + Math.min(2 ** this.tells++, AGAIN_MIN) * MIN;
+    this.telling = this.d.alert(want, this.choice).then((ok) => { if (ok) this.took = want; this.alerts(true); }).catch(() => this.alerts(false)).finally(() => { this.telling = null; });
+  }
+  private alerts = (well: boolean) => this.is("his alerts", !well, OWN_LINE("his alerts"));
   // The site's time; the Pi's own while the site hasn't been heard.
   private time = (heard: LinkStep["heard"]) => (heard ? siteNow(heard, this.d.steady()) : this.d.now());
   // The word on disk. Only a file that isn't there is none: any other failure throws, and says nothing of what is there.
@@ -171,6 +206,7 @@ export class Reminders {
     read: () => { try { return readFileSync(this.file, "utf8"); } catch (e) { if ((e as { code?: string }).code === "ENOENT") return null; throw e; } },
     write: (word) => writeSynced(this.file, word),
   };
+  private perhaps(): boolean { try { return ["on", "?"].includes(this.disk.read()!); } catch { return false; } }
   private none(): boolean { try { return this.disk.read() === null; } catch { return false; } }
   // Before the first list from here: LinkStep takes no word for "-", so an off wouldn't know there is one to end.
   private marked(): boolean {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.33
+
+- **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
+- If you turn reminders off and your site hasn't said so in 2 minutes: "Not off yet on your phone". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
+
 ## 0.35.32
 
 - **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.

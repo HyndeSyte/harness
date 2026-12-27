@@ -577,3 +577,35 @@ describe("review round 1, fix 4: the sign-in alarm's whole path, from the run sc
     expect(readFileSync(join(d, "watch-notice"), "utf8").split("\n").filter(Boolean)).toEqual(["tell signin for 0 minutes"]);
   });
 });
+
+const STUCK = "push|**Your reminders can't be relied on right now** Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once they work again.";
+const NOT_OFF = "push|**Not off yet on your phone** You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done.";
+const SET = "quiet|Your site has your change: reminders on your phone are as you set them.", WORKS = "quiet|You can rely on your reminders again.";
+const CHANGED = "quiet|**Ignore the last reminders alert** Your reminders are set another way now, so it no longer applies.";
+// link/reminders.ts says these again and again while they stand.
+test("reminders he turned off that his site hasn't, or that can't work: said once, at night too, tried again when missed, and its end said once", () => {
+  const w = world({ bot: "none" }); w.env.NOTICE_HOUR = "23";
+  expect(w.run("tell", "reminders-off", "").exitCode).toBe(0);
+  writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\nprintf '%s|%s\\n' "\${2:-push}" "\${1//$'\\n'/ }" >> "${w.d}/bot"\n`, { mode: 0o755 });
+  w.run("tick"); w.run("tick"); w.run("tell", "reminders-off", ""); w.run("tick"); w.run("tell", "reminders-off", "");
+  expect(w.lines("bot")).toEqual([NOT_OFF]);
+  expect(w.run("clear", "remindersoff").exitCode).toBe(0); w.run("clear", "remindersoff");
+  expect(w.lines("bot").slice(1)).toEqual([SET]);
+  expect(w.lines("ha")).toEqual(["on reminders-off", "clear reminders-off"]);
+  w.run("tell", "reminders-stuck", ""); w.run("tick"); w.run("tell", "reminders-stuck", ""); w.run("clear", "remindersoff");
+  expect(w.lines("bot").slice(2)).toEqual([STUCK, WORKS]);
+  expect(w.lines("ha").slice(2)).toEqual(["on reminders-stuck", "clear reminders-stuck"]);
+}, 60_000);
+
+test("reminders: an alert that isn't of the switch as it is now ends saying only that he changed it; one that is stays", () => {
+  for (const [steps, said] of [
+    [["tell reminders-stuck", "clear reminderssetoff", "tell reminders-off", "clear reminderssetoff", "clear remindersoff"], [STUCK, CHANGED, NOT_OFF, SET]],
+    [["tell reminders-off", "tell reminders-stuck", "clear remindersseton", "clear remindersoff"], [NOT_OFF, STUCK, WORKS]],
+    [["tell reminders-off", "clear remindersseton", "clear remindersoff"], [NOT_OFF, CHANGED]],
+    [["tell reminders-off", "clear reminderssetdry", "clear remindersoff"], [NOT_OFF, SET]],
+    [["tell reminders-stuck", "clear reminderssetdry", "clear remindersoff"], [STUCK, CHANGED]],
+  ]) {
+    const w = world(); w.env.NOTICE_HOUR = "14"; for (const s of steps) { const [what, kind] = s.split(" "); expect([s, w.run(what, kind, ...(what === "tell" ? [""] : [])).exitCode]).toEqual([s, 0]); }
+    expect([steps, w.lines("bot")]).toEqual([steps, said]);
+  }
+}, 120_000);
