@@ -1,14 +1,15 @@
-// The sealed pages in the Worker (shared/sealed.ts): his calendar's parcel, and any page after it. Each is kept apart
-// from the snapshot, one value replaced whole. The Worker never opens one: it checks who made it and that it is newer, and
+// The sealed pages in the Worker (shared/sealed.ts): his calendar's parcel and his mail list's. Each is kept apart from
+// the snapshot, one value replaced whole. The Worker never opens one: it checks who made it and that it is newer, and
 // says which devices it is for.
 import { fromBase64, isPlainObject, type KeyEntry } from "../../shared/canonical";
 import { CALENDAR } from "../../shared/calendar";
+import { MAIL } from "../../shared/mail";
 import { type Names, parcelProblem, replaces, roads, type Sealed, uploadBytes } from "../../shared/sealed";
 import type { DOState } from "./worker";
 
 export const CALENDAR_AHEAD_MS = 5 * 60_000;
 // Every sealed page the Worker takes, by its path.
-export const ROADS: Readonly<Record<string, Names>> = roads([CALENDAR]);
+export const ROADS: Readonly<Record<string, Names>> = roads<Names>([CALENDAR, MAIL]);
 // Where one is kept: a name no other thing in the store can have. His calendar keeps the name it had before there were roads.
 export const keptAs = (road: Names) => (road === CALENDAR ? "calendar" : `parcel:${road.path.slice(1)}`);
 
