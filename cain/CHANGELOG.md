@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.29
+
+- **Groundwork for calendar reminders on your phone. Still nothing sends**, and you will see no difference.
+- **Home's own note of whether reminders are on** counts as saved only once it surely is, so a power cut can't leave it wrong.
+- **Your site shows only what it knows.** Anything else in your sealed days is left out when a page opens them.
+
 ## 0.35.28
 
 - **Groundwork for calendar reminders on your phone. Nothing sends yet**, and you will see no difference. This settles the rules that home, your site and your phone will all go by.

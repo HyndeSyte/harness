@@ -138,7 +138,7 @@ export async function seal<B, P extends string>(road: Road<B, P>, inboxPriv: Cry
 
 // Opens a parcel on a device. `inbox` is the Pi's key from the signed snapshot (talk.inbox), never from the parcel.
 // "not-for-this-device": this device isn't among its keys (not added yet, or removed). "unreadable": it is, but it
-// doesn't open or isn't this road's body.
+// doesn't open or isn't this road's body. Only the fields the road knows come out, whatever version sealed it.
 export async function open<B, P extends string>(road: Road<B, P>, boxPriv: CryptoKey, inbox: string, device: string, p: Sealed<P>): Promise<B | "not-for-this-device" | "unreadable"> {
   try {
     if (parcelProblem(road, p)) return "unreadable";
@@ -150,7 +150,7 @@ export async function open<B, P extends string>(road: Road<B, P>, boxPriv: Crypt
     const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
     const body = jsonOf(await openWith(ck, p.iv, p.ct, bodyAad(road, p)));
     if (road.problem(body) || road.made(body as B) !== p.at) return "unreadable";
-    return body as B;
+    return road.known(body as B);
   } catch {
     return "unreadable";
   }
