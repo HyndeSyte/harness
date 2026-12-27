@@ -21,6 +21,7 @@ Rules this file keeps:
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -252,11 +253,17 @@ class Vault:
             return f"Done. The {label} was replaced."
         return self._update(fn)
 
+    def mark(self, *what) -> str:
+        """A mark that no guess can be tried against: made with a secret of the App's own, which never leaves this file."""
+        with self._lock:
+            own = self._load().get("marks") or self._update(lambda d: d.setdefault("marks", secrets.token_hex(32)))
+        return hmac.new(own.encode(), json.dumps(what, sort_keys=True).encode(), "sha256").hexdigest()[:24]
+
     # -- reset ------------------------------------------------------------------------
     def reset(self) -> None:
         """Forget the keys, the owner and anything pending. The ledger -- his
         record -- is not touched."""
         def fn(data):
-            for k in ("keys", "owner", "pairing", "pending"):
+            for k in ("keys", "owner", "pairing", "pending", "marks"):
                 data.pop(k, None)
         self._update(fn)

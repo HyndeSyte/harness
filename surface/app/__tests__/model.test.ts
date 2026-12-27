@@ -198,11 +198,11 @@ describe("one clock: everything against made_at", () => {
   });
   test("an old snapshot's titles say when they were true", () => {
     expect(motionTitles(fx, later(H))).toEqual({ moving: "Moving now", still: "Not moving" });
-    expect(motionTitles(fx, later(4 * H))).toEqual({ moving: "Moving as of 2:02 PM", still: "Not moving as of 2:02 PM" });
+    expect(motionTitles(fx, later(4 * H))).toEqual({ moving: "Moving as of 2:02\u00a0PM", still: "Not moving as of 2:02\u00a0PM" });
     expect(motionTitles(fx, later(5 * DAY))).toEqual({ moving: "Moving as of Thursday", still: "Not moving as of Thursday" });
     expect(motionSummary(fx, later(H)).title).toBe("2 moving now");
     expect(motionSummary(fx, later(5 * DAY)).title).toBe("2 moving as of Thursday");
-    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }), later(26 * H)).title).toBe("Nothing moving as of yesterday at 2:02 PM");
+    expect(motionSummary(board({ items: makeFixture(now).items.slice(3) }), later(26 * H)).title).toBe("Nothing moving as of yesterday at 2:02\u00a0PM");
   });
 });
 
@@ -308,6 +308,8 @@ describe("item words", () => {
     expect(askLine(first, now)).toBe("Outdoors · you asked 18 days ago");
     const listed = fx.items.find((i) => i.title === "Renew library card")!;
     expect(whenLine(listed, now)).toBe("Everything else · On the list 18 days");
+    // A time that can't be read gives no age at all.
+    expect(whenLine({ ...listed, since: "soon", last_moved: "soon" }, now)).toBe("Everything else");
   });
   test("what Send copies", () => {
     expect(talkText("Bike tune-up", " Yes, book me a tune-up slot this week. ")).toBe("About Bike tune-up: Yes, book me a tune-up slot this week.");

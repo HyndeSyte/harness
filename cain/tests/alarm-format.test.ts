@@ -228,6 +228,21 @@ test("his site's calendar: a removal that is over goes back to the other cause w
   w.env.NOTICE_HOUR = "23"; w.run("tell", "site-calendar", REMOVED);
   expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(REMOVED)]);
 }, 60_000);
+// From the third review of the link's half.
+test("his site's calendar: a removal stays the cause over a late update, and gives way only to a list that can't be read", () => {
+  const w = world({ ha: false }), state = join(w.d, "c1", "notice.d", "sitecalendar");
+  for (const cause of [LATE, REMOVED, LATE]) expect(w.run("tell", "site-calendar", cause).exitCode).toBe(0);
+  expect(readFileSync(state, "utf8")).toContain(REMOVED);
+  // Still the removal, so the same one again is no new message, and at night it isn't held for the morning.
+  w.env.NOTICE_HOUR = "23"; expect(w.run("tell", "site-calendar", REMOVED).exitCode).toBe(0); w.run("tick");
+  expect(w.lines("bot")).toEqual([expect.stringContaining(LATE), expect.stringContaining(REMOVED)]);
+  expect(w.run("tell", "site-calendar", UNREAD).exitCode).toBe(0);
+  expect(readFileSync(state, "utf8")).not.toContain(REMOVED);
+  // The words that say nobody is known to be off the list are let in like the removal's.
+  const { UNSURE } = require("../rootfs/opt/cain/link/calendar");
+  expect(w.run("tell", "site-calendar", UNSURE).exitCode).toBe(0);
+  expect(w.lines("bot").slice(2)).toEqual([expect.stringContaining(UNSURE)]);
+}, 60_000);
 test("the answers alarm goes to Home Assistant once: tried again when missed, not after a day", () => {
   const w = world({ bot: "none" }), curl = join(w.d, "bin", "curl"), works = readFileSync(curl, "utf8");
   writeFileSync(curl, "#!/bin/bash\nexit 1\n", { mode: 0o755 });

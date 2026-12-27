@@ -1077,6 +1077,16 @@ class Outbox:
             lapse["role"] = role
         if buttons:
             lapse["ordinary"] = self._ordinary(buttons)   # always on a card with buttons (review round 3)
+            try:
+                from . import site_change
+                site = site_change.offer(self.ledger, text, buttons, self.tz)
+                if isinstance(site, str):        # his site can't show it whole: said on the card, answered in Discord only
+                    site, text = None, text + "\n" + render.escape(site)
+            except Exception as e:       # noqa: BLE001: the card goes without it, and is answered in Discord
+                log.warning("no site offer for a card (%s)", type(e).__name__)
+                site = None
+            if site:
+                lapse["site"] = site      # a change typed on his site: its strings and id, for his signed tap
         if op:
             lapse["op"] = op
         if after is not None:

@@ -1625,6 +1625,7 @@ class CalendarChange:
         # A change the calendar refused for its version, offered again on a fresh card (sixth round):
         # runner.recard(proposal, changes, why).
         self.recard: Callable[[Any, list, str, bool], str] | None = None
+        self.fresh_asks: Callable[[], bool] = lambda: False    # the fresh card after a refused write is his tap
         # His Try again or Start again from now: the change on a new card, a new change family (eighth
         # round): runner.start_again(proposal, changes, why).
         self.start_again: Callable[[Any, list, str], str] | None = None
@@ -6033,7 +6034,8 @@ class CalendarChange:
                                      + ("" if quiet else " Start again from now makes a new card from the event as "
                                         "it is now, for your tap."))
                                     if capped else
-                                    " I'm making it again from the event as it is now." if asked and self.recard is not None
+                                    " I'm making it again from the event as it is now."
+                                    if asked and self.recard is not None and not self.fresh_asks()
                                     else " A fresh card with it as it is now follows." if self.recard is not None else ""))
                 elif s.kind == "stale":
                     lines.append(f"Partly done: {part.will}. It went through on {went}, not on {at.what}, because "
@@ -6118,7 +6120,7 @@ class CalendarChange:
             if changes:
                 try:
                     self.recard(p, changes, "the event changed since your earlier card, so this is a fresh card "
-                                            "with it as it is now", False)
+                                            "with it as it is now", False, fresh=True)
                 except (Refuse, ValueError, KeyError, TypeError) as e:
                     log.warning("the fresh card after a refused write failed: %s", type(e).__name__)
 

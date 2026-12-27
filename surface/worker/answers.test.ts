@@ -231,6 +231,27 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
     }
   });
 
+  test("the same message, box note or answer posted again is 202 like the first, still held or already taken by the Pi: the Worker never refuses an id it has seen", async () => {
+    at(0);
+    const e = env();
+    for (const b of [message(), boxNote(), plain()]) {
+      const got = [await post(e, "answers", b), await post(e, "answers", b)];
+      await ack(e, { through: (await entriesOf(e)).at(-1)!.seq });
+      got.push(await post(e, "answers", b));
+      expect([b.kind, ...got.map((r) => r.status)]).toEqual([b.kind, 202, 202, 202]);
+      expect((await entriesOf(e)).at(-1)!.body).toEqual(b);
+    }
+    // An enrollment is the one kind held to one at a time: 409 while it waits there, then taken again.
+    const same = enroll();
+    const send = async () => (await post(e, "devices", same)).status;
+    expect([await send(), await send()]).toEqual([202, 409]);
+    await ack(e, { through: (await entriesOf(e)).at(-1)!.seq });
+    expect(await send()).toBe(202);
+    // What a post asks first when the browser says there is no signal is never kept anywhere, whatever it answers.
+    const asked = await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
+    expect([asked.status, asked.headers.get("cache-control")]).toEqual([404, CACHE_CONTROL]);
+  });
+
   test("an enrollment is queued; a second is 409 while the first waits, and taken again once it is acked", async () => {
     at(0);
     const e = env();

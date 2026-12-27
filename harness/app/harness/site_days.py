@@ -3,12 +3,13 @@ minutes, one signed message to Cain's link, which seals it for his devices and k
 surface/shared/calendar.ts (DaysAhead); tests/fixtures/days-ahead.json is an example of it.
 
 Real titles go to the link and nowhere else: nothing here is written down, and a log line holds a count or a kind of
-error only. Never notes, who is on an event, links or mail addresses. A dial-in number or a meeting id he wrote in a
-title or a place stays: the days travel sealed to his own devices, and he needs them there. They are in no log.
+error only. Never notes, who is on an event, links or mail addresses; of a guest list only who sent an invitation, by
+name (invites.py). A dial-in number or a meeting id he wrote in a title or a place stays: the days travel sealed to his
+own devices, and he needs them there. They are in no log.
 
 What the App made itself is left out by the ledger's ids and the App's own mark, never by a title. An add he asked for
 (family_adds) carries the mark too, and is listed. An event that can't be placed never leaves its day looking free: it
-shows as UNSHOWN on its day, or, with no day to be read, its calendar keeps the time it was last read whole.
+shows as UNSHOWN on its day, or, with no day to be read, its calendar has no time of reading until it reads again.
 Nothing here can hold up or break the sync: it runs after the sync's own turn, any error is caught, and the sending has
 a thread of its own.
 """
@@ -23,9 +24,9 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import scrub, sync_engine, work_busy
+from . import google_cal, scrub, sync_engine, sync_write, work_busy
 from .cain_relay import LinkError
-from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
+from .sync_model import CALENDARS, DRIVE_BACK, DRIVE_THERE, FAMILY, KIDS, PERSONAL, SCHOOL_DROP, SCHOOL_PICK, Issue
 from .sync_store import ACTIVE, SHADOW
 
 log = logging.getLogger("harness.site_days")
@@ -41,9 +42,9 @@ WORK_SAID = {"failed": "Work's busy times haven't been read for over two hours, 
 BYTES_MAX = 64 * 1024                    # calendar.ts: DAYS_BYTES_MAX, EVENTS_MAX, EVENT_TITLE_MAX, PLACE_MAX
 EVENTS_MAX, TITLE_MAX, PLACE_MAX = 800, 200, 300
 UNSHOWN = "Something here couldn't be shown"
-WHOLE = "site_whole|"                    # + calendar, in the ledger: that time or "never"; "" while every event has a day
 NAMES = {PERSONAL: "me", FAMILY: "family"}
-BLOCKS = {DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
+BLOCKS = {KIDS: ("me", "You have the kids"),      # his own blocked hours; "maybe" (the App can't tell) is not listed
+          DRIVE_THERE: ("drive", "Drive there"), DRIVE_BACK: ("drive", "Drive back"),
           SCHOOL_DROP: ("school", "School drop-off"), SCHOOL_PICK: ("school", "School pickup")}
 # What a line can't hold: controls and line ends, a byte order mark (blank to the page), half a character.
 _BREAKS = re.compile("[\x00-\x1f\x7f\u2028\u2029\ufeff\ud800-\udfff]+")
@@ -122,12 +123,14 @@ def _day_of(cal: str, raw: str, zone: ZoneInfo) -> date | None:
 
 def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime, mine: Callable, test: Callable,
           lost=(), days: int = DAYS, me=frozenset(), on: Callable = lambda key: True,
-          work=(None, []), guest: str = "") -> tuple[dict, int]:
+          work=(None, []), guest: str = "", held: dict | None = None,
+          invite: Callable = lambda src: None) -> tuple[dict, int]:
     """The message, and how many events it couldn't show. `mine(src)`: a block the App made. `test(key)`: the sync's own
     test. `lost`: (calendar, id, day or None) of each event the sync couldn't read. `read(cals)`: when each calendar was
     last read whole, given those with an event that has no one day. `me`: his own addresses. `on(key)`: whether that
     block is really on his calendar; one only planned is not listed. `work`: (when work's busy times were read, the
-    stretches). `guest`: the work calendar's address; an event with it as a guest is on work already, never copied."""
+    stretches). `guest`: the work calendar's address; an event with it as a guest is on work already, never copied.
+    `invite(src)`: what the page is told of an invitation (invites.py)."""
     zone = ZoneInfo(tz)
     first = now.astimezone(zone).date()
     rows: list[tuple[date, date, dict]] = []             # its first and last day at home, and the event
@@ -164,22 +167,32 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         unshown(f"lost|{cal}|{rid}", day, cal)
     # What the script that fills his work calendar copies there: the timed events on his own calendar, the App's blocks
     # among them, but none cancelled, declined, marked free or with work as a guest; and no block only planned.
+    # A block's hours are the ones really on his calendar (`held`: its stored row), not the plan's newer wish: those
+    # are what he sees there and what is copied to work.
+    def hours(key: str, x) -> tuple:
+        row = (held or {}).get(key)
+        return (row.start, row.end) if row is not None else (x.start, x.end)
+
     copied = {}
-    for x in [*(s for s in sources.values() if s.cal == PERSONAL and not s.cancelled and not s.transparent
-                and s.partstat.upper() != "DECLINED" and not (guest and guest.strip().lower() in _guests(s))),
-              *(x for key, x in wants.items() if x.cal == PERSONAL and on(key))]:
-        if isinstance(x.start, datetime) and isinstance(x.end, datetime):
-            copied[work_busy.hours(x.start, x.end)] = (x.start, x.end)
+    for a, b in [*((s.start, s.end) for s in sources.values() if s.cal == PERSONAL and not s.cancelled and not s.transparent
+                   and s.partstat.upper() != "DECLINED" and not (guest and guest.strip().lower() in _guests(s))),
+                 *(hours(key, x) for key, x in wants.items() if x.cal == PERSONAL and on(key))]:
+        if isinstance(a, datetime) and isinstance(b, datetime):
+            copied[work_busy.hours(a, b)] = (a, b)
     for key, src in sources.items():
-        if src.cancelled or src.partstat.upper() == "DECLINED" or test(key) or mine(src):
+        if src.cancelled or test(key) or mine(src):
             continue
+        asked = invite(src)
+        if src.partstat.upper() == "DECLINED" and (asked or {}).get("st", "wait") == "wait":
+            continue                             # one he just said No to on his site stays until he has seen it went
         place = _line(src.location, PLACE_MAX)
         put(key, src.start, src.end, _line(src.title, TITLE_MAX) or "(no title)", NAMES[src.cal], src.cal,
-            **({"p": place} if place else {}), **({"r": True} if src.inst else {}), **({"g": True} if _others(src, me) else {}))
+            **({"p": place} if place else {}), **({"r": True} if src.inst else {}), **({"g": True} if _others(src, me) else {}),
+            **({"i": asked} if asked else {}))
     for key, want in wants.items():
         if want.role in BLOCKS and not test(want.source) and on(key):
             name, title = BLOCKS[want.role]
-            put(key, want.start, want.end, title, name, want.cal, o=_name(want.source))
+            put(key, *hours(key, want), title, name, want.cal, o=_name(want.source))
 
     rows.sort(key=lambda r: (r[2]["s"] + "\n" + r[2]["k"]))
     whole = {NAMES[c]: _moment(t) if t else None for c, t in read(nowhere).items()}
@@ -192,6 +205,8 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
         shown = {work_busy.hours(e["s"], e["e"]) for e in events if len(e["s"]) > 10}
         try:
             at, near = work[0], work_busy.in_days(work[1] if work[0] else [], first, last, zone)
+            if at:
+                work_busy.unreadable()           # read whole: a stretch that can't be read later is said again
         except (TypeError, ValueError, IndexError, KeyError, OverflowError) as e:
             at, near = None, []              # a stretch that can't be read: work's times weren't read whole
             work_busy.unreadable(type(e).__name__)
@@ -224,7 +239,7 @@ def build(sources: dict, wants: dict, read: Callable, *, tz: str, now: datetime,
 
 
 def planned_only(wants: dict, live: set) -> int:
-    """How many drives and school runs are planned and not on his calendar: those aren't listed."""
+    """How many of the blocks the page lists are planned and not on his calendar: those aren't listed."""
     return sum(1 for key, want in wants.items() if want.role in BLOCKS and key not in live)
 
 
@@ -240,8 +255,10 @@ def _thread(job: Callable[[], None]) -> None:
 class SiteDays:
     """What the sync calls at the end of each turn. `send`: CainLink.calendar."""
 
-    def __init__(self, sync, send: Callable[[dict], None], *, spawn: Callable = _thread):
-        self.sync, self.send, self.spawn = sync, send, spawn
+    def __init__(self, sync, send: Callable[[dict], None], *, spawn: Callable = _thread, invites=None):
+        self.sync, self.send, self.spawn, self.invites = sync, send, spawn, invites
+        self._stamp = ""                         # how his answers to invitations stood when it last went
+        self._shut = self._missed = False        # an error with invitations: logged once until a turn without one; this turn
         self._going = False
         self._plan, self._day = None, None       # the plan and the day last put together
         self._sent = ""                          # what went last, without its times of reading
@@ -249,7 +266,6 @@ class SiteDays:
         self._failed_at: datetime | None = None
         self._said = False                       # a failure is logged once
         self._bad = 0                            # the count of events not shown, logged when it changes
-        self._whole: dict[str, datetime | None] = {}     # when each calendar was last read with nothing lost
         self._since: datetime | None = None      # the first of the failures still going on
         self._ill: bool | None = None            # whether its health item is open; None until looked at once
         self.me: Callable[[], set] = lambda: set()       # his own addresses, set by the caller
@@ -257,12 +273,29 @@ class SiteDays:
         self.work = None                         # work_busy.WorkBusy, set by the caller: when work is busy
         self._work = None                        # work's answer as last put together
         self._work_ill: str | bool | None = None # the kind work's health item is open for, or False; None until looked at
+        self._alone = 0                          # events left out by the App's mark alone, logged when the count changes
+        self._marked: set = set()
 
     def look(self, now: datetime) -> None:
         try:
             self._look(now)
         except Exception as e:                   # noqa: BLE001: the sync goes on whatever happens here
             self._failed(now, type(e).__name__)
+
+    def _asked(self, ask: Callable):
+        """What `invites` says, or None. His days go whatever happens there: at worst with no buttons on them."""
+        try:
+            return ask() if self.invites else None
+        except Exception as e:                   # noqa: BLE001
+            self._missed = True
+            if not self._shut:
+                self._shut = True
+                log.warning("his invitations are left off his site's calendar (%s)", type(e).__name__)
+            return None
+
+    def _invite(self) -> Callable:
+        of = self._asked(lambda: self.invites.shown())
+        return lambda src: self._asked(lambda: of(src)) if of else None
 
     def _failed(self, now: datetime, why: str) -> None:
         self._failed_at, self._since = now, self._since or now
@@ -282,11 +315,21 @@ class SiteDays:
         elif self._since is not None and now - self._since >= LASTING and not self._ill:
             sync._raise_once(Issue(HEALTH, "site", "His days ahead haven't reached his site for over half an hour.", now))
             self._ill = True
+        if self._work_ill is None:
+            # After a start: the kind an item left open was last said for, so the same reason is never told twice.
+            item = store.health(WORK_HEALTH)
+            self._work_ill = False if item is None or item.cleared_at else \
+                next((kind for kind, said in WORK_SAID.items() if said == item.detail), "open")
         trouble = self.work.trouble(now) if self.work and meant else None
+        if not trouble and self._work_ill and self.work and meant:
+            # Open until a whole answer. Before the first try since a start nothing is known: it stays as it is.
+            going = self.work.going()
+            trouble = self._work_ill if going is None else going if going in WORK_SAID else None
         if trouble and trouble != self._work_ill:
+            # One still open has its words changed in place and keeps its first time. The new reason is told once.
+            store.raise_health(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
             if self._work_ill:
-                store.clear_health(WORK_HEALTH)      # its kind changed: the item says the new one
-            sync._raise_once(Issue(WORK_HEALTH, "site", WORK_SAID[trouble], now))
+                store.untold(WORK_HEALTH)
             self._work_ill = trouble
         elif not trouble and self._work_ill is not False:
             store.clear_health(WORK_HEALTH)
@@ -300,7 +343,9 @@ class SiteDays:
         # No day the sync didn't read: its read ends AHEAD from now, whatever DAYS says.
         days = max(1, min(DAYS, ((now + sync_engine.AHEAD).astimezone(zone).date() - day).days))
         work = self.work.latest(now, sync.tz, days) if self.work else (None, [])
-        if plan is self._plan and day == self._day and not late and work == self._work:
+        self._missed = False
+        stamp = self._asked(lambda: self.invites.stamp()) or ""
+        if plan is self._plan and day == self._day and stamp == self._stamp and not late and work == self._work:
             return
         cursors = {c: store.cursor(c) for c in CALENDARS}
         if plan is None:
@@ -313,18 +358,25 @@ class SiteDays:
         raws = {c: store.source(c) for c in {c for c, _, _ in sync._unread_said}}
         lost = [(c, rid, _day_of(c, raws[c][rid].raw, zone) if rid in raws[c] else None)
                 for c, rid, _ in sorted(sync._unread_said)]
-        live = {k for c in CALENDARS for k in store.owned_in(c, live_only=True)}
+        live = {k: row for c in CALENDARS for k, row in store.owned_in(c, live_only=True).items()}
         off = planned_only(plan.wants, live)
         if off != self._off:
-            log.info("his days ahead: %d drives or school runs are planned and not on his calendar, so not listed", off)
+            log.info("his days ahead: %d drives, school runs or hours with the kids are planned and not on his calendar, so not listed", off)
             self._off = off
         body, bad = build(sources, plan.wants, lambda nowhere: self._read(read, nowhere), lost=lost, tz=sync.tz, now=now,
-                          mine=self._mine(), me=self._me(), on=live.__contains__, days=days,
+                          mine=self._mine(), me=self._me(), on=live.__contains__, held=live, days=days,
                           work=work, guest=self.work.address() if self.work else "",
+                          invite=self._invite(),
                           test=lambda key: sync.proof is not None and sync.proof.is_test_key(key, sources))
+        self._shut = self._missed
+        if self._missed:
+            stamp = None                         # the next turn puts them together again, with the buttons back
+        if len(self._marked) != self._alone:
+            self._alone = len(self._marked)
+            log.info("his days ahead: %d events are left out by the App's mark alone, with no record of them", self._alone)
         same = json.dumps({**body, "made": "", "read": [v if type(v) is int else v is not None for v in body["read"].values()]})
         if same == self._sent and not late:
-            self._plan, self._day, self._work = plan, day, work
+            self._plan, self._day, self._work, self._stamp = plan, day, work, stamp
             return
         self._going = True
 
@@ -333,7 +385,7 @@ class SiteDays:
                 self.send(body)
                 if self._said or self._sent_at is None or bad != self._bad:
                     log.info("his days ahead went to his site: %d events, %d couldn't be shown", len(body["events"]), bad)
-                self._plan, self._day, self._sent, self._work = plan, day, same, work
+                self._plan, self._day, self._sent, self._work, self._stamp = plan, day, same, work, stamp
                 self._sent_at, self._failed_at, self._said, self._bad, self._since = now, None, False, bad, None
             except LinkError as e:
                 self._failed(now, scrub.scrub(f"the link answered {e.code}") if e.code else "no answer")
@@ -358,29 +410,45 @@ class SiteDays:
         return out
 
     def _read(self, read: dict, nowhere: set[str]) -> dict:
-        """When each calendar was last read whole. One with an event that has no day keeps the time from before it came,
-        over a restart too."""
-        ledger, out = self.sync.ledger, dict(read)
-        for cal in CALENDARS:
-            kept = ledger.get_meta(WHOLE + cal) or ""
-            if cal in nowhere:
-                was = self._whole.get(cal)
-                value = kept or (was.isoformat() if was else "never")
-                out[cal] = None if value == "never" else datetime.fromisoformat(value)
-            else:
-                value, self._whole[cal] = "", read[cal]
-            if value != kept:
-                with ledger.tx() as db:
-                    ledger.set_meta(WHOLE + cal, value, db)
-        return out
+        """When each calendar was last read whole. One with an event that has no day has no such time, from the turn
+        it came to the turn it reads again: it could be today, and the page counts a time as good for most of an hour.
+        A read that fails changes nothing here: the events that can't be read are the ones the sync last found."""
+        return {cal: None if cal in nowhere else at for cal, at in read.items()}
 
     def _mine(self) -> Callable:
         """Whether an event is one the App made from another: the blocks this sync owns, the old copiers' own rows, a
-        copy he made by hand that they follow among them, or the App's mark on it."""
+        copy he made by hand that they follow among them, or the App's mark on it. A date or an appointment the App
+        wrote from his mail is his own and is shown: it has a block's kind of id, so it is known by the App's record
+        of it or by its own mark, never by the id."""
         db = self.sync.ledger.db
+        notes = {r["event_id"] for r in db.execute("SELECT event_id FROM mail_dates WHERE event_id!=''")}
+        raws = self.sync.store.source(PERSONAL)
+
+        def note(s) -> bool:
+            if s.cal != PERSONAL or not s.ours:
+                return False
+            if s.ext_id in notes:
+                return True
+            try:
+                private = (json.loads(raws[s.ext_id].raw).get("extendedProperties") or {}).get("private") or {}
+                return private.get("harness") == google_cal.NOTE_MARK["harness"]
+            except (KeyError, ValueError, TypeError, AttributeError):
+                return False
         ids = {r.ext_id for c in CALENDARS for r in self.sync.store.owned_in(c, live_only=True).values()}
         ids |= {r["event_id"] for r in db.execute("SELECT event_id FROM family_gmail WHERE state='live'")}
         uids = {r["uid"] for r in db.execute("SELECT uid FROM family_copies WHERE state='live' AND uid!=''")}
         asked = {r["uid"] for r in db.execute("SELECT uid FROM family_adds")}
-        return lambda s: (s.ext_id in ids or (s.cal == FAMILY and s.uid in uids)
-                          or (s.ours and not (s.cal == FAMILY and s.uid in asked)))
+        self._marked = marked = set()
+        # A block being written or taken off has a row that isn't live yet, or no id in it yet: known by its key's ids.
+        known = {i for c in CALENDARS for r in self.sync.store.owned_in(c).values()
+                 for i in (r.ext_id, sync_write.caldav_uid(r.key), sync_write.google_id(r.key, r.gen))}
+
+        def mine(s) -> bool:
+            if s.ext_id in ids or (s.cal == FAMILY and s.uid in uids):
+                return True
+            if s.ours and not note(s) and not (s.cal == FAMILY and s.uid in asked):
+                if s.ext_id not in known and s.uid not in known:
+                    marked.add(s.key)        # nothing but the mark or the kind of id says it is the App's
+                return True
+            return False
+        return mine

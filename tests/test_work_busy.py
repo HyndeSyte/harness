@@ -3,8 +3,9 @@ that Google didn't say was free. Every address here is invented. No network: a f
 import base64
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -328,6 +329,7 @@ def test_an_ask_that_never_came_back_is_given_up_and_its_late_answer_is_dropped(
     gave_up = NOW + work_busy.DEAD
     r.latest(gave_up, TZ, 42)
     assert len(jobs) == 1 and r._kind == "failed"                             # given up on: a failure like any other
+    assert r._since == ("failed", NOW)                                        # going on since the ask began, not since now
     later = gave_up + work_busy.AGAIN
     r.latest(later, TZ, 42)
     assert len(jobs) == 2                                                     # and asked again after a failure's wait
@@ -450,6 +452,66 @@ def test_through_the_night_the_clocks_change_the_days_asked_are_whole_days_at_ho
     assert r2.latest(fall + timedelta(minutes=14), TZ, 3) == first and first[0]
 
 
+def test_the_days_an_answer_stands_for_are_days_at_home_through_the_23_hour_day():
+    # Asked at 11:50 PM on March 13 for three days and one more: March 13 to 16. Nothing here is old enough to be stale.
+    late, jobs = datetime(2027, 3, 14, 4, 50, tzinfo=timezone.utc), []
+    r = WorkBusy(Google(answer={"busy": [{"start": "2027-03-14T15:00:00Z", "end": "2027-03-14T16:00:00Z"}]}),
+                 lambda: KEY, lambda: SETTINGS, spawn=jobs.append)
+    r.latest(late, TZ, 3)
+    jobs.pop()()
+    held = r.latest(late + timedelta(seconds=1), TZ, 3)
+    assert held[0] and r._held[2] == (date(2027, 3, 13), date(2027, 3, 16))
+    for minutes in (10, 12):                              # 12:00 and 12:02 AM on the 14th: its three days are 14 to 16
+        assert r.latest(late + timedelta(minutes=minutes), TZ, 3) == held and jobs == []
+    # Four days from the 14th end on the 17th, a day it wasn't asked for: unread at once, and asked at once.
+    assert r.latest(late + timedelta(minutes=13), TZ, 4) == (None, []) and len(jobs) == 1
+    jobs.pop()()
+    assert r._held[2] == (date(2027, 3, 14), date(2027, 3, 18))
+    assert asked(r.transport)[-1] == ("2027-03-14T05:00:00Z", "2027-03-19T04:00:00Z")     # five days, one of 23 hours
+
+
+def test_in_the_sync_work_counts_as_read_only_when_the_answer_covers_the_pages_own_first_and_last_days(world):
+    """A night passes between the answer and the message: the answer was asked for yesterday's days, the page lists
+    today's. The sender asks the reader with the same now and day count it builds the page from, so the reader's own
+    check is against the page's window; this pins that from the message's `from` and `to`."""
+    world.sent = []
+    world.e.site = site_days.SiteDays(world.e, lambda body: world.sent.append(json.loads(json.dumps(body))), spawn=lambda job: job())
+    home = ZoneInfo(world.e.tz)
+    night = (world.clock().astimezone(home) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    g = Google(answer={"busy": [{"start": moment(night + timedelta(hours=34)), "end": moment(night + timedelta(hours=35))}]})
+    r = world.e.site.work = reader(g)
+    activate(world)
+    while world.clock() < night - timedelta(minutes=10):                      # answers through the evening
+        tick(world, 300)
+    before, g.down = world.sent[-1], True
+    while world.clock() < night + timedelta(minutes=10):                      # and none over midnight
+        tick(world, 60)
+    after = world.sent[-1]
+    days = lambda b: (date.fromisoformat(b["from"]), date.fromisoformat(b["to"]))   # noqa: E731
+    assert days(after)[0] == days(before)[0] + timedelta(days=1) and after["read"]["work"] and after["work"]
+    first, last = r._held[2]
+    assert first <= days(after)[0] and days(after)[1] <= last                 # yesterday's answer covers today's page
+    # The same answer, had it been asked for a day less: the page's last day is outside it, so work isn't read.
+    r._held, r._asked = (*r._held[:2], (first, days(after)[1] - timedelta(days=1))), None
+    world.clock.advance(seconds=60)
+    world.e.tick()
+    assert world.sent[-1] is not after and world.sent[-1]["read"]["work"] is None and world.sent[-1]["work"] == []
+    assert days(world.sent[-1]) == days(after)
+
+
+def test_a_clock_set_back_while_an_ask_is_out_never_gives_it_up():
+    jobs = []
+    r = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=jobs.append)
+    r.latest(NOW, TZ, 42)
+    back = NOW - timedelta(minutes=10)
+    r.latest(back, TZ, 42)
+    assert len(jobs) == 1 and r._kind != "failed"                             # still out: not a failure, not asked twice
+    r.latest(back + work_busy.DEAD - timedelta(seconds=1), TZ, 42)
+    assert len(jobs) == 1 and r._kind != "failed"
+    r.latest(back + work_busy.DEAD, TZ, 42)                                   # given up DEAD after the clock it has now
+    assert r._kind == "failed"
+
+
 def test_asks_that_never_come_back_are_failures_and_open_the_health_item():
     r = WorkBusy(Google(), lambda: KEY, lambda: SETTINGS, spawn=lambda job: None)     # every ask hangs
     t = NOW
@@ -478,6 +540,10 @@ def test_a_stretch_that_cant_be_read_is_logged_once_for_its_kind(caplog, monkeyp
             build([], work=(READ, [["soon", "later"]]))
     said = [r.message for r in caplog.records if "couldn't be read" in r.message]
     assert len(said) == 1 and "soon" not in said[0]
+    with caplog.at_level(logging.WARNING, logger="harness.work_busy"):
+        build([], work=(READ, [["2027-01-06T15:00:00Z", "2027-01-06T16:00:00Z"]]))     # read whole once
+        build([], work=(READ, [["soon", "later"]]))                                   # and it comes back: said again
+    assert len([r for r in caplog.records if "couldn't be read" in r.message]) == 2
 
 
 def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the_case_and_the_health_words_follow_the_kind(world):
@@ -498,7 +564,10 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     tick(world, 20, 16 * 3)
     world.clock.advance(hours=25)
     tick(world, 20, 3)
-    assert store(world).health(site_days.WORK_HEALTH).detail == site_days.WORK_SAID["refused"]
+    first = store(world).health(site_days.WORK_HEALTH)
+    assert first.detail == site_days.WORK_SAID["refused"]
+    store(world).told(site_days.WORK_HEALTH)
+    told = store(world).health(site_days.WORK_HEALTH).told_at
     g.down = True
     world.clock.advance(hours=24)
     tick(world, 20, 3)
@@ -506,3 +575,20 @@ def test_in_the_sync_an_event_with_work_as_a_guest_is_not_the_match_whatever_the
     tick(world, 20, 3)
     item = store(world).health(site_days.WORK_HEALTH)
     assert not item.cleared_at and item.detail == site_days.WORK_SAID["failed"]
+    assert item.first_at == first.first_at                           # the same item, its words changed in place,
+    assert item.told_at and item.told_at > told                      # and he was told again, for the new reason
+    world.clock.advance(hours=3)
+    tick(world, 20, 3)
+    assert store(world).health(site_days.WORK_HEALTH).told_at == item.told_at    # once: the same reason is never told again
+    # After a restart nothing is known of work yet: the item stays as it is, neither closed nor told again.
+    world.e.site = site_days.SiteDays(world.e, lambda body: None, spawn=lambda job: job())
+    world.e.site.work = reader(g, "work: Pat.Example@WORK.example\nhours: 08:00-18:00")
+    assert world.e.site.work.going() is None
+    tick(world, 20, 3)
+    again = store(world).health(site_days.WORK_HEALTH)
+    assert not again.cleared_at and again.told_at == item.told_at and again.first_at == first.first_at and again.detail == item.detail
+    # With no work reader at all there is nothing to be ill: the item closes, and nothing breaks.
+    world.e.site.work = None
+    tick(world, 20, 3)
+    gone = store(world).health(site_days.WORK_HEALTH)
+    assert gone is None or gone.cleared_at                          # closed; forgotten once he was told it closed

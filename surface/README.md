@@ -494,8 +494,12 @@ row with no offer, and every row in a version 5 snapshot, stays a link to Discor
   two, to check against the card in Discord. This page catches up by itself, so there's no need to start over."; once it holds this device's id and the code this device worked out, the six-digit code and "Check
   Discord: tap Add it on the card showing this same code."; when it holds another id, or this id with another
   code, "Another device is waiting for your OK in Discord. Tap No on that card, then start over here.", with
-  Start over; and once this device's own enrollment has left `pending` without being added (his No), or its 30
-  minutes have passed, "This set-up ended without your OK in Discord. Start over to try again." The buttons
+  Start over; and once this device's own enrollment has left `pending` without being added (his No), or
+  home hasn't named it 12 minutes on (home takes none over 10 minutes old), "This set-up ended without your OK in
+  Discord. Start over to try again." When its post got no answer, or there was no signal, the signed enrollment stays with the device and the
+  same one goes again every 30 seconds until the site has it or home names it (home takes an id once): "Not confirmed yet: this set-up may
+  not have reached home. It's sent again by itself, so there's no need to start over.", and after those 12 minutes "No
+  word from home about this set-up, so it may never have got there. Start over to try again." The buttons
   appear once the next snapshot lists this device. On iPhone or iPad in Safari it says once that adding the site to the Home Screen keeps the key.
   If the key is gone (Safari can clear it) or the device was removed, it offers set-up again.
 - **A tap.** An ordinary choice is signed by the device key with no prompt; a strong one asks for Face ID or
@@ -533,6 +537,11 @@ without one of those devices' box keys, so no word filter runs on it.
   device's box key, so home can seal the answer for it. Once there is a conversation, a device that can't open its newest
   entry posts a box note and waits until home has sealed the thread for it (home doesn't list the note as a result).
   `cain/tests/site-first-message.test.ts` runs home's code and the site's rule together.
+- **This device's ID** stands under the message box on every device he added, whatever Send can do there: the device id
+  its messages are signed as (`shared/answer.ts` `deviceIdOf`: the first 16 hex digits of the SHA-256 of its own public
+  key), worked out on the device as its key is made and kept beside it, never read from the snapshot. The Discord message
+  that asks about a change sent from a device names the same ID. A device not added yet shows none. It is not the six-digit
+  code the set-up screen and the Add it card show before a device is added.
 - **Nothing expires on the way to Cain.** The link leaves each message in `/data/site-talk/in/<tag>.json`. The broker
   (`cain/rootfs/opt/cain/discord/site-in.ts`) hands his session the oldest, and its next look 2 seconds later, with the
   same connection still up, renames the file to `<tag>.got`, the receipt. A connection that ended first had none, so
@@ -1065,22 +1074,68 @@ carries any.
 
 ### The calendar page
 
-`/days` shows the owner's calendar: today, then tomorrow. The page can't be at `/calendar`: on the app's hostname the Worker answers
-that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
+`/days` shows the owner's calendar: today, then tomorrow, the seven days from today (Week), or five weeks as a grid, each day opening on its own. Home has one row for it, under Needs you, by the
+page's own rules (`homeRow`). The page can't be at `/calendar`: on the app's hostname the Worker answers that path with the sealed parcel (`src/calendar-live.ts` fetches it, `src/calendar.ts` turns it into lines).
 
 - The app's cache keeps the parcel **sealed**. It is opened in memory only, with this device's box key.
 - A newer parcel replaces an older one, never the other way (`replaces`), and one that doesn't open replaces nothing.
-- 404 (none yet) keeps what is held. 410 (not a device) hides the days at once, with or without a signal, until a parcel
-  comes for this device again; the copy is wiped once the signed device list no longer has it.
+- 404 (none yet) keeps what is held. 410 (not a device) takes the days off the screen and the copy out of storage at once, and
+  nothing shows until a newer parcel comes for this device. The signed device list without it does the same. It hears either
+  from the next answer: the page asks every 5 minutes while it is open and each time he comes back to it. With no signal it
+  hears nothing, and the 3 days below are the limit.
+- A device just added, while the parcel up there is sealed only for the others, says it was just added and the calendar is coming,
+  and asks every 5 seconds. That is for three minutes by the page's own time, and only when this page saw home's list take the device; any other
+  "not one of the devices" is said as that and asked about every 30 seconds. Only a parcel sealed for it that won't open is said to be one.
+- A device not added yet is added from the page, with the same set-up card and the same Add it tap as on a question.
+- The week counts events, never work: a day's work is one quiet line. A day is "Busy" by what is his to be at. A week with
+  nothing in it is one line, and it says plainly that there is nothing only when every calendar was read whole and lately.
+  When the copy ends before the seventh day, or before the end of the five weeks, the title says "through Thursday" or
+  "through January 7". A day that holds only work still says what may be missing on it.
+  On a desktop the five weeks sit beside today and tomorrow, and the week's days side by side.
+- Five weeks start on this week's Sunday. Each day is its date and a dot for each event, never told apart; work is not a dot, and
+  the line under the grid says so. What lasts several days is a band, two deep at most (a third is counted as a dot). Its name is
+  said once, whole: in the first piece it fits (`nameAt`), else on a line of its own under the widest. A screen reader hears each
+  day in words, every trip named on each of its days, the third too. A day gone by, or one past the end of the copy, is only a
+  date, and a screen reader is told which. The line under the grid says when his own calendar or Family wasn't read.
+- An event opens a sheet: when, its drive, where, whose calendar, and Directions (Apple Maps) when its place is a street.
+  It follows the newest copy: an event gone from it is no longer named, one that is over says so, one from an old copy says how
+  old and offers no directions, and when the days go the sheet closes. Work and what couldn't be shown open nothing. Maps is
+  given the place alone, never this site's address.
+- One event's address is `/days#event=<its k>`: the page opens with that event's sheet up, once, and takes the `#` off. What
+  follows it never leaves the device.
+- A school run holds the drive there, the bell and the drive home. Its time is the bell, read from the school day it is for
+  (`o`), and its start is when to leave.
 - The highest parcel number a device opened is remembered under its id, apart from the copy, so a wipe never lets an older one back in.
-  A copy held from before that is under it stays hidden. The one number an earlier version kept for the whole browser moves under the id.
+  A copy held from before that is under it stays hidden, as when the app was closed before its cache took the last one. Such a copy,
+  one past its time or one that won't open is no fresh answer: the site is asked at once. The one number an earlier version kept for the whole browser moves under the id
+  as the device loads. Parcels are numbered by home's clock, the same for every device, and the numbers only rise. Another tab
+  raising it is seen at once.
+- Only what came and can't be read says so. A failed fetch says its own reason, and with no board nothing is asked for and no
+  retry promised.
+- A copy home made more than 3 days ago by the device's own clock (`src/sealed-keep.ts`) isn't drawn and is taken out of the app's cache,
+  whatever keeps a newer from coming: no signal, a sign-in that ran out, a silent home. It is dropped as that cache is read
+  back, whichever screen opens, and one that comes in already past its time is never opened or kept. Opening the app adds nothing
+  to the 3 days, and one more than an hour ahead of the clock counts as old. The number above stays. Nothing runs while the app is shut, so until it
+  is next opened the sealed copy is still there; until the 3 days are up the phone's own lock is the guard, and setting its clock
+  back defeats the limit.
+- When that is only the device's clock, the page and Home say its clock is wrong and to set it to automatic, never that his calendar
+  is too old. It is known from a copy made in this clock's future, or from the site's own time on the answer (its `Date`, counted only when that answer is `no-store`, so never a kept one's) being over
+  an hour away. With no answer, a clock days ahead can't be told from an old copy, so it says too old.
+- The Worker sends `/calendar` `no-store`, as it does every answer; the page asks for it the same way, and the service worker never handles that request.
 - Work comes only as busy times. Each stretch is a line of the day, and counts for what is next and for clashes.
-- "Next" is what is his to be at: his own, a school run, work, or a Family event with a drive of his. Two such things that
+  A whole day at home that it covers says "Work calendar blocked" and no more, since a holiday reads the same: it isn't in the
+  day's list or any count, and a day with nothing else says so over that line. The hours either side of such days stay work.
+- "Next" is what is his to be at: his own, a school run, work, or a Family event he goes to (`h`, or a drive of his). Two such things that
   overlap, the drive there counted, say so on the later one. Other Family events are listed, never raised.
+  One of his own marked free (`f`, read on no other calendar) is listed and nothing more: never the title, next, Home's line or a clash, unless he drives to it.
 - A day is a day at home (the parcel's `tz`). Times are on the device's clock. Where the two differ the page says so, and a
   day goes by its date and says it is home's, never as today or tomorrow. What he leaves for on a day is on that day too. A
-  time whose own date isn't the day it is listed under carries that date.
+  time whose own date isn't the day it is listed under carries that date, and so does an end on another date than its start.
 - Past an hour old, the title is the copy's age, nothing in it is called next, on now or over, and a drive is what was planned.
+  Home's row names nothing.
+- Home's row says what is missing whatever it names, and tomorrow's first is "next here" unless every calendar was read whole and
+  lately. Its times are told against this device's date. It says a device is added only when home's signed
+  list has it, and to add it or finish adding it only when the page has the card for that.
 - One rule for every line that says nothing, only or next (`Read`), the title's too: it speaks only for the calendars read whole and lately
   (his own and Family within 45 minutes, work within three hours), and names them when one is missing. It never says he is free, and
   never what this device can't know: that a retry runs when none does, or that it is added when the Worker says it isn't.
@@ -1099,17 +1154,30 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
-  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. With no kept
-  page and no network, a plain page says there's no signal.
+  again" marks its own address (`?signin=1`), and that opening waits up to a minute for the network. The mark comes
+  off as the page starts (`app/entry.ts`, before the router reads the address), so a later reload waits 4 seconds
+  again. With no kept page and no network, a plain page says there's no signal.
+- **Until the app draws, the page says "Opening…"**, from its own HTML (`app/public/index.html`), also while the
+  fonts come (`app/src/app/_layout.tsx` draws nothing before them): a first open on a slow line takes seconds, and was blank for all of them. After 20 seconds with
+  nothing drawn it says "The page hasn't opened yet." with "Open again". Styles alone do that, so it holds when the app's code never comes or fails to start.
+  A fault later on says "The page stopped working." with "Open again" (`ErrorBoundary` there).
 - **A new version** is fetched beside the old one and takes over only when all of it is here. The files of the
   one before stay until the next, so a page left open on it still finds its own. That page reloads onto the new
   version when he comes back to it after 5 minutes away, unless there are typed words on it
   (`app/src/offline.ts`). Left open across two versions it can miss a screen's file; it then asks to reload.
-- **Nothing is sent later.** With no connection, a message or an answer says "You're offline, so it didn't
-  send", and only his tap sends it again.
+- **Nothing is sent later**, but a device's own set-up (above). With no connection, a message or an answer says "You're offline, so it didn't
+  send", and only his tap sends it again. It says that only when nothing was handed over (`postEnvelope`,
+  `app/src/answers.ts`). Once a post went out, only the Worker's own refusal (its `{"error"}`, on a 4xx or a full
+  queue's 507) or a sign-in that ran out says it wasn't taken. No answer, a gateway's, or a 5xx means it may have reached home, whatever the browser says of
+  a signal: a message is "Not confirmed yet" with Send again under the same id (home takes an id once), an answer to a card is "Not confirmed yet" with its
+  buttons back after 3 minutes, its line keeping the first choice (home takes the first answer to a card and refuses the next), and a device being added is kept.
+- **The phone's word that it has no signal is a hint.** A Home Screen app can go on saying so once it is back. So a
+  tap then asks the site with a small read first (`/snapshot/digest`, which `sw.js` never answers; 5 seconds at most) and sends when that gets through, and "You're offline." or
+  "No signal." shows only until a read gets through (`useNoSignal`, `app/src/data.ts`), which is asked for as soon as the phone says it.
 - **Signing out** at `/cdn-cgi/access/logout` drops the kept app, one still being kept included, so nothing
-  opens offline until he signs in again. An expired sign-in doesn't: offline, the phone can't know, and the
-  last view still opens. The saved view itself stays in the browser's storage, as before.
+  opens offline until he signs in again. Signing out anywhere else, or on another device, doesn't, and nor does an
+  expired sign-in: offline, the phone can't know, and the last view still opens. The saved view itself stays in the
+  browser's storage, as before.
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
@@ -1443,19 +1511,19 @@ there is no question of which one takes precedence, and the owner can't be locke
 application on his own hostname.
 
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
-  served by Pages, and the Worker's six routes, exactly `<app hostname>/snapshot`, `<app
+  served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages` and `<app hostname>/calendar`, so the app reads
+  hostname>/outages`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, and GET `/calendar`: His calendar, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, and PUT `/calendar`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar` and PUT `/mail`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1466,15 +1534,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages` and GET `/calendar`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack` and PUT `/calendar`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar` and PUT `/mail`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1498,7 +1566,7 @@ checks shapes and sizes only (`shared/answer.ts` `envelopeProblem`); the Pi is t
   in milliseconds, so a cursor the Pi kept from the old one never hides a new entry. Seqs are not
   contiguous.
 
-**His calendar** (`shared/calendar.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
+**His calendar** (`shared/calendar.ts`, `shared/sealed.ts`, `worker/src/calendar.ts`). The days ahead go up as one sealed parcel of their
 own, never in the snapshot, so a paused feed never ages them. The Worker can't read it: the calendar is sealed for each
 added device. What whoever runs the host can see, and nothing else:
 
@@ -1519,11 +1587,68 @@ The routes:
   out with the next upload the Worker accepts, and until then it is still served the parcel it had.
 - **GET `/calendar`**, on the app hostname, for the owner only, with the `x-surface-device` header naming the device that
   asks: 200 the parcel; 404 none yet; 410 `not a device` when the parcel isn't sealed for it (removed, or it has sent no
-  key yet), and the page then wipes the copy it keeps; 400 without the header.
+  key yet), and the page then wipes its copy at once; 400 without the header.
 - It is one value in the snapshot's Durable Object, under a key of its own (no migration), replaced whole. The owner's
   reset of the snapshot leaves it. Once he has removed his last device, the link's next upload is
   sealed for none, and nobody can open what is left there. The time it was made is also inside the seal, so a page held
   back on an old one can still show its true age.
+
+**The mail he owes** (`shared/mail.ts`, `shared/sealed.ts`). The open matters go up as a second sealed parcel, at
+`/mail`, on the calendar's road: the same keys, checks, answers and refusals as PUT and GET `/calendar` above, from one
+table (`ROADS` in `worker/src/calendar.ts`), with a purpose, a key label and a signature prefix of its own, so neither
+opens or uploads as the other. It is kept under `parcel:mail`. An upload is at most 48 KB. What whoever runs the host
+can see is the calendar's list with one difference: every list is padded to the same 24 KB, so its size says nothing,
+not even whether it is empty. When uploads come still shows.
+
+What travels, sealed for his own added devices and opened by nothing else (not the Worker, not whoever runs the host),
+for each matter and nothing more:
+
+- the sender's name as the mailbox shows it;
+- the newest email's subject, as the sender wrote it. It is how he knows a mail and finds it in his mail app, so it
+  stays, and it can hold whatever the sender put in a subject: an amount, a case number, a health word;
+- one line of what he has to do, written by the judge;
+- the day it came and its last day, who waits and what happens if he does nothing as fixed words, and whether it is
+  unsure, replied to, archived or gone;
+- a key minted at home (random, or an HMAC under a key that stays home), never the mailbox's own id.
+
+What never travels: an address of its own, an email's text, an attachment or its name, a mailbox's id. What the shape
+refuses, and no more than this. In every line: a character that hides, reorders or draws as nothing (all that Unicode
+says to ignore, every format and control character, the line and paragraph separators, half a surrogate pair, the
+empty braille pattern, the object mark), and what leads somewhere: `www.`, a scheme (`://`, a word, a colon and a
+letter or a slash with no space, or a known one such as `tel:` before anything), and a site or IPv4 host followed by a
+path, a query, a fragment or a port. Look-alike dots, slashes and letters are read as a browser reads them. In the
+name also an at sign. A store's name, a file's name or an address stays in a subject and in the judge's line, because
+it is what they are about; the page shows them as plain text. So one odd mail never stops the list, `cleanMail` turns
+breaks, tabs and runs of spaces into one space, takes hidden characters out, cuts each line to its length, leaves out
+a subject that still can't be shown, and puts fixed words in place of a name or line that can't. It gives back counts
+by field, no text, for the sender to log and raise an alarm on; a missing name or line is not mended but refused.
+`sealMail` runs it and `fitMail` itself, and tells the counts to the function it is given. A last day may be before
+the day the mail came. What is still refused is thrown with a field and a place only, for the sender to raise as an
+alarm; the page then shows the last list's age. No subject, name or line is ever in a log, an alarm or an error: a
+problem names a field and a place (`mailProblem`), tested. A list that would not fit in 24 KB is refused by the shape
+itself, and `fitMail` is how every sender shortens one: the least pressing stay home, counted. Nothing sends a list
+yet.
+
+The page is at `/owed` (`app/src/app/owed.tsx`, `src/owed.ts`), because the Worker answers `/mail` on the same host.
+It only shows: nothing on it sends a reply or changes a mail. Each matter is one line to do, its last day with what
+follows in fixed words, and who waits since when, read as one stop by a screen reader; three show, the rest fold, the
+unsure sit lower and never reach Home. Opening one says how to find the mail by its subject and sender; a button that
+opens the mail waits behind one constant (`OPEN_MAIL` in `src/owed.ts`) until a link is proven to land in his mail
+app. It never says nothing is waiting unless the mail was read in the last two hours and this device's copy is under
+an hour old, both by the clock now: otherwise the title is the list's age and the reason is said. A matter he replied
+to or archived still counts as waiting, and its line says so; one that is settled has left. Home has one row, naming
+one sender; once this device has shown him the list, on the page itself, in front and not in doubt, the row is one
+quiet line until a matter comes, goes or changes state, the number kept at home changes, or a last day is within three
+days. Only what was drawn counts as shown: while the fold is closed, a matter in it keeps the row a card that names it,
+unless it is one that stepped back. What was shown is kept under the device's id, through a reload and a list that
+can't be shown, and goes when the device starts over, when home's signed list no longer names it, or when it names
+another here. On a device that once opened a list, Home says quietly that it isn't here whenever it can't be shown:
+not fetched, not opened, too old, or none on the site any more. On one that never opened a list, on one being added,
+and on one that was removed, Home says nothing; the page says why. A site name in a line is plain text: the page makes no link
+of it, and the page's head asks the phone to make none of a number, a date, an address or an email (`format-detection`
+in `app/public/index.html`, on every page). The
+device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the calendar's
+(`src/sealed-live.ts`).
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1685,7 +1810,7 @@ It prints one plain line per check:
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
    GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
-   GET `/calendar` there;
+   GET `/calendar` and GET `/mail` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own

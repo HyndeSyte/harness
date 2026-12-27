@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
+
+## 0.35.26
+
+- **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.
+
+## 0.35.25
+
+- **A calendar change you type on your site can now be answered there.** When you type a change to Cain on your site, Harness puts it on a card. That card now also shows in your talk on your site, with exactly what will change and two buttons: Do it and Not now.
+- **Your tap is signed by your device.** It signs the very lines you see with your answer, and Harness checks that before it does anything. Nothing about the tap is readable on the way.
+- **The card in Discord still works.** Whichever you answer first counts, and then the buttons on your site go away.
+- **If your tap isn't taken, your talk says why,** in Harness's own words.
+- This needs the Harness update that makes these cards. Until that is in, nothing looks different.
+
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
+- **A tap must come from the device that signed it.** One that names another device is refused before anything is posted.
+- **A tap waiting on Harness is never dropped or called undelivered,** also when Harness can't be reached at all. It is asked about again until Harness answers, or for a day, after which you hear that it isn't known.
+
+## 0.35.23
+
+- A first calendar that never left home (your site couldn't be reached at all) is not counted as there: nothing is told of it, however long, and not when you remove a device. Before, a first calendar sent into an outage could bring a message at night.
+- One that may have got there (no answer after it went, or an error from your site once it had it) counts as there at once: a device you remove then is told at once, after a restart too.
+- That an update is late is told only once your site has answered as one that takes a calendar, or when it answers every calendar with an error of its own. While its last answer was that it takes none, nothing is late; a removed device is told all the same when a calendar may be there. Telling you comes first: that message stands until your site takes a calendar again, however long it says it takes none.
+- If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
+- A message about a removed device is no longer replaced by one about a late update.
+- A device file that can't be read at all is told like any list that can't be read.
+- The days ahead can carry two more marks on an event, that it is yours to be at and that you marked it free. Shared shape only: nothing shows or changes until your site's page and the calendar App have their halves.
+
 ## 0.35.22
 
 - If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
