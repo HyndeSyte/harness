@@ -16,6 +16,9 @@ fi
 # request, and the App types only into an empty box (prompt-state.sh), which one would fill. The
 # variable outranks any setting (Claude Code's docs, "Turn prompt suggestions off").
 export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
+# The model his helpers (subagents) use when neither he nor the helper's own file names one. Claude Code has no settings
+# key for it (read 2026-12-27). His own model, effort and history size are in settings.json.
+export CLAUDE_CODE_SUBAGENT_MODEL=sonnet
 # The outside heartbeat's URL is the security watch's alone (services.d/cain/run): never Claude's.
 # No xtrace around it (third round), put back as it was after.
 case $- in *x*) hb_xtrace=1 ;; *) hb_xtrace= ;; esac

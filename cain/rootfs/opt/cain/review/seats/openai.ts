@@ -11,6 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
+import { pick } from "../models.ts";
 import { type SeatAnswer, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
@@ -26,7 +27,10 @@ export const bunExec: Exec = async (cmd, o) => {
   return { code, stdout, stderr };
 };
 
-export type CodexOptions = { bin?: string; home: string; model?: string; exec?: Exec; scratch?: string };
+const CODEX_DEFAULT = "Codex default model (ChatGPT plan)";
+class ModelRefused extends SeatError {}
+
+export type CodexOptions = { bin?: string; home: string; exec?: Exec; scratch?: string };
 
 export function codexSignedIn(home: string): boolean {
   return existsSync(join(home, "auth.json"));
@@ -129,16 +133,34 @@ export function classifyCodex(text: string): "auth" | "quota" | "transient" {
   return "transient";
 }
 
+// Codex, or the plan, refusing the model itself (one it doesn't have, or that needs a newer Codex): not a busy one,
+// and never a sign-in or usage-limit failure.
+export function codexModelRefused(text: string): boolean {
+  return classifyCodex(text) === "transient"
+    && /model[^.]{0,80}?\b(not (supported|found|available)|unsupported|does not exist|doesn't exist|requires a newer version)|model_not_found|(unsupported|unknown|invalid) model/i.test(text.replace(/(\d)\.(\d)/g, "$1-$2"));
+}
+
 export function codexSeat(o: CodexOptions): SeatFn {
   const bin = o.bin ?? "codex";
   const exec = o.exec ?? bunExec;
   return async (input) => {
     if (!codexSignedIn(o.home)) throw new SeatError("unconfigured", "Codex isn't signed in to ChatGPT yet");
     const version = codexAuthVersion(o.home) ?? undefined;
-    try { return { ...(await run(input)), auth_version: version }; }
-    catch (e) { if (e instanceof SeatError) e.auth_version = version; throw e; }
+    const { model } = pick("openai", input.brief, input.selftest);
+    try {
+      let a: SeatAnswer;
+      try { a = await run(input, model); }
+      catch (e) {
+        // Cain 0.35.33: a refused model runs once more on Codex's own default, and the result says so.
+        if (!(e instanceof ModelRefused)) throw e;
+        const note = `Codex default model (${model} was refused)`;
+        try { a = await run(input); } catch (x) { if (x instanceof SeatError) x.model = note; throw x; }
+        if (a.model === CODEX_DEFAULT) a.model = note; else a.model += ` (${model} was refused)`;
+      }
+      return { ...a, auth_version: version };
+    } catch (e) { if (e instanceof SeatError) e.auth_version = version; throw e; }
   };
-  async function run(input: Parameters<SeatFn>[0]): Promise<SeatAnswer> {
+  async function run(input: Parameters<SeatFn>[0], asked?: string): Promise<SeatAnswer> {
     const tmp = mkdtempSync(join(o.scratch ?? tmpdir(), "codex-review-"));
     try {
       const work = join(tmp, "work"); mkdirSync(work);
@@ -148,7 +170,8 @@ export function codexSeat(o: CodexOptions): SeatFn {
       const p = prompt(input.brief, input.role === "facts" ? "facts" : input.role);
       const cmd = [bin, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", work,
         "--output-schema", schema, "-o", out, "--json"];
-      if (o.model) cmd.push("-m", o.model);
+      if (asked) cmd.push("-m", asked);
+      cmd.push("-c", `model_reasoning_effort="${pick("openai", input.brief, input.selftest).effort}"`);
       if (input.brief.needs_facts && !input.selftest) cmd.push("-c", 'web_search="live"');
       cmd.push(`${p.system}\n\n${p.user}`);
       const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: o.home, HOME: home, LANG: "C.UTF-8" };
@@ -162,6 +185,9 @@ export function codexSeat(o: CodexOptions): SeatFn {
         let ev: any; try { ev = JSON.parse(line); } catch { continue; }
         if (typeof ev.model === "string") model = ev.model;
         if (typeof ev?.thread?.model === "string") model = ev.thread.model;
+        // Codex names a model only when it moved the run to another one (exec 0.167.0).
+        const moved = ev.item?.type === "error" ? /^model rerouted: \S+ -> (\S+)/.exec(String(ev.item.message ?? "")) : null;
+        if (moved) model = asked ? `${asked} (answered as ${moved[1]})` : moved[1];
         if (ev.type === "turn.completed" && ev.usage) usage = {
           input: Number(ev.usage.input_tokens ?? 0) + Number(ev.usage.cached_input_tokens ?? 0),
           output: Number(ev.usage.output_tokens ?? 0) + Number(ev.usage.reasoning_output_tokens ?? 0) };
@@ -169,12 +195,14 @@ export function codexSeat(o: CodexOptions): SeatFn {
       }
       if (r.code !== 0 || problem.trim()) {
         const words = `${problem} ${r.stderr}`.trim();
-        throw new SeatError(classifyCodex(words), `Codex: ${words.replace(/\s+/g, " ").slice(0, 200) || `exit ${r.code}`}`);
+        const said = `Codex: ${words.replace(/\s+/g, " ").slice(0, 200) || `exit ${r.code}`}`;
+        if (asked && codexModelRefused(words)) throw new ModelRefused("transient", said);
+        throw new SeatError(classifyCodex(words), said, 0, model || undefined);
       }
       if (!existsSync(out)) throw new SeatError("bad_output", "Codex finished without a final answer");
       const v = validateAnswer(readFileSync(out, "utf8"));
       if (!v.answer) throw new SeatError("bad_output", v.error!);
-      return { ...v.answer, model: model || o.model || "Codex default model (ChatGPT plan)", cost_usd: 0, tokens: usage };
+      return { ...v.answer, model: model || asked || CODEX_DEFAULT, cost_usd: 0, tokens: usage };
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

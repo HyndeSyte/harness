@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.33
+
+- **Each outside reviewer now uses a set model and effort for the kind of round**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. Before, most of it was left to each company's default.
+- **Gemini sits out later rounds unless OpenAI is down.** Then it answers in OpenAI's place, instead of a second paid Claude. A decision that is costly to undo still needs both.
+- **If your ChatGPT plan refuses the model asked for**, the review runs on Codex's own default and the result says so.
+- **Each review's record says which model and effort every reviewer used**, failed ones too.
+- **Cain himself is set to Opus 5.5 at high effort, and shortens his history at about 300,000 tokens**, so each step re-reads less. His helpers use Sonnet unless he names another model.
+
 ## 0.35.32
 
 - **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.

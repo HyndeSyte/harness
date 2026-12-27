@@ -230,3 +230,12 @@ describe("his MCP allowlist lets every claude.ai connector load (0.13.3)", () =>
     expect(mcpAllowlistProblems({ ...settings, strictPluginOnlyCustomization: ["mcp", "hooks", "skills"] })).toEqual([]);
   });
 });
+
+// Cain 0.35.33: what he runs is written down, not left to an account default.
+test("his model, effort and history size are pinned; his helpers' model is a default, never forced", () => {
+  expect(settings).toMatchObject({ model: "claude-opus-5-5", effortLevel: "high", autoCompactWindow: 300_000 });
+  const session = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/session.sh"), "utf8");
+  expect(session).toMatch(/^export CLAUDE_CODE_SUBAGENT_MODEL=sonnet$/m);
+  // These would beat the settings above, or a helper's own limit.
+  for (const v of ["CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_EFFORT_LEVEL", "ANTHROPIC_MODEL"]) expect(session).not.toContain(v);
+});
