@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.30
+
+- **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.
+- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are your own calendar's, counted back from when you leave if there is a drive.
+- **The App's log says how many would have gone each day**, counted since the App last started.
+- Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on. Turning them on comes later.
+
 ## 0.35.29
 
 - **Groundwork for calendar reminders on your phone. Still nothing sends**, and you will see no difference.
