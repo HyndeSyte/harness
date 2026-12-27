@@ -184,11 +184,11 @@ export async function unconfirmed(storage: DOStorage, now: number): Promise<{ op
 }
 
 // A device's word that it showed these pairs, as its own copy of his calendar has them: so an event that moved isn't
-// confirmed by its old time, nor one of two in a minute by the other. Only a phone's counts, by the name kept here with
+// confirmed by its old time, nor one of two in a minute by the other. Only an iPhone's counts, by the name kept here with
 // its address. "early": one of them hasn't gone yet. The rest are noted, and the phone says it again.
 const WORD_MAX = 40;
 const isPair = (p: unknown): p is Moment => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isSafeInteger(n) && n > 0) && p[0] <= p[1];
-export async function noteShown(state: DOState, pub: string | undefined, word: unknown, deps: { now: () => number; log: (line: string) => void }): Promise<{ result: "noted" | "early" } | { result: "refused"; error: string }> {
+export async function noteShown(state: DOState, pub: string | undefined, word: unknown, deps: { now: () => number }): Promise<{ result: "noted" | "early" } | { result: "refused"; error: string }> {
   const refused = (error: string) => ({ result: "refused", error }) as const;
   if (!isPlainObject(word) || Object.keys(word).sort().join() !== "pairs,url" || typeof word.url !== "string") return refused("not exactly a shown word's fields");
   const { url, pairs } = word;
@@ -196,11 +196,10 @@ export async function noteShown(state: DOState, pub: string | undefined, word: u
   return state.blockConcurrencyWhile(async () => {
     const { storage } = state, name = (await devicesOf(storage, pub))[url];
     if (!name) return refused("url: alerts aren't on for this device");
-    if (!/ on (iPhone|Android)$/.test(name)) return { result: "noted" };
-    const k = await keptOf(storage), now = deps.now(), m = minuteOf(now), { open, ended } = pruned(k, m);
-    const names = (r: Row) => !r.seen && pairs.some((p) => same(p, r.p)), took = open.filter(names);
-    if (took.length) await storage.put(REMIND, { ...k, ended, open: open.map((r) => (names(r) ? { ...r, seen: true } : r)) } satisfies Kept);
-    for (const r of took) deps.log(`reminders: a phone showed one after ${Math.round((now - r.from) / 1000)} s`);
+    if (!/ on iPhone$/.test(name)) return { result: "noted" };
+    const k = await keptOf(storage), m = minuteOf(deps.now()), { open, ended } = pruned(k, m);
+    const names = (r: Row) => !r.seen && pairs.some((p) => same(p, r.p));
+    if (open.some(names)) await storage.put(REMIND, { ...k, ended, open: open.map((r) => (names(r) ? { ...r, seen: true } : r)) } satisfies Kept);
     const early = pairs.some((p) => !closed(p, m) && !k.held.fired.some((q) => same(q, p)));
     return { result: early ? "early" : "noted" };
   });

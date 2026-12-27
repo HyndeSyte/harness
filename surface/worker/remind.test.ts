@@ -639,21 +639,21 @@ const read = async () => (await ask(INGEST + SHOWN_PATH, "GET", await link())).b
 const open = async () => { const { open, ended } = await read(); return [...open.map((r) => [r.at, r.end, r.from]), ended]; };
 
 test("a pair that went is open until a phone says it showed that very pair; who may say so, and who may read", async () => {
-  await named(PHONE, "Safari on iPhone"); await named(TABLET, "Safari on iPad"); const m = M();
+  await named(PHONE, "Safari on iPhone"); const m = M();
   expect(await read()).toEqual({ v: 1, now, open: [], ended: 0 });
   // Two in one minute, one more kept, and one that hasn't gone.
   await put([[m, m + 30], [m, m + 60], [m + 1, m + 40], [m + 9, m + 40]]); expect(await open()).toEqual([[m, m + 30, m], [m, m + 60, m], 0]);
   expect(await shown([[m, m + 30], [m + 1, m + 40]])).toBe(409);                       // one of them is early: the other counts, and it says both again
   expect(await open()).toEqual([[m, m + 60, m], 0]);
   await ring((m + 1) * MIN); now += 7_000; expect(await open()).toEqual([[m, m + 60, m], [m + 1, m + 40, m + 1], 0]);
-  expect(await shown([[m, m + 60]], TABLET)).toBe(200);                                  // not a phone's: nothing changes
+  for (const name of ["Safari on iPad", "Chrome on Android"]) { await named(TABLET, name); expect(await shown([[m, m + 60]], TABLET)).toBe(200); }   // not an iPhone's: nothing changes
   expect(await shown([[m, m + 45]])).toBe(409); expect((await open()).length).toBe(3);  // an old copy of his calendar has another start
   for (const _ of [1, 2]) expect(await shown([[m, m + 30], [m + 1, m + 40]])).toBe(200);
-  expect([await open(), logged]).toEqual([[[m, m + 60, m], 0], ["reminders: a phone showed one after 0 s", "reminders: a phone showed one after 7 s"]]);
+  expect([await open(), logged]).toEqual([[[m, m + 60, m], 0], []]);
   for (const bad of [null, [], [m], [[m]], [[m, m + 60, 1]], [[m, m - 1]], [[0, m]], [[String(m), m + 60]], [[m + 0.5, m + 60]], Array(41).fill([m, m + 60])]) expect(await shown(bad)).toBe(400);
   expect([await shown([[m, m + 60]], PHONE, { title: "Zebra" }), (await ask(APP + SHOWN_PATH, "POST", await owner(), { pairs: [[m, m + 60]] })).status]).toEqual([400, 400]);
   await device(PHONE, false); for (const url of [PHONE, "https://elsewhere.example/phone", "constructor"]) expect(await shown([[m, m + 60]], url)).toBe(400);
-  await named(PHONE, "Chrome on Android"); const word = { url: PHONE, pairs: [[m, m + 60]] };
+  await named(PHONE, "Safari on iPhone"); const word = { url: PHONE, pairs: [[m, m + 60]] };
   for (const h of [await owner({ origin: "https://elsewhere.example" }), await owner({ [RESET_HEADER]: "alerts" }), await link()]) expect((await ask(APP + SHOWN_PATH, "POST", h, word)).status).toBe(403);
   for (const h of [await owner(), await link("another")]) expect((await ask(INGEST + SHOWN_PATH, "GET", h)).status).toBe(403);
   expect(await open()).toEqual([[m, m + 60, m], 0]); expect(await shown(word.pairs)).toBe(200); expect(await open()).toEqual([0]);
@@ -678,6 +678,8 @@ test("a second ring or list makes no row anew; a newer list, off or a dry run le
   await put([a, b]); await ring((m + 1) * MIN); expect(await shown([b])).toBe(200); alarm = now += MIN; await ring(); await put([a, b]); await ring(); expect(await open()).toEqual([[...a, m], 0]);
   for (const state of ["on", "off", "dry"] as const) { await put(state === "dry" ? [a, b] : [], state); expect(await open()).toEqual([0]); await put([a, b]); expect(await open()).toEqual([[...a, m], 0]); }
   expect((await send(signed(list([], "on", 1)))).status).toBe(409); expect(await open()).toEqual([[...a, m], 0]);
+  // Said while no list has it: confirmed, and it stays so.
+  await put([]); expect(await shown([a])).toBe(200); await put([a, b]); expect(await open()).toEqual([0]);
 });
 
 test("cut off between any two writes: a pair is open or yet to go, never neither, and has one push at most", async () => {

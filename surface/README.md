@@ -1283,7 +1283,7 @@ POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (ex
 alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
 copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
 there. 409: one of them hasn't gone yet; the others are noted, and the device says it all again later. Only a phone's word
-counts, by the name the site has for the address (one ending in "on iPhone" or "on Android").
+counts, by the name the site has for the address (one ending in "on iPhone").
 GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
 milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
 minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).

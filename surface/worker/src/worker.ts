@@ -512,7 +512,7 @@ export class SnapshotStore {
         return Response.json({ result: "open", now: t, ...(await unconfirmed(held.storage, t)) });
       }
       const v = (await request.json()) as { shown: unknown } | { list: unknown };
-      if ("shown" in v) return Response.json(await noteShown(held, (await pushKey(this.env.PUSH_KEY))?.pub, v.shown, { now, log }));
+      if ("shown" in v) return Response.json(await noteShown(held, (await pushKey(this.env.PUSH_KEY))?.pub, v.shown, { now }));
       const r = await takeList(held, v.list, this.env.REMIND_HOLD === "on", now);
       if (r.counted) log(dryLine(r.counted));
       // Taken is taken, and answered so, whatever the alarm does.
