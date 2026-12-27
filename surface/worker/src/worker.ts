@@ -453,17 +453,21 @@ export class SnapshotStore {
     if ("e" in r) throw r.e;
     return r.v;
   }
-  // The alarm at `at`, or as it is when it is set for sooner.
+  // What ./remind.ts is handed: the store, with that lock.
+  private get held(): DOState {
+    return { storage: this.state.storage, blockConcurrencyWhile: (f) => this.lock(f) };
+  }
+  // The alarm at `at`, or as it is when it is set for sooner: when that can't be read, in a minute at the latest.
   private async ring(at: number): Promise<void> {
-    const { storage } = this.state, set = await storage.getAlarm?.();
+    const { storage } = this.state, set = await storage.getAlarm?.().catch(() => this.deps.now() + 60_000);
     await storage.setAlarm?.(typeof set === "number" ? Math.min(set, at) : at);
   }
-  // `after`: a job threw, so the next run comes no sooner than that, and then at the latest.
-  private async wake(after?: number): Promise<void> {
+  // A job that threw is not run again before its own time here, and the other isn't kept waiting for it.
+  private async wake(threw: { questions?: number; reminders?: number } = {}): Promise<void> {
     const { storage } = this.state;
-    const at = [await storage.get(QUESTIONS_AT), await remindAt(storage, this.deps.now()), after].filter((n) => typeof n === "number");
-    if (!at.length) return;
-    await this.ring(Math.max(after ?? 0, Math.min(...at)));
+    const next = (at: unknown, after?: number) => (typeof at === "number" ? Math.max(at, after ?? 0) : after);
+    const at = [next(await storage.get(QUESTIONS_AT), threw.questions), next(await remindAt(storage, this.deps.now()), threw.reminders)].filter((n) => typeof n === "number");
+    if (at.length) await this.ring(Math.min(...at));
   }
   async alarm(): Promise<void> {
     const { now, log = console.error } = this.deps;
@@ -473,22 +477,21 @@ export class SnapshotStore {
     const site = this.env.APP_ORIGIN ?? "";
     // Each on its own: one that throws stops neither the other nor the next alarm. Then the runtime has the error.
     const errors: unknown[] = [];
-    const part = (f: () => Promise<void>) => f().catch((e) => void errors.push(e));
+    const part = (f: () => Promise<void>) => f().then(() => undefined, (e) => (errors.push(e), now() + 60_000));
     // With no time set down (an alarm from before reminders, or a run that threw) questions are looked at too.
-    await part(async () => {
+    const questions = await part(async () => {
       const at = await storage.get(QUESTIONS_AT);
       if (typeof at === "number" && at > now()) return;
       await sendAlerts(this.asks, key, site, () => this.unanswered(), deps);
       // Now that it went well; not a next time it has set down itself.
       if (at !== undefined && (await storage.get(QUESTIONS_AT)) === at) await storage.delete(QUESTIONS_AT);
     });
-    await part(() => sendReminders({ storage, blockConcurrencyWhile: (f) => this.lock(f) }, key, site, deps));
-    const soon = now() + 60_000;
+    const reminders = await part(() => sendReminders(this.held, key, site, deps));
     await part(async () => {
       try {
-        await this.wake(errors.length ? soon : undefined);
+        await this.wake({ questions, reminders });
       } catch (e) {
-        await this.ring(soon);
+        await this.ring(now() + 60_000);
         throw e;
       }
     });
@@ -502,7 +505,7 @@ export class SnapshotStore {
   private async remind(request: Request): Promise<Response> {
     const { now, log = console.error } = this.deps;
     try {
-      const r = await takeList(this.state, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
+      const r = await takeList(this.held, ((await request.json()) as { list: unknown }).list, this.env.REMIND_HOLD === "on", now);
       if (r.counted) log(dryLine(r.counted));
       // Taken is taken, and answered so, whatever the alarm does.
       await this.wake().catch(() => this.ring(now())).catch(() => log("reminders: the alarm could not be set"));
