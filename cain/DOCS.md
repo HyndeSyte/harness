@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.39)
+## What Cain keeps, and for how long (since 0.35.40)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -375,7 +375,8 @@ can't be read or written, so no list goes (after 2 minutes); or for 10 minutes n
 calendar of yours wasn't read whole, your reminder times can't be read and an event is new, or is gone while another is new (or, after 15 minutes, none were read since
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
 An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
-You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. If the script fails 3 times in a row, Cain gets a line.
+You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, in `/data/link/reminders-well`. If the script fails 3 times in a row, Cain gets a line.
 The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
 an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
 gets one line after an hour without it saying off, whatever came instead. With no tokens for a site set up, nothing is asked. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
