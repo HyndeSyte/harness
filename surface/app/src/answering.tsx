@@ -33,7 +33,7 @@ import {
 } from "./answers";
 import { CalendarContext, useCalendarLive } from "./calendar-live";
 import { BOARD_KEY, fetchBoard, useNow } from "./data";
-import { clearDevice, getOptions, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
+import { clearDevice, dropCalendar, getOptions, keepCalendar, loadDevice, saveDevice, setUp as setUpDevice, SetUpError, withBox, type StoredDevice } from "./device";
 import { forgetSeen, OwedContext, useOwedLive } from "./owed-live";
 import { floorOf, forgetFloors } from "./sealed-live";
 import type { Board, Row } from "./snapshot";
@@ -122,6 +122,9 @@ export interface WebEnv {
     save: (d: StoredDevice) => Promise<void>;
     clear: () => Promise<void>;
     addBox?: (d: StoredDevice) => Promise<StoredDevice | null>;
+    // The calendar's sealed parcel where a service worker can read it (device.ts keepCalendar, dropCalendar).
+    keep?: (c: Parameters<typeof keepCalendar>[1]) => Promise<unknown>;
+    drop?: (but?: string) => Promise<unknown>;
   };
   ua: string;
   touchPoints: number;
@@ -141,7 +144,7 @@ function webEnv(): WebEnv | null {
       ls = w.localStorage;
     } catch {}
     const idb = indexedDB;
-    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d) };
+    const store = { load: () => loadDevice(idb), save: (d: StoredDevice) => saveDevice(idb, d), clear: () => clearDevice(idb), addBox: (d: StoredDevice) => withBox(idb, d), keep: (c: Parameters<typeof keepCalendar>[1]) => keepCalendar(idb, c), drop: (but?: string) => dropCalendar(idb, but) };
     return { credentials: navigator.credentials, store, ua: nav.userAgent, touchPoints: nav.maxTouchPoints ?? 0, standalone, ls };
   } catch {
     return null;
@@ -354,7 +357,7 @@ function Live({ env, children }: { env: WebEnv; children: ReactNode }) {
   const value: Answering = { phase, note, enrollment, code, id: phase === "ready" && device ? device.id : null, homeTip, error, pending, setUp, startOver, choose, clear };
   const talking = useTalkingLive({ ls: env.ls, device, phase, talk: board?.talk, results: board?.answers, refetch: q.refetch, now });
   const sealed = { device, phase, removed, ls: env.ls, board: !!board, inbox: board?.talk?.inbox, now };
-  const calendar = useCalendarLive(sealed);
+  const calendar = useCalendarLive({ ...sealed, copy: env.store });
   const owed = useOwedLive(sealed);
   return (
     <AnsweringContext.Provider value={value}>

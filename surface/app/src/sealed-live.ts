@@ -40,6 +40,11 @@ export interface LiveArgs {
   inbox: string | undefined;
   now: Date;
 }
+// Where a page's parcel is kept a second time, for the service worker (his calendar only: src/device.ts keepCalendar).
+export interface Copy<P extends string> {
+  keep?: (c: { device: string; inbox: string; parcel: Sealed<P> }) => Promise<unknown>;
+  drop?: (but?: string) => Promise<unknown>;
+}
 type Opened<B> = B | "not-for-this-device" | "unreadable";
 // The lowest number a parcel may have, kept apart from the copy so a wipe leaves it: once a parcel opened here, no older
 // one is taken again, not even by an empty device; once this device was told it isn't one, not that same one either.
@@ -112,7 +117,7 @@ export async function fetchSealed<P extends string>(road: Names<P>, device: stri
   return got.kept;
 }
 
-export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>, name: SealedKey<P>, { device, phase, removed, ls, board, inbox, now }: LiveArgs): Live<B> {
+export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>, name: SealedKey<P>, { device, phase, removed, ls, board, inbox, now, copy }: LiveArgs & { copy?: Copy<P> }): Live<B> {
   const client = useQueryClient();
   const box = device?.box?.privateKey;
   const id = device?.id;
@@ -145,13 +150,13 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
   // One held from before that is under the lowest number stays hidden: this device was told it isn't one while it held it.
   const under = !!kept?.parcel && kept.parcel.n < floor.get();
   const parcel = stopped || under ? null : kept?.parcel;
-  const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened<B> } | null>(null);
+  const [opened, setOpened] = useState<{ box: CryptoKey; got: Opened<B>; parcel: Sealed<P> } | null>(null);
   useEffect(() => {
     if (!ready || !parcel) return setOpened(null);
     let live = true;
     void open(road, box, inbox, id, parcel)
       .catch(() => "unreadable" as const)
-      .then((got) => live && setOpened({ box, got }));
+      .then((got) => live && setOpened({ box, got, parcel }));
     return () => {
       live = false;
     };
@@ -165,6 +170,16 @@ export function useSealedLive<B, P extends keyof typeof PAGES>(road: Road<B, P>,
   useEffect(() => {
     if ((unlisted && kept) || phase === "ready") client.removeQueries({ queryKey: name, predicate: (x) => unlisted || x.queryKey[1] !== id });
   }, [unlisted, kept, phase, id, client, name]);
+  // The service worker's copy follows this one: the parcel once it has opened with these keys, gone when this isn't one
+  // of his devices or the Worker says so, never another device's, and emptied once it is past its time.
+  const read = opened && ready && opened.box === box && opened.parcel === parcel && typeof opened.got === "object" ? opened.parcel : null;
+  useEffect(() => {
+    if (read && id && inbox) void copy?.keep?.({ device: id, inbox, parcel: read }).catch(() => {});
+  }, [read, id, inbox, copy]);
+  const gone = !!kept?.gone;
+  useEffect(() => {
+    if (unlisted || stopped || phase === "ready") void copy?.drop?.(unlisted || stopped ? undefined : id).catch(() => {});
+  }, [unlisted, stopped, gone, phase, id, copy]);
   // Too old: every sealed copy past its time goes from here and the app's cache, whichever set-up left it and whatever
   // keeps a newer from coming. What went wrong stays on the query, and the lowest number stays apart.
   useEffect(() => {
