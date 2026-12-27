@@ -7,16 +7,13 @@
 // the Pi's inbox key and that device's box key, so opening it also proves the Pi made it. Its own HKDF info and
 // associated data, so no talk entry opens as a calendar or the other way round. What the Worker sees
 // is listed in surface/README.md (His calendar): never a title, a place or a time of his.
-import { canonical, isPlainObject } from "./canonical";
-import { instant } from "./instant";
-import { agreed, b64Bytes, enc, exactly, isB64, isIv, jsonOf, KEYS_MAX, openWith, own, randomBytes, sealWith, WRAP_FIELDS } from "./talk";
-import { isDeviceId, isNonce } from "./v6";
+import { isPlainObject } from "./canonical";
+// By name: the app's test runner can't load a whole-module import from this folder.
+import { dayAt, dayNumber, isDay, isMoment, open, padded as pad, parcelProblem as problem, seal, uploadBytes, type Road, type Sealed, type SignedParcel as Signed } from "./sealed";
 
+export { DEVICE_HEADER, isDay, isMoment, NOT_A_DEVICE, PARCEL_FIELDS, replaces } from "./sealed";
 export const CALENDAR_V = 1;
 export const PURPOSE_CALENDAR = "heycain-calendar";
-const INFO_CALENDAR = "heycain-calendar v1";
-// First in the bytes an upload's signature covers. The same key signs the snapshot, whose bytes start with "{".
-const SIGNED_AS = "heycain-calendar-upload v1\n";
 
 // Where an event comes from: his own calendar, Family, or a block the specialist keeps (a drive, a school run).
 export const CALENDARS = ["me", "family", "drive", "school"] as const;
@@ -62,28 +59,10 @@ const DAYS_FIELDS = ["v", "made", "tz", "from", "to", "read", "events", "work"] 
 const READ_FIELDS = ["me", "family", "work"] as const;
 const EVENT_FIELDS = ["k", "t", "s", "e", "c", "p", "r", "g", "h", "f", "o"] as const;
 
-const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-export const isMoment = (v: unknown): v is string => typeof v === "string" && MOMENT.test(v) && !Number.isNaN(instant(v));
-export const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(instant(`${v}T00:00:00Z`));
 export const momentOf = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 // ASCII, so every language sorts it alike.
 const isKey = (v: unknown): v is string => typeof v === "string" && v.length <= EVENT_KEY_MAX && /^[A-Za-z0-9_-]+$/.test(v);
 const isLine = (v: unknown, max: number): v is string => typeof v === "string" && !!v.trim() && Array.from(v).length <= max && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(v);
-const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
-// The day a moment falls on at home, or null when no engine here knows the zone.
-function dayAt(tz: unknown): ((moment: string) => string) | null {
-  if (typeof tz !== "string" || !/^[A-Za-z0-9_+\-/]{1,64}$/.test(tz)) return null;
-  try {
-    const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
-    return (moment) => {
-      const p = Object.fromEntries(f.formatToParts(instant(moment)).map((x) => [x.type, x.value]));
-      return `${p.year}-${p.month}-${p.day}`;
-    };
-  } catch {
-    return null;
-  }
-}
-
 function eventProblem(e: unknown): string | null {
   if (!isPlainObject(e)) return "not an event";
   if (!isKey(e.k)) return "k: not a short key";
@@ -142,109 +121,26 @@ export function onlyKnown(d: DaysAhead): DaysAhead {
   return { ...pick(d, DAYS_FIELDS), read: pick(d.read, READ_FIELDS), events: d.events.map((e) => pick(e, EVENT_FIELDS)) };
 }
 
-// --- the parcel ---------------------------------------------------------------------------------------
+// --- the parcel (sealed.ts) ----------------------------------------------------------------------------
 
-export interface Parcel {
-  v: typeof CALENDAR_V;
-  purpose: typeof PURPOSE_CALENDAR;
-  at: string; // the body's own `made`, said in the open: an older one never replaces a newer. Sealed with the body too, so
-  // a page left with an old parcel can always show its true age
-  n: number; // when it was sealed, in milliseconds, never before `at` and always past the one before: none goes up twice
-  id: string; // 16 random bytes, hex: new each parcel
-  iv: string;
-  ct: string; // AES-GCM of the padded body under the content key; associated data {v, purpose, at, n, id}
-  keys: Record<string, { iv: string; wrapped: string }>; // device id -> the content key sealed for that device
-}
-export const PARCEL_FIELDS = ["v", "purpose", "at", "n", "id", "iv", "ct", "keys"] as const;
-
-// What the link uploads: the parcel, signed with the key that signs the snapshot. The Worker takes no other, so the
-// push token alone can't put an old or a made-up parcel in its place and freeze his calendar.
-export interface SignedParcel {
-  parcel: Parcel;
-  key_id: string;
-  sig: string; // Ed25519 over parcelBytes, base64
-}
-export const parcelBytes = (parcel: Parcel, key_id: string): Uint8Array => enc.encode(SIGNED_AS + canonical({ key_id, parcel }));
-// GET /calendar names the device that asks. One that isn't among the parcel's devices is told so (410, this error): it
-// was removed, or hasn't sent its box key yet, and the page wipes the copy it keeps.
-export const DEVICE_HEADER = "x-surface-device";
-export const NOT_A_DEVICE = "not a device";
-
-const CT_MAX = Math.ceil((DAYS_BYTES_MAX + 16) / 3) * 4;
-export function parcelProblem(p: unknown): string | null {
-  if (!isPlainObject(p) || !exactly(p, PARCEL_FIELDS)) return "not exactly a calendar parcel's fields";
-  if (p.v !== CALENDAR_V || p.purpose !== PURPOSE_CALENDAR) return "not a version 1 calendar parcel";
-  if (!isMoment(p.at)) return "at: not a moment";
-  if (!Number.isSafeInteger(p.n) || (p.n as number) < 1) return "n: not a whole number from 1";
-  if (!isNonce(p.id)) return "id: not 32 hex digits";
-  if (!isIv(p.iv)) return "iv: not 12 bytes";
-  if (!isB64(p.ct, CT_MAX)) return "ct: not sealed text of a calendar's size";
-  const k = p.keys;
-  if (!isPlainObject(k) || Object.keys(k).length > KEYS_MAX) return `keys: not at most ${KEYS_MAX} devices`;
-  for (const [dev, w] of Object.entries(k)) {
-    if (!isDeviceId(dev)) return "keys: not keyed by device id";
-    if (!isPlainObject(w) || !exactly(w, WRAP_FIELDS) || !isIv(w.iv) || !b64Bytes(w.wrapped, 48)) return "keys: not a sealed content key";
-  }
-  return null;
-}
-
-type Head = Pick<Parcel, "at" | "n" | "id">;
-const head = (p: Head) => ({ v: CALENDAR_V, purpose: PURPOSE_CALENDAR, at: p.at, n: p.n, id: p.id });
-const bodyAad = (p: Head) => enc.encode(canonical(head(p)));
-const keyAad = (p: Head, device: string) => enc.encode(canonical({ ...head(p), device }));
-
-// The body's bytes with spaces after them up to the next whole step, which JSON reads past.
-export function padded(d: DaysAhead): Uint8Array {
-  const plain = enc.encode(canonical(d));
-  if (plain.length > DAYS_BYTES_MAX) throw new Error(`the days ahead are over ${DAYS_BYTES_MAX} bytes`);
-  const out = new Uint8Array(Math.ceil(plain.length / PAD_STEP) * PAD_STEP).fill(0x20);
-  out.set(plain);
-  return out;
-}
-
-// Seals the days for exactly the devices in `boxes` (id -> raw box public key). A device not in it can't open this parcel
-// or any later one. `n`: past every one sealed before. Throws, naming no title, on days no device would take, days made
-// after `n`, or more devices than a parcel may hold: a device is never left out quietly.
-export async function sealCalendar(inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()): Promise<Parcel> {
-  const wrong = daysProblem(days) ?? (Date.parse(days.made) > n ? "made: after it is sealed" : null);
-  if (wrong) throw new Error(wrong);
-  const devices = Object.keys(boxes).sort();
-  if (devices.length > KEYS_MAX) throw new Error(`more than ${KEYS_MAX} devices`);
-  const h = { at: days.made, n, id: Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, "0")).join("") };
-  const raw = randomBytes(32);
-  const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["encrypt"]);
-  const { iv, ct } = await sealWith(ck, padded(onlyKnown(days)), bodyAad(h));
-  const keys: Parcel["keys"] = {};
-  for (const device of devices) {
-    const wk = await agreed(inboxPriv, boxes[device], enc.encode(h.id), INFO_CALENDAR);
-    const w = await sealWith(wk, raw, keyAad(h, device));
-    keys[device] = { iv: w.iv, wrapped: w.ct };
-  }
-  return { ...head(h), iv, ct, keys } as Parcel;
-}
-
-// Opens a parcel on a device. `inbox` is the Pi's key from the signed snapshot (talk.inbox), never from the parcel.
-// "not-for-this-device": this device isn't among its keys (not added yet, or removed). "unreadable": it is, but it
-// doesn't open or isn't days ahead.
-export async function openCalendar(boxPriv: CryptoKey, inbox: string, device: string, p: Parcel): Promise<DaysAhead | "not-for-this-device" | "unreadable"> {
-  try {
-    if (parcelProblem(p)) return "unreadable";
-    if (!Object.hasOwn(p.keys, device)) return "not-for-this-device";
-    const w = p.keys[device];
-    const wk = await agreed(boxPriv, inbox, enc.encode(p.id), INFO_CALENDAR);
-    const raw = await openWith(wk, w.iv, w.wrapped, keyAad(p, device));
-    if (!raw || raw.length !== 32) return "unreadable";
-    const ck = await crypto.subtle.importKey("raw", own(raw), "AES-GCM", false, ["decrypt"]);
-    const body = jsonOf(await openWith(ck, p.iv, p.ct, bodyAad(p)));
-    if (daysProblem(body) || (body as DaysAhead).made !== p.at) return "unreadable";
-    return body as DaysAhead;
-  } catch {
-    return "unreadable";
-  }
-}
-
-// Whether `next` may take the place of `held`; the Worker and the device both ask it. Its number must be higher, so one
-// sent again never does, and its days no older. The same days may be sealed again (`at` equal), on purpose: that is how
-// a device he removed drops out, once the site has taken it.
-export const replaces = (next: Pick<Parcel, "at" | "n">, held: Pick<Parcel, "at" | "n"> | null | undefined): boolean =>
-  !held || (next.n > held.n && next.at >= held.at);
+export const CALENDAR: Road<DaysAhead, typeof PURPOSE_CALENDAR> = {
+  purpose: PURPOSE_CALENDAR,
+  info: "heycain-calendar v1",
+  signedAs: "heycain-calendar-upload v1\n",
+  path: "/calendar",
+  name: "calendar",
+  over: "the days ahead are over",
+  bodyMax: DAYS_BYTES_MAX,
+  padStep: PAD_STEP,
+  parcelMax: PARCEL_BYTES_MAX,
+  problem: daysProblem,
+  known: onlyKnown,
+  made: (d) => d.made,
+};
+export type Parcel = Sealed<typeof PURPOSE_CALENDAR>;
+export type SignedParcel = Signed<typeof PURPOSE_CALENDAR>;
+export const parcelBytes = (parcel: Parcel, key_id: string) => uploadBytes(CALENDAR, parcel, key_id);
+export const parcelProblem = (p: unknown) => problem(CALENDAR, p);
+export const padded = (d: DaysAhead) => pad(CALENDAR, d);
+export const sealCalendar = (inboxPriv: CryptoKey, days: DaysAhead, boxes: Record<string, string>, n = Date.now()) => seal(CALENDAR, inboxPriv, days, boxes, n);
+export const openCalendar = (boxPriv: CryptoKey, inbox: string, device: string, p: Parcel) => open(CALENDAR, boxPriv, inbox, device, p);

@@ -15,7 +15,8 @@ import { boundedText, checkRequest, RequestLog, ROOT_ROUTES, CAIN_ROUTES, SIG_HE
 import { linkDecides } from "../rootfs/opt/cain/c1/contract";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
-import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
+import { CALENDAR } from "../../surface/shared/calendar";
+import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
