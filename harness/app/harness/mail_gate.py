@@ -142,6 +142,13 @@ def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
     return days, bool(days) or any(day + _MAYBE >= today for day, sure in said if not sure)
 
 
+def said(text: str, sent: datetime, day: date) -> bool:
+    """Whether the only day the text says in words is this one. A weekday alone is the next one, unless it was sent on that
+    weekday; which day "next Monday", "Mondays", "every Monday" or "in two days" is, code can't tell."""
+    return {d for d, _ in spoken(text, sent)} == {day} and (day - sent.date()).days < 7 and not re.search(
+        r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)s)\b", text)
+
+
 def undated(subject: str, text: str, sent: datetime) -> bool:
     """Whether an email that gives no day to come says something is off or moved, or is about today or a week. Today may
     be a date in a sentence; alone, it's the day of a newsletter."""
@@ -216,7 +223,8 @@ def title(subject: str) -> str:
 
 
 def own(text: str, subject: str = "") -> tuple[str, bool]:
-    """The email's own words, on their lines; and whether what was cut off says something, a sentence or a day."""
+    """The email's own words, on their lines; and whether what was cut off says something, a sentence or a day, or
+    someone else's email is passed on in it."""
     out, cut = [], []
     lines = [line.strip(" \t*\u00a0") for line in text.splitlines()]
     passed_on, skip = bool(_FORWARD.match(subject)), False
@@ -240,7 +248,7 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         if _CLOSING.match(out[i]) and not _says(signed):
             del out[i:]
     out, call = _uncalled(out)
-    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), _says(cut) or _says([call])
+    return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), passed_on or _says(cut) or _says([call])
 
 
 def _says(lines: list[str]) -> bool:

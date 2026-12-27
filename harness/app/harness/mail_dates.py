@@ -300,15 +300,15 @@ booking. Leave out an offer, membership, reward or deal to claim, even when the 
 a delivery or order email. Leave out a lender or mortgage servicer asking for an insurance \
 policy or proof of coverage: his insurer sends it. A school or group update can carry real dates \
 (registration closes, an event): list those. A day something doesn't happen (no class, a \
-break, closed) is not a date: leave it out. If a date is "within 30 days of delivery" and the \
-delivery \
+break, closed) is not a date: leave it out, but a day school lets out early is one. If a date is \
+"within 30 days of delivery" and the delivery \
 date is in the email, work it out; if it can't be worked out, leave it out. Most emails have \
 none: then items is empty.
 
 school: judged from the whole email, never single words. True only when the children's own school or teacher wrote it \
 and the date is the school's or class's own; false for a coach, team, club, \
-camp, doctor or seller, another school, his own studies or work, something passed on, or any doubt. sure: true only \
-when the email itself gives this one day and any time you list: nothing guessed, worked out or repeating. cancelled: \
+camp, doctor or seller, another school, his own studies or work, something passed on, or any doubt. List every school \
+date the email writes, also one it leaves open or says in words (tomorrow, this Friday), and name it in the email's words. cancelled: \
 true only when it calls off a school date (then list it, by its plain name, on that day). was: the day a rescheduled \
 date was before (YYYY-MM-DD), if given, else empty.
 
@@ -322,7 +322,7 @@ def output_schema() -> dict:
             "required": ["what", "date", "kind", "time", "rescheduled", "address"],
             "properties": {"what": s, "date": s, "kind": {"type": "string", "enum": list(KINDS)},
                            "time": s, "rescheduled": {"type": "boolean"}, "address": s}}
-    item["properties"].update(dict.fromkeys(("school", "sure", "cancelled"), {"type": "boolean"}), was=s)
+    item["properties"].update(dict.fromkeys(("school", "cancelled"), {"type": "boolean"}), was=s)
     item["required"] = list(item["properties"])
     body = {"type": "object", "additionalProperties": False, "required": ["items"],
             "properties": {"items": {"type": "array", "items": item}}}
@@ -374,7 +374,7 @@ class Found:
     direct: bool = False                  # no tap
     cancelled: bool = False
     change: bool = False                  # to a school date: he's told, or asked
-    was: str = ""                         # the old day the email gives
+    was: str = ""                         # the old day the email gives; "day" when its time isn't sure
     proven: bool = False                  # Gmail proves its sender (school_dates.proof)
 
 
@@ -558,8 +558,7 @@ def parse_items(output: dict | None, today: date, m: Message | None = None) -> l
         school = (sender_of(m.sender) if m else "") or "-" if it.get("school") is True else ""
         moved, was = it.get("rescheduled") is True, str(it.get("was") or "")
         change = bool(m and school) and (off or moved)
-        direct = bool(m and school) and not change and it.get("sure") is True and school_dates.shown(
-            m, what, day, at, today, output["items"])
+        direct = bool(m and school) and not change and school_dates.could(m, what)
         if not what or (not change if off else non_event(what)) or not today <= day <= today + AHEAD:
             continue
         out.append(Found(what, day, it["kind"], moved, at,
@@ -597,8 +596,8 @@ def title(f: Found) -> str:
     return f"{PREFIX[f.kind]}: {f.what}"
 
 
-def text_of(raw: bytes, own: bool = False, lines: bool = False) -> str:
-    """Its first words, for the skip rules; or all, on their lines, for mail_gate.own or, with `lines`, the list rule."""
+def text_of(raw: bytes, own: bool = False) -> str:
+    """Its first words, for the skip rules; or with `own`, all of them, on their lines, for mail_gate.own."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     part = msg.get_body(preferencelist=("plain", "html"))
     if part is None:
@@ -610,13 +609,11 @@ def text_of(raw: bytes, own: bool = False, lines: bool = False) -> str:
     if part.get_content_type() == "text/html":
         i = body.rfind(">") + 1               # after it no tag ends, and looking for one from each "<" is slow
         body = body[:i] + body[i:].replace("<", " ")
-        if own or lines:
-            body = _SPACE.sub(" ", body)
-            body = re.sub(r"(?i)<(br|p|/(p|div|li|tr|h\d))\b[^>]*>", "\n", mail_gate.marked(body) if own else body)
+        if own:
+            body = mail_gate.marked(_SPACE.sub(" ", body))
+            body = re.sub(r"(?i)<(br|p|/(p|div|li|tr|h\d))\b[^>]*>", "\n", body)
         body = html.unescape(_TAG.sub(" ", re.sub(r"(?is)<(script|style).*?(?:</\1[^<>]*>|\Z)", " ", body)))
-    elif lines:                               # a full line goes on in the next
-        body = re.sub(r"(?m)^(.{60,}?)\r?\n(?=[^\s*\u2022-])", r"\1 ", body)
-    return body if own or lines else _SPACE.sub(" ", body).strip()[:MAX_TEXT]
+    return body if own else _SPACE.sub(" ", body).strip()[:MAX_TEXT]
 
 
 def _mailbox_down(e: Exception) -> bool:
@@ -707,8 +704,8 @@ class Mailbox:
         if typ != "OK":
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
-        m.lines = text_of(raw, lines=True)
-        m.own, says = mail_gate.own(text_of(raw, own=True), m.subject)
+        m.lines = text_of(raw, own=True)
+        m.own, says = mail_gate.own(m.lines, m.subject)
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
         m.proven, m.own = school_dates.proof(raw), m.own[:MAX_TEXT]
         return text_of(raw)
@@ -977,7 +974,8 @@ class MailDates:
                  engine_fn: Callable, writes_on: Callable[[], bool], tz: str,
                  budget_ok: Callable[[str], bool] = lambda provider: True, family=None,
                  mailbox: Callable[[str, str], Mailbox] = Mailbox,
-                 sleep=None, monotonic=None, data_dir: str | None = None):
+                 sleep=None, monotonic=None, data_dir: str | None = None,
+                 check_fn: Callable = lambda: None):
         import time
         self.ledger = ledger
         self.google = google
@@ -985,6 +983,7 @@ class MailDates:
         self.address = address
         self.password = password
         self.engine_fn = engine_fn         # () -> the engine to use, or None
+        self.check_fn = check_fn           # () -> the second reader of a school date (school_dates.judged), or None
         self.writes_on = writes_on
         self.tz = tz
         self.budget_ok = budget_ok
@@ -1159,7 +1158,7 @@ class MailDates:
                             break
                         try:
                             why = "" if out.result is not None and out.result.status == "ok" else "failed"
-                            found = [] if why else parse_items(out.result.output, today, m)
+                            found = [] if why else self._checked(m, parse_items(out.result.output, today, m), today, r)
                         except Exception:              # this message's trouble, not the mailbox's
                             why = "failed"
                     if why == "failed":
@@ -1185,9 +1184,9 @@ class MailDates:
         finally:
             box.close()
 
-    def _call(self, engine, user: str, r: Read) -> CallOutcome:
+    def _call(self, engine, user: str, r: Read, system: str = SYSTEM, schema: dict | None = None) -> CallOutcome:
         try:
-            out = call_with_retries(engine, system=SYSTEM, user=user, schema=output_schema(), budget_s=60,
+            out = call_with_retries(engine, system=system, user=user, schema=schema or output_schema(), budget_s=60,
                                     sleep=self.sleep, monotonic=self.monotonic)
         except Exception:
             return CallOutcome()
@@ -1220,6 +1219,23 @@ class MailDates:
             return False, "undated", []
         days, given = mail_gate.ahead(m.lines, m.sent, today)
         return False, "below" * given, days
+
+    def _checked(self, m: Message, found: list[Found], today: date, r: Read) -> list[Found]:
+        """What was found, each school date judged by the second reader. With no answer from it, a card."""
+        out = []
+        for f in found:
+            if f.school and not f.change:
+                engine, got = self.check_fn(), None
+                twice = f.at and sum((o.what, o.day) == (f.what, f.day) for o in found) > 1    # two children's times
+                if engine is not None:
+                    got = self._call(engine, f"What: {_quoted(f.what)}"
+                                     f"{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, "
+                                     f"{f.day.year}\n\n{user_content(m, today)}", r, school_dates.SYSTEM,
+                                     school_dates.schema()).result
+                f = school_dates.judged(m, f, got.output if got is not None and got.status == "ok" else None)
+            if f is not None:
+                out.append(f)
+        return out
 
     def _invites_in(self, box, m: Message, r: Read) -> None:
         """0.28.0: in the worker, an email's invitation updates (imip.py), read only when it carries a calendar part.
@@ -1441,7 +1457,7 @@ class MailDates:
                            " event_id, batch, created_at, sender, place, cal) VALUES(?,?,?,?,?,'found',?,?,?,?,?,?)",
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
-                            FAMILY_CAL if f.direct and f.proven else
+                            FAMILY_CAL if f.school and f.proven else
                             whose(m.sender, m.subject, f.what) or UNCLEAR * self.school.lists(m)))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))

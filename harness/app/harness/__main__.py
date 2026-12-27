@@ -107,6 +107,9 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
     # And for judging mail (mail_judge.py), with a short answer as its limit.
     mail_engine = AnthropicEngine(mail_judge_spec(), lambda: vault.get("anthropic_api_key"), transport,
                                   effort=policy.MEANING_EFFORT)
+    # The second reader of a school date in his mail (school_dates.judged).
+    check_engine = AnthropicEngine(policy.SCHOOL_CHECK, lambda: vault.get("anthropic_api_key"), transport,
+                                   effort=policy.EFFORT["claude"])
     status: dict = {}
     requests: queue.Queue = queue.Queue()
     # owner_user_id is a placeholder until pairing binds the real one.
@@ -209,7 +212,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 ledger, google, executor, address=family_gmail._address,
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: engines.get(policy.engine_for("message")),
-                                writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
+                                check_fn=lambda: check_engine, writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
                                 family=client,
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
                             meaning=judging, meaning_live=live, sync=sync,
