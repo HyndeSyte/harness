@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.37
+## 0.35.38
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
 
 ## 0.35.36
 

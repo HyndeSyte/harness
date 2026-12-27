@@ -169,6 +169,9 @@ export function stops(c: Cand, a: Ask, route = ROUTES[a.seat].route): Stop | nul
   return (a.input * c.price.in + a.output * c.price.out) / 1e6 + searchCost(a.seat, a.needsFacts) > a.usdLeft ? "cost" : null;
 }
 
+// The table's row with nothing else asked: no list is set up.
+export const fromTable = (seat: SeatName, job: ReviewRound, on: string): Choice =>
+  ({ model: MODELS[seat][job].model, effort: MODELS[seat][job].effort, price: tablePrice(MODELS[seat][job].model, on), listed: false, reason: "today's table" });
 export function choose(list: List | null, a: Ask): Choice {
   const row = MODELS[a.seat][a.job], job = jobOf(a.seat, a.job), free = !ROUTES[a.seat].paid;
   const entry = list?.entries.find((e) => e.id === row.model);
