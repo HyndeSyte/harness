@@ -653,6 +653,22 @@ test("reminders: an end his bot didn't take is owed: the tick says it, once, and
   expect([k.run("clear", "remindersset").exitCode, k.run("clear", "reminderssetx").exitCode]).toEqual([2, 2]);
 }, 120_000);
 
+test("reminders: a kill at Home Assistant's half, or while the tick tries his bot again, says neither twice; one Home Assistant refused is tried again", () => {
+  const bot = (w: ReturnType<typeof world>, then: string) => writeFileSync(join(w.d, "opt", "alert.sh"), `#!/bin/bash\n${then}\nprintf 'said\\n' >> "${w.d}/bot"\n`, { mode: 0o755 });
+  for (const kind of ["reminders-stuck", "reminders-off"]) {
+    // Home Assistant took it, and notice.sh was killed before it could write that down.
+    const w = world(), curl = join(w.d, "bin", "curl"), was = readFileSync(curl, "utf8"), ha = (then: string) => writeFileSync(curl, was.replace(/exit 0\n$/, then), { mode: 0o755 });
+    ha("kill -9 $PPID; exit 0\n"); w.run("tell", kind, ""); ha("exit 0\n"); w.run("tick"); w.run("tell", kind, ""); expect([kind, w.lines("bot").length, w.lines("ha")]).toEqual([kind, 1, [`on ${kind}`]]);
+    const r = world(), c = join(r.d, "bin", "curl"); writeFileSync(c, "#!/bin/bash\nexit 22\n", { mode: 0o755 }); r.run("tell", kind, ""); expect(r.lines("ha")).toEqual([]);
+    writeFileSync(c, was.replaceAll(w.d, r.d), { mode: 0o755 }); r.run("tick"); r.run("tick"); expect([kind, r.lines("bot").length, r.lines("ha")]).toEqual([kind, 1, [`on ${kind}`]]);
+    // His bot refuses it, and the kill came before Home Assistant took it: nobody has it, so it goes to Home Assistant again.
+    const n = world(), at = join(n.d, "bin", "curl"), good = readFileSync(at, "utf8"); bot(n, "exit 1"); writeFileSync(at, "#!/bin/bash\nkill -9 $PPID\nexit 1\n", { mode: 0o755 }); n.run("tell", kind, "");
+    writeFileSync(at, good, { mode: 0o755 }); n.run("tick"); expect([kind, n.lines("bot"), n.lines("ha")]).toEqual([kind, [], [`on ${kind}`]]);
+    // His bot refused it at first, then took it from the tick, which was killed there.
+    const b = world(); bot(b, "exit 1"); b.run("tell", kind, ""); bot(b, `printf 'cut\\n' >> "${b.d}/bot"; kill -9 $PPID; exit 0`); b.run("tick"); bot(b, ""); b.run("tick"); b.run("tell", kind, ""); expect([kind, b.lines("bot"), b.lines("ha")]).toEqual([kind, ["cut"], [`on ${kind}`]]);
+  }
+}, 180_000);
+
 test("reminders: one his phone hasn't confirmed goes to both, at night too, each time it is asked; taken if either took it, and nothing of it is kept or logged", () => {
   for (const [bot, ha, code] of [["ok", true, 0], ["none", true, 0], ["ok", false, 0], ["none", false, 5]] as const) {
     const w = world({ bot, ha }); w.env.NOTICE_HOUR = "23"; const r = w.run("tell", "reminder-missed", "for 4:20 PM"); w.run("tick");

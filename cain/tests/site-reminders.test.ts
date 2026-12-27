@@ -449,6 +449,32 @@ test("on: a turn that fails, or doesn't come back, for 10 minutes: he hears, and
   const d = setup("on"); await d.give([ev("a", "19:35", "20:00")]); d.take({ read: { me: iso(d.t.now), family: iso(d.t.now) }, made: iso(d.t.now), events: null } as any); await d.run("14:11"); expect(d.x.him).toEqual(["stuck"]); await d.give([]); await d.tick(); expect(d.x.him).toEqual(["stuck", "end"]);
 });
 
+test("on: restarts inside an outage don't start his ten minutes again; a plain one tells him nothing", async () => {
+  const a = ev("a", "14:45", "15:00"), often = async (s: ReturnType<typeof setup>, to: string, f = async () => {}) => { while (s.t.now < T(to)) { s.restart(); await f(); await s.run(iso(Math.min(s.t.now + 9 * MIN, T(to))).slice(11, 19)); } };
+  // The site away, and each run has his days.
+  const s = setup("on"); await s.give([a]); await s.run("14:06"); s.w.silent = true; await often(s, "14:14", () => s.give([a])); expect(s.x.him).toEqual([]); await often(s, "14:26", () => s.give([a])); expect(s.x.him).toEqual(["stuck"]);
+  s.w.silent = false; s.restart(); await s.give([a]); await s.run("14:36"); expect(s.x.him).toEqual(["stuck", "end"]);
+  // No run lives until his days come.
+  const n = setup("on"); await n.give([]); await n.tick(); await often(n, "14:24"); expect(n.x.him).toEqual([]); await often(n, "14:40"); expect(n.x.him).toEqual(["stuck"]);
+  // A calendar read in part, from before the restart: the site still has all, and that was no good time.
+  const h = setup("on"), part = () => h.give([a], undefined, { me: null }); await h.give([a]); await h.tick(); const at = h.t.now, to = (m: number) => h.run(iso(at + m * MIN).slice(11, 19));
+  await part(); await to(9); h.restart(); await part(); await to(9.5); expect(h.x.him).toEqual([]); await to(12.5); expect(h.x.him).toEqual(["stuck"]);
+  // One came due before the restart, in the outage, and none since.
+  const m = setup("on"), b = [ev("a", "14:38", "15:00")]; await m.give([]); await m.run("14:03"); m.w.silent = true; await m.give(b); await m.run("14:11"); expect(m.x.him).toEqual([]); m.restart(); await m.give(b); await m.run("14:15"); expect(m.x.him).toEqual(["stuck"]);
+  // After a good time in this run, the run before counts no more.
+  const g = setup("on"); await g.give(b); await g.run("14:05"); g.restart(); await g.give(b); await g.run("14:07"); g.w.silent = true; g.w.fires = []; await g.give([...b, ev("c", "15:30", "16:00")]); await g.run("14:16"); expect(g.x.him).toEqual([]); await g.run("14:18"); expect(g.x.him).toEqual(["stuck"]);
+  // Its own error in each run.
+  const e = setup("on"); await e.give([]); await e.tick(); for (const [to, his] of [["14:09", []], ["14:18", ["stuck"]]] as const) { e.restart(); (e.r as any).list = () => new Promise(() => {}); while (e.t.now < T(to)) { e.t.now += TICK_MS; void e.r.tick(); await new Promise((ok) => setTimeout(ok, 0)); } expect(e.x.him).toEqual(his as unknown as string[]); }
+  // A plain restart, with his days after 14 minutes; one after an hour off; a clock that went back; a file that is no time.
+  for (const [off, set, his] of [[2, 0, []], [60, 0, ["stuck", "end"]], [60, -90, []], [2, "zebra", []]] as const) {
+    const p = setup("on"); await p.give([a]); await p.run("14:10"); p.t.now += off * MIN; if (typeof set === "number") p.t.ahead = set * MIN; else writeFileSync(join(p.dir, "reminders-well"), set);
+    p.restart(); const at = p.t.now; await p.run(iso(at + 14 * MIN).slice(11, 19)); await p.give([]); await p.run(iso(at + 16 * MIN).slice(11, 19)); expect([off, set, p.x.him]).toEqual([off, set, his as unknown as string[]]);
+  }
+  // Written each 5 minutes, not each turn. Turned off, it goes: on again days later starts anew. As it ships nothing is written.
+  const o = setup("on"), file = join(o.dir, "reminders-well"); const kept = () => (Number(readFileSync(file, "utf8")) - T("14:00")) / MIN; await o.give([]); await o.tick(); await o.run("14:04"); expect(kept()).toBeLessThan(1); await o.run("14:06"); expect(kept()).toBeGreaterThanOrEqual(5); o.restart("off"); await o.tick(); expect(existsSync(file)).toBe(false);
+  for (const state of ["off", "dry"]) { const q = setup(state); await q.give([]); await q.run("14:20"); expect(readdirSync(q.dir)).toEqual(["reminders-told"]); }
+});
+
 test("an alert that takes long, or throws, holds up nothing else", async () => {
   const s = setup("on"); s.x.stall = true; await s.give([ev("a", "14:35", "15:00")]); await s.run("14:10"); expect([s.w.fires, s.x.calls]).toEqual([["14:05 at 14:05"], 1]);
   const b = setup("on"); b.x.broken = true; await b.give([ev("a", "14:35", "15:00")]); await b.run("14:10"); expect([b.w.fires, b.health]).toEqual([["14:05 at 14:05"], [OWN_LINE("his alerts"), MUTE_LINE]]);
