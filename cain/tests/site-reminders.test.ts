@@ -39,6 +39,8 @@ function setup(state: string | null = "dry", holds = true) {
   };
   const logs: string[] = [], health: string[] = [];
   const fetch = async (url: string, init: { method: string; redirect: string; headers: Record<string, string>; body: string }) => {
+    // What his phone showed (reminders-shown.test.ts).
+    if (init.method === "GET") return Response.json({ v: 1, now: t.now, open: [], ended: 0 });
     const h = init.headers; await null; w.asked++;
     expect([init.method, url, init.redirect, h["x-surface-publisher"], h["CF-Access-Client-Id"], h["CF-Access-Client-Secret"]]).toEqual(["PUT", "https://ingest.example.com/calendar/moments", "manual", "fake-publisher", "fake-id", "fake-secret"]);
     const b = JSON.parse(init.body);
@@ -55,6 +57,7 @@ function setup(state: string | null = "dry", holds = true) {
   };
   const make = () => new Reminders({ host: "ingest.example.com", dir, now: () => t.now + t.ahead, steady: () => t.now - T("14:00") + 777.25, fetch: fetch as unknown as typeof globalThis.fetch, state: () => w.state === "on" ? "on" : reminderState(w.state === null ? null : { site_reminders: w.state }), log: (l) => void logs.push(l), health: (x) => { if (w.deaf) throw new Error("deaf"); health.push(x); if (w.torn) throw new Error("torn"); },
     alert,
+    missed: async () => true,
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
   let r = make();
   // His days come each 15 minutes; fed: false: none do.
@@ -380,8 +383,8 @@ test("on, and his list isn't taken for 10 minutes: Cain hears, and he does once 
   const e = setup("on"); await e.give([ev("a", "14:06", "14:07", { a: 4 })]); e.w.silent = true; await e.give([ev("a", "14:06", "14:07", { a: 4 })]); await e.run("14:08"); await e.give([]); await e.run("14:12"); expect(e.x.him).toEqual(["stuck"]);
 });
 
-test("an alert that notice.sh didn't take is tried again within minutes, then each hour until it does, an end too; taken, it isn't said again; at a start with none standing, one call", async () => {
-  const s = setup("on"); await s.give([]); await s.run("14:30"); expect(s.x.calls).toBe(1);
+test("an alert that notice.sh didn't take is tried again within minutes, then each hour until it does, an end too; taken, it isn't said again; at a start with none standing, one call and one more when the site has answered", async () => {
+  const s = setup("on"); await s.give([]); await s.run("14:30"); expect(s.x.calls).toBe(2);
   s.restart("off"); s.w.silent = true; s.x.lose = 1; await s.run("14:32"); s.x.lose = 3; await s.run("14:36"); expect(s.x.him).toEqual([]); await s.run("14:41"); expect(s.x.him).toEqual(["off"]);
   const { calls } = s.x; await s.run("16:00", MIN); expect(s.x.calls).toBe(calls);
   const lines = s.health.length; s.w.silent = false; s.x.lose = 9; await s.run("19:00", MIN); expect([s.x.him, s.x.calls - calls, s.health.slice(lines)]).toEqual([["off"], 8, [STEP_LINE, MUTE_LINE]]); await s.run("22:00", MIN); expect(s.x.him).toEqual(["off", "end"]);
@@ -390,7 +393,7 @@ test("an alert that notice.sh didn't take is tried again within minutes, then ea
 
 test("the switch is changed while notice.sh is at work: it is asked anew", async () => {
   const s = setup("on"), asked: string[] = []; let done = (_: boolean) => {}; s.x.stall = true; (s.r as any).d.alert = (what: string, state: State) => { asked.push(`${what} ${state}`); return new Promise<boolean>((ok) => { done = ok; }); };
-  await s.give([]); s.w.state = "dry"; await s.tick(); done(true); await s.run("14:01"); expect(asked).toEqual([" on", " dry"]);
+  await s.give([]); s.w.state = "dry"; await s.tick(); done(true); await s.run("14:01"); expect(asked).toEqual(["null on", " dry"]);
 });
 
 test("notice.sh gets one call; none when nothing stands and nothing should", async () => {

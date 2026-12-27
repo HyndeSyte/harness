@@ -394,6 +394,7 @@ const siteSigner = (): Signer | null => {
 const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
 const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
   alert: handTo(notice),
+  missed: (words) => notice("tell", "reminder-missed", words),
   log: (line) => console.log(line), health: (line) => link.relayLine(line) });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),

@@ -13,7 +13,9 @@
 // last said of the switch, kept by moments.ts's LinkStep, which every list goes through. No word: no list went
 // from here, or the word is lost with its folder, so an off asks the site all the same.
 // One clock says how long something has been wrong, whatever the reason: after LATE_MS Cain gets a line.
-// He himself has two alerts (notice.sh): off isn't off yet, and his reminders can't be relied on (heed).
+// He himself has two alerts (notice.sh): off isn't off yet, and his reminders can't be relied on (heed). And one his phone
+// hasn't confirmed is told him by itself (shown.ts), while the site may have on.
+// One more file is in the folder only once on was: reminders-ended (shown.ts).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
@@ -23,6 +25,8 @@ import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, M
 import { type SignedMoments, siteNow, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import type { Signer } from "./calendar";
+import { closes, START_MAX_MIN } from "../surface/shared/moments";
+import { Shown, SILENT_MS } from "./shown";
 import type { Tokens } from "./site";
 
 // Of the App's options as read; null: his choice isn't known. Options without this one say off. `on` comes with the
@@ -53,6 +57,7 @@ export interface RemindersDeps {
   // What of his should stand in notice.sh: off isn't off yet, on can't work, or none (""). null: not known yet. True once
   // notice.sh has taken it; it says nothing twice.
   alert: (what: Said | null, state: State | null) => Promise<boolean>;
+  missed: (words: string) => Promise<boolean>;     // one his phone hasn't confirmed (shown.ts), by notice.sh: true once his phone or his bot took it
 }
 type Said = "off" | "stuck" | "";
 // `alert` by notice.sh, one call, which settles what stands. It isn't started for nothing.
@@ -104,6 +109,8 @@ export class Reminders {
   private tells = 0;                               // how often this one was tried
   private next = 0;                                // when it is again
   private slips = 0;                               // how often in a row notice.sh failed
+  private shown: Shown;
+  private dim = false;                             // the site hasn't said for SILENT_MS what his phone showed, and one of his came due
   private done: number;                            // when a turn last came back without an error
   private telling: Promise<void> | null = null;
   private skew = false;                            // the Pi's clock is off
@@ -117,7 +124,13 @@ export class Reminders {
   private misses = 0;
   private busy: Promise<void> | null = null;
   private file: string;
-  constructor(private d: RemindersDeps) { this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told"); }
+  constructor(private d: RemindersDeps) {
+    this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
+    const ended = join(d.dir, "reminders-ended");
+    this.shown = new Shown({ host: d.host, steady: d.steady, fetch: d.fetch, tokens: d.tokens, say: (at, end) => this.words(at, end), tell: d.missed,
+      line: (l) => { this.log(l); this.push("shown", l); }, wrong: (part, now) => this.is(part, now, OWN_LINE(part)),
+      count: { read: () => { try { return Number(readFileSync(ended, "utf8")) || 0; } catch { return 0; } }, write: (n) => writeSynced(ended, `${n}`) } });
+  }
   private log(line: string) { this.d.log(`[cain] link: reminders: ${line}`); }
 
   // The days the calendar's own upload took; never throws. Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
@@ -138,11 +151,13 @@ export class Reminders {
     if (!read) this.partial = true;                // days it can't work out are as good as none
     void this.tick();
   }
-  idle = async () => { await this.busy; await this.telling; };
+  idle = async () => { await this.busy; await this.shown.idle(); await this.telling; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
   tick(): Promise<void> {
     if (this.stopped()) this.hand("stuck");
     this.busy ??= this.turn().then(() => { this.is("turn", false); this.done = this.d.steady(); }, () => this.is("turn", true, OWN_LINE("turn"))).finally(() => { this.tell(); this.busy = null; });
+    // Not once the site has said off or dry, by the word on disk too: then none of his goes.
+    this.shown.tick(["on", "?"].includes(this.run?.known.word ?? ""));
     return this.busy;
   }
   private async turn(): Promise<void> {
@@ -168,7 +183,7 @@ export class Reminders {
     const down = t - (this.since ?? t), long = down >= LATE_MS || his === NO_DAYS;
     // The list the site has may be an old one: he hears of that once a reminder of his came due meanwhile.
     this.missed = !!why && (this.missed || this.due.some(({ at }) => at * MIN > now - down && at * MIN <= now));
-    if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && why), long && (!!his || this.missed));
+    if (this.run && (this.choice || (on && long))) this.heed(this.choice ?? "on", this.run, settled && !(on && (why || !this.shown.hears())), long && (!!his || this.missed));
     if (why ? long : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     // While his choice isn't known these stand as they were.
     if (state) {
@@ -181,16 +196,36 @@ export class Reminders {
   private part(name: string, f: () => void): boolean {
     try { f(); this.is(name, false); return true; } catch { this.is(name, true, OWN_LINE(name)); return false; }
   }
+  // What his phone showed isn't known, and a reminder of his came due meanwhile. It stands until the site says it again.
+  private dark(): boolean {
+    const ms = this.shown.silent();
+    if (ms < SILENT_MS) return (this.dim = false);
+    let now = 0; try { now = this.time(this.run?.heard ?? null); } catch { return this.dim; } // tick throws nothing; a turn that does is stopped's
+    return (this.dim ||= this.due.some(({ at }) => at * MIN > now - ms && at * MIN <= now));
+  }
+  // Where he looks for one that his phone hasn't confirmed: by its event's start, as these days have it. The site's own end
+  // isn't that for one at the start itself, or over a day ahead. Not in these days: by the reminder's minute.
+  private words(at: number, end: number): string {
+    if (!this.minutes) return "";                  // no days, so no time zone
+    const say = (m: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: this.tz, ...o }).format(m * MIN).replace(/\s/g, " ");
+    const day = (m: number) => say(m, { weekday: "long", month: "long", day: "numeric" }), today = day(minuteOf(this.time(this.run?.heard ?? null)));
+    const when = (m: number) => `${say(m, { hour: "numeric", minute: "2-digit" })}${day(m) === today ? "" : ` on ${day(m)}`}`;
+    const of = this.due.filter((d) => d.at === at && closes([at, Math.min(d.end, at + START_MAX_MIN)]) === end).map((d) => d.start);
+    return of.length ? `for ${[...new Set(of)].map(when).join(" and ")}` : `from ${when(at)} on`;
+  }
   private on = () => (this.choice ? this.choice === "on" : this.perhaps());
-  // No turn came back without an error for as long: nothing goes, and nothing below can say so.
-  private stopped = () => this.d.steady() - this.done >= LATE_MS && this.on();
+  // No turn came back without an error for as long: nothing goes, and nothing below can say so. Or nobody can say if one was shown.
+  private stopped = () => (this.d.steady() - this.done >= LATE_MS || this.dark()) && this.on();
   // A line for Cain each time something begins to be wrong, and of some when it ends.
   private is(what: string, now: boolean, begins = "", ends = ""): void {
     if (now === this.wrong.has(what)) return;
     if (now) this.wrong.add(what); else this.wrong.delete(what);
     const line = now ? begins : ends;
     if (!line) return;
-    this.log(line.replace(` ${LOG}`, "")); this.lines.push([what, line]);
+    this.log(line.replace(` ${LOG}`, "")); this.push(what, line);
+  }
+  private push(what: string, line: string): void {
+    this.lines.push([what, line]);
     if (this.lines.length <= LINES_MAX) return;
     // The oldest goes but the first, which may have reached Cain and thrown after. One that has an end goes with it, or not
     // at all: he never hears of an end alone, nor waits for one. None such: the lines are out of order. Then the third goes,
@@ -209,6 +244,7 @@ export class Reminders {
   // 2, 4 minutes and so on, then each hour until it does, an end like a raise.
   // "stuck" is the one alert that his reminders can't be relied on, whatever the reason: wrong for LATE_MS, or, with a word
   // that can't be kept, so that nothing goes, as soon as an off is. Either stands until the site has the switch. "off" only by a word that can be read.
+  // With on it doesn't end before the site has said in this run what his phone showed: a restart alone is no all-clear.
   private by: State | null = null;                 // the switch it was asked with: at another it is asked anew
   private heed(state: State, step: LinkStep, well: boolean, stuck: boolean): void {
     const { known, kept } = step, t = this.d.steady(), late = step.unheard(t);

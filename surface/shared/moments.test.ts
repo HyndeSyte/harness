@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
+import { isUnconfirmed } from "./moments";
 import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, remindOf, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
@@ -615,4 +616,11 @@ describe("no answer, and a site that holds nothing", () => {
       s.now = (m + 120) * MIN; send(); expect(h.heard!.fired).toEqual([]);
     }
   });
+});
+
+test("the site's answer on what no phone has confirmed: every field right, or it is none", () => {
+  const row = { at: m, end: m + 30, from: m + 1 }, good = { v: 1, now: NOW, open: [row, { ...row, end: m + 1, from: m }], ended: 0 };
+  for (const d of [good, { ...good, open: [], ended: 3 }]) expect(isUnconfirmed(d)).toBe(true);
+  for (const d of [null, [], {}, { ...good, v: 2 }, { ...good, now: "1" }, { ...good, now: 0 }, { ...good, ended: -1 }, { ...good, ended: undefined }, { ...good, open: null }, { ...good, open: [null] },
+    ...[{ at: 0 }, { end: m }, { end: m + 0.5 }, { from: m - 1 }, { from: undefined }].map((x) => ({ ...good, open: [row, { ...row, ...x }] }))]) expect([d, isUnconfirmed(d)]).toEqual([d, false]);
 });
