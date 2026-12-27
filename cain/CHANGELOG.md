@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.34
+
+- **The connection to more model families is built, and nothing uses it yet**: Kimi, GLM, Grok, Nemotron and DeepSeek through OpenRouter. It takes text labelled public only, and only hosts that keep nothing and train on nothing. There is no key option yet, so nothing changes.
+
 ## 0.35.33
 
 - **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.

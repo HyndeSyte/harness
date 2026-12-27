@@ -3652,7 +3652,7 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
 def test_cain_review_keys_never_reach_logs_or_cain():
     import json
     for name in ("main.ts", "runner.ts", "cli.ts", "seats/common.ts", "seats/gemini.ts",
-                 "seats/perplexity.ts", "seats/claude.ts"):
+                 "seats/perplexity.ts", "seats/claude.ts", "seats/router.ts"):
         src = (CAIN / "rootfs/opt/cain/review" / name).read_text(encoding="utf-8")
         for line in src.splitlines():
             if "console.log" in line or "log(" in line:
