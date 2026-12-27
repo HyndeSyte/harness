@@ -131,7 +131,7 @@ describe("Claude Code's auto mode setup offer is off (Nov 16)", () => {
     const session = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/session.sh"), "utf8");
     const off = session.indexOf("export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false");
     expect(off).toBeGreaterThan(-1);
-    expect(off).toBeLessThan(session.indexOf("claude \"${sid[@]}\" --permission-mode"));   // both ways, before it starts
+    expect(off).toBeLessThan(session.indexOf("claude \"${sid[@]}\" --effort high --permission-mode"));   // both ways, before it starts
   });
   test("the new way and the old", () => {
     const legacy = JSON.parse(readFileSync(join(import.meta.dir, "../rootfs/opt/cain/legacy/settings.json"), "utf8"));
@@ -229,4 +229,15 @@ describe("his MCP allowlist lets every claude.ai connector load (0.13.3)", () =>
     // Containing mcp and hooks is enough; more locked surfaces are fine.
     expect(mcpAllowlistProblems({ ...settings, strictPluginOnlyCustomization: ["mcp", "hooks", "skills"] })).toEqual([]);
   });
+});
+
+// Cain 0.35.33: how he runs is written down. His settings file stays as it was: it needs a check only a signed-in account can run.
+test("his effort and history size are pinned, not his model; his helpers' model is a default, never forced", () => {
+  for (const k of ["effortLevel", "autoCompactWindow", "model"]) expect(settings[k]).toBeUndefined();   // his session script sets the first two
+  const session = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/session.sh"), "utf8");
+  expect(session).toMatch(/^export CLAUDE_CODE_SUBAGENT_MODEL=sonnet$/m);
+  expect(session).toMatch(/^export CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000$/m);
+  expect(session).toMatch(/^claude .*--effort high /m);
+  // These would beat a helper's own model or effort.
+  for (const v of ["CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL", "ANTHROPIC_MODEL"]) expect(session).not.toContain(v);
 });

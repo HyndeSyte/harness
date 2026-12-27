@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.33
+## 0.35.34
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.33
+
+- **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
+- **Gemini sits out later rounds unless OpenAI is down.** Then it answers as an independent reviewer; Claude stands in only if Gemini fails too. A decision that is costly to undo still needs both.
+- **Each review's record says which model and effort every reviewer it called was set to**, failed ones too.
+- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His own model still follows your account's default. His helpers use Sonnet unless he names another model.
 
 ## 0.35.32
 
