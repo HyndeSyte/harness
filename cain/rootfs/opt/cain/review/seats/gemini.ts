@@ -4,11 +4,13 @@
 // Request shape read 2026-11-08 at aistudio.google.com/docs/structured-output
 // (REST: generationConfig.responseFormat.text {mimeType, schema}; the SDK name
 // responseJsonSchema is the same setting). GEMINI_SCHEMA_FIELD switches between them.
+// thinkingConfig.thinkingLevel (LOW, MEDIUM, HIGH): ai.google.dev/api/generate-content, read 2026-12-27.
 import { ANSWER_SCHEMA, SeatError, prompt, tokenCost, validateAnswer } from "../core.ts";
+import { pick } from "../models.ts";
 import { modelLabel, postJson, type Fetch, type SeatFn } from "./common.ts";
 
 export type GeminiOptions = {
-  key: string; base?: string; model?: string; bigModel?: string;
+  key: string; base?: string;
   schemaField?: "responseFormat" | "responseJsonSchema"; fetch?: Fetch;
 };
 
@@ -17,9 +19,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
   const fetcher = o.fetch ?? fetch;
   return async (input) => {
     const b = input.brief;
-    // High-stakes reviews get the flagship; everything else the Flash model.
-    const model = input.selftest ? (o.model ?? "gemini-3.8-flash")
-      : b.consequential ? (o.bigModel ?? "gemini-4-argon") : (o.model ?? "gemini-3.8-flash");
+    const { model, effort } = pick("gemini", b, input.selftest);
     const p = prompt(b, input.role);
     const schema = o.schemaField === "responseJsonSchema"
       ? { responseMimeType: "application/json", responseJsonSchema: ANSWER_SCHEMA }
@@ -27,7 +27,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const body: any = {
       systemInstruction: { parts: [{ text: p.system }] },
       contents: [{ role: "user", parts: [{ text: p.user }] }],
-      generationConfig: { maxOutputTokens: input.maxOutputTokens, ...schema },
+      generationConfig: { maxOutputTokens: input.maxOutputTokens, ...(effort ? { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } : {}), ...schema },
     };
     if (b.needs_facts && !input.selftest) body.tools = [{ googleSearch: {} }];
     const j = await postJson(fetcher, `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -39,12 +39,13 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const input_t = Number(u.promptTokenCount ?? 0) + Number(u.toolUsePromptTokenCount ?? 0);
     const output_t = Number(u.candidatesTokenCount ?? 0) + Number(u.thoughtsTokenCount ?? 0);
     const cost = tokenCost(model, input.day, input_t, output_t);
-    if (cand?.finishReason === "MAX_TOKENS") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost);
-    if (!text.trim()) throw new SeatError("bad_output", `an empty answer (${String(cand?.finishReason ?? "no reason given").slice(0, 40)})`, cost);
+    const label = modelLabel(model, j?.modelVersion);
+    if (cand?.finishReason === "MAX_TOKENS") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label);
+    if (!text.trim()) throw new SeatError("bad_output", `an empty answer (${String(cand?.finishReason ?? "no reason given").slice(0, 40)})`, cost, label);
     const v = validateAnswer(text);
-    if (!v.answer) throw new SeatError("bad_output", v.error!, cost);
+    if (!v.answer) throw new SeatError("bad_output", v.error!, cost, label);
     const searches = (cand?.groundingMetadata?.webSearchQueries ?? []).length;
-    return { ...v.answer, model: modelLabel(model, j?.modelVersion), cost_usd: cost,
+    return { ...v.answer, model: label, cost_usd: cost,
       tokens: { input: input_t, output: output_t }, searches };
   };
 }

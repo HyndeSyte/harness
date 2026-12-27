@@ -15,6 +15,7 @@ import {
   FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
+import { pick } from "./models.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
@@ -41,7 +42,6 @@ export type RunnerConfig = {
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
-  models: { gemini: string; geminiBig: string; perplexity: string; claude: string };
   hourlyS: number; tz: string;
   // Cain 0.16.0: the review-round cap and the usage guard's reserve floor (the App's options, root's),
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
@@ -90,7 +90,6 @@ export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: GEMINI_OUT, perplexity: 4_000, claude: 16_000 },
-  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5" },
   hourlyS: 3_600, tz: "America/New_York",
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };
@@ -227,17 +226,13 @@ export class Runner {
     if (!this.fnFor(seat)) return { kind: "unconfigured", detail: `no ${LABEL[seat]} key in the add-on's options` };
     return this.deps.unavailable?.(seat) ?? null;
   }
-  private estModel(seat: SeatName, b: Outbound): string {
-    const m = this.cfg.models;
-    return seat === "gemini" ? (b.consequential ? m.geminiBig : m.gemini) : seat === "perplexity" ? m.perplexity : m.claude;
-  }
   // Monthly caps per seat, and the per-review limit, checked before every call.
   capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat)): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : maxOut, this.day());
+    const est = estimate(seat, pick(seat, b, selftest).model, b, selftest ? 2_048 : maxOut, this.day());
     const cap = this.cfg.caps[seat];
     if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
     if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
@@ -370,7 +365,7 @@ export class Runner {
         if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
       }
     }
-    const r = newReview(b, this.now());
+    const r = newReview(b, this.now(), undefined, a.kind);
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
       ...(a.granted.length ? { granted: a.granted.map((g) => ({ rounds: g.rounds, at: g.at })), base_cap: this.roundCap } : {}) });
     // Cain 0.30.4: the one place a fix-only round's earlier findings are assembled for sending. They are
@@ -837,6 +832,8 @@ export class Runner {
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     s.started_at = this.now().toISOString();
     s.attempts++;
+    const use = pick(s.seat, out);
+    s.model = use.model; s.effort = use.effort;          // kept on a failure too; an answer names the one that answered
     const prev = s.state;
     s.state = "running";
     saveReview(this.cfg.queueDir, r);
@@ -872,6 +869,7 @@ export class Runner {
       if (err.cost_usd) { const c = this.addSpend(s.seat, err.cost_usd, 0); s.cost_usd += c; r.cost_usd += c; }
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
+      if (err.model) s.model = err.model;
       s.state = prev;
       const took = tried(`${err.kind}: ${err.message}`);
       if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;
@@ -896,7 +894,15 @@ export class Runner {
     if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
-  // A stand-in only when a seat is down, once per seat, and only from Claude.
+  // Cain 0.35.33: a fix-only round whose brief names no seats leaves Gemini out (models.ts); when OpenAI is down, for
+  // any reason, Gemini answers as itself, so it still counts as independent, instead of a second Claude. If Gemini is
+  // down too, Claude stands in for it as for any seat.
+  private geminiSteps(r: Review): boolean {
+    return !r.brief?.seats && pick("gemini", { consequential: r.consequential, round_kind: r.round_kind }).runs === "stand-in"
+      && (r.seats.some((s) => s.seat === "gemini") || !this.unavailable("gemini"));
+  }
+
+  // A stand-in only when a seat is down, once per seat, and only from Claude (but see geminiSteps).
   substitute(r: Review) {
     // A cut check is never Claude's: when OpenAI is down, Gemini answers it instead, once; otherwise it ends without a pass.
     if (r.cut) {
@@ -911,6 +917,13 @@ export class Runner {
     for (const s of [...r.seats]) {
       if (s.seat === "claude" || !(s.state === "failed" || s.state === "blocked")) continue;
       if (r.seats.some((x) => x.stands_in_for === s.seat)) continue;
+      if (s.seat === "openai" && this.geminiSteps(r)) {
+        if (r.seats.some((x) => x.seat === "gemini")) continue;
+        if (s.state === "failed") s.state = "substituted";
+        r.seats.push(seatRun("gemini", "reviewer"));
+        this.log(`review ${shownId(r)}: OpenAI is down (${s.error?.kind}); Gemini answers this fix-only round`);
+        continue;
+      }
       if (this.unavailable("claude")) continue;
       if (s.state === "failed") s.state = "substituted";
       r.seats.push(seatRun("claude", s.seat === "perplexity" ? "facts-stand-in" : "stand-in", s.seat));

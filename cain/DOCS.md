@@ -586,6 +586,27 @@ updates are shorter than 5 minutes and say nothing.
 
 A seat with no key or sign-in is simply off; Cain is told once, with the fix.
 
+### Which model reads what (since 0.35.33)
+
+One table, `review/models.ts`, says which model each reviewer uses in each kind of round, how hard it thinks and
+whether it runs. Nothing else in the review service names a model.
+
+| Reviewer | First round | Later, fix-only rounds | Cut check | Costly to undo |
+| --- | --- | --- | --- | --- |
+| OpenAI (the model your ChatGPT plan picks) | high effort | medium | medium | high |
+| Claude (Opus) | high | medium | never | high |
+| Gemini | low, the Flash model | only when OpenAI is down | only when OpenAI is down | the big model |
+| Perplexity | only when facts are needed | the same | never | the same |
+
+When OpenAI is down in a later round, Gemini answers instead and counts as an independent reviewer; Claude
+stands in only if Gemini is down too. A decision that is costly to undo still needs OpenAI and Gemini both, in every
+round. A brief that names its reviewers keeps them. OpenAI's model isn't set here, only its
+effort. Each review's record says which model and effort every
+reviewer it called was set to, a failed one too.
+
+Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
+Sonnet unless he, or the helper's own file, names another model.
+
 ### The privacy backstop (since 0.18.1)
 
 Before anything goes to a seat, the review runner checks it in code and fails closed. Over the
