@@ -1,4 +1,4 @@
-// Cain 0.35.34: the model picker (review/picker.ts).
+// Cain 0.35.36: the model picker (review/picker.ts).
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

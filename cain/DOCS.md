@@ -608,8 +608,8 @@ round. A brief that names its reviewers keeps them. OpenAI's model isn't set her
 effort. Each review's record says which model and effort every
 reviewer it called was set to, a failed one too.
 
-**The picker (since 0.35.34).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
-we know, and for each review job the approved ones in order, the leader first. In 0.35.34 nothing calls it yet, and the
+**The picker (since 0.35.36).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
+we know, and for each review job the approved ones in order, the leader first. In 0.35.36 nothing calls it yet, and the
 table above answers every review. Each reviewer takes its own vendor's models in that order. A model we aren't connected to can be in the list, but never in an order. What text a connection may take, the
 spending limits, the connections and who must answer are set in the code, and an entry that tries to change them is dropped
 and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
