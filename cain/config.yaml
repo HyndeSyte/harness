@@ -94,7 +94,7 @@ timeout: 30
 # Read only by the feed (root), through one descriptor, from this file root's 0600; handed to each upload on
 # its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
 # site_reminders: reminders on his phone (DOCS.md, "Reminders on your phone"): "off" or "dry" (counted, none sent).
-# "on" isn't offered yet: it comes with the check that a phone showed one.
+# It counts from the App's next start: only then is the options file written.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
 options:

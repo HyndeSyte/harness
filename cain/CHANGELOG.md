@@ -3,9 +3,9 @@
 ## 0.35.30
 
 - **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.
-- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are the minutes your own calendar would remind you at, counted back from when you leave if there is a drive.
+- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are your own calendar's, counted back from when you leave if there is a drive.
 - **The App's log says how many would have gone each day**, counted since the App last started.
-- Turning them on comes later, with a check that your phone showed each one.
+- Your choice counts once the App has restarted; Home Assistant asks for that when you save. Turning them on comes later.
 
 ## 0.35.29
 

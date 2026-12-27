@@ -4,23 +4,29 @@
 // the Pi's own.
 //
 // The switch is the App's site_reminders option: off (as it ships) or dry (the site gets the minutes and sends no
-// reminder; here they are counted). `on` isn't there yet, nor what only it needs. A change of the option restarts the App, so one word is on disk, what the site last said of the switch
-// (reminders-told), kept by moments.ts's LinkStep, which every list goes through. No minute is, nor in the log.
+// reminder; here they are counted). `on` isn't there yet, nor what only it needs. A choice counts from the App's next
+// start: only then does Home Assistant write the options file. While that can't be read the switch is neither, and
+// nothing goes. One word is on disk (reminders-told), what the site last said of the switch, kept by moments.ts's
+// LinkStep, which every list goes through. No minute is, nor in the log.
+// One clock says how long what should have gone hasn't, whatever the reason: after LATE_MS Cain gets a line.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isPlainObject } from "../surface/shared/canonical";
 import type { DayEvent, DaysAhead } from "../surface/shared/calendar";
 import { type Due, dueOf } from "../surface/shared/due";
-import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf, type SignedMoments, siteNow, skewed, type State, stuck } from "../surface/shared/moments";
+import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, MOMENTS_PATH, momentsBytes, momentsOf } from "../surface/shared/moments";
+import { type SignedMoments, siteNow, skewed, type State, stuck, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import type { Signer } from "./calendar";
 import type { Tokens } from "./site";
 
-export const reminderState = (v: unknown): State => (v === "dry" ? v : "off");
+// Of the App's options as read; null: they couldn't be. Options without this one, or with a word it doesn't have, say off.
+export const reminderState = (options: unknown): State | null => (!isPlainObject(options) ? null : options.site_reminders === "dry" ? "dry" : "off");
 export const TICK_MS = 5_000;
 const MIN = 60_000, WAIT_MS = 15_000, RETRY_MS = 15_000, RETRY_MAX_MS = 5 * MIN;
-const ANEW_MAX = 4; // lists in one turn, each made anew after the site said the last was for another store or not newer
-// How long a run goes with no reminder settings before Cain hears: twice as long as the calendar App takes to send its days.
-export const NONE_MS = 30 * MIN;
+const ANEW_MAX = 4; // lists in one turn
+export const NONE_MS = 30 * MIN; // with no reminder settings: twice as long as the calendar App takes to send its days
+export const LATE_MS = 10 * MIN;
 
 export interface RemindersDeps {
   host: string;
@@ -30,17 +36,17 @@ export interface RemindersDeps {
   fetch: typeof fetch;
   tokens: () => Tokens | null;
   signer: () => Signer | null;
-  state: () => State;
+  state: () => State | null;                       // null: not known yet, asked again each turn; once known it stays
   log: (line: string) => void;
-  health: (line: string) => void;                  // a line for Cain, once each time it begins
+  health: (line: string) => void;                  // a line for Cain; one that throws is said again
 }
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.';
-export const refusedLine = (why: string) => `His site refuses the list of when his reminders are due (${why}), so what changes at home doesn't reach it. The link tries again. ${LOG}`;
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
+export const NO_OPTIONS = "the App's options can't be read, so his choice isn't known";
+export const NO_WORD = "the word in the App's folder can't be read or written";
+export const lateLine = (why: string) => `His reminders and his site haven't been in step for 10 minutes (${why}). The site goes on by what it has, and the link keeps trying. ${LOG}`;
+export const STEP_LINE = "His reminders and his site are in step again.";
 export const CLOCK_LINE = `Home's clock is over 2 minutes off the site's. His reminders go by the site's, so none is lost, but what else goes by the clock at home is off too. ${LOG}`;
-export const unheardLine = (says: string) => `His reminders switch: ${says}. The site hasn't said so in 2 minutes, and goes on as it was. The link keeps trying. ${LOG}`;
-export const HEARD_LINE = "His reminders switch: nothing is open with his site any more.";
-export const UNKEPT_LINE = `The App can't read or write its one word on his reminders in its folder, so only off goes to his site. ${LOG}`;
 export const MINUTES_LINE = `His calendar came without his reminder settings. Each reminder keeps the minutes last read; a new event has none until they are read again. ${LOG}`;
 export const NONE_LINE = `No calendar with his reminder settings has come in the half hour since the App started, so none of his reminders is known here. ${LOG}`;
 export const OWN_LINE = (part: string) => `An error in the App's own code for his reminders (${part}). Its other parts go on. ${LOG}`;
@@ -52,136 +58,133 @@ export class Reminders {
   private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read in this run
   private lacks = false;                           // the days came without them
   private run: LinkStep | null = null;
-  private unsaid = false;                          // Cain was told the site hasn't said the switch
-  private bare = false;                            // no settings since the start, and Cain was told
   private fresh = true;                            // a list is to go: new days, or none sent yet
   private tried = 0;                               // when the last one went, by the steady clock
   private fails = 0;                               // tries since the site last took one
-  private absent = false;                          // off, and that site has no reminders to end
+  private why: string | null = null;               // why the last wasn't taken
   private refused = false;                         // for what it is: another at once would be refused too
-  private off = false;                             // the Pi's clock is off, and Cain was told
-  private unkept = false;                          // the word can't be read or written, and Cain was told
+  private since: number | null = null;             // the one clock: since when what should be there isn't
+  private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
-  private over = new Set<number>();                // in a dry run: the minutes counted, or from before it
+  private over = new Set<string>();                // in a dry run: the pairs counted, or from before it
   private count = 0;
   private day = "";
-  private said = new Set<string>();
-  private threw = new Set<string>();
+  private open = new Map<string, boolean>();       // what is wrong now; true once Cain was told
   private busy: Promise<void> | null = null;
   constructor(private d: RemindersDeps) { this.began = d.steady(); }
   private log(line: string) { this.d.log(`[cain] link: reminders: ${line}`); }
 
-  // The days the calendar's own upload took, by the same call; never throws.
-  // Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
+  // The days the calendar's own upload took; never throws. Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
   take(days: DaysAhead): void {
-    try {
-      const { minutes, lacks } = this, on = this.d.state() !== "off";
-      this.lacks = days.read.alerts == null;
-      if (!this.lacks) this.minutes = new Map(days.events.map((e) => [e.k, e.a]));
-      else if (!minutes) return;
-      this.tz = days.tz;
-      this.due = dueOf(this.lacks ? days.events.map((e) => ({ ...e, a: minutes!.get(e.k) })) : days.events);
-      if (on) this.fresh = true;
-      if (on && this.lacks && !lacks) this.d.health(MINUTES_LINE);
-    } catch { this.own("the days"); }
+    this.part("the days", () => {
+      const lacks = days.read.alerts == null, minutes = lacks ? this.minutes : new Map(days.events.map((e) => [e.k, e.a]));
+      if (!minutes) return;
+      this.due = dueOf(lacks ? days.events.map((e) => ({ ...e, a: minutes.get(e.k) })) : days.events);
+      Object.assign(this, { minutes, lacks, tz: days.tz });
+      if (this.d.state() !== "off") this.fresh = true;
+    });
     void this.tick();
   }
   idle = async () => { await this.busy; };
   // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
   tick(): Promise<void> {
-    this.busy ??= this.turn().catch(() => this.own("turn")).finally(() => { this.busy = null; });
+    this.busy ??= this.turn().then(() => { this.open.delete("turn"); }, () => this.own("turn")).finally(() => { this.busy = null; });
     return this.busy;
   }
   private async turn(): Promise<void> {
-    const state = this.d.state(), t = this.d.steady();
-    this.step.turn(state, t);                      // a file that can be read again is read
-    // Each on its own: none that throws stops another.
-    const part = async (name: string, f: () => unknown) => { try { await f(); } catch { this.own(name); } };
-    await part("the day's count", () => this.daily(state));
-    await part("the list", () => this.list(state));
-    if (this.step.kept === this.unkept) { this.unkept = !this.step.kept; if (this.unkept) this.d.health(UNKEPT_LINE); }
-    if (!this.bare && !this.minutes && state !== "off" && t - this.began >= NONE_MS) { this.bare = true; this.d.health(NONE_LINE); }
-    const settled = this.absent || state === this.step.known.word;
-    if (settled && this.unsaid) { this.unsaid = false; this.d.health(HEARD_LINE); }
-    if (!settled && !this.unsaid && this.step.unheard(this.d.steady())) { this.unsaid = true; this.log(`the switch is ${state}, and the site hasn't said so in 2 minutes`); this.d.health(unheardLine(this.step.says())); }
+    const state = this.d.state();
+    if (state) {
+      this.run ??= new LinkStep(this.disk, state, this.d.steady());
+      this.run.turn(state, this.d.steady());       // a file that can be read again is read
+      this.part("the day's count", () => this.daily(state, this.run!));
+      try { await this.list(state, this.run); } catch { this.failed("an error of its own"); }
+    }
+    const t = this.d.steady(), dry = state === "dry", why = !state ? NO_OPTIONS : this.why ?? (this.run!.kept ? null : NO_WORD);
+    this.part("its clock", () => {
+      this.since = why ? this.since ?? t : null;
+      if (!why && dry && !this.minutes) return;    // nothing is to go yet, so nothing has gone again either
+      if (why && t - this.since! >= LATE_MS) this.say("late", true, lateLine(why));
+      if (!why && this.open.get("late")) this.d.health(STEP_LINE);
+      if (!why) this.open.delete("late");
+    });
+    this.part("the settings", () => this.say("none", dry && !this.minutes && t - this.began >= NONE_MS, NONE_LINE));
+    this.part("the minutes", () => this.say("lacks", dry && this.lacks, MINUTES_LINE));
+    this.part("home's clock", () => this.say("skew", this.skew, CLOCK_LINE));
   }
-  private own(part: string): void {
-    if (this.threw.has(part)) return;
-    this.threw.add(part); this.log(`an error of its own (${part})`);
-    try { this.d.health(OWN_LINE(part)); } catch { /* the log has it */ }
+  // Each on its own: none that throws stops another. Cain hears once each time one begins to.
+  private part(name: string, f: () => void): void {
+    try { f(); this.open.delete(name); } catch { this.own(name); }
   }
-
-  // This run of the link by the contract, made at the first turn.
-  private get step(): LinkStep {
+  private own(name: string): void {
+    try { this.say(name, true, OWN_LINE(name)); } catch { /* the log has it, and it is said again */ }
+  }
+  // A line for Cain, once each time `is` begins; told when health() has come back.
+  private say(what: string, is: boolean, line: string): void {
+    if (!is) { this.open.delete(what); return; }
+    if (!this.open.has(what)) { this.open.set(what, false); this.log(line.replace(` ${LOG}`, "")); }
+    if (this.open.get(what)) return;
+    this.d.health(line); this.open.set(what, true);
+  }
+  private get disk(): WordDisk {
     const file = join(this.d.dir, "reminders-told");
     const read = () => { try { return readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw e; } };
-    return (this.run ??= new LinkStep({ read, write: (word) => writeSynced(file, word) }, this.d.state(), this.d.steady()));
+    return { read, write: (word) => writeSynced(file, word) };
   }
 
-  // Sends what is true now, when there is a reason to: something changed, or an hour went by. One that wasn't answered is
-  // followed by another at the next tick, then after 15 seconds and slower, to each 5 minutes.
-  private async list(state: State): Promise<void> {
+  // Sends what is true now when something changed or an hour went by. One that wasn't taken is followed by another at the
+  // next tick, then after 15 seconds and slower, to each 5 minutes. No dry list goes until this run has read his reminder
+  // settings: it would empty the site's. Off always may.
+  private async list(state: State, step: LinkStep): Promise<void> {
+    if (state !== "off" && !this.minutes) return;
     const again = this.refused || !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), RETRY_MAX_MS);
     // New days don't hurry a site that doesn't answer; one that refused the last list has them at once.
     if (!(this.fresh && (!this.fails || this.refused)) && this.d.steady() - this.tried < again) return;
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady();
-      const signer = this.d.signer(), sent = signer && this.step.next(this.due, this.d.steady());
-      const r = !signer ? "the signing key can't be read" : !sent ? "the word in the App's folder can't be read or written" : await this.put(sent, signer);
-      const a = sent && typeof r !== "string" && [200, 400, 409].includes(r.status) && isAnswer(r.body) && this.step.answered(sent, r.body, this.d.steady()) ? r.body : null;
-      if (a) this.clock(skewed(a, this.d.now()));
-      if (a && !a.error) {
-        this.there(false); this.fails = 0; this.refused = false;
-        if (this.said.size) { this.said.clear(); this.log("it goes again"); }
+      const signer = this.d.signer(), sent = signer && step.next(this.due, this.d.steady());
+      const r = !signer ? "the signing key can't be read" : !sent ? NO_WORD : await this.put(sent, signer);
+      const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
+      // An answer has no version of its own yet; one that names another than 1 is none.
+      const known = [200, 400, 409].includes(status) && isAnswer(body) && ((body as { v?: unknown }).v ?? 1) === 1;
+      const a = sent && known && step.answered(sent, body, this.d.steady()) ? body : null;
+      if (a) this.skew = skewed(a, this.d.now());
+      // Off, and a site from before reminders has none to end: its Worker's "not found", exactly that, is taken for done
+      // unless something here says they may be on there. It is the one reply read that isn't the contract's own.
+      const none = state === "off" && status === 404 && hears(state, step.known) === "cain" && JSON.stringify(body) === '{"error":"not found"}';
+      if (none || (a && !a.error && step.known.word === state)) {
+        if (this.why) this.log("it goes again");
+        this.why = null; this.fails = 0;
         return;
       }
-      const status = typeof r === "string" ? 0 : r.status, full = status === 409 && !!a && stuck(a) && state !== "off";
-      // It was for another store, or not newer: another goes at once, with what is true by then. Only so many: a site that
-      // goes on saying it is waited for as any other that fails.
-      const anew = !!a && status === 409 && !full;
+      // It was for another store, or not newer: another goes at once, with what is true by then, but only so many.
+      const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
-      // Off, and a site that takes no list at all and never took another: none is there to end. With no word of off here
-      // (a first run), only its Worker's own "not found" says that, and only while nothing says it may be on there.
-      const { known } = this.step;
-      const none = state === "off" && status === 404 && (known.word === "off" || (hears(state, known) === "cain" && typeof r !== "string" && r.body?.error === "not found"));
-      if (status) this.there(none);
-      this.refused = none || full || (!!a && status === 400);
-      this.fails += anew && !this.fails ? 2 : 1;
-      if (none) return;
-      const why = full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store` : `status ${status}`;
-      if (this.refused || anew) this.once(`the site refused the list (${why})`, () => this.d.health(refusedLine(why)));
-      else this.once(`the list didn't go (${why}); trying again`);
+      if (anew && !this.fails) this.fails = 1;     // it had its second try
+      this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store` : `status ${status}`, full || (!!a && status === 400));
       return;
     }
   }
-  // Any other answer than that "not found" ends it, and the 2 minutes the site has to say the switch begin there.
-  private there(none: boolean): void {
-    if (this.absent && !none) this.step.since = this.d.steady();
-    this.absent = none;
-  }
-  private clock(off: boolean): void {
-    if (off && !this.off) { this.log("home's clock is over 2 minutes off the site's"); this.d.health(CLOCK_LINE); }
-    this.off = off;
+  private failed(why: string, refused = false): void {
+    if (why !== this.why) this.log(`the list wasn't taken (${why}); trying again`);
+    this.why = why; this.refused = refused; this.fails++;
   }
 
-  // In a dry run: how many would have gone, one line for each day that had any since the App started. By the site's clock,
-  // so from its first answer on; one that came due before this run is the last one's.
-  private daily(state: State): void {
-    if (state !== "dry" || !this.step.heard) return;
-    const now = siteNow(this.step.heard, this.d.steady()), start = minuteOf(now - this.d.steady() + this.began);
+  // In a dry run: how many would have gone, one line for each day that had any. By the site's clock, so from its first
+  // answer on; one that came due before this run is the last one's.
+  private daily(state: State, { heard }: LinkStep): void {
+    if (state !== "dry" || !heard) return;
+    const now = siteNow(heard, this.d.steady()), start = minuteOf(now - this.d.steady() + this.began);
     const day = new Intl.DateTimeFormat("en-US", { timeZone: this.tz, month: "short", day: "numeric" }).format(now);
-    this.day ||= day;
-    for (const [at] of dueNow(momentsOf(this.due, now), now, [])) {
-      if (this.over.has(at)) continue;
-      this.over.add(at); if (at >= start) this.count++;
+    if (day !== this.day) {
+      if (this.count) this.log(`${this.day}, dry run: ${this.count} would have gone`);
+      this.day = day; this.count = 0;
+      for (const pair of this.over) if (parseInt(pair) < minuteOf(now) - 2 * 24 * 60) this.over.delete(pair);
     }
-    if (day === this.day) return;
-    if (this.count) this.log(`${this.day}, dry run: ${this.count} would have gone`);
-    this.day = day; this.count = 0;
-    const old = minuteOf(now) - 2 * 24 * 60;
-    for (const at of this.over) if (at < old) this.over.delete(at);
+    for (const pair of dueNow(momentsOf(this.due, now), now, [])) {
+      if (this.over.has(`${pair}`)) continue;
+      this.over.add(`${pair}`); if (pair[0] >= start) this.count++;
+    }
   }
-  private once(why: string, then?: () => void): void { if (!this.said.has(why)) { this.said.add(why); this.log(why); then?.(); } }
 
   private put(list: Moments, signer: Signer): Promise<Reply> {
     const body: SignedMoments = { list, key_id: signer.key_id, sig: signer.sign(momentsBytes(list, signer.key_id)) };
