@@ -9,6 +9,11 @@ describe("what the web build ships", () => {
     expect(read("public/index.html")).toMatch(/<link rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials" \/>/);
   });
 
+  test("the phone is asked not to make links of numbers, dates, addresses and emails in his lines", () => {
+    const head = read("public/index.html").split("</head>")[0].replace(/<!--[^]*?-->/g, "");
+    expect(head.match(/<meta name="format-detection"[^>]*>/g)).toEqual(['<meta name="format-detection" content="telephone=no, date=no, address=no, email=no" />']);
+  });
+
   test("no icon link names the wrong type for its file", () => {
     for (const tag of read("public/index.html").match(/<link[^>]*rel="icon"[^>]*>/g) ?? []) {
       if (/href="[^"]*\.ico"/.test(tag)) expect(tag).not.toMatch(/type="image\/png"/);

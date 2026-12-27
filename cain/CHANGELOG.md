@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.35.27
+## 0.35.28
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once none was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
 
 ## 0.35.26
 
