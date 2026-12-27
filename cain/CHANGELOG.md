@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.30
+## 0.35.31
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.30
+
+- **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.
+- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are your own calendar's, counted back from when you leave if there is a drive.
+- **The App's log says how many would have gone each day**, counted since the App last started.
+- Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on. Turning them on comes later.
 
 ## 0.35.29
 
