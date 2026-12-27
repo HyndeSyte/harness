@@ -31,6 +31,8 @@ export interface DOStorage {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<boolean>;
+  // Wakes the object (its alarm()) at a time; one at most is set.
+  setAlarm?(at: number): Promise<void>;
 }
 export interface DOState {
   storage: DOStorage;
@@ -84,7 +86,7 @@ export type WriteResult =
   | { result: "unreadable" }
   | { result: "failed" };
 
-export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[]): Promise<WriteResult> {
+export async function compareAndWrite(state: DOState, candidate: Stored, activeKeys: readonly string[], stored?: (before: Stored | undefined) => Promise<void>): Promise<WriteResult> {
   return state.blockConcurrencyWhile(async () => {
     let held: unknown;
     try {
@@ -108,6 +110,8 @@ export async function compareAndWrite(state: DOState, candidate: Stored, activeK
     } catch {
       return { result: "failed" } as const;
     }
+    // The snapshot is in, whatever becomes of what follows it (alerts).
+    await stored?.(held).catch(() => {});
     return { result: "stored", id: candidate.id, made_at: candidate.made_at, received_at: candidate.received_at, replaced_retired: replacedRetired } as const;
   });
 }
@@ -367,6 +371,9 @@ export async function ackEntries(state: DOState, through: number, nowMs: number)
   });
 }
 
+// The questions an entry answers.
+const cardsOf = (b: Envelope) => (b.kind === "batch" ? b.batch.answers : "answer" in b ? [b.answer] : []).map((a) => a.card);
+
 // The queue's requests from the Worker to the object (never reachable from outside: only the Worker
 // holds the binding), each a POST with a JSON body carrying the Worker's clock as `now`.
 async function queueFetch(state: DOState, path: string, request: Request): Promise<Response> {
@@ -385,7 +392,9 @@ async function queueFetch(state: DOState, path: string, request: Request): Promi
     if (route !== "answers" && route !== "devices") return Response.json({ result: "failed" });
     // The store checks the shape again, whatever the Worker did.
     if (envelopeProblem(body.body) !== null || !ROUTE_KINDS[route].includes((body.body as Envelope).kind)) return Response.json({ result: "failed" });
-    return Response.json(await appendEntry(state, route, body.body as Envelope, now));
+    const added = await appendEntry(state, route, body.body as Envelope, now);
+    if (added.result === "queued") await settle(state, cardsOf(body.body as Envelope), true);
+    return Response.json(added);
   }
   if (path === "/answers/list") {
     if (!isCount(body.after)) return Response.json({ result: "failed" });
@@ -410,7 +419,31 @@ async function notePage(storage: DOStorage, reads: number, version: number): Pro
 // has already checked Access, the publisher and the signature: GET reads what is held, PUT compares
 // and writes, DELETE resets, and POST /answers/... runs the answer queue (queueFetch).
 export class SnapshotStore {
-  constructor(private state: DOState) {}
+  constructor(
+    private state: DOState,
+    private env: Partial<Env> = {},
+    private deps: Deps = { fetch: (u, init) => fetch(u, init), now: () => Date.now() },
+  ) {}
+  // Set by an upload that brought a new question (./alerts.ts).
+  async alarm(): Promise<void> {
+    const { fetch, now, log = console.error } = this.deps;
+    await sendAlerts(this.state, await pushKey(this.env.PUSH_KEY), this.env.APP_ORIGIN ?? "", () => this.unanswered(), { fetch, now, log });
+  }
+  // The questions still waiting on him: those in the held snapshot, less any whose answer from the site is on its way.
+  private async unanswered(): Promise<string[]> {
+    const { storage } = this.state;
+    const held = await storage.get(STORE_KEY);
+    const index = await storage.get(QUEUE_INDEX);
+    const queued = await Promise.all((isIndex(index) ? index.entries : []).map((e) => storage.get(QUEUE_ENTRY + e.seq)));
+    const cards = queued.filter(isQueueEntry).flatMap(({ body }) => cardsOf(body));
+    return isStored(held) ? questionsOf(held.snapshot).filter((id) => !cards.includes(id)) : [];
+  }
+  private async alerts(request: Request): Promise<Response> {
+    const { url, on, name, opened } = (await request.json()) as { url?: string; on?: boolean; name?: string; opened?: true | string[] };
+    const pub = (await pushKey(this.env.PUSH_KEY))?.pub;
+    if (opened) await settle(this.state, opened === true ? null : opened);
+    return Response.json({ on: url ? await setDevice(this.state, pub, url, on, name) : false, ...(await lastAlert(this.state.storage, pub, this.deps.now(), url)) });
+  }
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (Object.hasOwn(ROADS, path)) return parcelFetch(ROADS[path], this.state, request);
@@ -439,7 +472,12 @@ export class SnapshotStore {
       const active = c?.active_keys;
       if (!c || !isStored(c.candidate) || !Array.isArray(active) || !active.every((k) => typeof k === "string"))
         return Response.json({ result: "failed" });
-      return Response.json(await compareAndWrite(this.state, c.candidate, active));
+      const next = c.candidate;
+      const note = async (before?: Stored) => {
+        const { storage } = this.state;
+        await (this.env.PUSH_KEY ? noteQuestions(storage, before?.snapshot ?? null, next.snapshot, this.deps.now()) : forget(storage));
+      };
+      return Response.json(await compareAndWrite(this.state, next, active, note));
     }
     if (request.method === "DELETE") {
       let body: unknown;
@@ -500,6 +538,8 @@ export interface Env {
   EXPORTER_ROTATION?: string;
   // The outside watching service's read-only API key, for GET /outages. Optional: "off" without it. A secret.
   OUTAGES_READ_KEY?: string;
+  // The key alerts are sent with (./alerts.ts). Optional: alerts aren't set up without it. A secret.
+  PUSH_KEY?: string;
 }
 
 export interface Deps {
@@ -932,6 +972,8 @@ export type DataRoute =
   | "POST /answers"
   | "POST /devices"
   | "GET /outages"
+  | "GET /alerts"
+  | "POST /alerts"
   | "GET /answers"
   | "POST /answers/ack"
   | { method: "GET" | "PUT"; road: Names };

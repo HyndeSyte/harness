@@ -69,3 +69,4 @@ INGEST_HOSTNAME = "ingest-hostname.invalid"
 #   INGEST_ACCESS_AUD     the ingest hostname's Access application audience tag
 #   SNAPSHOT_PUBLIC_KEYS  surface/public-keys.txt's list (surface/check-keys.ts --line --require-active)
 #   OUTAGES_READ_KEY      optional: the outside watching service's read-only API key (GET /outages)
+#   PUSH_KEY              optional: the key alerts are sent with, from surface/worker/push-key.ts (/alerts)
