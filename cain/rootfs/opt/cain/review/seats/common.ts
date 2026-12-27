@@ -6,8 +6,6 @@ export type SeatInput = {
   role: Role; signal: AbortSignal; maxOutputTokens: number;
   day: string;            // YYYY-MM-DD, for date-dependent prices
   selftest?: boolean;
-  label?: "public" | "private";       // what the text is; none counts as private (router.ts reads it)
-  ask?: { model: string; effort?: string };   // the trial seat only (router.ts): the model asked for, and its effort
 };
 export type SeatAnswer = Answer & {
   auth_version?: string;   // the openai seat: the auth.json version the run started with (never its contents)
