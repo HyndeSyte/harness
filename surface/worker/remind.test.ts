@@ -40,6 +40,7 @@ let meanwhile: null | (() => unknown); // what happens, once, as the store write
 let hangs: boolean; // the push services take a push and never answer
 let locked: boolean;
 let broken: string | null; // a key the storage fails on
+let fails: number; // how many writes of the reminders fail from here
 let sent: { url: string; init: RequestInit; locked: boolean }[];
 let answers: Record<string, number>;
 let logged: string[];
@@ -54,6 +55,7 @@ beforeEach(() => {
   alarm = null;
   meanwhile = broken = null;
   hangs = locked = false;
+  fails = 0;
   sent = [];
   answers = {};
   logged = [];
@@ -68,11 +70,15 @@ function boot() {
       return structuredClone(mem.get(k));
     },
     put: async (k: string, v: unknown) => {
+      if (k === REMIND && fails > 0) { fails--; throw new Error("no write"); }
       mem.set(k, structuredClone(v));
       if (k === REMIND) { const f = meanwhile; meanwhile = null; f?.(); }
     },
     delete: async (k: string) => mem.delete(k),
-    setAlarm: async (at: number) => void (alarm = at),
+    setAlarm: async (at: number) => {
+      if (broken === "set") throw new Error("the storage failed");
+      alarm = at;
+    },
     getAlarm: async () => {
       if (broken === "alarm") throw new Error("the storage failed");
       return alarm;
@@ -482,9 +488,43 @@ test("one job of the alarm that throws stops neither the other nor the next alar
   env.APP_ORIGIN = APP; expect(await ring()).toEqual([PHONE]);
 });
 
+test("a job that threw waits its minute alone: the other rings at its own time", async () => {
+  await device(PHONE); await question([]); const m = M();
+  env.APP_ORIGIN = "no address"; await put([[m, m + 5]]); mem.set("alerts:at", now + 20_000);
+  await expect(ring()).rejects.toThrow(); expect(alarm).toBe(now + 20_000);
+  env.APP_ORIGIN = APP; await ring(now + MIN); await question([7]); await put([[m + 2, m + 30]]);
+  now = (m + 2) * MIN - 20_000; alarm = now; broken = "alerts:state"; await expect(ring()).rejects.toThrow(); expect(alarm).toBe(now + 20_000);
+  mem.delete("alerts:at"); mem.delete(REMIND); alarm = now; await expect(ring()).rejects.toThrow(); expect(alarm).toBe(now + MIN);
+});
+
+test("the alarm's own time can't be read: it is set all the same", async () => {
+  await device(PHONE); await question([]); broken = "alarm";
+  await question([1]); expect(alarm).toBe(now); expect(await ring()).toEqual([PHONE]);
+  alarm = null; const m = M(); await put([[m + 1, m + 30]]); expect(alarm).toBe(now + MIN); expect(await ring((m + 1) * MIN)).toEqual([PHONE]);
+});
+
+test("a store that fails on a list says so and isn't started again", async () => {
+  await put([]); broken = REMIND;
+  expect((await send(next([]))).status).toBe(503);
+  broken = null; expect((await put([])).status).toBe(200);
+});
+
+test("a pair that comes with its event begun isn't one missed; one held since before is, once", async () => {
+  await device(PHONE); const m = M(), begun: Moment = [m - 30, m - 10];
+  for (let i = 0; i < 3; i++) { await put([begun, [M() + 1, M() + 30]]); await ring(now + MIN); expect(await unsent()).toBeUndefined(); }
+  const late: Moment = [M() + 5, M() + 10]; await put([late]); now += 20 * MIN; await put([late]); await ring(); const was = await unsent(); expect(was).toMatchObject({ n: 1, late: 1 });
+  now += MIN; await put([late]); alarm = now; await ring(); expect(await unsent()).toEqual(was);
+});
+
+test("a run whose end can't be written down at first is noted by a second try", async () => {
+  await device(PHONE); const m = M(); await put([[m, m + 30]]);
+  meanwhile = () => { fails = 1; }; expect(await ring()).toEqual([PHONE]); now += 5 * MIN; expect([await unsent(), logged]).toEqual([undefined, []]);
+  await put([[m + 5, m + 30]]); meanwhile = () => { fails = 2; }; await ring(); expect(logged).toEqual(["reminders: what was sent could not be written down"]);
+});
+
 test("a list that was taken is answered so when the alarm can't be set, and set to at once when only its time can't be read", async () => {
   await device(PHONE); await put([]);
-  for (const [key, then, line] of [["alerts:at", now, []], ["alarm", null, ["reminders: the alarm could not be set"]]] as const) {
+  for (const [key, then, line] of [["alerts:at", now, []], ["alarm", now + MIN, []], ["set", null, ["reminders: the alarm could not be set"]]] as const) {
     broken = key; alarm = null;
     expect([key, (await put([[M() + 5, M() + 35]])).status, alarm, logged]).toEqual([key, 200, then, [...line]]);
   }

@@ -74,8 +74,9 @@ export async function takeList(state: DOState, sent: unknown, hold: boolean, now
     const t = take(sent, at, hold, before.held);
     const k: Kept = { ...before, held: t.held };
     if (t.keep) {
-      const { moments } = sent as Moments;
-      k.list = t.keep;
+      const { moments } = sent as Moments, m = minuteOf(at);
+      // One that comes with its event begun was never to go: only one held since before is missed (sendReminders).
+      k.list = t.keep.filter((p) => !closed(p, m) || before.list.some((q) => same(p, q)));
       k.due = [...k.due.filter((p) => moments.some((q) => same(p, q))), ...t.due];
     }
     await storage.put(REMIND, k);
@@ -120,7 +121,7 @@ export async function sendReminders(state: DOState, key: PushKey | null, site: s
     const out = all.length ? { n: all.length, at: new Date(now).toISOString(), late: all.length - open().length } : null;
     await storage.put(REMIND, { ...k, held, list: k.list.filter((p) => p[0] > m), due: [], out, unsent: k.out ?? k.unsent } satisfies Kept);
     if (!out) return null;
-    const pairs = open(), left = Math.max(...pairs.map(closes)) * MIN - deps.now();
+    const t = deps.now(), pairs = all.filter((p) => mayPush(held, p, minuteOf(t))), left = Math.max(...pairs.map(closes)) * MIN - t;
     const push = async (url: string): Promise<number> => {
       const headers = { authorization: `vapid t=${k.tokens[new URL(url).origin].jwt}, k=${key!.pub}`, ttl: String(Math.ceil(left / 1000)), urgency: "high", topic: "reminder" };
       try {
@@ -144,14 +145,12 @@ export async function sendReminders(state: DOState, key: PushKey | null, site: s
   if (stopped) deps.log(`reminders: stopped on ${stopped}, its push service says`);
   if (failed.length) deps.log(`reminders: not sent to ${failed.length}: ${[...new Set(failed)].join(", ")}`);
   const n = status.some(took) ? late : out.n;
-  await state.blockConcurrencyWhile(async () => {
-    try {
-      // Not over what a store emptied meanwhile holds.
-      const k = await keptOf(storage);
-      if (k.out?.at === out.at) await storage.put(REMIND, { ...k, out: null, unsent: n ? { ...out, n, late } : k.unsent } satisfies Kept);
-      if (key && to.length) await noteSends(storage, key.pub, to, status, new Date(deps.now()).toISOString());
-    } catch {
-      deps.log("reminders: what was sent could not be written down");
-    }
-  });
+  const note = async () => {
+    // Not over what a store emptied meanwhile holds.
+    const k = await keptOf(storage);
+    if (k.out?.at === out.at) await storage.put(REMIND, { ...k, out: null, unsent: n ? { ...out, n, late } : k.unsent } satisfies Kept);
+    if (key && to.length) await noteSends(storage, key.pub, to, status, new Date(deps.now()).toISOString());
+  };
+  // Once more when it fails: a run that isn't noted counts as cut off, though its pushes went.
+  await state.blockConcurrencyWhile(() => note().catch(note).catch(() => deps.log("reminders: what was sent could not be written down")));
 }
