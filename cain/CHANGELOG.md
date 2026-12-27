@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
+
 ## 0.35.36
 
 - **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
