@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.35.37
+## 0.35.38
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
-- Relayed lines set aside as unreadable are deleted once none was added for 30 days.
+- Relayed lines set aside as unreadable are deleted once no new one was added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
 
 ## 0.35.36
 

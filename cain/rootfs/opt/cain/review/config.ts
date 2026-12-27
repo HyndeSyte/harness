@@ -50,5 +50,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     cutDir: env.REVIEW_CUT_DIR || "/data/review-cut",
     // Review round 1: the owner's taps at the review cap, which refuse a cut check once he has answered (cut.ts).
     decisionsFile: capPaths(env).decisions,
+    // Cain 0.35.37: the record's list of models, and what the daily check of it found (vendors.ts).
+    modelsFile: env.REVIEW_MODELS || "/data/record/state/models.json",
+    modelsState: env.REVIEW_MODELS_STATE || "/data/review-models.json",
   };
 }
