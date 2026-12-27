@@ -10,7 +10,7 @@ import { DRIVE_BACK, DRIVE_THERE } from "../rootfs/opt/cain/surface/shared/due";
 import { appendSynced } from "../rootfs/opt/cain/link/auth";
 import { fire, type Moment, minuteOf, type Moments, momentsBytes, newStore, type State, take as takes } from "../rootfs/opt/cain/surface/shared/moments";
 import { CLOCK_LINE, lateLine, LINES_MAX, MINUTES_LINE, NO_CALENDAR, NO_DAYS, NO_KEEP, NO_MINUTES, NO_OPTIONS, NO_WORD, NONE_LINE, NONE_MS, OWN_LINE, Reminders, reminderState, STEP_LINE, STUCK, TICK_MS } from "../rootfs/opt/cain/link/reminders";
-import { handTo } from "../rootfs/opt/cain/link/reminders";
+import { handTo, MUTE_LINE, OFF_LINE, READ_MS } from "../rootfs/opt/cain/link/reminders";
 
 const T = (s: string) => Date.parse(`2027-01-05T${s.length > 5 ? s : `${s}:00`}Z`), MIN = 60_000;
 const min = (s: string) => minuteOf(T(s));
@@ -23,7 +23,7 @@ function setup(state: string | null = "dry", holds = true) {
   const dir = mkdtempSync(join(tmpdir(), "reminders-")), told = join(dir, "reminders-told"); dirs.push(dir);
   const pair = generateKeyPairSync("ed25519"), pub = createPublicKey(pair.privateKey);
   const t = { now: T("14:00"), ahead: 0, tried: 0 };       // `ahead`: home's clock past the site's
-  const w = { state, holds, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, last: newStore("store1"), during: null as null | (() => void), took: 0, good: true };
+  const w = { state, holds, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, last: newStore("store1"), fed: true, during: null as null | (() => void), took: 0, good: true };
   const push = (due: Moment[]) => { if (w.last.state === "on") for (const p of due) w.fires.push(`${iso(p[0] * MIN).slice(11, 16)} at ${iso(t.now).slice(11, 16)}`); };
   const alarm = () => { if (!w.last) return; const f = fire(w.list, t.now, w.last); w.last = f.held; push(f.due); };
   const arrive = (list: Moments) => { const a = takes(list, t.now, w.holds, w.last); if (a.status === 200) w.puts.push(list); w.last = a.held; w.list = a.keep ?? w.list; push(a.due); return a; };
@@ -57,9 +57,10 @@ function setup(state: string | null = "dry", holds = true) {
     alert,
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
   let r = make();
-  const settle = async () => { await r.tick(); if (!x.stall) await r.idle(); };
+  // His days come each 15 minutes; fed: false: none do.
+  const settle = async () => { if (w.fed) (r as unknown as { came: number | null }).came &&= t.now - T("14:00") + 777.25; await r.tick(); if (!x.stall) await r.idle(); };
   const give = async (events: DayEvent[], alerts: string | null = iso(t.now), read = {}) => {
-    r.take({ v: 1, made: iso(t.now + t.ahead), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now), family: iso(t.now), work: null, alerts, ...read }, events, work: [[iso(t.now), iso(t.now + MIN)]] } satisfies DaysAhead);  // read.work null: its busy times are in no list, so none waits for it
+    r.take({ v: 1, made: iso(t.now + t.ahead), tz: "America/New_York", from: "2027-01-05", to: "2027-02-15", read: { me: iso(t.now + t.ahead), family: iso(t.now + t.ahead), work: null, alerts, ...read }, events, work: [[iso(t.now), iso(t.now + MIN)]] } satisfies DaysAhead);  // read.work null: its busy times are in no list, so none waits for it
     await settle(); await settle();
   };
   const run = async (to: string, step = TICK_MS) => { while (t.now < T(to)) { t.now = Math.min(t.now + step, T(to)); alarm(); await settle(); } };
@@ -76,18 +77,18 @@ test("each calendar brings its minutes: one an event, back from the drive, nothi
   expect(/Zebra|Elm|drive|me|"a"/.test(JSON.stringify(s.lists()) + s.logs.join())).toBe(false);
 });
 
-test("off: nothing goes with no word on disk, or off; with any other, or one that can't be read, one off with no minute, then nothing", async () => {
-  for (const [word, asked] of [[null, 0], ["off", 0], ["dry", 2], ["-", 2], ["?", 2], ["on", 2], ["zebra", 2], ["", 2]] as const) {
-    const s = setup("off"); if (word !== null) writeFileSync(s.told, word); if (!asked) s.w.gate = [404, { error: "not found" }]; await s.tick(); await s.give([ev("a", "14:35", "15:00")]); await s.run("17:30", MIN);
-    expect([word, s.w.asked, s.lists(), s.logs, s.health, readdirSync(s.dir)]).toEqual([word, asked, asked ? [["off", []]] : [], [], [], word === null ? [] : ["reminders-told"]]); if (asked) expect(s.word()).toBe("off");
+test("off: one off with no minute, then nothing; with no word on disk, or off, the site is asked all the same, a site of before lists each hour", async () => {
+  for (const [word, asked] of [[null, 4], ["off", 4], ["dry", 2], ["-", 2], ["?", 2], ["on", 2], ["zebra", 2], ["", 2]] as const) {
+    const s = setup("off"); if (word !== null) writeFileSync(s.told, word); const old = asked === 4; if (old) s.w.gate = [404, { error: "not found" }]; await s.tick(); await s.give([ev("a", "14:35", "15:00")]); await s.run("17:30", MIN);
+    expect([word, s.w.asked, s.lists(), s.logs, s.health, readdirSync(s.dir)]).toEqual([word, asked, old ? [] : [["off", []]], [], [], word === null ? [] : ["reminders-told"]]); if (!old) expect(s.word()).toBe("off");
   }
   const u = setup("off"); mkdirSync(u.told); await u.tick(); expect(u.lists()).toEqual([["off", []]]); rmSync(u.told, { recursive: true }); await u.run("14:40"); expect([u.word(), u.health]).toEqual(["off", []]);
   const v = setup("off"); mkdirSync(v.told); v.w.silent = true; await v.run("14:05"); rmSync(v.told, { recursive: true }); await v.run("14:20"); expect(v.health).toEqual([]);
   // No first dry list goes before its word is written, so a later off knows there is one to end.
   const n = setup(); mkdirSync(`${n.told}.tmp`); await n.give([]); await n.run("14:11"); expect([n.w.asked, n.health]).toEqual([0, [lateLine(NO_WORD)]]); rmSync(`${n.told}.tmp`, { recursive: true }); await n.run("14:16"); expect([n.word(), n.health.slice(1)]).toEqual(["dry", [STEP_LINE]]);
   const l = setup(); l.w.lost = true; await l.give([]); l.w.lost = false; l.restart("off"); await l.tick(); expect([l.lists().at(-1), l.word()]).toEqual([["off", []], "off"]);
-  // No tokens: nothing left, so nothing to end.
-  const k = setup(); k.w.tokens = false; await k.give([]); await k.run("14:11"); expect([k.health, existsSync(k.told)]).toEqual([[lateLine("the site's tokens aren't set up")], false]); k.restart("off"); k.w.tokens = true; await k.tick(); expect(k.w.asked).toBe(0);
+  // No tokens: no site to ask.
+  const k = setup(); k.w.tokens = false; await k.give([]); await k.run("14:11"); expect([k.health, existsSync(k.told)]).toEqual([[lateLine("the site's tokens aren't set up")], false]); k.restart("off"); await k.run("16:30", MIN); expect([k.w.asked, k.health.length]).toEqual([0, 1]);
   expect(["dry", "off", undefined, "", null, "on"].map((site_reminders) => reminderState({ site_reminders }))).toEqual(["dry", "off", "off", null, null, null]);
   expect([{}, null, [], "off", 1].map(reminderState)).toEqual(["off", null, null, null, null]);
 });
@@ -154,21 +155,21 @@ test("a restart against a site with a list: it keeps it until his reminder setti
 test("whatever fails, in whatever order: nothing goes while his choice isn't known, and Cain hears once of each outage over 10 minutes, and once of its end", async () => {
   let seed = 7, lines = 0; const rnd = (n: number) => (seed = (seed * 16807) % (2 ** 31 - 1)) % n;
   for (let run = 0; run < 60; run++) {
-    const s = setup(), { w, t } = s, gate = (status: number, b: unknown) => () => { w.gate = [status, b]; }, dir = () => existsSync(s.told) && statSync(s.told).isDirectory(); let since: number | null = null, said = false, days = false, then: State = "dry", last: State | null = null, want: string[] = [], open = 0;
-    const heard = () => s.health.filter((l) => l !== NONE_LINE).map((l) => (/in step for 10/.test(l) ? "late" : l));
+    const s = setup(), { w, t } = s, gate = (status: number, b: unknown) => () => { w.gate = [status, b]; }, dir = () => existsSync(s.told) && statSync(s.told).isDirectory(); let since: number | null = null, said = false, days = false, then: State = "dry", last: State | null = null, want: string[] = [], open = 0, off = false;
+    const heard = () => s.health.filter((l) => l !== NONE_LINE && l !== OFF_LINE).map((l) => (/in step for 10/.test(l) ? "late" : l));
     const faults = [() => { w.silent = true; }, gate(503, null), gate(404, { error: "not found" }), () => gate(400, { ...w.last, now: 1, holds: true, fired: [], error: "x" })(), () => { w.again = true; }, () => { w.lost = true; }, () => { w.tokens = false; }, () => { w.key = false; }, () => { w.last = newStore(`s${t.now}`); }];
     for (let i = 0; i < 700; i++) {
       t.now += 20_000; if (!rnd(60)) Object.assign(w, { silent: false, gate: null, again: false, lost: false, tokens: true, key: true }); if (!rnd(60)) faults[rnd(faults.length)]();
       if (!rnd(150) && dir()) rmSync(s.told, { recursive: true }); if (!rnd(80)) w.deaf = !rnd(3); if (w.deaf) open = t.now + 31 * MIN;
       if (!i || !rnd(250)) {    // a start: what waited to be said is gone, the word's file good or not
-        s.restart(rnd(4) ? then : null); if (!rnd(3)) { rmSync(s.told, { recursive: true, force: true }); mkdirSync(s.told); } since = last = null; days = said = w.deaf = false; open = 0; w.good = true; want = heard();
+        s.restart(rnd(4) ? then : null); if (!rnd(3)) { rmSync(s.told, { recursive: true, force: true }); mkdirSync(s.told); } since = last = null; days = said = off = w.deaf = false; open = 0; w.good = true; want = heard();
       }
       if (!rnd(200)) then = then === "dry" ? "off" : "dry"; if (!rnd(40)) w.state = [then, then, null, "zebra"][rnd(4)];      // the file changes in a run, can't be read, or has a word it shouldn't
       const is = reminderState(w.state === null ? null : { site_reminders: w.state }); if (is && is !== last) { last = is; w.good = true; }
-      const { took, asked } = w; t.tried = 0; if (!rnd(20)) { days = true; await s.give([ev("a", "23:30", "23:59")]); } else await s.tick();
-      if (!is) expect([run, i, t.tried, w.asked]).toEqual([run, i, 0, asked]); if (t.tried) w.good = w.took > took;
+      const { took, asked } = w, tries = w.tries.length; t.tried = 0; if (!rnd(20)) { days = true; await s.give([ev("a", "23:30", "23:59")]); } else await s.tick();
+      if (!is) expect([run, i, t.tried, w.asked]).toEqual([run, i, 0, asked]); if (t.tried) w.good = w.took > took; if (w.tries.length > tries) off = is === "off" && (off || w.took > took);
       const done = is === "off" && !dir() && (!existsSync(s.told) || s.word() === "off"), bad = !is || dir() || (!done && !w.good);
-      if (bad) { since ??= t.now; if (!said && t.now - since >= 10 * MIN) { said = true; want.push("late"); lines++; } } else { since = null; if (said && (is === "off" || days)) { said = false; want.push(STEP_LINE); } }
+      if (bad) { since ??= t.now; if (!said && t.now - since >= 10 * MIN) { said = true; want.push("late"); lines++; } } else { since = null; if (said && (is === "off" ? off : days)) { said = false; want.push(STEP_LINE); } }
       const got = heard(); expect([run, i, got]).toEqual([run, i, t.now < open ? want.slice(0, got.length) : want]);
     }
   }
@@ -292,9 +293,8 @@ test("he hears that off isn't off yet only when something here says reminders ma
     const u = setup(null); if (word) writeFileSync(u.told, word); u.x.up = up; await u.give([]); await u.run("14:09"); expect([word, u.x.calls]).toEqual([word, 0]); await u.run("14:12"); expect([u.w.asked, u.health]).toEqual([0, [lateLine(NO_OPTIONS)]]);
     u.w.state = to; await u.run("14:20"); expect([word, to, u.x.him]).toEqual([word, to, his as unknown as string[]]);
   }
-  // The word lost with its folder: an off asks nothing. But an alert that stood stays until the site has said so.
-  const l = setup("on", false); await l.give([ev("a", "15:35", "16:00")]); rmSync(l.told); l.x.up = "off"; const n = l.w.asked; l.restart("off"); await l.give([ev("a", "15:35", "16:00")]); await l.run("15:30"); expect([l.w.asked, l.w.fires, l.x.him, l.health]).toEqual([n, [], [], []]);
-  l.w.state = "dry"; await l.give([]); expect(l.x.him).toEqual(["end"]);
+  // The word lost with its folder: the site is asked, and what stood ends once it said off.
+  const l = setup("on", false); await l.give([ev("a", "15:35", "16:00")]); rmSync(l.told); l.x.up = "off"; const n = l.w.asked; l.restart("off"); l.w.silent = true; await l.give([ev("a", "15:35", "16:00")]); expect(l.x.him).toEqual([]); l.w.silent = false; await l.run("15:30"); expect([l.w.asked - 3, l.w.fires, l.x.him, l.health]).toEqual([n, [], ["end"], []]);
   const m = setup("off"); writeFileSync(m.told, m.x.up = "off"); await m.tick(); expect(m.x.him).toEqual(["end"]);
   const h = setup("on"); h.w.silent = true; await h.run("14:09"); expect(h.x.him).toEqual([]);
   // Refused for a minute, then taken: he hears nothing. For 3 minutes, and he hears both.
@@ -314,6 +314,40 @@ test("off or dry, and no word that on was sent: he gets neither alert, whatever 
   }
   // The same asked at another switch is asked again: what stands is of on, and ends.
   const s = setup("on"); s.x.up = "stuck"; s.w.silent = true; await s.give([]); await s.run("14:01"); expect([s.x.calls, s.x.him]).toEqual([1, []]); s.w.state = "off"; writeFileSync(s.told, "dry"); await s.tick(); expect([s.x.calls, s.x.him]).toEqual([2, ["changed"]]);
+});
+
+test("off, and the word here is lost, or an old off from a backup, while the site is on: the first question tells, and no reminder comes", async () => {
+  for (const word of [null, "off"]) {
+    const s = setup("on"), a = [ev("a", "14:35", "15:00")]; await s.give(a); if (word) writeFileSync(s.told, word); else rmSync(s.told); s.restart("off"); const { asked } = s.w; await s.tick(); expect([s.w.last.state, s.word()]).toEqual(["off", "off"]);
+    for (let i = 0; i < 9; i++) { await s.give(a); await s.run(iso(s.t.now + 15 * MIN).slice(11, 16)); } expect([word, s.w.asked - asked, s.w.fires, s.x.him, s.health]).toEqual([word, 2, [], [], []]);
+    // Each start asks; away, once an hour, whatever days come; Cain hears once, after an hour, he doesn't.
+    s.restart(); s.w.silent = true; const n = s.w.asked; for (let i = 0; i < 10; i++) { await s.give(a); await s.run(iso(s.t.now + 5 * MIN).slice(11, 16)); } expect([s.w.asked - n, s.health]).toEqual([1, []]);
+    await s.run("19:05"); expect([s.w.asked - n, s.x.him, s.health]).toEqual([3, [], [OFF_LINE]]); s.w.silent = false; await s.run("22:00", MIN); expect([s.w.asked - n, s.x.him, s.health]).toEqual([5, [], [OFF_LINE]]);
+    // Back within the hour, or changed meanwhile: nobody hears.
+    const d = setup("off"); d.w.silent = true; await d.run("14:30"); d.w.silent = false; d.w.state = "dry"; await d.give([]); await d.run("16:00"); expect(d.health).toEqual([]);
+    s.restart(); s.w.gate = [503, null]; await s.run("22:30"); s.w.gate = null; await s.run("23:30"); expect(s.health).toHaveLength(1);
+  }
+  // It says on, and then nothing: now he hears.
+  const o = setup("on"); await o.give([]); rmSync(o.told); o.restart("off"); o.w.during = () => { o.w.during = () => { o.w.silent = true; }; }; await o.run("14:03"); expect([o.word(), o.x.him]).toEqual(["?", ["off"]]);
+  // No line once the switch is changed, or it says on.
+  const s = setup("off"); s.w.silent = true; await s.run("14:40"); s.w.state = "dry"; await s.run("15:30", MIN); expect(s.health.includes(OFF_LINE)).toBe(false);
+  const u = setup("on"); await u.give([]); rmSync(u.told); u.restart("off"); u.w.silent = true; await u.run("14:50"); u.w.silent = false; u.w.during = () => { u.w.during = () => { u.w.silent = true; }; }; await u.run("15:20"); expect([u.x.him, u.health.includes(OFF_LINE)]).toEqual([["off"], false]);
+});
+
+test("on, and his calendar read too long ago, or no days for 45 minutes: the last list stands, and he hears after 10", async () => {
+  const a = ev("a", "15:20", "16:00"), b = ev("b", "16:35", "17:00"), at = (min: number) => iso(T("14:00") - min * MIN);
+  const s = setup("on"); s.w.fed = false; await s.give([a, b]); await s.run("14:55"); expect([READ_MS, s.x.him]).toEqual([45 * MIN, []]); await s.run("15:00"); expect([s.x.him, s.health]).toEqual([["stuck"], [lateLine(NO_CALENDAR)]]);
+  await s.run("16:06"); expect(s.w.fires).toEqual(["14:50 at 14:50", "16:05 at 16:05"]); await s.give([]); await s.tick(); expect([s.lists().at(-1), s.x.him]).toEqual([["on", []], ["stuck", "end"]]);
+  for (const cal of ["me", "family"]) for (const [age, lists] of [[45, 0], [46, 2]] as const) { const o = setup("on"); await o.give([a, b]); await o.give([], undefined, { [cal]: at(age) }); expect([cal, age, o.lists().at(-1)![1].length]).toEqual([cal, age, lists]); }
+  const off = setup("off"); off.w.fed = false; await off.give([]); await off.run("16:00"); expect(off.health).toEqual([]);
+});
+
+test("on, his settings can't be read and each event has a new key: the last list stands, and he hears after 10 minutes", async () => {
+  const a = ev("a", "19:30", "20:00"), b = ev("b", "21:00", "22:00"), bare = (e: DayEvent, k = e.k) => ({ ...e, k, a: undefined });
+  const s = setup("on"); await s.give([a, b]); const both = s.lists().at(-1); await s.give([bare(a, "x"), bare(b, "y")], null); await s.run("14:15"); expect([s.lists().at(-1), s.x.him]).toEqual([both!, ["stuck"]]);
+  await s.give([{ ...a, k: "x" }, { ...b, k: "y", a: 60 }]); await s.tick(); expect([s.lists().at(-1)![1], s.x.him]).toEqual([[[min("19:00"), min("19:30")], [min("20:00"), min("21:00")]], ["stuck", "end"]]);
+  // One known is enough to go by keys, and days with no event at all are what they say.
+  for (const [days, left] of [[[bare(a), bare(b, "z")], 1], [[], 0]] as const) { const o = setup("on"); await o.give([a, b]); await o.give([...days], null); expect(o.lists().at(-1)![1]).toHaveLength(left); }
 });
 
 test("on, and a word that can't be read: nothing goes, he hears in 2 minutes that they aren't working, Cain in 10; the first list ends it, a change of the switch says only that", async () => {
@@ -350,7 +384,8 @@ test("an alert that notice.sh didn't take is tried again within minutes, then ea
   const s = setup("on"); await s.give([]); await s.run("14:30"); expect(s.x.calls).toBe(1);
   s.restart("off"); s.w.silent = true; s.x.lose = 1; await s.run("14:32"); s.x.lose = 3; await s.run("14:36"); expect(s.x.him).toEqual([]); await s.run("14:41"); expect(s.x.him).toEqual(["off"]);
   const { calls } = s.x; await s.run("16:00", MIN); expect(s.x.calls).toBe(calls);
-  s.w.silent = false; s.x.lose = 9; await s.run("19:00", MIN); expect([s.x.him, s.x.calls - calls]).toEqual([["off"], 8]); await s.run("22:00", MIN); expect(s.x.him).toEqual(["off", "end"]);
+  const lines = s.health.length; s.w.silent = false; s.x.lose = 9; await s.run("19:00", MIN); expect([s.x.him, s.x.calls - calls, s.health.slice(lines)]).toEqual([["off"], 8, [STEP_LINE, MUTE_LINE]]); await s.run("22:00", MIN); expect(s.x.him).toEqual(["off", "end"]);
+  for (const [lose, told] of [[2, false], [3, true]] as const) { const v = setup("on"); await v.give([]); v.x.lose = lose; v.w.state = "off"; v.w.silent = true; await v.run("14:20"); expect([lose, v.x.him, v.health.includes(MUTE_LINE)]).toEqual([lose, ["off"], told]); }
 });
 
 test("the switch is changed while notice.sh is at work: it is asked anew", async () => {
@@ -364,10 +399,26 @@ test("notice.sh gets one call; none when nothing stands and nothing should", asy
   expect(String(handTo)).toContain('"/data/c1/notice.d/remindersoff"'); expect(ran).toEqual(["reminders none off", "reminders keep dry", "reminders stuck unknown"]);
 });
 
+test("on: a turn that fails, or doesn't come back, for 10 minutes: he hears, and once it does again; dry or off, only Cain", async () => {
+  for (const state of ["on", "dry", "off"]) for (const how of ["throws", "hangs"]) {
+    const s = setup(state); await s.give([]); await s.run("14:05"); const r = s.r as unknown as { list: () => unknown; daily: () => unknown; time: (h: unknown) => number }, { time } = r; let back = () => {};
+    if (how === "throws") r.time = () => { throw new Error("x"); }; else { delete (r as any).list; const { list } = r; r.list = () => new Promise<void>((ok) => { back = () => { r.list = list; ok(); }; }); s.x.stall = false; }
+    const go = async (to: string) => { while (s.t.now < T(to)) { s.t.now += TICK_MS; const t = s.r.tick(); if (how === "throws") await t; else await new Promise((ok) => setTimeout(ok, 0)); } };
+    await go("14:14:50"); expect([state, how, s.x.him]).toEqual([state, how, []]); await go("14:20"); expect([state, how, s.x.him]).toEqual([state, how, state === "on" ? ["stuck"] : []]);
+    r.time = time; back(); await go("14:21"); await s.r.idle(); expect([state, how, s.x.him]).toEqual([state, how, state === "on" ? ["stuck", "end"] : []]);
+  }
+  // Failing at its very end: once.
+  const f = setup("on"); await f.give([]); Object.assign(f.r, { list: () => new Promise((ok) => setTimeout(ok)) }); Object.defineProperty(f.r, "skew", { get() { throw 1; } }); await f.run("14:20"); expect(f.x.him).toEqual(["stuck"]);
+  // Days it can't work out leave the last list standing, so he hears of those too.
+  const d = setup("on"); await d.give([ev("a", "19:35", "20:00")]); d.take({ read: { me: iso(d.t.now), family: iso(d.t.now) }, made: iso(d.t.now), events: null } as any); await d.run("14:11"); expect(d.x.him).toEqual(["stuck"]); await d.give([]); await d.tick(); expect(d.x.him).toEqual(["stuck", "end"]);
+});
+
 test("an alert that takes long, or throws, holds up nothing else", async () => {
   const s = setup("on"); s.x.stall = true; await s.give([ev("a", "14:35", "15:00")]); await s.run("14:10"); expect([s.w.fires, s.x.calls]).toEqual([["14:05 at 14:05"], 1]);
   const b = setup("on"); b.x.broken = true; await b.give([ev("a", "14:35", "15:00")]); await b.run("14:10"); expect([b.w.fires, b.health]).toEqual([["14:05 at 14:05"], [OWN_LINE("his alerts")]]);
   b.x.broken = false; await b.run("14:30"); b.x.broken = b.w.silent = true; b.w.state = "off"; await b.run("14:33"); expect(b.health).toHaveLength(2);
+  // One that throws at once.
+  const c = setup("on"); (c.r as any).d.alert = () => { throw new Error("x"); }; await c.give([ev("a", "14:35", "15:00")]); await c.run("14:06"); expect([c.w.fires, c.health]).toEqual([["14:05 at 14:05"], [OWN_LINE("his alerts")]]);
 });
 
 test("on, refused by a site that keeps no list: it goes as dry, and Cain hears after 10 minutes; on again once the site keeps one", async () => {
@@ -431,7 +482,11 @@ test("a full queue with nothing but outages in it loses the oldest whole one; on
   for (let i = 0; i < 27; i++) { s.w.gate = [503, null]; await s.give([]); await step(11 * MIN); s.w.gate = null; await step(5 * MIN); }
   s.w.deaf = false; await step(30 * MIN); expect([s.health.length, s.health.every((l, i) => l === (i % 2 ? STEP_LINE : lateLine("status 503")))]).toEqual([LINES_MAX, true]);
   const q = setup(); await q.give([]); q.w.deaf = true; (q.r as unknown as { lines: [string, string][] }).lines = Array.from({ length: LINES_MAX }, (_, i) => ["late", `x${i}`]);
-  q.w.gate = [503, null]; await q.give([]); await q.run("14:11"); q.w.deaf = false; await q.run("15:00"); expect([q.health.length, ...q.health.slice(0, 2), q.health.at(-1)]).toEqual([LINES_MAX, "x0", "x2", lateLine("status 503")]);
+  q.w.gate = [503, null]; await q.give([]); await q.run("14:11"); q.w.deaf = false; await q.run("15:00"); expect([q.health.length, ...q.health.slice(0, 3), q.health.at(-1)]).toEqual([LINES_MAX, "x0", "x1", "x3", lateLine("status 503")]);
+  // The first's end stays with it, and the last outage's end finds its beginning.
+  const e = setup(); await e.give([]); e.w.deaf = true; (e.r as unknown as { lines: [string, string][] }).lines = Array.from({ length: LINES_MAX }, (_, i) => ["late", i === 1 ? STEP_LINE : `x${i}`]);
+  e.w.gate = [503, null]; await e.give([]); await e.run("14:11"); expect((e.r as unknown as { lines: [string, string][] }).lines.slice(0, 3).map(([, l]) => l)).toEqual(["x0", STEP_LINE, "x3"]);
+  e.w.deaf = false; await e.run("15:00"); e.w.gate = null; await e.run("15:10"); expect(e.health.slice(-2)).toEqual([lateLine("status 503"), STEP_LINE]);
 });
 
 test("days without all of a calendar change nothing, and Cain hears after 10 minutes; a reminder that came due stays listed until its event begins", async () => {

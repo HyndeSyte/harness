@@ -333,6 +333,8 @@ count back from when you leave, the event's start less the length of the drive, 
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
 you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
+The same goes for one last read whole over 45 minutes before, and for 45 minutes with no days from Harness at all. If your reminder times
+can't be read and not one event is known any more, as when the calendar App gave each a new key, the last list stands too.
 
 In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
@@ -351,9 +353,10 @@ said otherwise in 2 minutes; another says when it's done. "Your reminders can't 
 can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
 calendar of yours wasn't read whole, your reminder times can't be read and a new event is there (or, after 15 minutes, none were read since
 the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
-Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
-is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
-and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert. If the script fails 3 times in a row, Cain gets a line.
+The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
+an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
+gets one line after an hour without an answer. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
