@@ -19,7 +19,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
   const fetcher = o.fetch ?? fetch;
   return async (input) => {
     const b = input.brief;
-    const { model, effort } = pick("gemini", b, input.selftest);
+    const { model, effort } = input.use ?? pick("gemini", b, input.selftest);
     const p = prompt(b, input.role);
     const schema = o.schemaField === "responseJsonSchema"
       ? { responseMimeType: "application/json", responseJsonSchema: ANSWER_SCHEMA }
@@ -38,7 +38,7 @@ export function geminiSeat(o: GeminiOptions): SeatFn {
     const u = j?.usageMetadata ?? {};
     const input_t = Number(u.promptTokenCount ?? 0) + Number(u.toolUsePromptTokenCount ?? 0);
     const output_t = Number(u.candidatesTokenCount ?? 0) + Number(u.thoughtsTokenCount ?? 0);
-    const cost = tokenCost(model, input.day, input_t, output_t);
+    const cost = tokenCost(model, input.day, input_t, output_t, input.use?.price);
     const label = modelLabel(model, j?.modelVersion);
     if (cand?.finishReason === "MAX_TOKENS") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label);
     if (!text.trim()) throw new SeatError("bad_output", `an empty answer (${String(cand?.finishReason ?? "no reason given").slice(0, 40)})`, cost, label);

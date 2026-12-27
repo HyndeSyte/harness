@@ -16,7 +16,7 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
   const base = o.base ?? "https://api.anthropic.com";
   const fetcher = o.fetch ?? fetch;
   return async (input) => {
-    const { model, effort } = pick("claude", input.brief, input.selftest);
+    const { model, effort } = input.use ?? pick("claude", input.brief, input.selftest);
     const p = prompt(input.brief, input.role);
     const search = !input.selftest && (input.brief.needs_facts || input.role === "facts-stand-in");
     const body: any = { model, max_tokens: input.maxOutputTokens, system: p.system, messages: [{ role: "user", content: p.user }],
@@ -43,7 +43,7 @@ export function claudeSeat(o: ClaudeOptions): SeatFn {
       if (stop !== "pause_turn") break;
       body.messages = [...body.messages, { role: "assistant", content: blocks }];
     }
-    const cost = tokenCost(model, input.day, inT, outT) + searches * CLAUDE_SEARCH_USD;
+    const cost = tokenCost(model, input.day, inT, outT, input.use?.price) + searches * CLAUDE_SEARCH_USD;
     const label = modelLabel(model, answered);
     if (stop === "refusal") throw new SeatError("refused", "Claude declined the brief", cost, label);
     if (stop === "max_tokens") throw new SeatError("bad_output", "the answer ran out of room before it finished", cost, label);

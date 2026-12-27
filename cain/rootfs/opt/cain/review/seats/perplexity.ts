@@ -14,7 +14,7 @@ export function perplexitySeat(o: PerplexityOptions): SeatFn {
   const base = o.base ?? "https://api.perplexity.ai";
   const fetcher = o.fetch ?? fetch;
   return async (input) => {
-    const { model } = pick("perplexity", input.brief, input.selftest);
+    const { model } = input.use ?? pick("perplexity", input.brief, input.selftest);
     const p = prompt(input.brief, input.role === "reviewer" ? "facts" : input.role);
     const body: any = {
       model, input: p.user, instructions: p.system,
@@ -33,7 +33,7 @@ export function perplexitySeat(o: PerplexityOptions): SeatFn {
     const searches = Number(u.tool_calls_details?.search_web ?? u.tool_calls_details?.web_search ?? 0);
     // Their own bill first; our price table only when they don't say.
     const billed = Number(u.cost?.total_cost);
-    const cost = Number.isFinite(billed) && billed >= 0 ? billed : tokenCost(model, input.day, inT, outT) + searches * PERPLEXITY_SEARCH_USD;
+    const cost = Number.isFinite(billed) && billed >= 0 ? billed : tokenCost(model, input.day, inT, outT, input.use?.price) + searches * PERPLEXITY_SEARCH_USD;
     const label = modelLabel(model, j?.model);
     if (!text.trim()) throw new SeatError("bad_output", "an empty answer", cost, label);
     const v = validateAnswer(text, true);

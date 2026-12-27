@@ -1,11 +1,13 @@
 // What every seat shares: the call shape, HTTP with a deadline, and error mapping.
 import { classifyHttp, SeatError, type Answer, type ErrorKind, type Outbound, type Role } from "../core.ts";
+import type { Use } from "../picker.ts";
 
 export type SeatInput = {
   brief: Outbound;        // the allowlisted fields only (core.ts outbound), never the whole brief
   role: Role; signal: AbortSignal; maxOutputTokens: number;
   day: string;            // YYYY-MM-DD, for date-dependent prices
   selftest?: boolean;
+  use?: Use;              // the picker's choice (picker.ts); none: the table's row (models.ts)
 };
 export type SeatAnswer = Answer & {
   auth_version?: string;   // the openai seat: the auth.json version the run started with (never its contents)

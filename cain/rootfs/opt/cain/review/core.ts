@@ -653,17 +653,17 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
 export const CLAUDE_SEARCH_USD = 0.01;        // $10 per 1,000 searches
 export const PERPLEXITY_SEARCH_USD = 0.0025;  // web_search per call
 
-export function tokenCost(model: string, day: string, input: number, output: number): number {
-  const p = price(model, day);
+export function tokenCost(model: string, day: string, input: number, output: number, p = price(model, day)): number {
   return (input * p.in + output * p.out) / 1e6;
 }
 // Before a call: the most it could cost, from the brief's length and the output cap.
 export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
   const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
-  const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
-  return tokenCost(model, day, input, maxOut) + searches;
+  return tokenCost(model, day, input, maxOut) + searchCost(seat, b.needs_facts);
 }
+export const searchCost = (seat: SeatName, facts: boolean) =>
+  seat === "claude" && facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
 
 // ---- One record per review ----
 
