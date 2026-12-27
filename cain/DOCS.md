@@ -575,11 +575,26 @@ updates are shorter than 5 minutes and say nothing.
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),
    `anthropic_api_key` (Claude Console, in the organization linked to your Claude plan,
-   so it uses the plan's monthly API credit). Save and restart the add-on.
+   so it uses the plan's monthly API credit),
+   `openrouter_api_key` (OpenRouter, prepaid, auto top-up off; the trial reviewer below). Save and restart the add-on.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
-   `anthropic_monthly_usd` and `codex_monthly_runs` per month.
+   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month.
 
-A seat with no key or sign-in is simply off; Cain is told once, with the fix.
+A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
+
+### The trial reviewer (since 0.35.35)
+
+With `openrouter_api_key` set, the first full review of a pull request that Gemini reads too gets one more reader: Kimi,
+GLM, Grok, Nemotron or DeepSeek, in turn by the review's id.
+
+- **Public text only.** The review service reads the change from GitHub with no login and sends that, with a fixed
+  question. Nothing of the brief goes. Text that isn't labelled public is refused in the code.
+- **Hosts that keep nothing.** Each call asks for zero data retention and no training, and names the hosts that promise
+  both. With no such host, nothing is sent. It never moves to another model.
+- **Scored, never gating.** Its findings are at the end of the review's file under its model's name. They count for no
+  verdict, no independent family and no fix round. `review.sh useful <id> router <n>` scores them.
+- **Its own money.** `openrouter_monthly_usd` (5), never above `gemini_monthly_usd`. A call's worst case is set aside
+  first. It is skipped when the review is short of time or money, asked once, and given up after 4 minutes.
 
 ### Which model reads what (since 0.35.33)
 

@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.35.34"
+version: "0.35.35"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -60,6 +60,8 @@ timeout: 30
 # The three API keys go only to the review runner: Gemini and Perplexity on small
 # prepaid balances (auto-reload off), Anthropic from his linked Console org (his
 # plan's monthly API credit). Caps: per review, and per seat per month.
+# openrouter_api_key goes there too: the trial reviewer (public code only), on a small
+# prepaid balance, auto top-up off, with its own monthly cap. Empty: off.
 # pc_jobs_token: the PC job keeper's fine-grained token for the PC job queue repo only
 # (pc_jobs_repo, Contents read and write). Empty: no PC jobs.
 # heartbeat_url: the security watch's outside heartbeat (a Healthchecks.io ping URL, or any
@@ -102,10 +104,12 @@ options:
   gemini_api_key: ""
   perplexity_api_key: ""
   anthropic_api_key: ""
+  openrouter_api_key: ""
   review_limit_usd: 1.5
   gemini_monthly_usd: 8
   perplexity_monthly_usd: 4
   anthropic_monthly_usd: 30
+  openrouter_monthly_usd: 5
   codex_monthly_runs: 200
   review_round_cap: 3
   usage_reserve_percent: 25
@@ -129,10 +133,12 @@ schema:
   gemini_api_key: password?
   perplexity_api_key: password?
   anthropic_api_key: password?
+  openrouter_api_key: password?
   review_limit_usd: float(0,20)
   gemini_monthly_usd: float(0,200)
   perplexity_monthly_usd: float(0,200)
   anthropic_monthly_usd: float(0,200)
+  openrouter_monthly_usd: float(0,200)
   codex_monthly_runs: int(0,5000)
   review_round_cap: int(1,10)
   usage_reserve_percent: int(0,90)

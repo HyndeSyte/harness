@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.35.35
+
+- **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
+- **It gets public code only**: the change as GitHub shows it to anyone, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of time or money.
+
 ## 0.35.34
 
 - **The connection to more model families is built, and nothing uses it yet**: Kimi, GLM, Grok, Nemotron and DeepSeek through OpenRouter. It takes text labelled public only, and only hosts that keep nothing and train on nothing. There is no key option yet, so nothing changes.

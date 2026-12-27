@@ -134,6 +134,10 @@ def test_cain_config_denies_every_api_and_mapping():
     for line in ('  site_reminders: "off"\n', "  site_reminders: list(off|dry)?\n"):  # the switch for reminders on his phone
         assert text.count(line) == 1
         text = text.replace(line, "")
+    for line in ('  openrouter_api_key: ""\n', "  openrouter_monthly_usd: 5\n",  # the trial reviewer's key and cap
+                 "  openrouter_api_key: password?\n", "  openrouter_monthly_usd: float(0,200)\n"):
+        assert text.count(line) == 1
+        text = text.replace(line, "")
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
         "  review_limit_usd: 1.5\n  gemini_monthly_usd: 8\n  perplexity_monthly_usd: 4\n"
@@ -3632,7 +3636,8 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
     assert 'bun "$OPT/review/main.ts"' in run
     block = run.split("# The review runner")[1].split(") &")[0]
     for opt in ("gemini_api_key", "perplexity_api_key", "anthropic_api_key", "review_limit_usd",
-                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs"):
+                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs",
+                "openrouter_api_key", "openrouter_monthly_usd"):
         assert f"opt {opt}" in block, opt
     # Names no other tool reads: Claude Code would switch to an ANTHROPIC_API_KEY.
     assert "ANTHROPIC_API_KEY=" not in run and "export ANTHROPIC_API_KEY" not in run
