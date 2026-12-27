@@ -118,7 +118,7 @@ export class SiteCalendar {
     if (this.days && days.made < this.days.made && Date.parse(this.days.made) <= this.d.now() + AHEAD_MS) return no(409, "made: older than the days held");
     this.days = days;
     void this.send();
-    this.d.took?.(days);
+    try { this.d.took?.(days); } catch { this.d.log("[cain] link: his calendar: the reminders threw at these days"); }
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }
 

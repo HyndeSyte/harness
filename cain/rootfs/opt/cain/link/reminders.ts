@@ -5,9 +5,9 @@
 //
 // The switch is the App's site_reminders option: off (as it ships) or dry (the site gets the minutes and sends no
 // reminder; here they are counted). `on` isn't there yet, nor what only it needs. A choice counts from the App's next
-// start: only then does Home Assistant write the options file. While that can't be read the switch is neither, and
-// nothing goes. One word is on disk (reminders-told), what the site last said of the switch, kept by moments.ts's
-// LinkStep, which every list goes through. No minute is, nor in the log.
+// start: only then does Home Assistant write the options file. It is read each turn all the same. The last choice read
+// stands while it can't be; before the first the switch is neither, and nothing goes. One word is on disk
+// (reminders-told), what the site last said of the switch, kept by moments.ts's LinkStep, which every list goes through.
 // One clock says how long what should have gone hasn't, whatever the reason: after LATE_MS Cain gets a line.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ export interface RemindersDeps {
   fetch: typeof fetch;
   tokens: () => Tokens | null;
   signer: () => Signer | null;
-  state: () => State | null;                       // null: not known yet, asked again each turn; once known it stays
+  state: () => State | null;                       // null: the options can't be read now
   log: (line: string) => void;
   health: (line: string) => void;                  // a line for Cain; one that throws is said again
 }
@@ -58,12 +58,14 @@ export class Reminders {
   private minutes: Map<string, DayEvent["a"]> | null = null; // each event's, as last read in this run
   private lacks = false;                           // the days came without them
   private run: LinkStep | null = null;
+  private state: State | null = null;              // the last choice read
   private fresh = true;                            // a list is to go: new days, or none sent yet
   private tried = 0;                               // when the last one went, by the steady clock
   private fails = 0;                               // tries since the site last took one
   private why: string | null = null;               // why the last wasn't taken
   private refused = false;                         // for what it is: another at once would be refused too
   private since: number | null = null;             // the one clock: since when what should be there isn't
+  private owed = false;                            // Cain was told, and not yet that it goes again
   private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
   private over = new Set<string>();                // in a dry run: the pairs counted, or from before it
@@ -81,18 +83,19 @@ export class Reminders {
       if (!minutes) return;
       this.due = dueOf(lacks ? days.events.map((e) => ({ ...e, a: minutes.get(e.k) })) : days.events);
       Object.assign(this, { minutes, lacks, tz: days.tz });
-      if (this.d.state() !== "off") this.fresh = true;
+      if (this.state !== "off") this.fresh = true;
     });
     void this.tick();
   }
   idle = async () => { await this.busy; };
-  // Every few seconds; asks the site nothing unless something is due. Never two at once, never throws.
+  // Every few seconds. Never two at once, never throws.
   tick(): Promise<void> {
     this.busy ??= this.turn().then(() => { this.open.delete("turn"); }, () => this.own("turn")).finally(() => { this.busy = null; });
     return this.busy;
   }
   private async turn(): Promise<void> {
-    const state = this.d.state();
+    const state = this.d.state() ?? this.state;
+    if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0, why: null });
     if (state) {
       this.run ??= new LinkStep(this.disk, state, this.d.steady());
       this.run.turn(state, this.d.steady());       // a file that can be read again is read
@@ -101,11 +104,11 @@ export class Reminders {
     }
     const t = this.d.steady(), dry = state === "dry", why = !state ? NO_OPTIONS : this.why ?? (this.run!.kept ? null : NO_WORD);
     this.part("its clock", () => {
-      this.since = why ? this.since ?? t : null;
-      if (!why && dry && !this.minutes) return;    // nothing is to go yet, so nothing has gone again either
-      if (why && t - this.since! >= LATE_MS) this.say("late", true, lateLine(why));
-      if (!why && this.open.get("late")) this.d.health(STEP_LINE);
-      if (!why) this.open.delete("late");
+      if (!why) this.since = null;
+      else if (this.since === null) { this.since = t; this.open.delete("late"); }
+      if (why && t - this.since! >= LATE_MS) { this.say("late", true, lateLine(why)); this.owed = true; }
+      // With no settings yet nothing is to go, so nothing has gone again either.
+      if (!why && this.owed && !(dry && !this.minutes)) { this.d.health(STEP_LINE); this.owed = false; }
     });
     this.part("the settings", () => this.say("none", dry && !this.minutes && t - this.began >= NONE_MS, NONE_LINE));
     this.part("the minutes", () => this.say("lacks", dry && this.lacks, MINUTES_LINE));
@@ -145,8 +148,8 @@ export class Reminders {
       const r = !signer ? "the signing key can't be read" : !sent ? NO_WORD : await this.put(sent, signer);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.
-      const known = [200, 400, 409].includes(status) && isAnswer(body) && ((body as { v?: unknown }).v ?? 1) === 1;
-      const a = sent && known && step.answered(sent, body, this.d.steady()) ? body : null;
+      const own = [200, 400, 409].includes(status), other = own && (body?.v ?? 1) !== 1;
+      const a = sent && own && !other && isAnswer(body) && step.answered(sent, body, this.d.steady()) ? body : null;
       if (a) this.skew = skewed(a, this.d.now());
       // Off, and a site from before reminders has none to end: its Worker's "not found", exactly that, is taken for done
       // unless something here says they may be on there. It is the one reply read that isn't the contract's own.
@@ -160,7 +163,8 @@ export class Reminders {
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
       if (anew && !this.fails) this.fails = 1;     // it had its second try
-      this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store` : `status ${status}`, full || (!!a && status === 400));
+      this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
+        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`, full || (!!a && status === 400));
       return;
     }
   }

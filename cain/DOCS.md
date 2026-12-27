@@ -327,6 +327,7 @@ takes the message down and leaves the note. The log says each reason once. (surf
 **Reminders on your phone.** The option `site_reminders` is `off`, as it ships, or `dry`: the App works out when your site
 would remind you, sends it those minutes marked as a dry run, and counts them. No reminder is sent; turning them on isn't
 offered yet. Your choice counts once the App has restarted: Home Assistant asks for that when you save ("Restart Cain?").
+Until then the App goes on as it was, so a dry run you turned off keeps sending its minutes to your site.
 Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
 count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
@@ -343,8 +344,8 @@ slower, to each 5 minutes. A site from before reminders has none to end: while t
 hears of it. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
-when it goes again. He gets one too, once each time it begins, when the Pi's clock is over 2 minutes off the site's, when an error of the
-App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
+when it goes again (not if the App restarted in between). He gets one too, once each time it begins, when the Pi's clock is over
+2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
 event then keeps the minutes last read, and a new one has none. If none have come in the half hour after the App started, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
