@@ -229,19 +229,6 @@ export class Runner {
     if (!this.fnFor(seat)) return { kind: "unconfigured", detail: `no ${LABEL[seat]} key in the add-on's options` };
     return this.deps.unavailable?.(seat) ?? null;
   }
-  // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
-  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
-    use: Rated = pick(seat, b, selftest), aside = { seat: 0, all: 0 }): Unavailable {
-    const row = this.ledger()[this.month()]?.[seat];
-    if (seat === "openai") {
-      return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
-    }
-    const est = estimate(seat, use.model, b, selftest ? 2_048 : maxOut, this.day(), use);
-    const cap = this.cfg.caps[seat];
-    if ((row?.usd ?? 0) + aside.seat + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
-    if (!selftest && spentThisReview + aside.all + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
-    return null;
-  }
   // Cain 0.35.35: the worst case of each call that is out, set aside until its real cost is known.
   private out = new Map<SeatRun, number>();
   private aside(seat: SeatName) {
@@ -271,6 +258,19 @@ export class Runner {
     const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     add(row.switches ??= {}, why);
     writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+  }
+  // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
+  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
+    use: Rated = pick(seat, b, selftest), aside = { seat: 0, all: 0 }): Unavailable {
+    const row = this.ledger()[this.month()]?.[seat];
+    if (seat === "openai") {
+      return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
+    }
+    const est = estimate(seat, use.model, b, selftest ? 2_048 : maxOut, this.day(), use);
+    const cap = this.cfg.caps[seat];
+    if ((row?.usd ?? 0) + aside.seat + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
+    if (!selftest && spentThisReview + aside.all + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
+    return null;
   }
 
   // Dane's Stop: nothing goes out to an outside model while it holds. A state that can't
