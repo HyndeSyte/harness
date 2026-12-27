@@ -6,12 +6,14 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
-import { Runner, writeAtomic, type RunnerDeps } from "./runner.ts";
+import { Runner, readTerms, writeAtomic, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
+import { secretValues } from "../c1/tools.ts";
 import { claudeSeat } from "./seats/claude.ts";
 import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
+import { routerSeat } from "./seats/router.ts";
 import { checkLists, claudeLister, codexLister, geminiLister, perplexityLister, type CheckOptions } from "./vendors.ts";
 import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
 
@@ -20,8 +22,8 @@ const log = (m: string) => console.log(`[review] ${m}`);
 
 if (import.meta.main) {
   const env = process.env;
-  const keys = { gemini: env.REVIEW_GEMINI_KEY || "", perplexity: env.REVIEW_PERPLEXITY_KEY || "", anthropic: env.REVIEW_ANTHROPIC_KEY || "" };
-  for (const k of ["REVIEW_GEMINI_KEY", "REVIEW_PERPLEXITY_KEY", "REVIEW_ANTHROPIC_KEY"]) delete env[k];
+  const keys = { gemini: env.REVIEW_GEMINI_KEY || "", perplexity: env.REVIEW_PERPLEXITY_KEY || "", anthropic: env.REVIEW_ANTHROPIC_KEY || "", router: env.REVIEW_OPENROUTER_KEY || "" };
+  for (const k of ["REVIEW_GEMINI_KEY", "REVIEW_PERPLEXITY_KEY", "REVIEW_ANTHROPIC_KEY", "REVIEW_OPENROUTER_KEY"]) delete env[k];
   const cfg = configFromEnv();
   const codexHome = env.CODEX_HOME_DIR ?? "/data/codex";
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
@@ -40,7 +42,7 @@ if (import.meta.main) {
     try { return JSON.parse(readFileSync(cfg.healthFile, "utf8"))?.openai; } catch { return undefined; }
   } });
   const runner = new Runner(cfg, {
-    seats, log,
+    seats, log, trial: keys.router ? routerSeat({ key: keys.router, terms: () => readTerms(cfg.termsFile), secrets: secretValues }) : undefined,
     stopped: () => readStop().stopped,
     unavailable: (s) => (s === "openai" ? openaiUnavailable(login) : null),
   });

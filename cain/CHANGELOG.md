@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.40
+## 0.35.41
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,12 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.40
+
+- **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
+- **It gets public code only**: the change as GitHub shows it to anyone, read without a login and checked first, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of money. A review waits for it 20 seconds at most; a later answer gets a file of its own.
 
 ## 0.35.39
 

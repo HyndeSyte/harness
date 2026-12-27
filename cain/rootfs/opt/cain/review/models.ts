@@ -62,3 +62,28 @@ export function price(model: string, day: string): Price {
   if (!list) return UNKNOWN;
   return list.find((p) => !p.until || day <= p.until) ?? list[list.length - 1];
 }
+
+// ---- The trial seat (Cain 0.35.34, seats/router.ts): one of these reads a first review of public code, in turn. ----
+// price: the most we pay per 1M tokens, sent with the call so a dearer host is refused; read on openrouter.ai's model
+// pages 2026-12-27.
+export type Trial = { model: string; name: string; effort?: Effort };
+export const TRIALS: Trial[] = [
+  { model: "moonshotai/kimi-k3.1-pro", name: "Kimi", effort: "medium" },
+  { model: "z-ai/glm-5.4", name: "GLM", effort: "medium" },
+  { model: "x-ai/grok-4.7", name: "Grok", effort: "medium" },
+  { model: "nvidia/nemotron-3-ultra-550b-a55b", name: "Nemotron", effort: "medium" },
+  { model: "deepseek/deepseek-v4-pro", name: "DeepSeek", effort: "medium" },
+];
+Object.assign(PRICES, {
+  "moonshotai/kimi-k3.1-pro": [{ in: 2, out: 10 }],
+  "z-ai/glm-5.4": [{ in: 1.4, out: 4.4 }],
+  "x-ai/grok-4.7": [{ in: 2.2, out: 6.6 }],
+  "nvidia/nemotron-3-ultra-550b-a55b": [{ in: 0.75, out: 3.3 }],
+  "deepseek/deepseek-v4-pro": [{ in: 1.95, out: 3.9 }],
+});
+// The same review always gets the same one.
+export function trialFor(id: string, list = TRIALS): Trial {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return list[h % list.length];
+}
