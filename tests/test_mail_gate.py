@@ -395,9 +395,10 @@ def test_many_lines_waiting_are_all_said(s):
     ("Dec 10: Winter concert", "We hope to hold a concert.", ""), ("Dec 10: Winter concert", "Pending approval", ""),
     ("Dec 10: Winter concert", "", "Weather permitting."), ("Dec 10: Winter concert", "", "It should be fun."), ("Dec 10: Winter concert", "", "Awaiting the hall."),
     ("Dec 10: Winter concert", "", "It is not yet booked."), ("Dec 10: Winter concert", "", "The hall is not confirmed."),
-    # on something else: any such word in the email asks
-    ("Dec 10: Winter concert", "", "If you have any questions, call us."), ("Dec 10: Winter concert", "", "Hats may be worn in class.")])
-def test_a_school_date_with_anything_conditional_in_the_mail_asks_though_both_readers_are_sure(s, line, before, after):
+    ("Dec 10: Winter concert, contingent on the hall", "", ""), ("Dec 10: Winter concert, pencilled in", "", ""),
+    ("Dec 10: Winter concert, T B C", "", ""), ("Dec 10: Winter concert", "", "It is not\nyet booked.")])
+def test_a_condition_anywhere_in_the_mail_is_put_to_the_second_reader_and_asks_when_it_says_so(s, line, before, after):
+    s.second.opens = [""]                                               # yes to each it's asked about; to none, it would go on
     text = "\n\n".join(x for x in (before, f"Oct 1: Acorn hunt\n{line}\nOct 2: Cider stand", after) if x)
     arrives(s, "Maple School news", text, item("Winter concert", "2026-12-10"))
     [(_, buttons)] = told(s)
@@ -405,6 +406,7 @@ def test_a_school_date_with_anything_conditional_in_the_mail_asks_though_both_re
 
 
 def test_a_school_date_with_a_conditional_subject_asks(s):
+    s.second.opens = ["tentative"]
     arrives(s, "Maple School news, tentative", CONCERT_TEXT, CONCERT)
     [(_, buttons)] = told(s)
     assert family(s) == [] and buttons == ["Apply", "Leave it"]
@@ -648,4 +650,5 @@ def test_no_mail_of_the_longest_size_fetched_can_hold_up_the_app(s, kind, unit):
     for words in (own, lines, mail_dates.text_of(mail)):
         mail_gate.ahead(words, SENT, TODAY), mail_gate.private(words), mail_gate.about_school(OFFICE, words, words)
         mail_gate.many(words), mail_gate.title(words), mail_gate._says([words]), school_dates._IF.search(words)
+    school_dates.hedges(mail_dates.Message(1, "1", OFFICE, "Hats", SENT, lines=lines, own=own[:mail_dates.MAX_TEXT]))
     assert time.perf_counter() - start < 5

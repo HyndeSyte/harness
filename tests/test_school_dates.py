@@ -64,11 +64,17 @@ class Inbox:
                       for u in args[0].split(",")]
 
 
+def numbered(user):
+    """The sentences the second reader is asked about one by one."""
+    return [(int(n), x) for n, x in re.findall(r"(?m)^(\d+)\. (.*)", user.split("</email>")[1])]
+
+
 class Second:
-    """The second reader: says yes, and quotes the sentence that writes the day and has the most of the date's words.
-    `says` by the date's name: other fields, or None for no answer."""
+    """The second reader: says yes, quotes the sentence that writes the day and has the most of the date's words, and gives
+    a plain no to each numbered sentence without any of the words in `opens`. `says` by the date's name: other fields, or
+    None for no answer."""
     def __init__(self):
-        self.asked, self.says, self.sent = [], {}, []
+        self.asked, self.says, self.sent, self.opens = [], {}, [], []
 
     def complete(self, *, system, user, schema):
         assert system == school_dates.SYSTEM and schema == school_dates.schema()
@@ -83,8 +89,10 @@ class Second:
         parts = [p for p in re.split(r"(?<=[.!?]) (?=[A-Z])|\n", text) if school_dates.written(p, day)]
         quote = max(parts, key=lambda p: len(set(re.findall(r"\w+", what.lower())) & set(re.findall(r"\w+", p.lower()))),
                     default="")
+        rows = numbered(user)
         return EngineResult("ok", {"happening": True, "for_them": True, "kind": "date", "open": False, "quote": quote,
-                                   "doubt": "", **says}, "claude", "opus", 100, 20, 0.02)
+                                   "doubt": "", "sentences": [{"number": n, "open": any(w in x for w in self.opens)} for n, x in rows],
+                                   **says}, "claude", "opus", 100, 20, 0.02)
 
 
 LISTED = f"{OFFICE}, {TEACHER}, coach@rec.example"

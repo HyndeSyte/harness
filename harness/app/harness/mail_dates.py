@@ -348,6 +348,12 @@ def user_content(m: "Message", today: date) -> str:
             f"Subject: {_quoted(mail_gate.title(m.subject))}\nSent: {m.sent:%A, %Y-%m-%d}\n\n{_quoted(m.own)}\n</email>")
 
 
+def _numbered(sentences: list[str] | None) -> str:
+    """Those of its sentences the second reader answers for one by one, inside the fence like the email itself."""
+    rows = "\n".join(f"{n}. {_quoted(x)}" for n, x in enumerate(sentences or [], 1))
+    return f"\n\nSentences of that email again, numbered, quoted data too:\n<email>\n{rows}\n</email>" if rows else ""
+
+
 @dataclass
 class Message:
     uid: int
@@ -1230,8 +1236,8 @@ class MailDates:
                 if engine is not None:
                     got = self._call(engine, f"What: {_quoted(f.what)}"
                                      f"{_clock(f.at) if twice else ''}\nDay: {f.day:%A, %B} {f.day.day}, "
-                                     f"{f.day.year}\n\n{user_content(m, today)}", r, school_dates.SYSTEM,
-                                     school_dates.schema()).result
+                                     f"{f.day.year}\n\n{user_content(m, today)}{_numbered(school_dates.hedges(m))}",
+                                     r, school_dates.SYSTEM, school_dates.schema()).result
                 f = school_dates.judged(m, f, got.output if got is not None and got.status == "ok" else None)
             if f is not None:
                 out.append(f)

@@ -1578,7 +1578,7 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - Two readers agree. The first model lists the dates and says whether each is the kids' own school's or class's. A
   coach, a team, a camp, a doctor, a seller or any doubt isn't that. No word in a title or an address decides it. A
   second, stronger model then reads the email afresh for each date, and is sent no more of it than the
-  first one. It says whether the thing is on that day, is for these families, and has nothing in the email that leaves
+  first one (the numbered sentences below are its own words again). It says whether the thing is on that day, is for these families, and has nothing in the email that leaves
   it open: moved, called off, corrected, or passed on from someone else. "Details to follow" leaves the day itself
   settled. If the second one can't be reached, the date keeps its card.
 - The second reader quotes the words that put the thing on that day, and Harness checks that those words are in the
@@ -1605,9 +1605,11 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   never passed over: both go on from one email, and from two emails a card asks.
 - The email has at most 10 such dates, and the day at most 15. Past either, one card covers the whole
   email (the first 15 of its dates).
-- Nothing in the email is conditional: no word like "if", "may", "should", "tentative", "to be confirmed", "weather" or "rain
-  date" anywhere in it, also when it's about something else. Code looks for these words itself, and they win over a yes
-  from both readers.
+- Every sentence with a conditional word gets a plain no from the second reader. Code finds each sentence of the email, its
+  subject too, that has a word like "if", "may", "should", "tentative", "to be confirmed", "weather" or "rain date", numbers
+  them, and asks whether that sentence leaves the thing, its day or whether it happens open. The word itself decides nothing,
+  so "if you have questions, email me" holds no date. A yes, or a number that's missing, extra, given twice or not a plain
+  yes or no, keeps the card. So do more than 12 such sentences, or such a word only in a part that wasn't sent.
 
 **What's left off on purpose:** a class or session that meets as usual, with nothing for the family to do or bring. It
 gets no event and no card, since the school days are already on Family. One that's moved, cancelled, extra, somewhere

@@ -3,7 +3,7 @@
 ## 0.29.16
 
 - **Dates in plain sentences from your kids' school or a teacher can go on Family with no tap,** homework, tests and due dates too. Before, only dates in a list could. One model finds the dates. A second, stronger one reads the email afresh and says whether anything leaves the date open. If it does, or either isn't sure, you get a card as before.
-- **A school date asks first when anything in its email is conditional,** like "if", "should", "tentative" or "rain date", wherever it stands. Code decides that, whatever the two models say. Many school emails have such a word, so many dates still ask.
+- **A word like "if", "should", "tentative" or "rain date" makes the second model look, and no longer decides by itself.** It has to answer for every sentence with such a word: does this leave the date open? One yes, or one sentence it didn't answer for, and you get a card. "If you have questions, email me" holds nothing.
 - **A class that meets as usual is left off, with no card,** because the school days are already on Family. One that's moved, cancelled, extra or asks for something still goes on, or you're asked. Tell Cain if you want ordinary classes on too.
 - **A time goes on only when the email gives it with the day.** Otherwise the event is for the whole day, and the message says its time wasn't clear.
 - **"Tomorrow", "tonight", "this Friday" or a plain "Friday" can go on with no tap too,** when the Pi reckons the same day as both models, counted from the day the email was sent. "Next Friday" or "on Fridays" could be more than one day, so those get a card.
