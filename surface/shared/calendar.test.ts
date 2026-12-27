@@ -1,6 +1,6 @@
 // The days ahead and their sealed parcel (calendar.ts): the shape, who can open it, and what the open part shows.
 import { describe, expect, test } from "bun:test";
-import { DAYS_BYTES_MAX, type DaysAhead, daysProblem, onlyKnown, openCalendar, PAD_STEP, padded, type Parcel, PARCEL_BYTES_MAX, parcelProblem, replaces, sealCalendar } from "./calendar";
+import { CALENDAR, DAYS_BYTES_MAX, type DaysAhead, daysProblem, onlyKnown, openCalendar, PAD_STEP, padded, type Parcel, PARCEL_BYTES_MAX, parcelProblem, replaces, sealCalendar } from "./calendar";
 import { canonical, fromBase64, toBase64 } from "./canonical";
 import { type Entry, KEYS_MAX, makeBoxPair, newContentKey, openEntry, rawOf, sealEntry } from "./talk";
 
@@ -84,6 +84,10 @@ describe("the days ahead", () => {
     const s = await set();
     const got = (await openCalendar(s.one.privateKey, s.inbox, DEV, await seal(s.pi.privateKey, more, s.boxes))) as DaysAhead;
     expect(got.events).toEqual([days().events[2]]);
+    // Nor does it reach a page that opens one: of another version's parcel, only what this one knows comes out. Minutes with
+    // no word of when his settings were read are not known, so they don't either.
+    const known = CALENDAR.known; CALENDAR.known = (d) => d; let raw; try { raw = await seal(s.pi.privateKey, { ...more, events: [{ ...more.events[0], a: 30 }] }, s.boxes); } finally { CALENDAR.known = known; }
+    const opened = await openCalendar(s.one.privateKey, s.inbox, DEV, raw); expect(canonical(opened)).not.toMatch(/notes|guests|extra|"a"/); expect((opened as DaysAhead).events).toEqual([days().events[2]]);
   });
 });
 
