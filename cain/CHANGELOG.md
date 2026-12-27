@@ -1,8 +1,17 @@
 # Changelog
 
-## 0.35.34
+## 0.35.36
 
 - **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
+
+## 0.35.35
+
+- **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
+
+## 0.35.34
+
+- **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
+- If you turn reminders off and your site hasn't said so in 2 minutes: "Reminders may still be on". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
 
 ## 0.35.33
 

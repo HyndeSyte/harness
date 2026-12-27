@@ -333,6 +333,9 @@ count back from when you leave, the event's start less the length of the drive, 
 that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
 you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
 one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
+The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
+event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
+those of the ones gone from the same start; that is a guess, so with reminders on you hear of it.
 
 In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
 and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
@@ -346,17 +349,23 @@ At a site that keeps no list nothing would remind you while the App starts, so o
 with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
 hasn't been said sent, from half a minute after its time.
-Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
-is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
-and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
+said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
+can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
+calendar of yours wasn't read whole, your reminder times can't be read and an event is new, or is gone while another is new (or, after 15 minutes, none were read since
+the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
+An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice. If the script fails 3 times in a row, Cain gets a line.
+The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
+an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
+gets one line after an hour without it saying off, whatever came instead. With no tokens for a site set up, nothing is asked. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
 when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
-reminder times can't be read, so that it has no reminder, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
+reminder times can't be read, or one gone then, so that a reminder may be missing or wrong, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
 goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
 end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
-event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
+event then keeps the minutes last read, and a new one may have none. If none have come in a dry run's first half hour, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
 
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
