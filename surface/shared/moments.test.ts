@@ -32,16 +32,16 @@ function site(holds: boolean) {
 }
 // The house: its switch and its reminders, by a clock `off` from the site's, and a steady one that starts anywhere.
 // `gate`: nothing of the house's comes in, or what answers isn't the site; the site's own alarm still rings.
-// `disk` is all a restart finds; `full`: it takes no write. `dies`: the house stops at that point of its next list. `flight`
+// `disk` is all a restart finds; `full`: it takes no write; `deaf`: how many reads of it fail. `dies`: the house stops at that point of its next list. `flight`
 // is each list that ever left, since any may land late, or again; `given`, the answers that came after the house had given
 // up on their list; `then` runs after each answer, before the next list.
 const POINTS = ["before the write", "between write and send", "after the send, taken", "after the send, on its way", "after the answer, before its write", "after the answer's write"] as const;
 class Dead extends Error {}
 function house(holds: boolean, off = 0) {
-  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null }, full: false, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), given: [] as [Moments, Answer][], unheard: [] as string[], get step() { return step; }, set step(x: LinkStep) { step = x; },
+  const s = site(holds), h = { state: "on" as State, due: [] as Moment[], off, sent: 0, fresh: true, holds: false, health: [] as string[], lost: false, gate: false, disk: { word: null as string | null }, full: false, deaf: 0, dies: "" as "" | (typeof POINTS)[number], flight: [] as Moments[], then: null as null | (() => void), given: [] as [Moments, Answer][], unheard: [] as string[], get step() { return step; }, set step(x: LinkStep) { step = x; },
     get known() { return step.known; }, set known(k: Known) { step.known = k; }, get heard() { return step.heard; }, set heard(x: Heard | null) { step.heard = x; } };
   const steady = () => s.now - NOW + 4321.5;
-  const begin = (state: State) => new LinkStep({ read: () => h.disk.word, write: (word) => { if (h.full) throw new Error("no write"); h.disk.word = word; } }, state, steady());
+  const begin = (state: State) => new LinkStep({ read: () => { if (h.deaf > 0) { h.deaf--; throw new Error("no read"); } return h.disk.word; }, write: (word) => { if (h.full) throw new Error("no write"); h.disk.word = word; } }, state, steady());
   let step = begin("on");
   const make = () => makeList(h.state, h.due.map(([at, end]) => ({ at, end })), h.heard, steady(), h.step.last, h.step.tries);
   const point = (p: (typeof POINTS)[number]) => { if (h.dies !== p) return; h.dies = ""; throw new Dead(); };
@@ -69,6 +69,7 @@ function house(holds: boolean, off = 0) {
   };
   const send = (state: State = h.state, due: Moment[] = h.due) => { Object.assign(h, { state, due }); h.sent = s.now; h.fresh = !hear(); return s.answers.at(-1); };
   const turn = () => {
+    h.step.turn(h.state, steady());
     const now = h.heard ? siteNow(h.heard, steady()) : 0;
     const waits = !!h.heard && h.state === "on" && waiting(h.due.map(([at, end]) => ({ at, end })), h.heard, h.holds, now);
     if (h.fresh || s.now - h.sent >= AGAIN_MIN * MIN || (waits && s.now - h.sent >= MIN) || (waits && minuteOf(s.now) > minuteOf(h.sent))) send();
@@ -350,7 +351,7 @@ describe("the kept word, over a restart that finds only the disk", () => {
     const { s, h, send, restart } = house(true); send("on", [A]); h.full = true; send("off"); expect([s.held.state, h.disk.word, switchSays("off", h.known)]).toEqual(["off", "on", "Off"]);
     restart("off"); expect(switchSays("off", h.known)).toBe("Not off yet on your phone");
   });
-  test("review 5: a word that can't be read, or isn't there, is not known: never off", () => {
+  test("review 5: a word that is damaged, or isn't there, is not known: never off", () => {
     for (const [word, is] of [["off", "off"], ["on", "on"], ["dry", "dry"], ["?", "?"], ["-", "-"], ["", "-"], ["OFF", "-"], ["on\n", "-"], ["x", "-"], [null, "-"]] as const) expect(onStart(word)).toEqual({ word: is, sure: false });
     // A new house, or one put back without its word, over a site that is on and out of reach: nothing here says on, so it is Cain's, and ends with the site's word.
     const { s, h, run, restart } = house(true); s.held = held({ n: 5, state: "on" }); h.gate = true; restart("off"); run(m + 5);
@@ -364,9 +365,45 @@ describe("the kept word, over a restart that finds only the disk", () => {
     const { h, run, restart } = house(true); h.gate = true; restart("off"); run(m + 24 * 60); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
     restart("off"); run(m + 24 * 60 + 5); expect([hears("off", h.known), h.disk.word]).toEqual(["cain", null]);
   });
-  test("479: a word file that is damaged, cut off or can't be read is no record that reminders were on: Cain is told, not he, and it is never off", () => {
+  test("479: a word file that was read and is damaged, cut off or empty is no record that reminders were on: Cain is told, not he, and it is never off", () => {
     for (const word of ["", "o", "off\n", "zebra", "\0\0"]) { const { h, run, restart } = house(true); h.disk.word = word; h.gate = true; restart("off"); run(m + 5); expect([word, h.known.word, hears("off", h.known), h.disk.word]).toEqual([word, "-", "cain", "-"]); expect(switchSays("off", h.known)).toBe("Your site hasn't said off yet"); }
     const one = new LinkStep({ read: () => "", write: () => {} }, "off", 0); expect([one.known, hears("off", one.known)]).toEqual([{ word: "-", sure: false }, "cain"]);
+  });
+  // Turned off with the site out of reach, over each thing the disk can do. `deaf`: how many reads fail; `later`: when they stop.
+  test("485: a word file that couldn't be read may say on: he is told, and nothing is written over it until it has been read; then it counts for what it says", () => {
+    const never = Infinity, W = ["on", "?", "off", "dry", "zebra", ""] as const, L = { on: ["him", "on"], "?": ["him", "?"], off: [null, "off"], dry: ["cain", "dry"], zebra: ["cain", "-"], "": ["cain", "-"] } as const, left = (w: (typeof W)[number]) => (L[w][1] === "-" ? "-" : w);
+    for (const [word, deaf, later, who, known, disk] of [
+      [null, 0, 0, "cain", "-", null], ["zebra", 0, 0, "cain", "-", "-"], ["", 0, 0, "cain", "-", "-"],            // missing, damaged, empty: read
+      [null, 1, 0, "cain", "-", null], ...W.map((w) => [w, 1, 0, ...L[w], left(w)] as const),   // unreadable once
+      ...[null, ...W].map((w) => [w, never, 0, "him", "?", w] as const),         // for ever
+      [null, never, 1, "cain", "-", null], ...W.map((w) => [w, never, 1, ...L[w], left(w)] as const),   // readable a minute later
+    ] as const) {
+      const { h, s, run, restart } = house(true), at = { word, deaf, later }; s.held = held({ n: 5, state: "on" }); Object.assign(h, { gate: true, deaf }); h.disk.word = word; restart("off");
+      run(m + 1); if (later) { expect([at, h.known.word, h.disk.word, h.step.kept]).toEqual([at, "?", word, false]); h.deaf = 0; }
+      run(m + 5); expect([at, h.unheard.length ? hears("off", h.known) : null, h.known, h.disk.word, h.step.kept]).toEqual([at, who, { word: known, sure: false }, disk, deaf !== never || !!later]);
+      // The site is back: off is taken, and written down once the file has been read.
+      h.gate = false; h.fresh = true; run(m + 6); expect([at, s.held.state, switchSays("off", h.known), h.disk.word]).toEqual([at, "off", "Off", deaf === never && !later ? word : "off"]);
+    }
+  });
+  test("485: with a word that can't be read no on and no dry goes, the site's answers still count, and what was heard meanwhile is held with what the file says", () => {
+    for (const state of ["on", "dry"] as const) {
+      const { h, s, run, restart } = house(true); h.deaf = Infinity; h.disk.word = "off"; restart(state); h.due = [A]; run(m + 3); expect([state, h.flight, h.disk.word, h.step.kept]).toEqual([state, [], "off", false]);
+      h.deaf = 0; h.fresh = true; run(m + 4); expect([state, s.held.state, h.disk.word, h.step.kept]).toEqual([state, state, state, true]);
+    }
+    // Off was taken while the file said on: written at the next step after it can be read, with no list.
+    const x = house(true); x.send("on", [A]); x.h.deaf = Infinity; x.restart("off"); x.turn(); expect([x.s.held.state, x.h.known, x.h.disk.word]).toEqual(["off", { word: "off", sure: true }, "on"]);
+    const sent = x.h.flight.length; x.h.deaf = 0; x.turn(); expect([x.h.flight.length - sent, x.h.disk.word, x.h.step.kept]).toEqual([0, "off", true]);
+    // The file says off, but the site was heard to be on: he would hear of it, as if the file had been read first.
+    const y = house(true); y.s.held = held({ n: 5, state: "on" }); y.h.disk.word = "off"; y.h.deaf = Infinity; y.restart("off"); y.h.then = () => { y.h.gate = true; }; y.turn(); expect([y.h.heard?.state, y.s.held.state]).toEqual(["on", "on"]);
+    y.h.deaf = 0; y.turn(); expect([y.h.known.word, hears("off", y.h.known), y.h.disk.word]).toEqual(["?", "him", "?"]);
+  });
+  test("485: the word is said as kept only when the disk has what is known: after a write that failed it is read again, since it may have landed", () => {
+    const disk = { word: "off" as string, fails: false, lands: false }, h = held({ n: 5 }), one = new LinkStep({ read: () => disk.word, write: (w) => { if (disk.lands || !disk.fails) disk.word = w; if (disk.fails) throw new Error("no write"); } }, "on", 0);
+    const ask = one.next([], 0)!; one.answered(ask, take(ask, NOW, true, h).answer, 0); expect([one.known.word, one.kept]).toEqual(["off", true]);
+    // The on's word lands though its write says it failed: the list doesn't go, and the switch goes back.
+    Object.assign(disk, { fails: true, lands: true }); expect([one.next([], 1), one.known.word, disk.word, one.kept]).toEqual([null, "off", "?", false]);
+    disk.lands = false; one.turn("off", 2); expect([one.next([], 2)?.state, one.kept]).toEqual(["off", false]);     // off goes all the same; nothing written is nothing kept
+    disk.fails = false; one.turn("off", 3); expect([disk.word, one.kept]).toEqual(["off", true]);
   });
   test("479: the days say reminders are on only when the site said so in this run", () => {
     for (const [word, sure, is] of [["on", true, true], ["on", false, false], ["off", true, false], ["dry", true, false], ["?", false, false], ["-", false, false]] as const) expect([word, sure, remindOf({ word, sure })]).toEqual([word, sure, is]);

@@ -215,7 +215,9 @@ export const waiting = (due: readonly { at: number; end: number }[], heard: Hear
 //   fault.
 // - At each answer: onAnswer, and its word is written. An answer to a list that another has followed is dropped whole
 //   (isLast): it settles no word, and nothing in it is heard.
-// - At each start: onStart, of what the disk has. Nothing else of an earlier run counts.
+// - At each start: onStart, of what the disk has. Nothing else of an earlier run counts. A disk that can't be read may say
+//   on: until a read succeeds the word is "?", nothing is written over what is there, and no list goes but an off. Each
+//   step reads again, and what was sent and heard meanwhile then counts as if it had been read at the start.
 // LinkStep below is that order, and the link sends in no other way.
 export type Told = State | "?" | "-";
 export interface Known {
@@ -225,7 +227,7 @@ export interface Known {
 const mayBeOn = (word: Told) => word === "on" || word === "?";
 const unknown = (on: boolean): Known => ({ word: on ? "?" : "-", sure: false });
 // `word`: null if there is none, which is no word for off: a house may be new, or put back, over a site that is on. One that
-// is damaged says no more than none does: no record that reminders were on, so Cain hears of it, and he doesn't.
+// was read and is damaged says no more than none does: no record that reminders were on, so Cain hears of it, and he doesn't.
 export const onStart = (word: string | null): Known => ({ word: ([...STATES, "?"] as const).find((s) => s === word) ?? "-", sure: false });
 // A list of another state may be taken and its answer lost. One that only asks never is.
 export const onSend = (known: Known, list: Moments): Known => (list.store && list.state !== known.word ? unknown(list.state === "on" || mayBeOn(known.word)) : known);
@@ -239,7 +241,7 @@ export const toWrite = ({ word }: Known, disk: string | null): Told | null => (w
 export const remindOf = ({ word, sure }: Known) => word === "on" && sure;
 // One run of the link: the order above, in one place. A try is next(), the request, then answered(); one at a time.
 export interface WordDisk {
-  read(): string | null; // null: none was ever written; "": can't be read
+  read(): string | null; // null: none was ever written. Throws when it can't be read, which says nothing of what is there
   write(word: Told): void; // throws unless it is synced
 }
 export class LinkStep {
@@ -249,20 +251,39 @@ export class LinkStep {
   heard: Heard | null = null; // what the site last said, in this run
   last: Moments | null = null; // the list made last
   tries = 0; // lists made since the site last answered, or that couldn't be
-  kept = true; // false: the word couldn't be written, a health item
+  kept = false; // the disk has the word that is known. False: it can't be read or written, a health item
   state: State;
   since: number; // when the switch was changed, or this run began
-  private word: string | null;
+  private word: string | null | undefined; // what the disk has; undefined: to be read, at the start and after a write that failed (it may have landed)
+  private starts: Map<Told, Known> | null; // until the first read: what is known by now, for each word it may find
   private disk: WordDisk;
   constructor(disk: WordDisk, state: State, steady: number) {
     this.disk = disk;
-    this.word = disk.read();
-    this.known = onStart(this.word);
+    this.known = unknown(true);
+    this.starts = new Map(([...STATES, "-", "?"] as const).map((w) => [w, onStart(w)]));
     this.state = state;
     this.since = steady;
+    this.look();
+  }
+  private look(): void {
+    if (this.word !== undefined) return;
+    try {
+      this.word = this.disk.read();
+    } catch {
+      return;
+    }
+    if (this.starts) this.known = this.starts.get(onStart(this.word).word)!;
+    this.starts = null;
+    this.save(this.known);
+  }
+  // The same step for every word the disk may turn out to have.
+  private learn(f: (known: Known) => Known): void {
+    this.known = f(this.known);
+    this.starts?.forEach((k, w, all) => all.set(w, f(k)));
   }
   // The switch as it is now. True: it was changed.
   turn(state: State, steady: number): boolean {
+    this.look();
     if (state === this.state) return false;
     this.state = state;
     this.since = steady;
@@ -270,19 +291,20 @@ export class LinkStep {
   }
   // The next list, to be sent as it is. Null: its word can't be kept, so nothing may go.
   next(due: readonly { at: number; end: number }[], steady: number): Moments | null {
+    this.look();
     const heard = this.heard && { ...this.heard }; // makeList moves its number: only a list that goes counts
     const list = makeList(this.state, due, heard, steady, this.last, this.tries);
-    const known = onSend(this.known, list);
     this.tries++;
-    if (!this.save(known) && list.state !== "off") return null;
-    Object.assign(this, { heard, known, last: list });
+    if (!this.save(onSend(this.known, list)) && list.state !== "off") return null;
+    this.learn((k) => onSend(k, list));
+    Object.assign(this, { heard, last: list });
     this.made.set(list, ++this.no);
     return list;
   }
   // False: another list has gone since, and nothing of this answer counts.
   answered(list: Moments, a: Answer, steady: number): boolean {
     if (this.made.get(list) !== this.no) return false;
-    this.known = onAnswer(this.known, list, a);
+    this.learn((k) => onAnswer(k, list, a));
     this.save(this.known);
     this.heard = { ...a, read: steady };
     this.tries = 0;
@@ -291,15 +313,15 @@ export class LinkStep {
   unheard = (steady: number) => unheard(this.state, this.known, this.since, steady);
   says = () => switchSays(this.state, this.known);
   private save(known: Known): boolean {
+    if (this.word === undefined) return (this.kept = false);
     const word = toWrite(known, this.word);
     try {
       if (word !== null) this.disk.write(word);
       this.word = word ?? this.word;
-      this.kept = true;
     } catch {
-      this.kept = false;
+      this.word = undefined;
     }
-    return this.kept;
+    return (this.kept = this.word !== undefined);
   }
 }
 // The site hasn't said the switch's state in UNHEARD_MIN since it was changed (or since the link started). Who hears of
