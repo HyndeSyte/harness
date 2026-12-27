@@ -2,9 +2,9 @@
 // limits and round give the same picks. The list is state/models.json in the record, so anyone who can write the record
 // can write it: it is read as data, strictly, and only says, per review job, which approved models of a seat's own vendor
 // answer and in what order. What text a route may take, limits, routes, who must answer and the lowest price counted
-// (models.ts priceFloor) stay in code. models.ts's table answers when the list can't, and passes the same check.
-import { FAMILY, type SeatName } from "./core.ts";
-import { MODELS, price as tablePrice, priceFloor, type Effort, type Price, type ReviewRound } from "./models.ts";
+// (models.ts) stay in code. models.ts's table answers when the list can't, and passes the same check.
+import { FAMILY, JUDGES, searchCost, type SeatName } from "./core.ts";
+import { MODELS, price as tablePrice, type Effort, type Price, type ReviewRound } from "./models.ts";
 
 // ---- The list ----
 
@@ -35,6 +35,7 @@ export const labelOf = (v: unknown): Label => (v === "public" ? "public" : "priv
 export const JOB: Record<ReviewRound, string> = { first: "first review", later: "fix check", cut: "cut check", consequential: "costly-to-undo decision", selftest: "self-test" };
 const jobOf = (seat: SeatName, job: ReviewRound) => (seat === "perplexity" ? "current facts" : JOB[job]);
 const JOBS = [JOB.first, JOB.later, JOB.cut, JOB.consequential, "current facts"];
+const ROUND = Object.fromEntries((Object.keys(JOB) as ReviewRound[]).map((r) => [JOB[r], r]));
 
 export const idOk = (seat: SeatName, id: unknown): id is string => typeof id === "string" && id.length <= 64 && ROUTES[seat].id.test(id);
 
@@ -85,11 +86,13 @@ function place(p: any, job: string, entries: Entry[]): Place | string {
   if (!e.id) return "a model with no id yet";
   if ((e.vendor === "perplexity") !== (job === "current facts")) return "a model of a seat that doesn't do this job";
   // The seats' time and output room are set for up to high; the two above it are kept in the list and not used yet.
-  if (p.effort !== undefined && !(USABLE.includes(p.effort) && e.efforts.includes(p.effort))) return "an effort it can't use";
-  // A costly-to-undo decision never gets less thought than the table gives it.
-  const least = job === JOB.consequential ? MODELS[e.vendor as SeatName].consequential.effort : undefined;
-  if (least && USABLE.indexOf(p.effort) < USABLE.indexOf(least)) return "less effort than this job needs";
-  return { entry: e, effort: p.effort };
+  // No effort named: the table's for this job, unless the entry says it hasn't got that one.
+  const least = MODELS[e.vendor as SeatName][ROUND[job] ?? "first"].effort, effort = p.effort ?? least;
+  if (effort !== undefined && !(USABLE.includes(effort) && (e.efforts.includes(effort) || (p.effort === undefined && !e.efforts.length)))) return "an effort it can't use";
+  // A costly-to-undo decision never gets less thought than the table gives it. Where the table sends no effort, the
+  // vendor's own default is the least, and nothing here says how high that is: none may be named.
+  if (job === JOB.consequential && effort !== undefined && (!least || USABLE.indexOf(effort) < USABLE.indexOf(least))) return "less effort than this job needs, or one it can't name";
+  return { entry: e, effort };
 }
 
 // null: no usable list at all. A bad entry or place is dropped alone and named, by its place and never by its own words.
@@ -115,11 +118,12 @@ export function readList(raw: string | null | undefined): List | null {
   return out;
 }
 
-// The price on a day for a text this long, never under the floor in code: a wrong price in the list can't stretch a cap.
+// The price on a day for a text this long, never under the one in code: a wrong price in the list can't stretch a cap. A
+// model the code has no price for counts as an unknown one, the dearest, until its price is added there.
 export function priceOn(e: Entry, on: string, input: number): Price | null {
   const p = e.prices.find((x) => (!x.until || on <= x.until) && (!x.up_to_input || input <= x.up_to_input));
   if (!p) return null;
-  const f = priceFloor(e.id!, on);
+  const f = tablePrice(e.id!, on);
   return { in: Math.max(p.in, f.in), out: Math.max(p.out, f.out) };
 }
 
@@ -134,11 +138,14 @@ export type Ask = {
 };
 export type Use = { model: string; effort?: Effort; price: Price };
 export type Stop = "label" | "off" | "refused" | "unread" | "gone" | "facts" | "size" | "cost";
-// listed: from the list; otherwise the table's row. stop: even the table's may not be used, and why.
+// listed: from the list; otherwise the table's row. stop: it may not be sent, and why. next: the one after it, if any may.
 export type Choice = { model: string; effort?: Effort; price?: Price; listed: boolean; reason: string; stop?: Stop; next?: { model: string; effort?: Effort } };
 export type Rated = Pick<Choice, "model" | "price">;
-// What a seat is sent: the pick from the list, or nothing, and then it reads the table itself.
-export const asUse = (c: Choice): Use | undefined => (c.listed ? { model: c.model, effort: c.effort, price: c.price! } : undefined);
+// What a seat is sent, the table's row too. A stopped pick is never sent: it throws, so no seat can read it as "use the table".
+export function asUse(c: Choice): Use {
+  if (c.stop || !c.price) throw new Error(`not to be called: ${c.model} ${c.stop ? WHY[c.stop] : "has no price"}`);
+  return { model: c.model, effort: c.effort, price: c.price };
+}
 
 const WHY: Record<Stop, string> = {
   label: "may not take this text", off: "is marked off", refused: "was refused", unread: "waits for its vendor's own list", gone: "isn't on its vendor's own list",
@@ -157,34 +164,37 @@ export function stops(c: Cand, a: Ask, route = ROUTES[a.seat].route): Stop | nul
   else if (idOk(a.seat, c.model) && !onList(a.live, c.model)) return "gone";   // Codex's own default has no id to look for
   if (a.needsFacts && c.entry?.search === false) return "facts";
   if (!c.price || a.input > (c.entry?.max_input ?? Infinity)) return "size";
-  return (a.input * c.price.in + a.output * c.price.out) / 1e6 > a.usdLeft ? "cost" : null;
+  return (a.input * c.price.in + a.output * c.price.out) / 1e6 + searchCost(a.seat, a.needsFacts) > a.usdLeft ? "cost" : null;
 }
 
 export function choose(list: List | null, a: Ask): Choice {
   const row = MODELS[a.seat][a.job], job = jobOf(a.seat, a.job), free = !ROUTES[a.seat].paid;
-  const table: Cand = { model: row.model, effort: row.effort, price: tablePrice(row.model, a.day), listed: false, entry: list?.entries.find((e) => e.id === row.model) };
+  const entry = list?.entries.find((e) => e.id === row.model);
+  // The table's own model costs what the list says when that is more.
+  const table: Cand = { model: row.model, effort: row.effort, price: (!free && entry && priceOn(entry, a.day, a.input)) || tablePrice(row.model, a.day), listed: false, entry };
+  const stop = stops(table, a) ?? undefined;
   const set = (list?.sets[job] ?? []).filter((p) => p.entry.vendor === a.seat).map((p): Cand =>
     ({ model: p.entry.id!, effort: p.effort, price: free ? { in: 0, out: 0 } : priceOn(p.entry, a.day, a.input), entry: p.entry, listed: true }));
   const why = set.map((c) => stops(c, a)), ok = set.filter((_, i) => !why[i]), top = ok[0];
   const passed = set.slice(0, top ? set.indexOf(top) : undefined).map((c, i) => `${c.entry!.name} ${WHY[why[i]!]}`).join(", ");
   if (top) {
-    const next = ok.find((c) => c.model !== top.model) ?? table;
-    return { model: top.model, effort: top.effort, price: top.price!, listed: true, next: { model: next.model, effort: next.effort },
+    const next = [...ok, ...(stop ? [] : [table])].find((c) => c.model !== top.model);
+    return { model: top.model, effort: top.effort, price: top.price!, listed: true, next: next && { model: next.model, effort: next.effort },
       reason: passed ? `next in order for a ${job}: ${passed}` : `leads for a ${job}` };
   }
-  const stop = stops(table, a) ?? undefined, dear = set[why.indexOf("cost")];
+  const dear = set[why.indexOf("cost")];
   // Only a cost limit stops the listed one, and the table's can't be used at all: the limit is what he can change.
   if (stop && stop !== "cost" && dear) return { model: dear.model, effort: dear.effort, price: dear.price!, listed: true, stop: "cost", reason: passed };
-  return { model: row.model, effort: row.effort, listed: false, stop,
+  return { model: row.model, effort: row.effort, price: table.price!, listed: false, stop,
     reason: `today's table: ${!list ? "no usable list" : passed || `no approved model for a ${job}`}${stop ? `; and it ${WHY[stop]}` : ""}` };
 }
 
-// The whole round in one step. outside: an outside family answering as itself, so it counts toward the two a
-// costly-to-undo decision needs. short: too few of them are left, whatever stands in, so the round can't be done. A cost
+// The whole round in one step. outside: answering as itself, not standing in; only the judges' families (core.ts) count
+// toward the two a costly-to-undo decision needs. short: too few of them are left, whatever stands in, so the round can't be done. A cost
 // limit isn't counted there: he can raise one while the round waits.
 export type Seat = Ask & { outside: boolean; done?: boolean };
 export function chooseRound(list: List | null, seats: Seat[], costly: boolean): { picks: Choice[]; short: boolean } {
   const picks = seats.map((s) => choose(list, s));
-  const families = new Set(seats.filter((s, i) => s.outside && (s.done || !picks[i].stop || picks[i].stop === "cost")).map((s) => FAMILY[s.seat]));
+  const families = new Set(seats.filter((s, i) => s.outside && JUDGES.includes(s.seat) && (s.done || !picks[i].stop || picks[i].stop === "cost")).map((s) => FAMILY[s.seat]));
   return { picks, short: costly && families.size < 2 };
 }

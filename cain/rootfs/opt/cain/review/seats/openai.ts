@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
 import { pick } from "../models.ts";
+import { idOk } from "../picker.ts";
 import { type SeatAnswer, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
@@ -150,7 +151,7 @@ export function codexSeat(o: CodexOptions): SeatFn {
       const cmd = [bin, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", work,
         "--output-schema", schema, "-o", out, "--json"];
       cmd.push("-c", `model_reasoning_effort="${input.use?.effort ?? pick("openai", input.brief, input.selftest).effort}"`);
-      if (input.use) cmd.push("-m", input.use.model);      // only an id Codex itself listed (../vendors.ts)
+      if (idOk("openai", input.use?.model)) cmd.push("-m", input.use!.model);   // the table's row has no id: Codex's own default
       if (input.brief.needs_facts && !input.selftest) cmd.push("-c", 'web_search="live"');
       cmd.push(`${p.system}\n\n${p.user}`);
       const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: o.home, HOME: home, LANG: "C.UTF-8" };

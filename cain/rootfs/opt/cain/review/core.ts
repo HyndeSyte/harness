@@ -660,9 +660,10 @@ export function tokenCost(model: string, day: string, input: number, output: num
 export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
   const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
-  const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
-  return tokenCost(model, day, input, maxOut) + searches;
+  return tokenCost(model, day, input, maxOut) + searchCost(seat, b.needs_facts);
 }
+export const searchCost = (seat: SeatName, facts: boolean) =>
+  seat === "claude" && facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
 
 // ---- One record per review ----
 
