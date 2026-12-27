@@ -1,7 +1,9 @@
 """Two readers for a school date. On test_school_dates.py's rig: both readers are tables here, so these show what the
 code sends them and does with their answers. How the real models read is measured apart (the pull request has the
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
+import ast
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -145,6 +147,11 @@ def test_a_time_goes_on_only_when_it_is_in_the_words_quoted(s):
     assert "for the whole day, as its time wasn't clear" in text and "6:30" not in text
     tap(s, "Undo")
     assert family(s) == []
+
+
+def test_nothing_calls_the_old_list_rules():
+    code = [n for f in Path(school_dates.__file__).parent.glob("*.py") for n in ast.walk(ast.parse(f.read_text(encoding="utf-8")))]
+    assert "stated" not in {getattr(n, "id", getattr(n, "attr", None)) for n in code} and hasattr(school_dates, "stated")
 
 
 # -- a class that meets as usual, and one that doesn't ------------------------------------------------------------------

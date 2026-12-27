@@ -63,6 +63,21 @@ _DATE = re.compile(rf"(?<![\w/:-])(?:({_WEEKDAY}),? (?:the )?)?(?:{_MONTH} ?(\d{
                    r"(?:,? ?/?20(\d\d)\b|/(\d\d)\b)?(?!/\d)", re.I)
 _CLOCK = re.compile(r"(?i)(?<![\w:/.$#])(?:(noon|midnight)\b|(\d{1,2})(?::([0-5]\d))?\s*([ap])m\b|"
                     r"(\d{1,2}):([0-5]\d)(?![\d:]| *midnight))")
+# Days no date writes: a number left over, a range or a count.
+_NUMBER = re.compile(r"(?i)(?<![\w$.:#])\d{1,2}(?:(st|nd|rd|th)|(?!\w))|\b((?:four|fif|six|seven|eigh|nin|ten|eleven|"
+                     r"twelf|\w+teen|\w+tie)th|(?:the|\w+ty)[- ](?:first|second|third)(?! ?\w))\b")
+_GRADES = re.compile(r"(?i)\b(?:grades?|ages?|rooms?|bus|gate|door)\s#?[k\d]\d?(?:\s?[-\u2013&]\s?\d{1,2})?\b|"
+                     r"\bk ?[-\u2013] ?\d\b|\b\d{1,2}(?:st|nd|rd|th)[- ]grade")
+_PART = "(?:day|night|morning|afternoon|evening)"
+_SPAN = re.compile(rf"(?i)\b(?:daily|nightly|ongoing|onwards?|and beyond|continu\w+|(?!holi|birth)\w*{_PART}s|"
+                   rf"(?:two|three|four|five|six|seven|ten|several|multi|\d+)[- ]?day|"
+                   rf"(?:every|each|any) (?:[\w-]+ ){{0,2}}(?:{_PART}|{_WEEKDAY})|{_PART} (?:before|after)|"
+                   rf"(?:next|following|second|last|final) {_PART}|"
+                   rf"(?:before|after|by|on|at) (?:\w+ )?(?:thanksgiving|christmas|holidays)|"
+                   rf"(?:all|of the) (?:\w+ )?year|(?:through|thru|until|till)(?!\s*(?:\d|noon|midnight)))\b")
+_WEEK = re.compile(r"(?i)\b(?:week(?!ly (?:news|update|note|e-?mail))|month|(?:season|semester|break|vacation)\b)")
+_OPEN = re.compile(r"(?i)\b(?:from|since|as of|starting|beginning|after|before|around|about|not|now|(?:moved|changed|"
+                   r"rescheduled|postponed|switched|pushed|shifted)\b.{0,40} (?:to|until|for))(?: on)?(?: the)? $")
 # Mail many share: list only an exact address there.
 _SHARED = frozenset((
     "gmail googlemail google googlegroups groups icloud me mac aol ymail mail proton protonmail pm fastmail "
@@ -75,6 +90,12 @@ _SHARED = frozenset((
     "freshdesk helpscout wix squarespace weebly wordpress tuta mailbox posteo t-online freenet laposte wanadoo "
     "libero btinternet talktalk virginmedia ntlworld bigpond optusnet sympatico videotron naver hanmail rediffmail "
     "seznam runbox hushmail rocketmail netzero centurylink windstream roadrunner embarqmail juno lycos qq 163 126").split())
+# A dated line that reads on: it ends mid-sentence, or says the thing spans days (round 1; base forms, round 2).
+_TAIL = (r"(?:,|\b(?:and|the|a|an|or|at|in|on|to|from|for|of|by|with|into|onto|over|after|before|during|between|about|"
+         r"around|near|until|till|through|thru))\s*$")
+_SPANS = r"\b(?:(?:open|close|run|end|begin|start)s?|kicks off|on display|comes down|last day|through|until)\b"
+_ON = re.compile(rf"(?i){_TAIL}|{_SPANS}")
+_LEADS = re.compile(rf"(?i){_TAIL}|{_SPANS}\W*$")       # an undated line that reads on into the next
 _HEAD = {"added": "From school mail, now on Family",
          "day": "From school mail, now on Family for the whole day, as its time wasn't clear",
          "there": "Already on your calendars",
@@ -133,6 +154,89 @@ def written(text: str, day: str) -> str:
         return day if any(_is(m, date.fromisoformat(day)) for m in _DATE.finditer(_undotted(text))) else ""
     except ValueError:
         return ""
+
+
+# The old list rules, with their words above (_NUMBER to _OPEN, _TAIL to _LEADS): the second reader took their place and
+# nothing calls stated() any more. The next change takes them out.
+def _parts(text: str) -> list[tuple[str, bool]]:
+    """Each sentence, with a stop, or line, without, and whether it can be a line of a list. A dated line that reads
+    on (_ON), or that an undated line before it reads into (_LEADS), is running text, with the next line joined to it;
+    so is a paragraph's line with no stop that runs on to one with a stop (round 2)."""
+    lines, out, i = [" ".join(line.split()) for line in _undotted(text).splitlines()], [], 0
+    stop, wrap = re.compile("[.!?]( |$)"), set()
+    for j in range(len(lines) - 1, 0, -1):
+        if lines[j - 1] and not stop.search(lines[j - 1]) and (j in wrap or stop.search(lines[j])):
+            wrap.add(j - 1)
+    while i < len(lines):
+        s, i, row = lines[i], i + 1, i not in wrap
+        prev = next((x for x in reversed(lines[:i - 1]) if x), "")
+        if _DATE.search(s) and not _DATE.search(prev) and _LEADS.search(prev):
+            row = False
+        if _DATE.search(s) and _ON.search(s):
+            while i < len(lines) and not lines[i]:
+                i += 1
+            s, i, row = f"{s} {lines[i] if i < len(lines) else ''}".strip(), i + 1, False
+        row = row and not re.search("[.!?]( |$)", s)
+        out += [(p, row) for p in re.split("(?<=[.!?]) ", s + "." * (not row and s[-1:] not in tuple(".!?")))]
+    return out
+
+
+def _list(parts: list[tuple[str, bool]], i: int) -> int:
+    """How many dated lines the list holding line i has: dated lines next to each other, blank lines between them
+    allowed; any other line ends it (round 2)."""
+    def fits(p, row):
+        return row and (not p or _DATE.search(p))
+    lo, hi = i, i
+    while lo > 0 and fits(*parts[lo - 1]):
+        lo -= 1
+    while hi + 1 < len(parts) and fits(*parts[hi + 1]):
+        hi += 1
+    return sum(bool(_DATE.search(p)) for p, _ in parts[lo:hi + 1])
+
+
+def _accounted(part: str, day: date, what: str, others) -> bool:
+    """Whether each day here is `day`, or one of the `others` read from the email, named without this one. A
+    weekday, month or number left over, or a range or count, is nobody's."""
+    names, days = mail_dates._names, []
+    mine, words = names(what), names(part)
+    hits = list(_DATE.finditer(part))
+    for m in hits:
+        if _is(m, day):
+            days.append(day)
+            continue
+        its = [x["date"] for x in others if isinstance(x, dict) and written(m[0], str(x.get("date"))) and (
+            names(str(x.get("what"))) - mine) & words]
+        if not its or mine <= words or re.search(r"(?i)\b(it|they)\b", part):
+            return False
+        days.append(date.fromisoformat(its[0]))
+    rest = _GRADES.sub(" ", _CLOCK.sub(" ", _DATE.sub(" ", part)))
+    said = {w.lower()[:3] for w in re.findall(rf"(?i)\b{_WEEKDAY}", part) + re.findall(rf"(?i)\b{_MONTH}", rest)}
+    return said <= {"may", *(f"{d:{f}}".lower() for d in days for f in ("%a", "%b"))} and not (
+        _SPAN.search(part) or _WEEK.search(part) or any(hits or n[1] or n[2] for n in _NUMBER.finditer(rest)))
+
+
+# subject is a parameter of stated(), and shown(), its one caller, passes the email's own.
+def stated(text: str, day: date, at: str, today: date, what: str = "", others=(), subject: str = "") -> bool:
+    """Whether the email writes this day (with no year it's near) only on lines of one list of three or more dated lines,
+    with no other day, every day up to the lines next to it and where it's named accounted for, and on exactly one
+    line with its words and its time (or, on a line with no time, none)."""
+    parts = [(" ".join(_undotted(subject).split()), None)] * bool(subject) + _parts(text)
+    dated, names, hits = [i for i, (p, _) in enumerate(parts) if _DATE.search(p)], mail_dates._names, []
+    for i in dated:
+        part, row = parts[i]
+        own = [m for m in _DATE.finditer(part) if _is(m, day)]
+        if not own:
+            continue
+        if row is False or row and _list(parts, i) < 3 or not _accounted(f"{what}: {part}", day, what, ()):
+            return False
+        a, b = max((j for j in dated if j < i), default=0), min((j for j in dated if j > i), default=len(parts))
+        if any(_OPEN.search(part[:m.start()]) for m in own) or not all(
+                _accounted(p, day, what, others) for j, (p, _) in enumerate(parts) if a <= j <= b or names(what) <= names(p)):
+            return False
+        times = _times(part)
+        if row and names(what) and names(what) <= names(part) and "?" not in times and (at in times if times else not at):
+            hits.append(day - today <= FAR or any(m[8] or m[9] for m in own))
+    return hits == [True] and not _IF.search(f"{subject}\n{text}")
 
 
 def listed(option, sender: str) -> tuple[bool, int]:
