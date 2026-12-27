@@ -762,7 +762,6 @@ test("the App hands it the days as they are taken, ticks it, and says a miss thr
   const main = readFileSync(join(import.meta.dir, "../rootfs/opt/cain/link/main.ts"), "utf8");
   for (const x of ['alert: (what, state) => (what === "switch" ? clearAlarm(capLog, `remindersset${state}`) : what ? raiseAlarm("", capLog, `reminders-${what}`) : clearAlarm(capLog, "remindersoff"))', "dir: DIR, now: Date.now, steady", "took: (days) => reminders.take(days)", 'raiseAlarm(text, capLog, "site-reminder"), health: (line) => link.relayLine(line)', "steady: () => performance.now()", "setInterval(() => { void reminders.tick(); }, TICK_MS)"]) expect(main.split(x)).toHaveLength(2);
   expect([raiseAlarm("", () => {}, "reminders-off"), clearAlarm(() => {}, "remindersoff")]).toEqual([false, false]);     // no notice.sh here: not taken
-  expect(raiseAlarm("", () => {}, "site-reminder")).toBe(true);     // only its 5 says nobody took a miss
 });
 
 test("where he presses it, the option says when off is off; the rule and its word are in the App's documentation too", () => {

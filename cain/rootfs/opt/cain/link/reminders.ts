@@ -38,7 +38,7 @@ export interface RemindersDeps {
   signer: () => Signer | null;
   state: () => State;
   log: (line: string) => void;
-  miss: (text: string) => boolean;                 // the one alert (notice.sh, site-reminder). False: nobody took it, for sure
+  miss: (text: string) => boolean;                 // the one alert (notice.sh, site-reminder). False: it reached nobody
   // His one alert on them all (notice.sh): off isn't off yet, on can't work, or the site can't be asked; "" ends it, and
   // "switch" only one that isn't of the switch as it is now. False: not taken.
   alert: (what: Said | "switch", state: State) => boolean;

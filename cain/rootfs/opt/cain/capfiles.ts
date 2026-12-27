@@ -97,8 +97,7 @@ export function raiseAlarm(cause: string, log: (m: string) => void = console.log
   try {
     const r = Bun.spawnSync(["timeout", "-k", "2", "40", NOTICE, "tell", kind, cause], { stdout: "inherit", stderr: "inherit" });
     if (r.exitCode !== 0) log(`the alarm (${kind}) didn't go yet (notice.sh ${r.exitCode}); raised again at the next change`);
-    // A miss is said twice if it is raised again after all: only 5 says that nobody took it.
-    return kind === "site-reminder" ? r.exitCode !== 5 : r.exitCode === 0;
+    return r.exitCode === 0;
   } catch (e) { log(`couldn't raise the alarm (${kind}): ${String(e).slice(0, 80)}`); return false; }
 }
 
