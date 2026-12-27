@@ -324,6 +324,33 @@ however many. With a site that answers nothing else for good, the message stands
 takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
 takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
 
+**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, or `dry`: the App works out when your site
+would remind you, sends it those minutes marked as a dry run, and counts them. No reminder is sent; turning them on isn't
+offered yet. Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on, and its minutes
+keep going to your site. While your choice can't be read, or isn't one of the two, nothing goes.
+Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
+count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
+that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
+you set to no reminder, an all-day one, and the drives themselves get none.
+
+In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
+and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
+calendar. Each list has a later number than the last and names the site's store it is for. The site takes no other, so no earlier list
+can undo a later one. The minutes go by the site's clock, so a wrong clock on the Pi moves none.
+
+Off counts once the site has said so. The link keeps one word on disk for it, `/data/link/reminders-told`: what the site last said of
+the switch, written before a list that could change it goes. A list with no answer is followed by another, within seconds and then
+slower, to each 5 minutes. Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
+is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
+and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+
+Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
+when it goes again (not if the App restarted in between). A line that can't reach him waits and
+goes again, after a minute and then slower; past 50 the oldest is dropped, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
+2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
+event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
+as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
+
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
 `/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.

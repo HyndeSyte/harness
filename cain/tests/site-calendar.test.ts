@@ -99,6 +99,12 @@ test("the specialist's days go up sealed for each added device, and nothing of t
   expect(PRIVATE.test(s.files() + s.logs.join("\n") + JSON.stringify(s.w.puts))).toBe(false);
 });
 
+test("each set of days taken is handed on for the reminders, a refused one isn't; one they throw at is uploaded all the same", async () => {
+  const s = await setup(), got: string[] = []; await s.add(A); Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => { got.push(d.made); throw new Error("theirs"); } });
+  expect(s.calendar.take(JSON.stringify(days())).status).toBe(200); expect(s.calendar.take("{}").status).toBe(400); await idle(s.calendar);
+  expect([got, s.w.puts.length]).toEqual([[days().made], 1]);
+});
+
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {
   const s = await setup();
   const one = await s.add(A), two = await s.add(B);
