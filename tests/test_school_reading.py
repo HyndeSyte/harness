@@ -176,7 +176,7 @@ def test_any_words_that_no_reader_is_sent_make_a_card_whatever_they_say(s, monke
     assert s.second.asked == [] and only_a_card(s) and rest.splitlines()[-1] not in "".join(first)
 
 
-CELL = "555-201-3344"
+CELL = "555-0199"
 
 
 @pytest.mark.parametrize("line", [
@@ -204,6 +204,18 @@ def test_a_forward_ends_at_its_closing_line_too(s, monkeypatch):
     first = spy(s, monkeypatch)
     arrives(s, "Fwd: Maple School news", f"{CONCERT_TEXT}\n\nThanks,\ncell {CELL}", CONCERT)
     assert len(first) == 1 and CELL not in first[0] and s.second.sent == [] and only_a_card(s)
+    assert family(s) == []
+
+
+@pytest.mark.parametrize("line", [
+    "Ms. Rosa Lane, Grade 2 Teacher", "Rosa Lane | Room 4 | 555-010-0199 ext. 12", "(555) 010-0199", "12 Oak Street, Maple Town", "lane@maple.example", "Maple School",
+    "\n".join(f"Room {n}" for n in range(12))])
+def test_a_line_that_is_only_a_name_a_role_an_address_or_a_number_stays_and_holds_no_date(s, monkeypatch, line):
+    first = spy(s, monkeypatch)
+    arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n-- \n{line}", CONCERT)
+    # Since the cut after round 3 it does hold its date: any word there makes a card.
+    assert len(first) == 1 and s.second.sent == [] and only_a_card(s) and line.split()[-1] not in first[0].split(CONCERT_TEXT)[1]
+
 
 
 @pytest.mark.parametrize("line", [
