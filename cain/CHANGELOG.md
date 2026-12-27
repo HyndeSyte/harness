@@ -5,7 +5,7 @@
 - **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
 - **Gemini sits out later rounds unless OpenAI is down.** Then it answers as an independent reviewer; Claude stands in only if Gemini fails too. A decision that is costly to undo still needs both.
 - **Each review's record says which model and effort every reviewer it called was set to**, failed ones too.
-- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His helpers use Sonnet unless he names another model.
+- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His own model still follows your account's default. His helpers use Sonnet unless he names another model.
 
 ## 0.35.32
 
