@@ -79,9 +79,9 @@ export class Reminders {
   private why: string | null = null;               // why the last wasn't taken
   private since: number | null = null;             // the one clock: since when what should be there isn't
   private keeps: boolean | null = null;            // whether the site keeps lists; null: it hasn't said so in this run
-  private until = 0;                               // it did and then didn't: on isn't tried again before
+  private until = 0;                               // a try with on found that it doesn't: none again before
   private bad = 0;                                 // when the first of these tries failed
-  private futile = false;                          // the last failed in a way that another try soon won't change
+  private holding = false;                         // the site keeps the last list that it answered
   private sent = 0;                                // the minute the last one went, by the site's clock
   private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
@@ -154,9 +154,10 @@ export class Reminders {
     if (this.lines.length <= LINES_MAX) return;
     // The oldest goes but the first, which may have reached Cain and thrown after. One that has an end goes with it, or not
     // at all: he never hears of an end alone, nor waits for one.
-    const l = this.lines, i = l.findIndex(([w, x], n) => n > 0 && (w !== "late" || (x !== STEP_LINE && l.some(([v], k) => k > n && v === w))));
-    if (l[i][0] === "late") l.splice(l.findIndex(([, x], k) => k > i && x === STEP_LINE), 1);
-    l.splice(i, 1);
+    const l = this.lines, end = (n: number) => l.findIndex(([, x], k) => k > n && x === STEP_LINE);
+    const i = l.findIndex(([w, x], n) => n > 0 && (w !== "late" || (x !== STEP_LINE && end(n) > 0)));
+    if (l[i]?.[0] === "late") l.splice(end(i), 1);
+    l.splice(Math.max(i, 1), 1);                   // the lines out of order: the oldest after the first
   }
   private tell(): void {
     if (this.d.steady() < this.quiet) return;
@@ -184,8 +185,8 @@ export class Reminders {
     if (state === "off" && (step.known.word === "off" || this.none())) { this.why = null; return; }
     if (state !== "off" && !this.minutes) return;
     const { heard } = step, now = this.time(heard);
-    const waits = state === "on" && (heard ? waiting(this.due, heard, !!this.keeps, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
-    const soon = waits || (state === "off" && hears(state, step.known) === "him" && !this.futile && this.d.steady() - this.bad < AGAIN_MIN * MIN);
+    const waits = state === "on" && (heard ? waiting(this.due, heard, this.holding, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
+    const soon = waits || (state === "off" && hears(state, step.known) === "him" && this.d.steady() - this.bad < AGAIN_MIN * MIN);
     const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
     // New days don't hurry a site that didn't take the last.
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again && !(waits && minuteOf(now) !== this.sent)) return;
@@ -199,9 +200,10 @@ export class Reminders {
       const own = status === 200 ? !body?.error : [400, 409].includes(status) && !!body?.error, other = own && (body?.v ?? 1) !== 1;
       const a = sent && own && !other && isAnswer(body) && step.answered(sent, body, this.d.steady()) ? body : null;
       if (a) this.skew = skewed(a, this.d.now());
+      if (status) this.holding = !!a && !a.error && a.holds; // an answer that was lost changes nothing
       // The first word on it counts whatever it came with; the answer to the question before any list has it.
       if (a && (!a.error || this.keeps === null)) {
-        if (this.keeps && !a.holds) this.until = this.d.steady() + AGAIN_MIN * MIN;
+        if (state === "on" && this.keeps && !a.holds) this.until = this.d.steady() + AGAIN_MIN * MIN;
         this.keeps = a.holds;
       }
       if (a && state === "on" && !this.keeps) return;   // it goes as dry, at the next tick
@@ -214,13 +216,12 @@ export class Reminders {
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
       this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
-        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`, [400, 401, 403, 404].includes(status));
+        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`);
       return;
     }
   }
-  private failed(why: string, futile = false): void {
+  private failed(why: string): void {
     if (!this.fails) this.bad = this.d.steady();
-    this.futile = futile;
     if (why !== this.why) this.log(`the list wasn't taken (${why}); trying again`);
     this.why = why; this.fails++;
   }

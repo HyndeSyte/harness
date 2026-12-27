@@ -341,7 +341,7 @@ can undo a later one. The minutes go by the site's clock, so a wrong clock on th
 
 Off counts once the site has said so. The link keeps one word on disk for it, `/data/link/reminders-told`: what the site last said of
 the switch, written before a list that could change it goes. A list with no answer is followed by another, within seconds and then
-slower, to each 5 minutes; an off every 15 seconds if reminders may still be on there, for an hour, and not at a site that refuses it.
+slower, to each 5 minutes; an off every 15 seconds if reminders may still be on there, for an hour, whatever the site answers.
 At a site that keeps no list nothing would remind you while the App starts, so on is refused there. After each start the link asks first,
 with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
 that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
