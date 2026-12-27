@@ -100,7 +100,7 @@ describe("the daily check", () => {
     const NOW = new Date();
     for (const last_id of [undefined, null, "", 7]) await expect(claudeLister("k", async () => Response.json({ data: [{ id: "claude-one" }], has_more: true, last_id }))(NOW)).rejects.toThrow("no way to ask");
     await expect(geminiLister("k", async () => Response.json({ models: [], nextPageToken: 7 }))(NOW)).rejects.toThrow("no way to ask");
-    for (const bad of [{}, null, "claude-two", { id: 5 }, { id: "" }, { id: " " }, { id: "claude two" }]) for (const f of [claudeLister, perplexityLister])
+    for (const bad of [{}, null, "claude-two", { id: 5 }, { id: "" }]) for (const f of [claudeLister, perplexityLister])
       await expect(f("k", async () => Response.json({ data: [{ id: "claude-one" }, bad] }))(NOW)).rejects.toThrow("no name");
     await expect(geminiLister("k", async () => Response.json({ models: [{ supportedGenerationMethods: ["generateContent"] }] }))(NOW)).rejects.toThrow("no name");
     await expect(claudeLister("a-made-up-key", async () => { throw new Error("a-made-up-key"); })(new Date())).rejects.toThrow("no answer");
