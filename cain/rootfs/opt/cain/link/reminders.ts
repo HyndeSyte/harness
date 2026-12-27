@@ -53,9 +53,9 @@ export interface RemindersDeps {
   alert: (what: Said | null, state: State | null) => Promise<boolean>;
 }
 type Said = "off" | "stuck" | "";
-// `alert` by notice.sh: first what isn't of the switch as it is now ends. If that fails nothing follows: its end would be untrue.
-export const handTo = (notice: (...a: string[]) => Promise<boolean>) => async (what: Said | null, state: State | null) =>
-  (state === null || (await notice("clear", `remindersset${state}`))) && (what === null || (await (what ? notice("tell", `reminders-${what}`, "") : notice("clear", "remindersoff"))));
+// `alert` by notice.sh, one call, which settles what stands. It isn't started for nothing.
+export const handTo = (notice: (...a: string[]) => Promise<boolean>, stands = () => Bun.file("/data/c1/notice.d/remindersoff").size > 0) => async (what: Said | null, state: State | null) =>
+  (!what && !stands()) || notice("tell", "reminders", what === null ? "keep" : what || "none", state ?? "unknown");
 const LOG = 'The Cain App\'s log has the lines ("reminders:"); log a Build item with what they say.';
 export const STUCK = "the number is the highest there is, so only off gets through until the site's store is emptied";
 export const NO_OPTIONS = "his choice can't be read in the App's options";
@@ -190,14 +190,15 @@ export class Reminders {
   // His own alerts. Nothing here waits for notice.sh, which can take 90 seconds: what it didn't take is tried again after 1,
   // 2, 4 minutes and so on, then each hour until it does, an end like a raise.
   // "stuck" is the one alert that his reminders can't be relied on, whatever the reason: wrong for LATE_MS, or, with a word
-  // that can't be kept, so that nothing goes, as soon as an off is. Either stands until the site has the switch.
+  // that can't be kept, so that nothing goes, as soon as an off is. Either stands until the site has the switch. "off" only by a word that can be read.
+  private by: State | null = null;                 // the switch it was asked with: at another it is asked anew
   private heed(state: State, step: LinkStep, well: boolean, stuck: boolean): void {
     const { known, kept } = step, t = this.d.steady(), late = step.unheard(t);
-    const want = state === "on" && (stuck || (late && !kept)) ? "stuck" : late && hears(state, known) === "him" ? "off" : well ? "" : null;
-    if (want !== this.want) { this.want = want; this.tells = 0; this.next = t; }
+    const want = state === "on" && (stuck || (late && !kept)) ? "stuck" : late && hears(state, known) === "him" && this.perhaps() ? "off" : well ? "" : null, by = this.choice;
+    if (want !== this.want || by !== this.by) { this.want = want; this.by = by; this.took = undefined; this.tells = 0; this.next = t; }
     if (this.telling || this.took === want || t < this.next) return;
     this.next = t + Math.min(2 ** this.tells++, AGAIN_MIN) * MIN;
-    this.telling = this.d.alert(want, this.choice).then((ok) => { if (ok) this.took = want; this.alerts(true); }).catch(() => this.alerts(false)).finally(() => { this.telling = null; });
+    this.telling = this.d.alert(want, by).then((ok) => { if (ok && by === this.by) this.took = want; this.alerts(true); }).catch(() => this.alerts(false)).finally(() => { this.telling = null; });
   }
   private alerts = (well: boolean) => this.is("his alerts", !well, OWN_LINE("his alerts"));
   // The site's time; the Pi's own while the site hasn't been heard.

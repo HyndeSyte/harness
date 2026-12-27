@@ -363,10 +363,10 @@ alarm() {   # alarm <kind> [cause]: sets T (its title) and M (its text); 1 for n
       M="Cain's App can't start uploading to your site yet${c}. Nothing is uploaded until that is in place; the App checks every minute and this clears by itself once it is. The App's documentation, under The surface feed, has the setup steps. $DETAILS" ;;
     site-calendar) T="Your site's calendar isn't updating"
       M="It still shows the days as of its last update${c}. The App keeps trying, and you hear once it works again." ;;
-    reminders-off) T="Not off yet on your phone"
-      M="You turned reminders off, and your site hasn't answered yet, so some can still come. The App keeps trying, and you hear once it's done." ;;
+    reminders-off) T="Reminders may still be on"
+      M="Your site hasn't confirmed they're off yet, so some can still come. You hear when it has." ;;
     reminders-stuck) T="Your reminders can't be relied on right now"
-      M="Look at your calendar. There's nothing you need to do about it: Cain's App keeps trying, and you hear once your site has them again." ;;
+      M="Look at your calendar. You hear when this is over." ;;
     site-answers) T="Answers from your site are waiting"
       M="Cain's App couldn't fetch the answers you send from your site${c}. They wait until it can: answer in Discord meanwhile if it matters. The App keeps trying, and this clears once it works again. $DETAILS"
       # link/site.ts's other causes are said as they are.
@@ -683,10 +683,31 @@ finish_clear() {   # a group's cleared alarm: its notification comes down, then 
     owed) ease; return ;;
     unsure) [ $(( $(date +%s) - overat )) -ge "$UNSURE_S" ] || { ease; return; }
       echo "[cain] alarm '$kind': its end, maybe never said by his bot, is let go after a day" ;; esac; fi
+  # His bot's end of a reminders' alert: owed until it went. Kept as under way first: found so, it may have been said.
+  if [ "$G:$discord" = remindersoff:1 ] && [ "$over" != sending ]; then
+    over=sending; save || return 1
+    [ "$cause" != changed ] || CM="$(printf '**%s**\n%s' "$CT" "$CM")"   # this one says little without its title
+    if ! discord_send "$CM" quiet; then
+      over=owed; save; echo "[cain] alarm '$kind' is over, but his bot couldn't say so: tried again in 10 minutes" >&2; return 1
+    fi
+  fi
   if [ "$shown" != 1 ]; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared"; return 0; fi
   if ha_send clear "$CT" "$CM"; then rm -f "$DIR/$G"; echo "[cain] alarm '$kind' cleared, and Home Assistant's notification came down"; return 0; fi
   echo "[cain] alarm '$kind' cleared, but Home Assistant's notification is still up: taking it down is tried again in 10 minutes" >&2
   return 1
+}
+# His reminders' two alerts, settled in one call: what should stand (off, stuck, none; keep: what does) and the switch as it is.
+# One that isn't of the switch ends; while that isn't known, what stands stays. An end he is owed goes first, and nothing
+# follows until his bot and Home Assistant have it (the tick tries too). 0: it is so.
+reminders() {   # tell reminders off|stuck|none|keep on|off|dry|unknown
+  case "$1:$2" in off:off|stuck:on|stuck:unknown|none:on|none:off|none:dry|keep:on|keep:off|keep:dry|keep:unknown) ;; *) echo "notice: no reminders '$1' '$2'" >&2; return 2 ;; esac
+  if [ "$2" != unknown ]; then clear_groups "remindersset$2" || return 1
+  elif load remindersoff && [ "$clear" = 1 ]; then finish_clear || return 1; fi
+  case "$1" in none) clear_groups remindersoff; return ;; keep) return 0 ;; esac
+  if load remindersoff; then return 0; fi
+  # Kept as said before it goes: after a kill on the way his bot isn't told twice, and Home Assistant still is.
+  kind="reminders-$1"; discord=1; save || return 1
+  discord=0; deliver
 }
 
 # Within a group, an alarm doesn't give way to a lesser one while it stands: a breach isn't
@@ -698,6 +719,7 @@ rank() {
 }
 tell() {   # tell <kind> [cause] [ref]
   local g c r=""
+  [ "$1" != reminders ] || { reminders "${2:-}" "${3:-}"; return; }
   g="$(group_of "$1")" || { echo "notice: no alarm called '$1'" >&2; return 2; }
   c="$(plain "${2:-}")"
   if waits "$1" "$c" && [ "$1" != site-calendar ]; then return 4; fi
@@ -766,7 +788,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
     self) groups="self" ;; boots) groups="boots" ;; asked) groups="asked" ;; all) groups="all" ;; update) groups="update" ;; unseen) groups="unseen" ;;
     turn) groups="turn" ;; tampered) groups="tamper" ;; watchdog) groups="watchdog" ;; selfrestart) groups="selfrestart" ;; panel) groups="panel" ;;
     review) groups="review" ;; decisions) groups="decisions" ;; holds) groups="holds" ;; stuck) groups="stuck" ;;
-    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|remindersoff) groups="$1" ;; remindersset*) groups="remindersoff" ;;
+    surface) groups="surfaceoff surfacedrop surfaceempty surfacerot surfacelock" ;; surfacestale|surfacesetup|surfacewd|siteanswers|sitecalendar|remindersoff) groups="$1" ;; remindersseton|reminderssetoff|reminderssetdry) groups="remindersoff" ;;
     *) echo "notice: clear running, switched, screen, delivered, phone, probe, restarts, self, boots, asked, all, update, unseen, turn, tampered, watchdog, selfrestart, panel, review, decisions, holds, stuck, surface, surfacestale, surfacesetup, surfacewd, siteanswers, sitecalendar, remindersoff or remindersset" >&2; return 2 ;; esac
   for g in $groups; do
     load "$g" || continue
@@ -812,9 +834,7 @@ clear_groups() {   # clear_groups running|switched|screen|delivered|phone
       clear=1
       # (0.35.7) The sign-in alarm not saved as over says so apart (6): its caller keeps its told mark and clears again.
       save || { case $G in login|usage|signinend) rc=6 ;; *) rc=1 ;; esac; continue; }
-      # This one says little without its title.
-      [ "$G:$cause" != remindersoff:changed ] || CM="$(printf '**%s**\n%s' "$CT" "$CM")"
-      if [ "$discord" = 1 ] && [ -n "$CM" ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
+      if [ "$discord" = 1 ] && [ -n "$CM" ] && [ "$G" != remindersoff ]; then discord_send "$CM" quiet || echo "[cain] alarm '$kind' cleared, but his bot couldn't say so" >&2; fi
     fi
     finish_clear || rc=1
   done

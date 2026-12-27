@@ -32,7 +32,8 @@ function setup(state: string | null = "dry", holds = true) {
   const x = { him: [] as string[], up: "", lose: 0, calls: 0, stall: false, broken: false };
   const alert = async (what: string | null, state: State | null) => {
     x.calls++; if (x.broken) throw new Error("broken"); if (x.stall) await new Promise(() => {}); if (x.lose > 0) { x.lose--; return false; }
-    if (state && x.up && (x.up === "off") !== (state !== "on")) { x.up = ""; x.him.push("changed"); }
+    if (!state && x.up) return true;
+    if (x.up && (x.up === "off") !== (state !== "on")) { x.up = ""; x.him.push("changed"); }
     if (what !== null && what !== x.up) { x.up = what; x.him.push(what || "end"); }
     return true;
   };
@@ -287,7 +288,7 @@ test("he hears that off isn't off yet only when something here says reminders ma
   const o = setup("on"); await o.give([]); writeFileSync(o.told, "zebra"); o.w.silent = true; o.restart("off"); await o.run("14:11"); expect([o.x.him, o.health]).toEqual([[], [NO_ANSWER]]);
   o.w.silent = false; o.w.during = () => { o.w.during = () => { o.w.silent = true; }; }; await o.run("14:16"); expect([o.word(), o.x.him, o.health]).toEqual(["?", ["off"], [NO_ANSWER]]);
   // His choice can't be read from the start: he hears if the site may be on, by the word here. One that stood isn't called changed.
-  for (const [word, up, to, his] of [["on", "", "on", ["stuck", "end"]], ["?", "off", "off", ["stuck", "changed"]], ["on", "stuck", "dry", ["changed"]], ["off", "", "off", []], ["dry", "", "dry", []], ["-", "", "off", []], [null, "", "dry", []]] as const) {
+  for (const [word, up, to, his] of [["on", "", "on", ["stuck", "end"]], ["?", "off", "off", ["end"]], ["on", "off", "on", ["changed"]], ["on", "stuck", "dry", ["changed"]], ["off", "", "off", []], ["dry", "", "dry", []], ["-", "", "off", []], [null, "", "dry", []]] as const) {
     const u = setup(null); if (word) writeFileSync(u.told, word); u.x.up = up; await u.give([]); await u.run("14:09"); expect([word, u.x.calls]).toEqual([word, 0]); await u.run("14:12"); expect([u.w.asked, u.health]).toEqual([0, [lateLine(NO_OPTIONS)]]);
     u.w.state = to; await u.run("14:20"); expect([word, to, u.x.him]).toEqual([word, to, his as unknown as string[]]);
   }
@@ -303,8 +304,16 @@ test("he hears that off isn't off yet only when something here says reminders ma
   // Off, and then his choice can't be read: still off. A word that can't be written holds up no end.
   const c = setup("on"); await c.give([]); c.w.silent = true; c.w.state = "off"; await c.run("14:01"); c.w.state = null; await c.run("14:30"); expect(c.x.him).toEqual(["off"]);
   mkdirSync(`${c.told}.tmp`); c.w.silent = false; c.w.state = "off"; await c.run("14:36"); expect([c.w.last.state, c.word(), c.x.him]).toEqual(["off", "?", ["off", "end"]]);
-  // A word that can't be read may say on.
-  const f = setup("off"); mkdirSync(f.told); f.w.silent = true; await f.run("14:10"); expect(f.x.him).toEqual(["off"]);
+});
+
+test("off or dry, and no word that on was sent: he gets neither alert, whatever the word; Cain gets his line", async () => {
+  for (const state of ["off", "dry"]) for (const word of ["dir", "lost", "-", "zebra"]) {
+    const s = setup("dry"); if (word === "lost") { s.w.lost = true; await s.give([]); s.w.lost = false; expect(s.word()).toBe("-"); } else if (word === "dir") mkdirSync(s.told); else writeFileSync(s.told, word);
+    s.w.silent = true; s.restart(state); await s.give([ev("a", "14:35", "15:00")]); await s.run("14:30"); s.w.state = null; await s.run("14:50");
+    expect([state, word, s.x.him, s.health.length]).toEqual([state, word, [], 1]);
+  }
+  // The same asked at another switch is asked again: what stands is of on, and ends.
+  const s = setup("on"); s.x.up = "stuck"; s.w.silent = true; await s.give([]); await s.run("14:01"); expect([s.x.calls, s.x.him]).toEqual([1, []]); s.w.state = "off"; writeFileSync(s.told, "dry"); await s.tick(); expect([s.x.calls, s.x.him]).toEqual([2, ["changed"]]);
 });
 
 test("on, and a word that can't be read: nothing goes, he hears in 2 minutes that they aren't working, Cain in 10; the first list ends it, a change of the switch says only that", async () => {
@@ -313,7 +322,7 @@ test("on, and a word that can't be read: nothing goes, he hears in 2 minutes tha
     await s.run("14:30"); expect([s.w.tries, s.x.him, s.health]).toEqual([[], ["stuck"], [lateLine(NO_WORD)]]);
     rmSync(s.told, { recursive: true }); writeFileSync(s.told, was); await s.run("14:36"); expect([was, s.w.last.state, s.word(), s.x.him, s.health.at(-1)]).toEqual([was, "on", "on", ["stuck", "end"], STEP_LINE]);
   }
-  for (const [to, silent, his] of [["off", false, []], ["off", true, ["off"]], ["dry", false, []]] as const) {
+  for (const [to, silent, his] of [["off", false, []], ["off", true, []], ["dry", false, []]] as const) {
     const t = setup("on"); mkdirSync(t.told); await t.give([]); await t.run("14:05"); if (to === "dry") rmSync(t.told, { recursive: true });
     t.w.silent = silent; t.restart(to); await t.run("14:10"); expect([to, silent, t.x.him]).toEqual([to, silent, ["stuck", "changed", ...his]]);
   }
@@ -344,9 +353,15 @@ test("an alert that notice.sh didn't take is tried again within minutes, then ea
   s.w.silent = false; s.x.lose = 9; await s.run("19:00", MIN); expect([s.x.him, s.x.calls - calls]).toEqual([["off"], 8]); await s.run("22:00", MIN); expect(s.x.him).toEqual(["off", "end"]);
 });
 
-test("an alert that isn't of the switch ends first; if that fails, nothing follows", async () => {
-  const ran: string[] = [], by = (ok: boolean) => handTo(async (...a) => { ran.push(a.join(" ")); return ok; }), done = [await by(false)("", "off"), await by(true)("", "off"), await by(true)("stuck", "on"), await by(true)("off", null), await by(true)(null, "dry")];
-  const [off, on, dry] = ["off", "on", "dry"].map((x) => `clear remindersset${x}`); expect([done, ran]).toEqual([[false, true, true, true, true], [off, off, "clear remindersoff", on, "tell reminders-stuck ", "tell reminders-off ", dry]]);
+test("the switch is changed while notice.sh is at work: it is asked anew", async () => {
+  const s = setup("on"), asked: string[] = []; let done = (_: boolean) => {}; s.x.stall = true; (s.r as any).d.alert = (what: string, state: State) => { asked.push(`${what} ${state}`); return new Promise<boolean>((ok) => { done = ok; }); };
+  await s.give([]); s.w.state = "dry"; await s.tick(); done(true); await s.run("14:01"); expect(asked).toEqual([" on", " dry"]);
+});
+
+test("notice.sh gets one call; none when nothing stands and nothing should", async () => {
+  const ran: string[] = [], by = (ok: boolean, up: boolean) => handTo(async (...a) => { ran.push(a.slice(1).join(" ")); return ok; }, () => up);
+  expect([await by(false, false)("", "off"), await by(false, false)(null, "dry"), await by(false, true)("", "off"), await by(true, true)(null, "dry"), await by(true, false)("stuck", null)]).toEqual([true, true, false, true, true]);
+  expect(String(handTo)).toContain('"/data/c1/notice.d/remindersoff"'); expect(ran).toEqual(["reminders none off", "reminders keep dry", "reminders stuck unknown"]);
 });
 
 test("an alert that takes long, or throws, holds up nothing else", async () => {
