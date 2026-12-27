@@ -15,7 +15,7 @@ import {
   BACKOFF_S, FINAL, JUDGES, inputTokens, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
-import { pick, roundOf } from "./models.ts";
+import { pick, roundOf, trialFor } from "./models.ts";
 import { ROUTES, asUse, chooseRound, fromTable, type Choice, type Rated } from "./picker.ts";
 import { modelsNow } from "./vendors.ts";
 import type { SeatFn } from "./seats/common.ts";
@@ -30,6 +30,8 @@ import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { judgeOut, mayCost, outOfTries, readClass, splitNext, waitLine, type Next } from "./core.ts";
+import type { TrialFn } from "./seats/router.ts";
+import { lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -40,7 +42,9 @@ export type RunnerConfig = {
   inboxDir?: string;
   inboxUid?: number;                 // whose files the inbox takes (default his user, ../owned.ts)
   spendDaysFile?: string;            // spend per day and seat, for the security watch (none: beside spendFile)
-  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number };
+  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number; router?: number };   // router: the trial seat's; none or 0: it is off
+  trialS?: number;                   // the trial seat's time limit, in seconds (absent: TRIAL_S)
+  trialGraceS?: number;              // absent: TRIAL_GRACE_S
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
@@ -89,7 +93,7 @@ export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName
 export const WAIT_TELL_MS = 90 * 60_000;
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
-  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
+  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200, router: 5 },
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: GEMINI_OUT, perplexity: 4_000, claude: 16_000 },
@@ -97,8 +101,13 @@ export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };
 
+// The trial seat (Cain 0.35.35): its time limit and the most it may write, thinking included.
+export const TRIAL_S = 240, TRIAL_OUT = 16_000;
+export const TRIAL_GRACE_S = 20;   // how long a round waits for it once its seats settled
+
 export type Unavailable = { kind: ErrorKind; detail: string } | null;
 export type RunnerDeps = {
+  trial?: TrialFn;                                 // the trial seat (seats/router.ts); absent with no key
   seats: Partial<Record<SeatName, SeatFn>>;
   unavailable?: (seat: SeatName) => Unavailable;   // e.g. Codex not signed in
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
@@ -108,11 +117,11 @@ export type RunnerDeps = {
 };
 
 export type SpendRow = { usd: number; runs: number; findings: number; searches: number; switches?: Record<string, number> };
-export type Ledger = Record<string, Partial<Record<SeatName, SpendRow>>>;
+export type Ledger = Record<string, Partial<Record<Spender, SpendRow>>>;
 // Spend per day (YYYY-MM-DD in the runner's time zone) and seat, kept 62 days: the security
 // watch's daily lines and its jump rule read it (../security/core.ts).
 export type DayRow = { usd: number; runs: number };
-export type DayLedger = Record<string, Partial<Record<SeatName, DayRow>>>;
+export type DayLedger = Record<string, Partial<Record<Spender, DayRow>>>;
 export const DAYS_KEPT = 62;
 // Whether a seat's monthly cap is reached already (runs for Codex, dollars for the others):
 // review.sh refuses a review whose seats are all there, and the security watch says so.
@@ -202,21 +211,22 @@ export class Runner {
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
   relay(text: string) { mkdirSync(dirname(this.cfg.relayFile), { recursive: true }); appendFileSync(this.cfg.relayFile, JSON.stringify({ text }) + "\n"); }
 
-  addSpend(seat: SeatName, usd: number, findings: number, searches = 0): number {
-    const l = this.ledger(), m = this.month();
+  // at: a trial settles where its money was set aside.
+  addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
+    const l = this.ledger(), m = at.month;
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
     if (seat === "gemini" && searches) {
       const over = Math.max(0, row.searches + searches - Math.max(GROUNDING_FREE, row.searches));
       extra = over * GROUNDING_USD;
     }
-    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs++; row.findings += findings; row.searches += searches;
+    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
     writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
     try {
-      const file = daysFileOf(this.cfg), d = this.day();
+      const file = daysFileOf(this.cfg), d = at.day;
       const days = readJson<DayLedger>(file, {});
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
-      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs++;
+      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
       const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
       for (const k of Object.keys(days)) if (k < oldest) delete days[k];
       writeAtomic(file, JSON.stringify(days, null, 1));
@@ -770,9 +780,11 @@ export class Runner {
       // up. Asked again for each review, since a seat's call can take minutes.
       if (!FINAL.includes(r.status) && this.isStopped()) continue;
       try {
+        // The one its call writes to. "running" with no call out: a restart ended it.
+        const before = JSON.stringify(r), trial = this.trials.get(r.id);
+        if (trial) r.trial = trial;
+        else if (r.trial?.state === "running") this.trialFailed(r.trial, "transient", "interrupted by a restart");
         if (FINAL.includes(r.status)) {
-          // Saved only when after() changed it (recorded, relayed, or blocked at the record gate).
-          const before = JSON.stringify(r);
           this.after(r);
           if (JSON.stringify(r) !== before) { r.updated_at = this.now().toISOString(); saveReview(this.cfg.queueDir, r); }
           continue;
@@ -823,15 +835,22 @@ export class Runner {
         return this.finish(r, "incomplete");
       }
     }
+    const asked: Promise<void>[] = [];
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
       const now = this.now().toISOString();
       const due = r.seats.filter((s) => this.isDue(r, s, now));
       if (due.length === 0) break;
       r.status = "running";
+      asked.push(this.runTrial(r, due).catch((e) => this.log(`the trial reviewer: ${(e as Error).message}`)));
       await Promise.all(due.map((s) => this.runSeat(r, s)));
       if (r.status === BLOCKED) return;                  // a send's gate blocked it: nothing more goes, and it isn't settled
       this.substitute(r);
+    }
+    if (r.trial?.state === "running" && !r.seats.some((s) => s.state === "queued" || s.state === "running")) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(asked), new Promise((ok) => { timer = setTimeout(ok, (this.cfg.trialGraceS ?? TRIAL_GRACE_S) * 1000); })]);
+      clearTimeout(timer);
     }
     this.settle(r);
   }
@@ -936,6 +955,73 @@ export class Runner {
     } finally { clearTimeout(timer); this.out.delete(s); }
   }
 
+  private trials =new Map<string, TrialRun>();    // the trial calls out now, by review
+  // The trial seat (Cain 0.35.35): one more reader beside a first review of public code, asked once. It is kept in
+  // r.trial, apart from the seats, so no verdict, count, wait, stand-in or fix-only round reads it. Whatever happens
+  // here is logged and never thrown, and the review waits for it only the grace. It goes only beside a Gemini call
+  // that can be made, and is skipped when the round is short of money (hold). It gives way: no seat's check counts it.
+  private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
+    const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
+    if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
+    const out = this.outFor(r), gemini = due.find((d) => d.seat === "gemini"), its = gemini && this.picks(r, out).by.get(gemini);
+    if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, r.cost_usd, false, undefined, its)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined, held = 0, at = { month: this.month(), day: this.day() };
+    const use = trialFor(r.id), t = trialRun(use.name), ctl = new AbortController(), s = this.cfg.trialS ?? TRIAL_S;
+    const settle = (usd: number, findings: number) => { this.addSpend("router", usd - held, findings, 0, 0, at); t.cost_usd = usd; };
+    // The route calls this just before its one paid request, with its worst case. A throw stops it.
+    const hold = (most: number) => {
+      if (held) throw new SeatError("transient", "only one paid request is made");   // a kind that gives nothing back
+      const now = loadReview(this.cfg.queueDir, r.id);   // as it stands by now
+      if (!now) throw new SeatError("refused", "the review couldn't be read, so nothing was sent");
+      if (ctl.signal.aborted || this.isStopped() || this.sendGate(now)) throw new SeatError("refused", "stopped before anything was sent");
+      const own = this.outFor(now), open = now.seats.filter((d) => ["queued", "running"].includes(d.state) && !this.unavailable(d.seat));
+      const { by } = this.picks(now, own), worst = (seat: SeatName, use: Rated = pick(seat, own)) => estimate(seat, use.model, own, maxOutFor(this.cfg, seat), this.day(), use);
+      // Every seat still out, and one more call of the dearest (a retry, a stand-in).
+      const out = open.map((d) => worst(d.seat, by.get(d)));
+      const room = this.cfg.reviewLimit - now.cost_usd - out.reduce((n, usd) => n + usd, 0) - Math.max(worst("gemini"), worst("perplexity"), worst("claude"), ...out);
+      if (most > room) throw new SeatError("cap", "skipped: the round is short of money");
+      at = { month: this.month(), day: this.day() };
+      if ((this.ledger()[at.month]?.router?.usd ?? 0) + most > cap) throw new SeatError("cap", `the monthly cap of $${cap} is reached`);
+      t.cost_usd = held = this.addSpend("router", most, 0, 0, 1, at);
+      // On file before it goes, or it doesn't go: a restart never asks twice.
+      try { saveReview(this.cfg.queueDir, Object.assign(now, { trial: t })); } catch {
+        this.addSpend("router", -held, 0, 0, -1, at);
+        t.cost_usd = held = 0;
+        throw new SeatError("refused", "the review couldn't be saved, so nothing was sent");
+      }
+    };
+    try {
+      Object.assign(t, { model: use.model, effort: use.effort, started_at: this.now().toISOString() });
+      r.trial = t;
+      this.trials.set(r.id, t);
+      const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${s} s`)); }, s * 1000); });
+      const a = await Promise.race([fn({ pr: r.brief!.pr!, head: r.brief!.head!, ask: use, signal: ctl.signal, maxOutputTokens: TRIAL_OUT, day: this.day(), hold }), deadline]);
+      settle(a.cost_usd, a.findings.length);
+      Object.assign(t, { state: "done", verdict: a.verdict, findings: a.findings.map((f) => readClass(readMark(f))),
+        model: a.model, tokens: a.tokens, finished_at: this.now().toISOString() });
+    } catch (e) {
+      const err = e instanceof SeatError ? e : new SeatError("transient", "the trial seat had an error");
+      if (err.model) t.model = err.model;
+      this.trialFailed(t, err.kind, err.message);
+      // What was set aside goes back only when the call is known to have cost less.
+      try { if (held && (err.cost_usd || ["refused", "auth", "credit", "quota"].includes(err.kind))) settle(err.cost_usd, 0); } catch { /* the ledger can't be written */ }
+      this.log(`review ${shownId(r)}: the trial reviewer didn't answer (${err.kind})`);
+    } finally { clearTimeout(timer); }
+    this.keepTrial(r.id, t);
+  }
+  // Writes the trial, and only it, into the review as it is on file now. Nothing is awaited in between, and the round's
+  // own saves carry this same t (r.trial), so neither undoes the other. A write that fails is made by the next tick.
+  private keepTrial(id: string, t: TrialRun): void {
+    try {
+      const r = loadReview(this.cfg.queueDir, id);
+      if (r) saveReview(this.cfg.queueDir, Object.assign(r, { trial: t }));
+      if (t.state !== "running") this.trials.delete(id);
+    } catch (e) { this.log(`a trial's state wasn't written yet: ${(e as Error).message}`); }
+  }
+  private trialFailed(t: TrialRun, kind: ErrorKind, detail: string): void {
+    Object.assign(t, { state: kind === "cap" ? "blocked" : "failed", error: { kind, detail, fix: trialFix(kind) }, finished_at: this.now().toISOString() });
+  }
+
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string, next = false) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
@@ -1036,6 +1122,7 @@ export class Runner {
       const stamp = this.now().toISOString().replace(/[-:]/g, "").slice(0, 15);
       writeAtomic(join(this.cfg.recordQueue, `${stamp}-${req.id}.json`), JSON.stringify(req));
       r.recorded = true;
+      if (r.trial && r.trial.state !== "running") r.trial.filed = true;
       r.record_dir = req.ops[0].path.split("/").slice(0, 2).join("/");
     }
     if (!r.relayed) {
@@ -1043,6 +1130,13 @@ export class Runner {
       this.relay(relayLine(r));
       r.relayed = true;
     }
+    // A trial that ended later is filed once, in its own file.
+    const t = r.trial;
+    if (!t || t.filed || t.state === "running" || !reviewCheck(r, this.terms()).ok) return;
+    const { req, line } = lateTrial(r);
+    writeAtomic(join(this.cfg.recordQueue, `${this.now().toISOString().replace(/[-:]/g, "").slice(0, 15)}-${req.id}.json`), JSON.stringify(req));
+    t.filed = true;
+    if (line) this.relay(line);
   }
 
   block(r: Review, why: string[]) {

@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.35.40
+## 0.35.41
 
 - The App's log no longer carries names, event titles or message words. The Discord plugin's error lines are logged by their length and error code only, and the record keeper logs a request's id and state without its reason.
 - The message gate's report, which keeps short pieces of messages it flagged, now keeps nothing older than 30 days.
 - Cain's record request status files are removed after 30 days. Your record keeps every outcome as before.
 - Relayed lines set aside as unreadable are deleted once no new one has been added for 30 days.
 - A new page in the repository lists the personal data each App holds, where, for how long and why.
+
+## 0.35.40
+
+- **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
+- **It gets public code only**: the change as GitHub shows it to anyone, read without a login and checked first, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of money. A review waits for it 20 seconds at most; a later answer gets a file of its own.
 
 ## 0.35.39
 

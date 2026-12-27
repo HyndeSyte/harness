@@ -619,7 +619,9 @@ link_loop=$!
   REVIEW_GEMINI_KEY="$(opt gemini_api_key)"
   REVIEW_PERPLEXITY_KEY="$(opt perplexity_api_key)"
   REVIEW_ANTHROPIC_KEY="$(opt anthropic_api_key)"
+  REVIEW_OPENROUTER_KEY="$(opt openrouter_api_key)"
   REVIEW_LIMIT_USD="$(opt review_limit_usd)"
+  REVIEW_CAP_OPENROUTER_USD="$(opt openrouter_monthly_usd)"
   REVIEW_CAP_GEMINI_USD="$(opt gemini_monthly_usd)"
   REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
   REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
@@ -632,7 +634,7 @@ link_loop=$!
   REVIEW_RULES="$(opt review_rules)"; export REVIEW_RULES
   export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
-    REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
+    REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT REVIEW_OPENROUTER_KEY REVIEW_CAP_OPENROUTER_USD
   mkdir -p -m 700 /data/codex
   while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
 ) &
@@ -646,7 +648,7 @@ link_loop=$!
   # No xtrace in this subshell (third round): a trace would print the URL and the keys it hashes.
   { set +x; } 2>/dev/null
   opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key; do
+  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key openrouter_api_key; do
     v="$(opt "$k")"
     if [ -n "$v" ]; then export "KEY_SHA_$k=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"; else export "KEY_SHA_$k="; fi
   done
@@ -684,7 +686,8 @@ checkins() {
     REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
     REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
     REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
-    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
+    REVIEW_CAP_OPENROUTER_USD="$(opt openrouter_monthly_usd)"
+    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS REVIEW_CAP_OPENROUTER_USD
     while true; do "$OPT/checkin.sh" || true; sleep 5; done
   ) &
 }
