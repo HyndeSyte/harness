@@ -2,7 +2,7 @@
 
 ## 0.35.34
 
-- **The connection to more model families is built, and nothing uses it yet**: Kimi, GLM, Grok, Nemotron and DeepSeek through OpenRouter. It takes text labelled public only, and only hosts that keep nothing and train on nothing. There is no key option yet, so nothing changes.
+- **The connection to more model families is built, and nothing uses it yet**: Kimi, GLM, Grok, Nemotron and DeepSeek through OpenRouter. What it sends is a pull request's public diff, which it reads itself without a login and checks first, and only to hosts that keep nothing and train on nothing. There is no key option yet, so nothing changes.
 
 ## 0.35.33
 
