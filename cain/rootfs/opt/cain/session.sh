@@ -17,8 +17,10 @@ fi
 # variable outranks any setting (Claude Code's docs, "Turn prompt suggestions off").
 export CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false
 # The model his helpers (subagents) use when neither he nor the helper's own file names one. Claude Code has no settings
-# key for it (read 2026-12-27). His own effort and history size are in settings.json.
+# key for it (read 2026-12-27).
 export CLAUDE_CODE_SUBAGENT_MODEL=sonnet
+# His history is shortened at this many tokens, a guard against very long ones.
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000
 # The outside heartbeat's URL is the security watch's alone (services.d/cain/run): never Claude's.
 # No xtrace around it (third round), put back as it was after.
 case $- in *x*) hb_xtrace=1 ;; *) hb_xtrace= ;; esac
@@ -39,7 +41,8 @@ if [ "${CAIN_MODE:-}" = own ]; then
     sid=(--session-id "$id")
   fi
 fi
-claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official
+# His own effort is given here, for this session: as a variable it would beat a helper's own too.
+claude "${sid[@]}" --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official
 rc=$?
 echo "$(date -Is) claude exited ($rc): the App starts his session again, and checks it first" >&2
 # Its exit code, for the run script's count of early exits (Cain 0.14.0, probe/core.ts endKind):

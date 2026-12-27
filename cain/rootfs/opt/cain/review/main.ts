@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
-import { Runner, readTerms, type RunnerDeps } from "./runner.ts";
+import { Runner, readTerms, writeAtomic, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
 import { secretValues } from "../c1/tools.ts";
 import { claudeSeat } from "./seats/claude.ts";
@@ -14,6 +14,7 @@ import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
 import { perplexitySeat } from "./seats/perplexity.ts";
 import { routerSeat } from "./seats/router.ts";
+import { checkLists, claudeLister, codexLister, geminiLister, perplexityLister, type CheckOptions } from "./vendors.ts";
 import { CodexLogin, handle, openaiUnavailable } from "./signin.ts";
 
 const log = (m: string) => console.log(`[review] ${m}`);
@@ -82,6 +83,15 @@ if (import.meta.main) {
       try { await runner.selftest(); lastCheck = day; log("nightly seat check done"); }
       catch (e) { log(`nightly seat check didn't finish: ${(e as Error).message}`); }
     }
+    // Cain 0.35.37: each vendor's own list of models, once a day (an hour later again for one that failed). Between
+    // ticks, so Codex never runs twice at once.
+    if (!runner.isStopped()) try {
+      const listers: CheckOptions["listers"] = {
+        ...(runner.unavailable("openai") ? {} : { openai: codexLister(codexHome) }), ...(keys.gemini ? { gemini: geminiLister(keys.gemini) } : {}),
+        ...(keys.perplexity ? { perplexity: perplexityLister(keys.perplexity) } : {}), ...(keys.anthropic ? { claude: claudeLister(keys.anthropic) } : {}),
+      };
+      await checkLists({ listFile: cfg.modelsFile!, stateFile: cfg.modelsState!, listers, now, tz: cfg.tz, save: writeAtomic, relay: (t) => runner.relay(t), log });
+    } catch (e) { log(`the daily check of models didn't finish: ${(e as Error).message}`); }
     await Bun.sleep(Number(env.REVIEW_INTERVAL_S ?? 15) * 1000);
   }
 }

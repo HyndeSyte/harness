@@ -84,8 +84,6 @@
     ],
     "disableBypassPermissionsMode": "disable"
   },
-  "effortLevel": "high",
-  "autoCompactWindow": 400000,
   "allowManagedHooksOnly": true,
   "allowManagedPermissionRulesOnly": true,
   "disableSideloadFlags": true,

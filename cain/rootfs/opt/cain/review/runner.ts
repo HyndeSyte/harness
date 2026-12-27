@@ -12,10 +12,12 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  BACKOFF_S, FINAL, JUDGES, inputTokens, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
-import { pick, trialFor } from "./models.ts";
+import { pick, roundOf, trialFor } from "./models.ts";
+import { ROUTES, asUse, chooseRound, fromTable, type Choice, type Rated } from "./picker.ts";
+import { modelsNow } from "./vendors.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
@@ -63,6 +65,7 @@ export type RunnerConfig = {
   // Cain 0.26.0 review round 1: the owner's taps at the review cap (the link's decisions file, link/cap.ts), so a cut
   // check is refused once he has answered the decision.
   decisionsFile?: string;
+  modelsFile?: string; modelsState?: string;   // Cain 0.35.37: the picker's list and the vendors' own (vendors.ts); absent: the table
 };
 
 // Cain 0.26.0 review round 2: how long a resumed cut check held by the usage guard waits before it asks the guard again.
@@ -81,8 +84,8 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): nu
 // (GEMINI_OUT) can take about 340 s: it gets 360 s and a second per 200 characters sent, never over 600 s, the most
 // Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS, as set.
 export const BIG_BASE_S = 360, SEAT_MAX_S = 600;
-export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName, b: Outbound): number {
-  if (seat !== "gemini" || !b.consequential) return cfg.timeoutS[seat];        // their own limits (round 1 of its review)
+export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName, b: Outbound, big = b.consequential): number {
+  if (seat !== "gemini" || !big) return cfg.timeoutS[seat];        // their own limits (round 1 of its review)
   const chars = [b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length;
   return Math.min(SEAT_MAX_S, BIG_BASE_S + Math.ceil(chars / 200));
 }
@@ -113,7 +116,7 @@ export type RunnerDeps = {
   cutCrash?: () => void;                           // tests only: throws between a cut check's reservation and its queue file
 };
 
-export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
+export type SpendRow = { usd: number; runs: number; findings: number; searches: number; switches?: Record<string, number> };
 export type Ledger = Record<string, Partial<Record<Spender, SpendRow>>>;
 // Spend per day (YYYY-MM-DD in the runner's time zone) and seat, kept 62 days: the security
 // watch's daily lines and its jump rule read it (../security/core.ts).
@@ -142,7 +145,7 @@ export const SELFTEST: Brief = {
   body: "Claim: 2 + 2 = 4. Approve if it is correct, with no findings.", needs_facts: false, consequential: false,
 };
 
-function writeAtomic(path: string, text: string) {
+export function writeAtomic(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
   // Readable by the folder's group (C1: his user's group), so review.sh can show status and
@@ -236,16 +239,49 @@ export class Runner {
     if (!this.fnFor(seat)) return { kind: "unconfigured", detail: `no ${LABEL[seat]} key in the add-on's options` };
     return this.deps.unavailable?.(seat) ?? null;
   }
-  // Monthly caps per seat, and the per-review limit, checked before every call.
-  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat)): Unavailable {
+  // Cain 0.35.37: the worst case of each call that is out, set aside until its real cost is known.
+  private out = new Map<SeatRun, number>();
+  private aside(seat: SeatName) {
+    let mine = 0, all = 0;
+    for (const [s, usd] of this.out) { all += usd; if (s.seat === seat) mine += usd; }
+    return { seat: mine, all };
+  }
+
+  // Cain 0.35.37: every seat's model and effort for its next call, in one step for the round (picker.ts). No review says
+  // yet what its text is, so each counts as private. No list set up: the table, as before.
+  private picks(r: Review, out: Outbound): { by: Map<SeatRun, Choice>; short: boolean } {
+    const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
+    if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
+    const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledger()[this.month()];
+    r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
+    const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
+      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), live: live[s.seat], skip: s.skip,
+      usdLeft: s.seat === "openai" ? Infinity : Math.min(this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
+      outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
+    return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
+  }
+  // A switch away from a seat's model, or from the seat: counted by why, on the review and in the month's spend file. A
+  // count that can't be kept never stops what comes after it.
+  private switched(r: Review, seat: SeatName, why: string): void {
+    const add = (o: Record<string, number>, k: string) => { o[k] = (o[k] ?? 0) + 1; };
+    add(r.switches ??= {}, `${seat}: ${why}`);
+    try {
+      const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+      add(row.switches ??= {}, why);
+      writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+    } catch (e) { this.log(`a switch of ${LABEL[seat]} wasn't counted in the spend file: ${(e as Error).message}`); }
+  }
+  // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
+  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
+    use: Rated = pick(seat, b, selftest), aside = { seat: 0, all: 0 }): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, pick(seat, b, selftest).model, b, selftest ? 2_048 : maxOut, this.day());
+    const est = estimate(seat, use.model, b, selftest ? 2_048 : maxOut, this.day(), use);
     const cap = this.cfg.caps[seat];
-    if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
-    if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
+    if ((row?.usd ?? 0) + aside.seat + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
+    if (!selftest && spentThisReview + aside.all + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
     return null;
   }
 
@@ -790,6 +826,15 @@ export class Runner {
     // can't go is blocked before any pass.
     const why = this.sendGate(r);
     if (why) return this.block(r, why);
+    // Cain 0.35.37: two outside families can't be had, whoever stands in: it ends now, said out loud, and nothing is sent.
+    if (r.consequential && !this.isStopped()) {
+      const { by, short } = this.picks(r, this.outFor(r));
+      if (short) {
+        for (const [s, c] of by) if (c.stop && c.stop !== "cost" && s.state !== "done") this.fail(r, s, "no_model", c.reason, false, 0);
+        r.short = true;
+        return this.finish(r, "incomplete");
+      }
+    }
     const asked: Promise<void>[] = [];
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
@@ -828,10 +873,10 @@ export class Runner {
   // or a time zone it can't read), undefined: the notice goes by each seat's last error instead of not going.
   private heldByCap(r: Review): Map<string, string> | undefined {
     try {
-      const held = new Map<string, string>(), out = this.outFor(r);
+      const held = new Map<string, string>(), out = this.outFor(r), { by } = this.picks(r, out);
       for (const s of r.seats) {
         if (s.state === "done" || this.unavailable(s.seat)) continue;
-        const c = this.capCheck(s.seat, out, this.spent(r), false, maxOutFor(this.cfg, s.seat));
+        const c = this.capCheck(s.seat, out, this.spent(r), false, maxOutFor(this.cfg, s.seat), by.get(s));
         if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
       }
       return held;
@@ -847,16 +892,20 @@ export class Runner {
     const fn = this.fnFor(s.seat);
     const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
-    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, this.spent(r), false, maxOut);
+    const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
+    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, this.spent(r), false, maxOut, use))
+      ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
+    // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
+    if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
+    const send = asUse(use);
     s.started_at = this.now().toISOString();
     s.attempts++;
-    const use = pick(s.seat, out);
-    s.model = use.model; s.effort = use.effort;          // kept on a failure too; an answer names the one that answered
+    s.model = use.model; s.effort = use.effort; s.picked = use.reason; s.route = ROUTES[s.seat].route;   // kept on a failure too; an answer names the one that answered
     const prev = s.state;
     s.state = "running";
     saveReview(this.cfg.queueDir, r);
-    const ms = seatTimeoutS(this.cfg, s.seat, out) * 1000;
+    const ms = seatTimeoutS(this.cfg, s.seat, out, out.consequential || use.listed) * 1000;
     const tried = (why: string) => {
       const at = s.started_at!, took = Math.round((this.now().getTime() - Date.parse(at)) / 1000);
       (s.tries ??= []).push({ at, s: took, why: why.slice(0, 160) });
@@ -865,8 +914,10 @@ export class Runner {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
+    // Set aside only now, with the queue file written: from here the finally below always gives it back.
+    this.out.set(s, s.seat === "openai" ? 0 : estimate(s.seat, use.model, out, maxOut, this.day(), use));
     try {
-      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
+      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day(), use: send }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // Round 2: the round was blocked while this call was out (another send's gate): its spend counts, its answer
       // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are
@@ -893,11 +944,18 @@ export class Runner {
       const took = tried(`${err.kind}: ${err.message}`);
       if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;
       this.log(`review ${shownId(r)}: ${LABEL[s.seat]} try ${s.attempts} failed after ${took} s (${err.kind})`);
-      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
-    } finally { clearTimeout(timer); }
+      // Cain 0.35.37: a picked model that is refused or gone: the next in rank answers the next try, which counts as one.
+      let next = false;
+      if (use.listed && (err.kind === "refused" || (s.seat === "openai" && /\bmodel\b.*\b(not (supported|found|available)|does not exist)\b/i.test(err.message)))) {
+        (s.skip ??= []).push(use.model);
+        next = s.attempts <= BACKOFF_S.length && !this.picks(r, out).by.get(s)!.stop;
+        if (next) this.switched(r, s.seat, err.kind);
+      }
+      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version, next);
+    } finally { clearTimeout(timer); this.out.delete(s); }
   }
 
-  private trials = new Map<string, TrialRun>();    // the trial calls out now, by review
+  private trials =new Map<string, TrialRun>();    // the trial calls out now, by review
   // What the per-review limit counts. The cost a review shows is the seats' alone.
   private spent(r: Review): number { return r.cost_usd + (r.trial?.cost_usd ?? 0); }
   // The trial seat (Cain 0.35.35): one more reader beside a first review of public code, asked once. It is kept in
@@ -907,7 +965,8 @@ export class Runner {
   private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
     const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
     if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
-    if (!due.some((d) => d.seat === "gemini") || this.unavailable("gemini") || this.capCheck("gemini", this.outFor(r), this.spent(r))) return;
+    const out = this.outFor(r), gemini = due.find((d) => d.seat === "gemini"), its = gemini && this.picks(r, out).by.get(gemini);
+    if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, this.spent(r), false, undefined, its)) return;
     let timer: ReturnType<typeof setTimeout> | undefined, held = 0, at = { month: this.month(), day: this.day() };
     const use = trialFor(r.id), t = trialRun(use.name), ctl = new AbortController(), s = this.cfg.trialS ?? TRIAL_S;
     const settle = (usd: number, findings: number) => { this.addSpend("router", usd - held, findings, 0, 0, at); t.cost_usd = usd; };
@@ -916,9 +975,10 @@ export class Runner {
       const now = loadReview(this.cfg.queueDir, r.id) ?? r;   // as it stands by now
       if (ctl.signal.aborted || this.isStopped() || this.sendGate(now)) throw new SeatError("refused", "stopped before anything was sent");
       const own = this.outFor(now), open = now.seats.filter((d) => ["queued", "running"].includes(d.state) && !this.unavailable(d.seat));
-      const worst = (seat: SeatName) => estimate(seat, pick(seat, own).model, own, maxOutFor(this.cfg, seat), this.day());
+      const { by } = this.picks(now, own), worst = (seat: SeatName, use: Rated = pick(seat, own)) => estimate(seat, use.model, own, maxOutFor(this.cfg, seat), this.day(), use);
       // Every seat still out, and one more call of the dearest (a retry, a stand-in).
-      const room = this.cfg.reviewLimit - now.cost_usd - open.reduce((n, d) => n + worst(d.seat), 0) - Math.max(worst("gemini"), worst("perplexity"), worst("claude"));
+      const out = open.map((d) => worst(d.seat, by.get(d)));
+      const room = this.cfg.reviewLimit - now.cost_usd - out.reduce((n, usd) => n + usd, 0) - Math.max(worst("gemini"), worst("perplexity"), worst("claude"), ...out);
       if (most > room) throw new SeatError("cap", "skipped: the round is short of money");
       if ((this.ledger()[at.month]?.router?.usd ?? 0) + most > cap) throw new SeatError("cap", `the monthly cap of $${cap} is reached`);
       t.cost_usd = held = this.addSpend("router", most, 0, 0, 1, at);
@@ -956,10 +1016,10 @@ export class Runner {
     Object.assign(t, { state: kind === "cap" ? "blocked" : "failed", error: { kind, detail, fix: trialFix(kind) }, finished_at: this.now().toISOString() });
   }
 
-  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
+  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string, next = false) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
-    if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
+    if (!hourly && attempts > 0 && (next || attempts <= retryLimit(kind))) {
       s.state = "queued";
       s.next_at = new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString();
       return;
@@ -988,6 +1048,7 @@ export class Runner {
       if (down && !r.seats.some((s) => s.seat === "gemini") && !this.unavailable("gemini")) {
         if (down.state === "failed") down.state = "substituted";
         r.seats.push(seatRun("gemini", "reviewer"));
+        this.switched(r, "openai", down.error?.kind ?? "down");
         this.log(`cut check ${shownId(r)}: OpenAI is down (${down.error?.kind}); Gemini answers it instead`);
       }
       return;
@@ -999,12 +1060,14 @@ export class Runner {
         if (r.seats.some((x) => x.seat === "gemini")) continue;
         if (s.state === "failed") s.state = "substituted";
         r.seats.push(seatRun("gemini", "reviewer"));
+        this.switched(r, "openai", s.error?.kind ?? "down");
         this.log(`review ${shownId(r)}: OpenAI is down (${s.error?.kind}); Gemini answers this fix-only round`);
         continue;
       }
       if (this.unavailable("claude")) continue;
       if (s.state === "failed") s.state = "substituted";
       r.seats.push(seatRun("claude", s.seat === "perplexity" ? "facts-stand-in" : "stand-in", s.seat));
+      this.switched(r, s.seat, s.error?.kind ?? "down");
       this.log(`review ${shownId(r)}: ${LABEL[s.seat]} is down (${s.error?.kind}); Claude stands in, marked substituted`);
     }
   }

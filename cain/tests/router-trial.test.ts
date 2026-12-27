@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { SHIP_REPO } from "../rootfs/opt/cain/link/shipgate.ts";
 import { configFromEnv } from "../rootfs/opt/cain/review/config.ts";
 import { SeatError, independent, newReview, resultJson, trialRun, verdictsMd, wantsTrial, type Brief } from "../rootfs/opt/cain/review/core.ts";
-import { TRIALS, trialFor } from "../rootfs/opt/cain/review/models.ts";
+import { MODELS, TRIALS, trialFor } from "../rootfs/opt/cain/review/models.ts";
 import { DEFAULTS, Runner, TRIAL_OUT, daysFileOf, loadReview, saveReview, type RunnerConfig } from "../rootfs/opt/cain/review/runner.ts";
 import type { SeatFn, SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import type { TrialFn, TrialInput } from "../rootfs/opt/cain/review/seats/router.ts";
@@ -89,6 +89,15 @@ describe("an extra opinion, on trial", () => {
     }
     const t = rig((i) => { saveReview(t.cfg.queueDir, { ...t.get(), cost_usd: 5 }); return early(i); }, {}, undefined, true);
     expect((await t.run()).trial!.error?.kind).toBe("cap");
+  });
+  test("it goes by the model and price that are picked for each seat", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "router-")), modelsFile = join(dir, "models.json"); dirs.push(dir);
+    const dear = { prices: [{ in: 7.5, out: 37.5 }] };   // ten times the table's: $1.23 at worst
+    for (const [over, reviewLimit, state] of [[{}, 0.88, "done"], [dear, 2.5, "blocked"], [dear, 3.2, "done"], [{ status: "off", why: "made up" }, 3.2, undefined]] as const) {
+      writeFileSync(modelsFile, JSON.stringify({ format: 1, read_on: "2026-12-27", sets: {}, models: [{ name: "One", vendor: "gemini", family: "google", route: "gemini-api",
+        id: MODELS.gemini.first.model, status: "use", read_on: "2026-12-27", efforts: ["high"], prices: [{ in: 0.1, out: 0.1 }], ...over }] }));
+      expect((await rig(async () => reply(), { reviewLimit, modelsFile, modelsState: join(dir, "state.json") }).run()).trial?.state).toBe(state as any);
+    }
   });
   test("its write and the seats' own, into the same file, never undo each other", async () => {
     const trial = later(), claude = later(), t = rig(() => trial.answer, {}, { openai: yes, gemini: yes, claude: () => claude.answer }), run = t.run();

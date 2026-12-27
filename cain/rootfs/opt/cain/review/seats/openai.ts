@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
 import { pick } from "../models.ts";
+import { idOk } from "../picker.ts";
 import { type SeatAnswer, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
@@ -149,7 +150,8 @@ export function codexSeat(o: CodexOptions): SeatFn {
       const p = prompt(input.brief, input.role === "facts" ? "facts" : input.role);
       const cmd = [bin, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", work,
         "--output-schema", schema, "-o", out, "--json"];
-      cmd.push("-c", `model_reasoning_effort="${pick("openai", input.brief, input.selftest).effort}"`);
+      cmd.push("-c", `model_reasoning_effort="${input.use?.effort ?? pick("openai", input.brief, input.selftest).effort}"`);
+      if (idOk("openai", input.use?.model)) cmd.push("-m", input.use!.model);   // the table's row has no id: Codex's own default
       if (input.brief.needs_facts && !input.selftest) cmd.push("-c", 'web_search="live"');
       cmd.push(`${p.system}\n\n${p.user}`);
       const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: o.home, HOME: home, LANG: "C.UTF-8" };
@@ -179,7 +181,7 @@ export function codexSeat(o: CodexOptions): SeatFn {
       if (!existsSync(out)) throw new SeatError("bad_output", "Codex finished without a final answer", 0, named);
       const v = validateAnswer(readFileSync(out, "utf8"));
       if (!v.answer) throw new SeatError("bad_output", v.error!, 0, named);
-      return { ...v.answer, model: model || pick("openai", input.brief).model, cost_usd: 0, tokens: usage };
+      return { ...v.answer, model: model || input.use?.model || pick("openai", input.brief).model, cost_usd: 0, tokens: usage };
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
