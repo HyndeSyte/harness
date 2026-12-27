@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.32
+
+- **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.
+
+## 0.35.31
+
+- **Reminders on your phone, the switch's other half: Cain's App can turn them on. Still no reminder is sent.** `on` isn't offered yet, so you will see no difference. It comes later, with a check that your phone showed each one.
+
 ## 0.35.30
 
 - **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.

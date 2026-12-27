@@ -340,22 +340,21 @@ export const stuck = (heard: Answer) => heard.n >= TOP;
 export const skewed = (heard: Answer, house: number) => Math.abs(house - heard.now) > SKEW_MIN * 60_000;
 
 // --- shown ------------------------------------------------------------------------------------------------------
-// A device's word that it showed a reminder: POST SHOWN_PATH. `m` is the alert's minute, whichever and however many
-// events it was for, and is taken only for a minute that fired. `late`: shown after its event had started. It names no
-// device: the house needs only that one showed it. The site keeps the first word for a minute, and the link reads them
-// (GET SHOWN_PATH?since=<minute>) as ShownRow. All in minutes since 1970.
+// A device's word that it showed these pairs, as its own copy of his calendar has them: POST SHOWN_PATH, exactly these
+// fields. `url` is its push address, by which the site knows a phone; no other's word counts. 409: one of them hasn't
+// gone yet, so it is said again, a bounded number of times. 400: wrong by itself, so never again.
 export const SHOWN_PATH = "/alerts/shown";
-export const SHOWN_MAX = 200;
+export const SHOWN_PAIRS_MAX = 40;
 export interface Shown {
-  m: number;
-  late: boolean;
+  url: string;
+  pairs: Moment[]; // 1 to SHOWN_PAIRS_MAX
 }
-export interface ShownRow extends Shown {
-  at: number; // when the site took it
-}
-export function shownProblem(d: unknown, fired: readonly Moment[]): string | null {
-  if (!isPlainObject(d) || Object.keys(d).sort().join() !== "late,m") return "not exactly a shown word's fields";
-  if (!isCount(d.m)) return "m: not a minute";
-  if (typeof d.late !== "boolean") return "late: not true or false";
-  return fired.some((f) => f[0] === d.m) ? null : "m: no reminder went at that minute";
+// What no phone has confirmed, for the link: GET SHOWN_PATH. `end`: closes. `from`: when its push went, or `at` while the
+// alarm is late. A newer list that lacks a pair closes it. `ended`: how many ended so; lower than before only at a store
+// begun again.
+export interface Unconfirmed {
+  v: typeof MOMENTS_V;
+  now: number; // the site's clock, in milliseconds
+  open: { at: number; end: number; from: number }[]; // minutes
+  ended: number;
 }

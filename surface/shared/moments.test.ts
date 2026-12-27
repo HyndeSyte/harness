@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { type Parcel, parcelBytes } from "./calendar";
 import { canonical } from "./canonical";
-import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, remindOf, shownProblem, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
+import { AGAIN_MIN, type Answer, closes, dueNow, fire, hears, type Heard, type Held, isAnswer, type Known, LinkStep, makeList, mayPush, minuteOf, numberFor, type Moment, type Moments, MOMENTS_BYTES_MAX, MOMENTS_MAX, momentsBytes, momentsOf, momentsProblem, newStore, onAnswer, onSend, onStart, remindOf, siteNow, skewed, type State, STATES, stuck, switchSays, take, toWrite, waiting } from "./moments";
 
 const MIN = 60_000, NOW = Date.UTC(2001, 0, 5, 14), m = minuteOf(NOW), TOP = Number.MAX_SAFE_INTEGER;
 const list = (more: Partial<Moments> = {}): Moments => ({ v: 1, store: "store1", n: 1, state: "on", moments: [], ...more });
@@ -615,10 +615,4 @@ describe("no answer, and a site that holds nothing", () => {
       s.now = (m + 120) * MIN; send(); expect(h.heard!.fired).toEqual([]);
     }
   });
-});
-
-test("reviews 1 and 2: a device's word that it showed one: for a minute that fired and no other, with no device in it", () => {
-  for (const late of [true, false]) expect(shownProblem({ m: m + 5, late }, [A, B])).toBeNull();
-  for (const [says, word] of [["not exactly", null], ["not exactly", { m: m + 5 }], ["not exactly", { m: m + 5, late: false, device: "x" }], ["m: not a minute", { m: 0, late: false }], ["late:", { m: m + 5, late: 1 }], ["m: no reminder", { m: m + 6, late: false }]] as const)
-    expect(shownProblem(word, [A, B])).toStartWith(says);
 });
