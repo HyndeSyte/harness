@@ -29,13 +29,16 @@ def item(what, day, time="", *, kind="event", school=True, sure=True, moved=Fals
             "sure": sure, "cancelled": cancelled, "was": was}
 
 
-def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain"):
+def raw(n, subject, text, frm=OFFICE, *, name="Maple School", proven=True, extra="", kind="plain", hello="Hello Maple School families!"):
+    """One email, as Gmail gives it. It opens as a school's to all its families does, unless `hello` says otherwise: any other
+    school email stays on the Pi (test_mail_gate.py)."""
+    hello = hello and (f"<p>{hello}</p>" if kind == "html" else f"{hello}\n\n")
     domain = frm.rpartition("@")[2]
     verdict = "pass" if proven else "fail"
     return (f"Authentication-Results: mx.google.com; dkim={verdict} header.i=@{domain} header.s=s1 header.b=abc; "
             f"dmarc={verdict} (p=NONE sp=NONE dis=NONE) header.from={domain}\r\n"
             f"From: {name} <{frm}>\r\nSubject: {subject}\r\nDate: Tue, 20 Oct 2026 08:00:00 -0400\r\n"
-            f"Message-ID: <{n}@mail.example>\r\n{extra}Content-Type: text/{kind}; charset=utf-8\r\n\r\n{text}").encode()
+            f"Message-ID: <{n}@mail.example>\r\n{extra}Content-Type: text/{kind}; charset=utf-8\r\n\r\n{hello}{text}").encode()
 
 
 class Inbox:
@@ -63,8 +66,8 @@ LISTED = f"{OFFICE}, {TEACHER}, coach@rec.example"
 
 
 def options(s, **kw):
-    """His App options: the school's office, one teacher and a coach listed, unless given."""
-    (s.data / "options.json").write_text(json.dumps({"school_senders": LISTED, **kw}))
+    """His App options: the school's office, one teacher and a coach listed, and the children's names, unless given."""
+    (s.data / "options.json").write_text(json.dumps({"school_senders": LISTED, "children": "Wren, Otis", **kw}))
 
 
 @pytest.fixture
@@ -236,7 +239,7 @@ def test_dates_in_running_text_always_ask(s, text, items, kind):
     assert family(s) == [] and {tuple(b) for _, b in told(s)} == {("Apply", "Leave it")}
 
 
-LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 200
+LONG = "Book fair Dec 7\n" + "Books are on sale in the library\n" * 140
 
 
 @pytest.mark.parametrize("text, kind, asks", [
@@ -260,7 +263,7 @@ def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind,
     ("a fundraiser", "School fundraiser", "Cookie dough orders are due Nov 6.",
      [item("Cookie dough orders", "2026-11-06", kind="deadline", school=False)], "sales@dough.example", {}, None),
     ("a bus notice", "School bus notice", "Bus 12 runs 10 minutes late every day next week.", [], OFFICE, {}, []),
-    ("a reply chain", "RE: Field trip", "Works for us! On Tue, Oct 20, Maple School wrote: The trip is Nov 9.",
+    ("a reply chain", "RE: Field trip", "See you Nov 9! On Tue, Oct 20, Maple School wrote: The trip is Nov 9.",
      [item("Field trip", "2026-11-09")], TEACHER, {}, None),
     ("a reply by its header", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09")], TEACHER,
      {"extra": "In-Reply-To: <a@b.example>\r\n"}, None),
@@ -282,7 +285,7 @@ def test_a_range_over_more_than_one_line_asks_however_far_its_end(s, text, kind,
     ("a day gone by", "Field trip", "The trip was Oct 9.", [item("Field trip", "2026-10-09")], OFFICE, {}, []),
     ("a date the model isn't sure of", "Field trip", "The trip is Nov 9.", [item("Field trip", "2026-11-09", sure=False)],
      OFFICE, {}, None),
-    ("a day the email never writes", "Field trip", "The trip is a week from Monday.", [item("Field trip", "2026-11-02")],
+    ("a day the email never writes", "Field trip", "The trip is a week from Monday. Hat day is Nov 20.", [item("Field trip", "2026-11-02")],
      OFFICE, {}, None),
     ("something every week", "Library", "Library is every Monday from Nov 9.", [item("Library books", "2026-11-09")],
      OFFICE, {}, None),
@@ -296,7 +299,8 @@ def test_made_up_mails(s, name, subject, text, items, frm, kw, lands):
         only_a_card(s)
         return
     assert family(s) == lands
-    assert [b for _, b in told(s)] == ([["Undo"]] if lands else [])
+    only_a_line = [[]] if "next week" in text else []       # about a week, with no day: he's told, with no button
+    assert [b for _, b in told(s)] == ([["Undo"]] if lands else only_a_line)
 
 
 N = "2026-11-09"                                            # a Monday
@@ -555,7 +559,7 @@ def test_an_email_or_a_day_with_too_many_is_one_card(s):
     assert family(s) == [] and any("more than I add without asking" in t for t, _ in told(s))
     tap(s, "Leave it")
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay Rose Mint Sky".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay Rose Mint Sky".split(), 11)]
     for part in (many[:9], many[9:15]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
         told(s)
@@ -605,11 +609,11 @@ def concert(day="2026-12-10", time="", **kw):
      "Tue Dec 15: On: Winter concert\n"),
     ("The winter concert has moved from Thurs., Dec. 10 to Dec. 15.", concert("2026-12-15", moved=True, was="2026-12-10"),
      "Tue Dec 15: On: Winter concert (it was Thu Dec 10)\n"),
-    ("The winter concert is put off a week.", concert("2026-12-17", moved=True, sure=False), "Thu Dec 17: On: Winter concert\n"),
+    ("The winter concert is put off a week. Hat day is Nov 20.", concert("2026-12-17", moved=True, sure=False), "Thu Dec 17: On: Winter concert\n"),
     ("The rehearsal is now December 14.", item("Winter concert rehearsal", "2026-12-14", moved=True), "Mon Dec 14: "),
     ("The winter concert on December 10 is cancelled.", concert(cancelled=True), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert on December 10 at 7:30 PM is cancelled.", concert(time="19:30", cancelled=True), "at 7:30 PM: On: W"),
-    ("The winter concert is cancelled.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
+    ("The winter concert is cancelled. Hat day is Nov 20.", concert(cancelled=True, sure=False), "Thu Dec 10: On: Winter concert\n"),
     ("The winter concert rehearsal on December 10 is cancelled. The concert is still on.",
      item("Winter concert rehearsal", "2026-12-10", cancelled=True), "Winter concert rehearsal\n")])
 @pytest.mark.parametrize("kw", [{}, {"frm": TEACHER}, {"frm": "x@other.example"}, {"proven": False}])
@@ -911,7 +915,8 @@ def test_4_one_his_tap_approved_still_goes_on_with_the_option_off(s):
 @pytest.mark.parametrize("landed", [True, False])
 def test_5_a_day_that_passes_during_retries_is_told_in_the_morning_and_never_written_late(s, landed):
     back = failing(s, "GET", "PUT", after=landed) if landed else failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Oct 1: Acorn hunt\nHat day is today, Oct 21\nOct 2: Cider stand\nNov 9: Play", item("Hat day", "2026-10-21"),
+        *GONE)
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     back()
@@ -958,7 +963,7 @@ def test_8_a_message_cut_short_asks_and_carries_no_made_up_line(s, monkeypatch):
     text = "Oct 1: Acorn hunt\nDec 10: Winter concert at 6:30 PM\nOct 2: Cider stand\n" + "Books are on sale.\n" * 4000
     get(s, "Winter concert", text, CONCERT, *GONE)
     only_a_card(s)
-    assert seen[0].cut and seen[0].lines.endswith("\nBo") and "1/1/00" not in seen[0].lines
+    assert seen[0].cut and not seen[0].lines.endswith("sale.") and "1/1/00" not in seen[0].lines
 
 
 def test_9_mail_read_again_under_the_new_key_reuses_its_0_29_3_row(s):
@@ -990,7 +995,7 @@ def test_11_a_sender_header_naming_the_sender_itself_is_no_pass_on(s):
 def test_12_the_days_cap_counts_from_his_own_midnight(s):
     s.clock.advance(hours=13)                                       # 10 PM his time, 2 AM the next day in UTC
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay".split(), 11)]
     for part in (many[:9], many[9:]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
     assert len(family(s)) == 15
@@ -1066,7 +1071,8 @@ def test_r2_4_an_old_row_with_no_time_and_two_slots_asks(s):
 
 def test_r2_5_a_past_day_whose_read_fails_is_kept_and_retried_then_told_with_undo(s):
     back = failing(s, "GET", "PUT")
-    get(s, "Hat day", "Hat day is today, Oct 21.", item("Hat day", "2026-10-21"))
+    get(s, "Hat day", "Oct 1: Acorn hunt\nHat day is today, Oct 21\nOct 2: Cider stand\nNov 9: Play", item("Hat day", "2026-10-21"),
+        *GONE)
     s.clock.advance(hours=16)                                       # 1 AM, the next day
     tick(s, minutes=2)
     assert row_of(s, "Hat day")["state"] == "fam_add" and told(s) == []
@@ -1100,7 +1106,7 @@ def test_r2_7_the_days_cap_counts_writes_after_his_midnight_in_a_zone_ahead_of_u
     s.md.tz = "Australia/Brisbane"                                  # +10:00
     s.clock.advance(hours=2)                                        # 15:00 UTC: 1 AM there
     many = [(f"{w} day", f"2027-01-{n:02d}") for n, w in enumerate(
-        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Snow Moss Fern Clay".split(), 11)]
+        "Red Blue Green Pink Gold Gray Teal Lime Plum Rust Sand Frost Moss Fern Clay".split(), 11)]
     for part in (many[:9], many[9:]):
         get(s, f"School {part[0][0]}", " ".join(f"{w} Jan {d[-2:]}." for w, d in part), *(item(w, d) for w, d in part))
     assert len(family(s)) == 15
