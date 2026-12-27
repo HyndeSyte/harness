@@ -1,14 +1,17 @@
 """Two readers for a school date. On test_school_dates.py's rig: both readers are tables here, so these show what the
 code sends them and does with their answers. How the real models read is measured apart (the pull request has the
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
+from datetime import date
+
 import pytest
 
 from harness import school_dates
+from harness.chat import ChatError
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_gate import arrives
-from test_school_dates import (CONCERT, CONCERT_TEXT, PUT, TEACHER, family, get, item, no_network, numbered, s,  # noqa: F401
-                               tap, told, whole)  # noqa: F401
+from test_school_dates import (CONCERT, CONCERT_TEXT, OFFICE, PUT, TEACHER, family, get, item, no_network, numbered, s,  # noqa: F401
+                               tap, tick, told, whole)  # noqa: F401
 
 
 # -- the second reader ----------------------------------------------------------------------------------------------
@@ -147,8 +150,8 @@ def test_a_time_goes_on_only_when_it_is_in_the_words_quoted(s):
 # -- a class that meets as usual, and one that doesn't ------------------------------------------------------------------
 
 @pytest.mark.parametrize("text, kind, happens", [
-    ("Pottery class meets Thursday, December 10 at 2 PM, as always.", "class", "nothing"),
-    ("Pottery class meets Thursday, December 10 at 2 PM. We eat our snack outside if it's warm.", "class", "nothing"),
+    ("Pottery class meets Thursday, December 10 at 2 PM, as always.", "class", "line"),
+    ("Pottery class meets Thursday, December 10 at 2 PM. We eat our snack outside if it's warm.", "class", "line"),
     ("Pottery class on Thursday, December 10 meets in the library, not in Room 4.", "date", "on"),
     ("We added an extra pottery class on Thursday, December 10.", "date", "on"),
     ("Pottery class is Thursday, December 10. Please send an old shirt.", "date", "on"),
@@ -157,7 +160,99 @@ def test_an_ordinary_class_is_left_off_and_any_other_goes_on_or_asks(s, text, ki
     s.second.says["Pottery class"] = {"kind": kind, "open": happens == "card" or "if it" in text}
     get(s, "Maple School news", text, item("Pottery class", "2026-12-10"))
     assert len(family(s)) == (happens == "on")
-    assert [b for _, b in told(s)] == {"nothing": [], "on": [["Undo"]], "card": [["Apply", "Leave it"]]}[happens]
+    assert [b for _, b in told(s)] == {"line": [[]], "on": [["Undo"]], "card": [["Apply", "Leave it"]]}[happens]
+
+
+def classes(s, subject, *days, more=()):
+    """An email whose dates are ordinary classes, by the second reader, on these days of December or as written."""
+    days = [d if isinstance(d, str) else f"2026-12-{d}" for d in days]
+    names = [f"Pottery {n}" for n in range(len(days))]
+    s.second.says.update({n: {"kind": "class"} for n in names})
+    text = " ".join(f"{n} meets on {date.fromisoformat(d):%B} {int(d[8:])}." for n, d in zip(names, days))
+    get(s, subject, " ".join([CONCERT_TEXT] * bool(more) + [text]), *more, *map(item, names, days))
+
+
+LEFT = "<b>Left off as an ordinary class:</b> "
+
+
+def test_a_class_day_that_is_left_off_is_said_in_the_days_one_message(s):
+    classes(s, "Pottery news", 10)
+    assert family(s) == [] and told(s) == [(f"{LEFT}Pottery news\nFrom: Maple School &lt;{OFFICE}&gt;\nNot on a calendar: Thu Dec 10.", [])]
+    classes(s, "Clay news", 11)                                            # the day's one message is out
+    get(s, "Shoes", "Can we talk on Nov 10?", hello="Hi Dana,")
+    assert told(s) == []
+    tick(s, hours=24)
+    [(said, buttons)] = told(s)
+    assert not buttons and f"{LEFT}Clay news\n" in said and ":</b> Shoes\n" in said and said.endswith("\n\nNone of this went on a calendar.")
+
+
+def test_several_class_days_in_one_email_are_one_line_with_every_day(s):
+    classes(s, "Pottery news", *range(10, 25))
+    [(said, _)] = told(s)
+    assert said.count("<b>") == 1 and all(f"Dec {d}" in said for d in range(10, 25))
+
+
+def test_two_classes_on_one_day_give_that_day_once(s):
+    classes(s, "Pottery news", 10, 10)
+    assert told(s)[0][0].endswith("Not on a calendar: Thu Dec 10.")
+
+
+@pytest.mark.parametrize("sure, button", [(True, "Undo"), (False, "Apply")])
+def test_a_class_day_beside_a_date_that_went_on_or_asks_is_still_said(s, sure, button):
+    s.second.says["Winter concert"] = {} if sure else {"open": True}
+    classes(s, "Maple School news", 14, more=[CONCERT])
+    said = told(s)
+    assert (family(s) == PUT) is sure and sorted(b[:1] for _, b in said) == [[], [button]]
+    [line] = [text for text, b in said if not b]
+    assert line.endswith("Not on a calendar: Mon Dec 14.") and "None of this" not in line
+
+
+@pytest.mark.parametrize("day, now", [("2026-10-21", True), ("2026-10-22", True), ("2026-10-23", False)])
+def test_a_class_day_today_or_tomorrow_is_said_at_once_and_never_at_night(s, day, now):
+    s.ledger.set_meta("mail_unread_folded", "2026-10-21")
+    classes(s, "Pottery news", day)
+    assert len(told(s)) == now
+    s.clock.advance(hours=13)                                              # past 10 PM
+    classes(s, "Clay news", "2026-10-22")
+    assert told(s) == []
+    tick(s, hours=9)
+    assert "Clay news" in told(s)[0][0]
+
+
+def test_the_same_email_read_twice_is_said_once_and_a_day_it_did_not_say_before_is(s):
+    classes(s, "Pottery news", 10)
+    assert len(told(s)) == 1
+
+    def read_again():
+        tick(s)                                                            # a read under way lands first
+        s.ledger.set_meta("mail_last_uid", "")
+        for _ in range(4):
+            tick(s, hours=8)
+    s.inbox.mail[2] = s.inbox.mail[1]                                      # and a second copy of it
+    read_again()
+    assert s.second.asked == ["Pottery 0"] * 3 and told(s) == []
+    s.engine.answers["Pottery news"] = [item("Pottery 0", "2026-12-10"), item("Pottery 0", "2026-12-17")]
+    read_again()
+    [(said, _)] = told(s)
+    assert said.endswith("Not on a calendar: Thu Dec 17.")
+
+
+@pytest.mark.parametrize("where", ["enqueue", "send"])
+def test_a_left_off_day_is_not_lost_when_its_message_cannot_go_and_is_said_once(s, monkeypatch, where):
+    if where == "send":
+        s.bot.fail_sends = [ChatError(503, "down")] * 2
+        classes(s, "Pottery news", 10)
+        assert told(s) == []
+    else:
+        with monkeypatch.context() as down:
+            down.setattr(s.ledger, "enqueue", lambda **k: 1 / 0)
+            classes(s, "Pottery news", 10)
+            assert told(s) == []
+    out = []
+    for later in (10, 10, 10, 10, 24 * 60, 24 * 60):
+        tick(s, minutes=later)
+        out += told(s)
+    assert len(out) == 1 and "Pottery news" in out[0][0]
 
 
 @pytest.mark.parametrize("change", [{"cancelled": True}, {"moved": True}])

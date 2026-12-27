@@ -35,10 +35,12 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
         "undated": "This email from school or about a child says something on today or a week, or that something is off or moved, but "
                    "gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
-                 "signature or a video call's details"}
+                 "signature or a video call's details",
+        "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
           "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
 _FOLDED, _ASKED = "mail_unread_folded", "mail_children_asked"     # when each was last said
+_LEFT = "mail_class_said"             # which email's which class days were kept to be said: a hash each, the last 500
 # Words that may leave a day open. They decide nothing: the second reader answers for each sentence that has one.
 _IF = re.compile(r"(?i)\b(?:if|unless|whether|until|once|provid(?:ed|ing)|assuming|depend\w*|in case|as long as|might|could|would|should|"
                  r"may(?! \d)|maybe|perhaps|likely|probabl[ey]|possibl[ey]|expect\w*|estimat\w*|propos\w+|hop(?:e|es|ing|efully)|"
@@ -226,7 +228,7 @@ def _gives(quote: str, day: date, sent: datetime) -> bool:
 def judged(m, f, a: dict | None):
     """This date after the second reader's answer `a`: to go on, with its time only when the quote has it; or a card, also
     when there is no answer, or not a plain no to each of the sentences with a conditional word, each once. None for a class
-    that meets as usual, which gets neither: school days are on Family."""
+    that meets as usual, which gets neither, only a line (_unread): school days are on Family."""
     a = a if isinstance(a, dict) else {}
     if a.get("kind") == "class":
         return None
@@ -323,9 +325,22 @@ class SchoolDates:
     def lists(self, m) -> bool:
         return self._trusted(mail_dates.sender_of(m.sender))
 
+    def hold(self, new, db) -> None:
+        """Keeps these for _unread to say. A class day is kept once for each email, also when it's read again."""
+        kept, left = json.loads(self.ledger.get_meta(UNREAD) or "[]"), json.loads(self.ledger.get_meta(_LEFT) or "[]")
+        for u in new:
+            if u["why"] == "class":
+                marks = {hashlib.sha256(f"{u['id']}|{u['sender']}|{d}".encode()).hexdigest()[:16]: d for d in u["days"]}
+                u = {**u, "days": [d for k, d in marks.items() if k not in left]}
+                left += [k for k in marks if k not in left]
+            if u["days"] or u["why"] != "class":
+                kept.append(u)
+        self.ledger.set_meta(UNREAD, json.dumps(kept), db)
+        self.ledger.set_meta(_LEFT, json.dumps(left[-500:]), db)
+
     def _unread(self) -> None:
-        """Says each email no model read once: at once when its day may be today or tomorrow, else in the day's one
-        message. While the children's names aren't in the option, he's asked for them once a week instead."""
+        """Says each email no model read, and the class days left off, once: at once when its day may be today or tomorrow,
+        else in the day's one message. While the children's names aren't in the option, he's asked for them once a week instead."""
         kept = json.loads(self.ledger.get_meta(UNREAD) or "[]")
         if not kept or self.local.hour >= 22 or self.local.hour < 7:
             return
@@ -336,11 +351,12 @@ class SchoolDates:
             if not self.children() and (asked is None or self.ledger.now() - asked >= timedelta(days=7)):
                 self.ledger.set_meta(_ASKED, iso(self.ledger.now()), db)
                 self._say(_UNSET, db)
-            for i in range(0, len(now), 5):        # as many as fit in one message
+            for some in (now[i:i + 4] for i in range(0, len(now), 4)):        # as many as fit in one message
                 self._say("\n\n".join(
                     f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
-                    + (f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
-                    for u in now[i:i + 5]) + "\n\nNone of this went on a calendar.", db)
+                    + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
+                       f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
+                    for u in some) + "\n\nNone of this went on a calendar." * any(u["why"] != "class" for u in some), db)
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)

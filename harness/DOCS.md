@@ -1612,9 +1612,13 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   yes or no, keeps the card. So do more than 12 such sentences, or such a word only in a part that wasn't sent.
 
 **What's left off on purpose:** a class or session that meets as usual, with nothing for the family to do or bring. It
-gets no event and no card, since the school days are already on Family. One that's moved, cancelled, extra, somewhere
-else, may not meet, or asks for something is not ordinary: it goes on, or you're asked or told. Homework, tests and due
-dates go on like the rest. A day with no school isn't an event either. Tell Cain if you want either of these on.
+gets no event and no card, since the school days are already on Family. You're still told: one line for each email, with
+its subject and the days left off, in the same one message a day as email that stays on the Pi, or at once when a day is
+today or tomorrow, never at night. That holds when the email's other dates went on or got a card, and the same email
+isn't said twice. So a day taken for a class by mistake, like a term's first, is never lost. One that's moved,
+cancelled, extra, somewhere else, may not meet, or asks for something is not ordinary: it goes on, or you're asked or
+told. Homework, tests and due dates go on like the rest. A day with no school isn't an event either. Tell Cain if you
+want either of these on.
 
 The title is the one the card would show, never with a link or a phone number, and the event carries nothing
 else from the email. *Undo* leaves an event anyone has changed alone, and says so. A later email that moves

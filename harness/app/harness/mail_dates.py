@@ -880,7 +880,7 @@ class Read:
     error: str = ""
     stuck_uid: int = 0                     # the message it stopped on, to count its tries
     passed: list | None = None             # messages given up on after MAX_TRIES
-    unread: tuple = ()                     # those and any kept here: school_dates._unread
+    unread: tuple = ()                     # those, any kept here and class days left off: school_dates._unread
     more: bool = False                     # stopped at a cap with mail left: read again at once
     skipped: int = 0                       # mail of a kind he said no to (SKIP_KINDS), for the log only
     skipped_list: list | None = None       # fifteenth round: {"sender", "subject", "rule"} each, for the status page
@@ -1227,11 +1227,12 @@ class MailDates:
         return False, "below" * given, days
 
     def _checked(self, m: Message, found: list[Found], today: date, r: Read) -> list[Found]:
-        """What was found, each school date judged by the second reader. With no answer from it, a card."""
-        out = []
+        """What was found, each school date judged by the second reader. With no answer from it, a card. The days it takes
+        for ordinary classes are left off, and said in one line for the email (school_dates.hold)."""
+        out, left = [], []
         for f in found:
             if f.school and not f.change:
-                engine, got = self.check_fn(), None
+                engine, got, day = self.check_fn(), None, f.day.isoformat()
                 twice = f.at and sum((o.what, o.day) == (f.what, f.day) for o in found) > 1    # two children's times
                 if engine is not None:
                     got = self._call(engine, f"What: {_quoted(f.what)}"
@@ -1239,8 +1240,13 @@ class MailDates:
                                      f"{f.day.year}\n\n{user_content(m, today)}{_numbered(school_dates.hedges(m))}",
                                      r, school_dates.SYSTEM, school_dates.schema()).result
                 f = school_dates.judged(m, f, got.output if got is not None and got.status == "ok" else None)
-            if f is not None:
-                out.append(f)
+                if f is None:
+                    left.append(day)
+                    continue
+            out.append(f)
+        if left:
+            r.unread += ({"why": "class", "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80],
+                          "subject": m.subject[:100], "days": sorted(left)},)
         return out
 
     def _invites_in(self, box, m: Message, r: Read) -> None:
@@ -1487,8 +1493,7 @@ class MailDates:
             for subject in r.passed or []:
                 self.ledger.event("mail_passed", {"subject": subject}, db=db)
             if r.unread and self.writes_on():
-                kept = json.loads(self.ledger.get_meta(school_dates.UNREAD) or "[]")
-                self.ledger.set_meta(school_dates.UNREAD, json.dumps([*kept, *r.unread]), db)
+                self.school.hold(r.unread, db)
             self.ledger.set_meta("mail_more", "1" if r.more and not r.error else "", db)
             self.ledger.event("mail_read", {"sent": r.sent_to_engine, "found": len(r.found),
                                             "skipped": r.skipped}, db=db)
