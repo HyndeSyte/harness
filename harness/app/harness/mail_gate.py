@@ -144,15 +144,15 @@ def ahead(text: str, sent: datetime, today: date) -> tuple[list[date], bool]:
 
 def said(text: str, sent: datetime, day: date) -> bool:
     """Whether the only day the text says in words is this one. A weekday alone is the next one, unless it was sent on that
-    weekday; which day "next Monday", "Mondays", "every Monday" or "in two days" is, code can't tell. Nor which day anything
+    weekday; which day "next Monday", "Mondays", "Monday week" or "in two days" is, code can't tell. Nor which day anything
     counts from in an email sent in the small hours: "tomorrow" at half past midnight is often the day it already is."""
     return sent.hour >= 4 and {d for d, _ in spoken(text, sent)} == {day} and (day - sent.date()).days < 7 and not re.search(
-        r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)s)\b", text)
+        r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)(?:s| week))\b", text)
 
 
 def off(subject: str, text: str) -> bool:
     """Whether an email says something is off or moved."""
-    return bool(_OFF.search(f"{subject}\n{text}"))
+    return bool(_OFF.search(" ".join(f"{subject}\n{text}".split())))
 
 
 def undated(subject: str, text: str, sent: datetime) -> bool:
