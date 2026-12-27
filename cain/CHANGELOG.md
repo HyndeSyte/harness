@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.35.32
+
+- **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.
+
+## 0.35.31
+
+- **Reminders on your phone, the switch's other half: Cain's App can turn them on. Still no reminder is sent.** `on` isn't offered yet, so you will see no difference. It comes later, with a check that your phone showed each one.
+
+## 0.35.30
+
+- **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.
+- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are your own calendar's, counted back from when you leave if there is a drive.
+- **The App's log says how many would have gone each day**, counted since the App last started.
+- Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on. Turning them on comes later.
+
+## 0.35.29
+
+- **Groundwork for calendar reminders on your phone. Still nothing sends**, and you will see no difference.
+- **Home's own note of whether reminders are on** counts as saved only once it surely is, so a power cut can't leave it wrong.
+- **Your site shows only what it knows.** Anything else in your sealed days is left out when a page opens them.
+
+## 0.35.28
+
+- **Groundwork for calendar reminders on your phone. Nothing sends yet**, and you will see no difference. This settles the rules that home, your site and your phone will all go by.
+- **When a reminder will come:** your own minutes before you have to leave, or before the event starts if there is no drive. If the event or its drive moves, you get one for the new time.
+- **How long it is still worth sending:** until the event starts. After that it won't come.
+- **What off will mean:** reminders count as off only once your site has said so, never by a guess.
+
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
+
 ## 0.35.26
 
 - **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.

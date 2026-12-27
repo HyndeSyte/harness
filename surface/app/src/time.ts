@@ -64,8 +64,9 @@ export function elapsedAgo(ms: number): string {
 }
 
 // "as of" a snapshot's time, in the bar's own words: "as of 2:02 PM", "as of yesterday at 2:02 PM", "as
-// of Monday", "as of Nov 20".
-export const asOf = (madeAt: string, now: Date) => `as of ${madeWhen(madeAt, now).replace(/^(at|on) /, "")}`;
+// of Monday", "as of Nov 20". A line never breaks inside the time.
+export const oneTime = (t: string) => t.replace(/ (?=[AP]M\b)/g, "\u00a0");
+export const asOf = (madeAt: string, now: Date) => `as of ${oneTime(madeWhen(madeAt, now).replace(/^(at|on) /, ""))}`;
 
 export function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });

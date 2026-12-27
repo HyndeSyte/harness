@@ -1,6 +1,6 @@
 // The days ahead and their sealed parcel (calendar.ts): the shape, who can open it, and what the open part shows.
 import { describe, expect, test } from "bun:test";
-import { DAYS_BYTES_MAX, type DaysAhead, daysProblem, onlyKnown, openCalendar, PAD_STEP, padded, type Parcel, PARCEL_BYTES_MAX, parcelProblem, replaces, sealCalendar } from "./calendar";
+import { CALENDAR, DAYS_BYTES_MAX, type DaysAhead, daysProblem, onlyKnown, openCalendar, PAD_STEP, padded, type Parcel, PARCEL_BYTES_MAX, parcelProblem, replaces, sealCalendar } from "./calendar";
 import { canonical, fromBase64, toBase64 } from "./canonical";
 import { type Entry, KEYS_MAX, makeBoxPair, newContentKey, openEntry, rawOf, sealEntry } from "./talk";
 
@@ -30,6 +30,19 @@ describe("the days ahead", () => {
   test("a good body passes; each broken one is named by its place, never by its words", () => {
     expect(daysProblem(days())).toBeNull();
     expect(daysProblem(days({ read: { me: MADE, family: null, work: MADE }, work: [["2027-01-05T14:00:00Z", "2027-01-05T17:00:00Z"]] }))).toBeNull();
+    // How long before it he is alerted: minutes, none (null), or not known (left out); and when that was last read.
+    for (const a of [0, 30, 40320, null]) expect(edit((d) => { d.events[2].a = a; d.read.alerts = MADE; })).toBeNull();
+    expect(edit((d) => (d.read.alerts = null))).toBeNull();
+    for (const a of [0, 30, null]) for (const alerts of [null, undefined]) {   // his reminder settings weren't read: the minutes go, the days don't
+      expect(edit((d) => { d.events[2].a = a; d.read.alerts = alerts; })).toBeNull();
+      const d = days(); d.events[2].a = a; d.read.alerts = alerts; const kept = onlyKnown(d); expect([kept.events.length, kept.events.some((e) => "a" in e)]).toEqual([d.events.length, false]);
+      d.read.alerts = MADE; expect(onlyKnown(d).events[2].a).toBe(a);
+    }
+    for (const a of [-1, 1.5, 40321, "30"]) expect(edit((d) => (d.events[2].a = a))).toStartWith("events[2]: a:");
+    expect(edit((d) => (d.read.alerts = "today"))).toStartWith("read:");
+    expect([edit((d) => (d.remind = true)), edit((d) => (d.remind = false)), edit((d) => (d.remind = "on"))]).toEqual([null, "remind: not true or left out", "remind: not true or left out"]);
+    const known = loose(); known.events[2].a = null; known.read.alerts = MADE; known.remind = true;
+    expect(onlyKnown(known)).toEqual(known);
     const bad: [string, (d: ReturnType<typeof loose>) => void][] = [
       ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "2027-01-05T14:00:00.000Z")], ["made:", (d) => (d.made = "2027-02-30T14:00:00Z")],
       ["tz:", (d) => (d.tz = "")], ["tz:", (d) => (d.tz = "Not/AZone")], ["from, to:", (d) => (d.to = "2027-02-30")],
@@ -59,6 +72,9 @@ describe("the days ahead", () => {
     const d = days({ events: [{ k: "a", t: "Game", s: "2027-01-05", e: "2027-01-06", c: "family", h: true }, { k: "b", t: "Note", s: "2027-01-05", e: "2027-01-06", c: "me", f: true }] });
     expect(daysProblem(d)).toBeNull();
     expect(onlyKnown(d)).toEqual(d);
+    // Each beside his reminder minutes too: neither takes the other's place.
+    const both = { ...d, read: { ...d.read, alerts: d.made }, events: d.events.map((e) => ({ ...e, a: 30 })), remind: true as const };
+    expect([daysProblem(both), onlyKnown(both)]).toEqual([null, both]);
   });
   test("a field nobody decided on doesn't stop a reader, and is never sealed", async () => {
     const more = { ...loose(), extra: "x" };
@@ -68,6 +84,10 @@ describe("the days ahead", () => {
     const s = await set();
     const got = (await openCalendar(s.one.privateKey, s.inbox, DEV, await seal(s.pi.privateKey, more, s.boxes))) as DaysAhead;
     expect(got.events).toEqual([days().events[2]]);
+    // Nor does it reach a page that opens one: of another version's parcel, only what this one knows comes out. Minutes with
+    // no word of when his settings were read are not known, so they don't either.
+    const known = CALENDAR.known; CALENDAR.known = (d) => d; let raw; try { raw = await seal(s.pi.privateKey, { ...more, events: [{ ...more.events[0], a: 30 }] }, s.boxes); } finally { CALENDAR.known = known; }
+    const opened = await openCalendar(s.one.privateKey, s.inbox, DEV, raw); expect(canonical(opened)).not.toMatch(/notes|guests|extra|"a"/); expect((opened as DaysAhead).events).toEqual([days().events[2]]);
   });
 });
 

@@ -15,7 +15,8 @@ import { boundedText, checkRequest, RequestLog, ROOT_ROUTES, CAIN_ROUTES, SIG_HE
 import { linkDecides } from "../rootfs/opt/cain/c1/contract";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { keyIdOf } from "../rootfs/opt/cain/feed/side";
-import { calendarFetch, readUpload } from "../../surface/worker/src/calendar";
+import { CALENDAR } from "../../surface/shared/calendar";
+import { parcelFetch, readUpload } from "../../surface/worker/src/calendar";
 import { rig } from "./link-rig";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
@@ -51,12 +52,12 @@ async function setup() {
     if (new URL(String(url)).pathname !== "/calendar") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
     expect([init.method, init.redirect, init.headers["x-surface-publisher"]]).toEqual(["PUT", "manual", "fake-publisher"]);
     if (w.refuse) throw Object.assign(new TypeError("Unable to connect"), { code: w.refuse });
-    const parcel = await readUpload(JSON.parse(init.body), list, w.clock ?? t.now, "signature");
+    const parcel = await readUpload(CALENDAR, JSON.parse(init.body), list, w.clock ?? t.now, "signature");
     if ("error" in parcel) return Response.json(parcel, { status: parcel.status });
     w.puts.push(parcel);
     if (w.gate) await w.gate;
     if (w.down) return w.bare ? new Response("<html>an error page</html>", { status: w.down, headers: { "content-type": "text/html" } }) : Response.json({ error: "x" }, { status: w.down });
-    const r = (await (await calendarFetch(state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
+    const r = (await (await parcelFetch(CALENDAR, state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
     if (r.result === "stored") w.held = parcel;
     if (w.mute) throw new Error("no answer");
     return r.result === "stored" ? Response.json({ stored: parcel.n }) : Response.json({ error: "not newer than the calendar held", n: r.n, at: r.at }, { status: 409 });
@@ -96,6 +97,12 @@ test("the specialist's days go up sealed for each added device, and nothing of t
   await idle(s.calendar);
   expect(s.files()).toContain("Safari");
   expect(PRIVATE.test(s.files() + s.logs.join("\n") + JSON.stringify(s.w.puts))).toBe(false);
+});
+
+test("each set of days taken is handed on for the reminders, a refused one isn't; one they throw at is uploaded all the same", async () => {
+  const s = await setup(), got: string[] = []; await s.add(A); Object.assign((s.calendar as unknown as { d: object }).d, { took: (d: DaysAhead) => { got.push(d.made); throw new Error("theirs"); } });
+  expect(s.calendar.take(JSON.stringify(days())).status).toBe(200); expect(s.calendar.take("{}").status).toBe(400); await idle(s.calendar);
+  expect([got, s.w.puts.length]).toEqual([[days().made], 1]);
 });
 
 test("a device he removes drops out at once, with no new post; the last one gone leaves a parcel for none", async () => {
