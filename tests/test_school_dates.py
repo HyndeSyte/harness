@@ -563,7 +563,7 @@ def test_two_childrens_cancelled_conference_is_said_and_both_stay(s):
 
 def test_changes_in_one_email_are_one_message_for_each_kind_beside_its_new_dates(s):
     with_concert(s)
-    get(s, "Maple School changes", "The play is Nov 9. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
+    get(s, "Maple School changes", "The play is Nov 9. Hats on. The gala has moved to Nov 16 and hat day has moved to Nov 17. "
         "The winter concert on Dec 10 is cancelled.", item("Play", "2026-11-09"), item("Gala", "2026-11-16", moved=True),
         item("Hat day", "2026-11-17", moved=True), concert(cancelled=True))
     assert family(s) == ["20261109 On: Play", *PUT]
@@ -592,7 +592,8 @@ def test_a_change_waits_out_the_night_unless_its_about_the_next_day(s):
 def test_a_school_day_off_or_a_coachs_change_is_not_a_change_here(s):
     get(s, "Team practice", "Practice on Nov 9 is cancelled.", item("Practice", N, school=False, cancelled=True),
         frm="coach@rec.example")
-    assert family(s) == [] and told(s) == []
+    [(text, buttons)] = told(s)
+    assert family(s) == [] and "called off or moved" in text and buttons == []          # only the line that says so
 
 
 def test_undo_leaves_an_event_someone_edited(s):

@@ -463,12 +463,17 @@ def test_only_the_subject_and_its_own_words_are_sent(s, monkeypatch, kind):
 @pytest.mark.parametrize("rest, asks", [
     ("-- \nMs. Lane\nRoom 4", False), ("Thanks,\nMs. Lane", False), ("> Can you tell me when the concert is?", True),
     ("On Mon, Oct 19, Ana wrote:\n> When is it?\n> I heard it may move to another night.", True),
-    ("-- \nMs. Lane\nThe concert is off until we hear more.", True), ("-- \nMs. Lane\nDec 17", True)])
+    ("-- \nMs. Lane\nThe concert is off until we hear more.", True), ("-- \nMs. Lane\nDec 17", True), (NOTICE, True),
+    ("-- \nMs. Lane\nNow cancelled, all", True), ("-- \nMs. Lane\nsee you Monday", True), ("Yesterday's note was sent in error\nas you know", False)])
 def test_what_is_cut_off_is_not_sent_and_asks_when_it_says_something(s, monkeypatch, rest, asks):
     sent = spy(s, monkeypatch)
     arrives(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
     assert sent and not [x for x in ("Lane", "Ana", "Room 4", "Dec 17", "off until", "tell me") if x in "".join(sent)]
     assert mail_gate.own(f"{CONCERT_TEXT}\n\n{rest}")[1] is asks
+
+
+def test_a_closing_that_calls_something_off_stays_in_for_the_readers():
+    assert "called off" in mail_gate.own(f"{CONCERT_TEXT}\n\nThanks,\nMs. Lane\nPS the concert is now called off, all")[0]
 
 
 @pytest.mark.parametrize("rest, asks", [

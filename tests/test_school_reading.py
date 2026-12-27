@@ -2,6 +2,7 @@
 code sends them and does with their answers. How the real models read is measured apart (the pull request has the
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
 import ast
+import re
 import time
 from dataclasses import replace
 from datetime import date, datetime
@@ -65,24 +66,147 @@ def test_a_quote_that_does_not_settle_the_day_asks_though_both_readers_are_sure(
     ("Rehearsal Nov 9, concert Nov 10", "9, concert", "11-09", False), ("The fair is Nov 9, in the gym.", "9, in the gym", "11-09", False),
     ("The fair is Nov 9, 2026.", "The fair is Nov 9", "11-09", False), ("The fair is Monday, Nov 9.", "Nov 9", "11-09", True),
     ("The fair is Nov 9.", "The fair is Nov", "11-09", False), ("The fair is tomorrow in the gym.", "in the gym", "10-22", False),
-    # A second day in the sentence, or on the line, and it could be on either.
-    ("Rehearsal Nov 9, concert Nov 10", "Nov 9, concert", "11-09", False), ("Rehearsal Nov 9 with Ms. Lee, fair Nov 10.", "Nov 9 with Ms", "11-09", False),
-    ("Rehearsal Nov 9 with Mrs. Lee, fair Nov 10.", "Nov 9 with Mrs", "11-09", False), ("Rehearsal Nov 9 with J. Lee, fair Nov 10.", "Nov 9 with J", "11-09", False),
-    ("Rehearsal Nov 9 at approx. six, fair Nov 10.", "Nov 9 at approx", "11-09", False), ("Hats are due Nov 2. The fair is Nov 9.", "The fair is Nov 9", "11-09", True),
-    ("The fair is Nov 9 for us, the 10th for you.", "The fair is Nov 9", "11-09", False), ("The 3rd annual fair is Nov 9.", "fair is Nov 9", "11-09", True),
-    ("The fair is 8 or 9 November.", "9 November", "11-09", False), ("The fair is Nov 9, then on Mondays.", "The fair is Nov 9", "11-09", False),
-    ("The fair is Nov 9, the play in two weeks.", "The fair is Nov 9", "11-09", False), ("The fair is Nov 9 and 3rd grade sings.", "The fair is Nov 9", "11-09", True),
-    ("Rehearsal Nov 9, fair the next day.", "Nov 9, fair", "11-09", False), ("Rehearsal Nov 9, fair a week later.", "Nov 9, fair", "11-09", False),
-    ("Rehearsal Nov 9, fair the following week.", "Nov 9, fair", "11-09", False), ("Rehearsal Nov 9, fair next Monday.", "Nov 9, fair", "11-09", False),
-    ("Rehearsal Nov 9, fair on Halloween.", "Nov 9, fair", "11-09", False), ("Rehearsal Nov 9, fair in December.", "Nov 9, fair", "11-09", False),
-    ("Our November fair is Nov 9 and you may come.", "fair is Nov 9", "11-09", True), ("The fair is Friday (Oct 23).", "The fair is Friday", "10-23", True),
-    # A line that breaks off hides nothing.
-    ("The fair is next\nFriday.", "Friday", "10-23", False), ("The fair is Nov 9\nor 10.", "The fair is Nov 9", "11-09", False)])
+    # A second day in the sentence, and it could be on either.
+    ("Rehearsal Nov 9, concert Nov 10", "Nov 9, concert", "11-09", False), ("Rehearsal Nov 9, fair the next day.", "Nov 9, fair", "11-09", False),
+    ("The fair is 8 or 9 November.", "9 November", "11-09", False), ("The fair is 9 Nov-13 Nov.", "The fair is 9 Nov", "11-09", False),
+    ("The fair is Friday (Oct 23).", "The fair is Friday", "10-23", True), ("The fair is next\nFriday.", "Friday", "10-23", False),
+    ("Hats are due Nov 2. The fair is Nov 9.", "The fair is Nov 9", "11-09", True), ("The 3rd annual fair is Nov 9.", "fair is Nov 9", "11-09", True),
+    ("Our November fair is Nov 9 and you may come.", "fair is Nov 9", "11-09", True), ("The fair is Nov 9th\n10 Nov for us.", "The fair is Nov 9th", "11-09", False)])
 def test_the_words_quoted_give_the_day_themselves_in_a_sentence_with_no_other(s, text, quote, day, on_):
     s.second.says["Fair"] = {"quote": quote}
     arrives(s, "School news", text, item("Fair", f"2026-{day}"))
     assert [x[:8] for x in family(s)] == ["2026" + day.replace("-", "")] * on_
     assert [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
+
+
+@pytest.mark.parametrize("rest, on_", [(x, False) for x in (
+    # Another day, however it's written.
+    " for us, the 10th for you.", ", then on Mondays.", ", the play in two weeks.", ", the play a week later.", ", the play the following week.",
+    ", the play next Monday.", ", the play on Halloween.", ", the play in December.", "-Nov 13.", ", for us may 5.", " (and 16).", ", for us on 10th.",
+    ", for us the tenth.", ", for us the twenty-first.", ", for us the ninth.", ", for us the thirteenth.", ", for us 2026-11-10.",
+    ", setup the previous evening.", ", setup the day prior.", ", setup a week earlier.",
+    ", for us November tenth.", ", for us 10.11.", "+10.", " next year.", ", the play that weekend.", ", the play two days on.", ", the play 48 hours later.",
+    # A full stop that may end no sentence, and a line that breaks off.
+    " with Ms. Lee, Nov 10 for us.", " with Mrs. Lee, Nov 10 for us.", " with J. Lee, Nov 10 for us.", " at approx. six, Nov 10 for us.",
+    " orig. It is Nov 10 now.", " in the gym. Nov 10 for us.", " in the gym. Friday for us.", " in the gym. 10 Nov for us.",
+    "\nor 10.", ",\nNov 10 for us.", ",\nFor us Nov 10.", "\nNov 10 for us.", "\nFriday for us.")] + [(x, True) for x in (
+    " and 3rd grade sings.", " for the ninth grade.", " (2026-11-09).", " and tickets are 6.50.", " and grade 5 may come.", ": hats on.\nNov 10: Hats",
+    "\n11/10: Hats", "\nTuesday, Nov 10 - Hats", "\nTuesday: Hats")])
+def test_a_second_day_in_the_sentence_makes_a_card(s, rest, on_):
+    s.second.says["Fair"] = {"quote": "The fair is Nov 9"}
+    arrives(s, "School news", "The fair is Nov 9" + rest, item("Fair", "2026-11-09"))
+    assert len(family(s)) == on_ and len(told(s)) == 1
+
+
+@pytest.mark.parametrize("above, on_", [
+    ("Next week:\n", False), ("Hats are due next week. ", False), ("Next week:\nHats come first. Bring one. ", False), ("The week of Nov 16:\n", False),
+    ("The week of the 16th:\nHats come first. ", False), ("The following week:\n", False), ("Two weeks from now:\n", False), ("In two weeks:\n", False),
+    ("Nov 16 to 20\nHats come first. ", False), ("Hats are due Nov 16. ", False), ("Hats are due Nov 16. Bring one. ", True), ("Hats are due. ", True)])
+def test_a_weekday_that_what_stands_above_may_put_in_another_week_asks(s, above, on_):
+    s.second.says["Fair"] = {"quote": "The fair is Friday"}
+    arrives(s, "School news", above + "The fair is Friday.\nNext week we rest.", item("Fair", "2026-10-23"))
+    assert len(family(s)) == on_ and len(told(s)) == 1
+
+
+@pytest.mark.parametrize("what, text, on_", [
+    # Both readers put the concert on the rehearsal's day.
+    ("Concert", "The rehearsal is Nov 9. The concert is Nov 10.", False), ("Rehearsal", "The rehearsal is Nov 9. The concert is Nov 10.", True),
+    ("Concert", "The rehearsal is Nov 9. The show is on the 10th.", False), ("Concert", "The rehearsal is Nov 9.", True),    # one day: nothing to mix up
+    ("Concerts", "Our concert is Nov 9. Hats are due Nov 2.", True),                                                       # one word, as a stem
+    # The name in the sentence before, unless that gives a day of its own.
+    ("Concert", "The concert is almost here! It is on Nov 9. Hats are due Nov 2.", True),
+    ("Concert", "The concert is almost here! Bring a friend. It is on Nov 9. Hats are due Nov 2.", False),
+    ("Concert", "The concert was Nov 1. It is Nov 9 for hats.", False), ("Concert", "The concert is Friday. It is Nov 9 for hats.", False),
+    ("Concert", "The concert is on the 10th. It is Nov 9 for hats.", False),
+    # Another sentence has all the same words of the name, with another day.
+    ("Winter concert", "Winter concert rehearsal is Nov 9. The winter concert is Nov 10.", False),
+    ("Winter concert rehearsal", "Winter concert rehearsal is Nov 9. The winter concert is Nov 10.", True),
+    ("Winter concert", "The winter play is Nov 9. The winter concert is Nov 10.", False),
+    ("Winter concert", "The winter concert is almost here! It is Nov 10. The winter concert is Nov 9.", False),
+    ("Photo club", "The photo club is Nov 9. The photo club meets Mondays.", True),                                        # a habit is no day
+    # Words that tell nothing apart: "day" and the like, a month or a weekday, the school's name, a teacher's.
+    ("Field Day", "Field Day is Nov 9. Picture Day is Nov 10.", True), ("Picture Day", "Field Day is Nov 9. Pictures are Nov 10.", False),
+    ("Monday in November", "Rehearsal is Monday, Nov 9 in November. Hats are due Nov 2.", False),
+    ("Maple School concert", "The Maple School rehearsal is Nov 9. Hats are due Nov 2.", False),
+    ("Ms. Lane's concert", "Rehearsal with Ms. Lane is Nov 9. Hats are due Nov 2.", False)])
+def test_the_sentence_quoted_is_about_its_date_when_the_email_has_a_second_day(s, what, text, on_):
+    s.second.says[what] = {"quote": next(x for x in re.split(r"(?<=[.!]) (?!Lane)", text) if "Nov 9" in x)}
+    arrives(s, "News", text, item(what, "2026-11-09"))
+    assert len(family(s)) == on_
+
+
+def test_a_subject_with_another_day_for_the_same_thing_makes_a_card(s):
+    s.second.says["Concert"] = {"quote": "The concert is Nov 9."}
+    arrives(s, "Concert on Nov 2", "The concert is Nov 9.", item("Concert", "2026-11-09"))
+    assert only_a_card(s)
+
+
+@pytest.mark.parametrize("text, on_", [
+    ("The winter concert on December 10 is cancelled.", False), ("The winter concert on December 10 won't take place.", False),
+    ("The winter concert on December 10 has been moved to the spring.", False), ("The winter concert on December 10 is on us. It is postponed.", False),
+    ("The winter concert on December 10 is on us. Bring a friend. The bake sale is cancelled.", True)])
+def test_a_date_beside_words_that_call_it_off_asks_though_both_readers_say_it_is_on(s, text, on_):
+    s.second.says["Winter concert"] = {"quote": "The winter concert on December 10"}
+    arrives(s, "News", text, item("Winter concert", "2026-12-10"))
+    assert len(family(s)) == on_ and [b for _, b in told(s) if b] == [["Undo"] if on_ else ["Apply", "Leave it"]]     # and a line
+
+
+@pytest.mark.parametrize("text", [
+    "Yesterday's reminder was sent in error. The winter concert will not take place on Dec 10; the gym is closed for repairs.",
+    "Yesterday's reminder was sent in error. The winter concert is off",
+    f"{CONCERT_TEXT}\n\n-- \nMs. Lane\nThe concert is now called off, sorry all", f"{CONCERT_TEXT}\n\n-- \nMs. Lane\nMoved to tomorrow, sorry all"])
+def test_what_no_reader_was_sent_asks_when_it_may_change_the_date(s, text):
+    s.second.says["Winter concert"] = {"quote": "Winter concert, Thursday Dec 10"}
+    arrives(s, "Winter concert, Thursday Dec 10", text, item("Winter concert", "2026-12-10"))
+    assert family(s) == [] and "Winter concert" in str(told(s))
+
+
+def test_a_subjects_call_that_was_not_sent_asks_when_it_says_the_thing_is_off(s):
+    s.engine.answers[""] = [CONCERT]                                  # all of the subject was taken out
+    arrives(s, "Concert cancelled, passcode: lilac7", CONCERT_TEXT)
+    [card] = [x for x, b in told(s) if b == ["Apply", "Leave it"]]     # and a line that says something is off
+    assert "Winter concert" in card and family(s) == []
+
+
+@pytest.mark.parametrize("why", ["unlisted", "listed since", "off", "no family"])
+def test_a_date_that_can_only_ask_is_not_put_to_the_second_reader(s, why):
+    if "listed" in why:
+        options(s, school_senders=TEACHER)
+    elif why == "off":
+        options(s, school_dates=False)
+    else:
+        s.md.family_on = lambda: False
+    real = s.md._checked
+    s.md._checked = lambda *a: (real(*a), why == "listed since" and options(s))[0]
+    arrives(s, "Maple School news", CONCERT_TEXT, CONCERT)
+    [(text, buttons)] = told(s)
+    assert s.second.asked == [] and family(s) == [] and "Winter concert" in text and "Undo" not in buttons
+    assert ("isn't in school_senders" in text) is ("listed" in why)
+
+
+def test_a_school_date_from_an_unproven_sender_asks_and_never_goes_on_his_own_calendar(s):
+    arrives(s, "Reminder", "The show is Nov 9 if the hall is free.", item("Show", "2026-11-09"), frm="desk@hall.example", proven=False,
+            name="Desk", hello="")
+    [(text, buttons)] = told(s)
+    assert "Show" in text and buttons == ["Apply", "Leave it"] and s.google.live() == {} and family(s) == []
+
+
+@pytest.mark.parametrize("text, items, line", [
+    ("Unfortunately the winter concert is cancelled this year. Bring a smile. Picture day is still Nov 19.", [item("Picture day", "2026-11-19")], True),
+    ("The fall concert on Nov 5 is cancelled. Bring a smile. Picture day is still Nov 19.",
+     [item("Picture day", "2026-11-19"), item("Fall concert", "2026-11-05", cancelled=True)], False),
+    ("Bring a smile. Picture day is still Nov 19.", [item("Picture day", "2026-11-19")], False)])
+def test_something_called_off_that_no_date_found_is_about_is_said(s, text, items, line):
+    arrives(s, "Maple School news", text, *items)
+    said = [x for x, _ in told(s) if "called off or moved, and I couldn't tell" in x]
+    assert len(said) == line and "Picture day" in str(family(s))
+    assert not line or "It writes Thu Nov 19." in said[0] and "None of this" not in said[0]
+
+
+def test_his_other_mail_that_says_something_is_off_gets_no_such_line(s):
+    arrives(s, "Your order", "The sale is cancelled. Return it by Nov 9.", item("Return", "2026-11-09", kind="deadline", school=False), frm="shop@store.example",
+            name="Shop", hello="")
+    assert "called off" not in str(told(s))
 
 
 def test_a_long_run_of_the_same_words_is_read_in_a_moment(s):
@@ -91,7 +215,7 @@ def test_a_long_run_of_the_same_words_is_read_in_a_moment(s):
     begun = time.monotonic()
     for m.own, quote in (("or " * 1600 + "x Nov 9 fair", "Nov 9 fair"), ("or, " * 1200 + "x Nov 9", "Nov 9"), ("Nov 9 x " * 600, "Nov 9"),
                          ("9 " * 2400 + "x Nov 9", "Nov 9"), ("Friday x " * 550, "Friday"), ("the " * 1200, "the the the")):
-        school_dates._gives(quote, m, date(2026, 11, 9))
+        school_dates._gives(quote, m, SimpleNamespace(day=date(2026, 11, 9), what="Fair"))
     assert time.monotonic() - begun < 5
 
 
@@ -354,7 +478,8 @@ def test_a_class_is_left_off_only_on_an_answer_as_clean_as_for_a_date_that_goes_
 def test_a_class_that_may_not_meet_keeps_its_card_though_the_second_reader_calls_it_a_class(s, text, opens):
     s.second.opens, s.second.says["Pottery class"] = [opens], {"kind": "class", "quote": text}
     get(s, "Maple School news", text, item("Pottery class", "2026-10-23"))
-    assert s.second.asked == ["Pottery class"] and "Pottery class" in only_a_card(s)
+    [card] = [x for x, b in told(s) if b == ["Apply", "Leave it"]]                      # and a line, when it says it's off
+    assert s.second.asked == ["Pottery class"] and "Pottery class" in card and family(s) == []
 
 
 @pytest.mark.parametrize("why", ["not listed", "not proven", "a reply"])
@@ -364,7 +489,7 @@ def test_a_class_is_left_off_only_from_a_proven_sender_he_lists(s, why):
         options(s, school_senders=TEACHER)
     arrives(s, "Re: Maple School news" if why == "a reply" else "Maple School news", "Pottery class meets Thursday, December 10.",
             item("Pottery class", "2026-12-10"), proven=why != "not proven")
-    assert "Pottery class" in only_a_card(s) and len(s.second.asked) == (why == "not listed")
+    assert "Pottery class" in only_a_card(s) and s.second.asked == []
 
 
 def classes(s, subject, *days, more=()):

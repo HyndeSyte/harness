@@ -386,6 +386,7 @@ class Found:
     change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
     proven: bool = False                  # Gmail proves its sender (school_dates.proof)
+    listed: bool = True                   # its sender is in school_senders: else it asks, and no second reader is asked
     whole_day: bool = False               # its time isn't in the words quoted, so it goes on for the whole day
 
 
@@ -1239,11 +1240,14 @@ class MailDates:
         card, and so for one it goes wrong with, or that CHECK_FOR_S or the month's budget has no room for. The days it
         takes for ordinary classes are left off, and said in one line for the email (school_dates.hold)."""
         out, left, until = [], [], self.monotonic() + CHECK_FOR_S
+        listed, on = self.school.lists(m), self.school.option_on() and self.family_on()
         for f in found:
             day = f.day.isoformat()
-            if f.direct:
+            if f.direct and not (listed and on):       # it can only be a card: no question
+                f = replace(f, direct=on, listed=listed)
+            elif f.direct:
                 try:
-                    f = school_dates.judged(m, f, self._second(m, f, found, today, r, until), self.school.lists(m))
+                    f = school_dates.judged(m, f, self._second(m, f, found, today, r, until))
                 except Exception as e:                 # this date's trouble, not the email's
                     log.warning("a school date couldn't be checked: %s", type(e).__name__)
                     f = replace(f, direct=False)
@@ -1254,6 +1258,9 @@ class MailDates:
         if left:
             r.unread += ({"why": "class", "id": m.message_id or f"uid:{m.uid}", "sender": m.sender[:80],
                           "subject": m.subject[:100], "days": sorted(left)},)
+        if (listed or any(f.school for f in found)) and not any(f.change for f in found) and mail_gate.off(m.subject, m.own):
+            r.unread += ({"why": "off", "sender": m.sender[:80], "subject": m.subject[:100],
+                          "days": sorted({f.day.isoformat() for f in found})},)
         return out
 
     def _second(self, m: Message, f: Found, found: list[Found], today: date, r: Read, until: float) -> dict | None:
@@ -1495,7 +1502,7 @@ class MailDates:
                            (key, m.message_id or f"uid:{m.uid}", f.what, f.day.isoformat(), f.kind,
                             note_id(key), MOVED if f.moved else None, now, sender_of(m.sender), f.place,
                             FAMILY_CAL if f.school and f.proven else
-                            whose(m.sender, m.subject, f.what) or UNCLEAR * self.school.lists(m)))
+                            whose(m.sender, m.subject, f.what) or UNCLEAR * bool(f.school or self.school.lists(m))))
                 if f.at:
                     db.execute("UPDATE mail_dates SET at=? WHERE key=? AND at IS NULL", (f.at, key))
                 if f.direct or f.change:

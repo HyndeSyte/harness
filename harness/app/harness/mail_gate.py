@@ -149,6 +149,11 @@ def said(text: str, sent: datetime, day: date) -> bool:
         r"(?i)\b(?:next|every|each|in \w+ days?|the \d+(?:st|nd|rd|th)?|(?:\w+day|Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)s)\b", text)
 
 
+def off(subject: str, text: str) -> bool:
+    """Whether an email says something is off or moved."""
+    return bool(_OFF.search(f"{subject}\n{text}"))
+
+
 def undated(subject: str, text: str, sent: datetime) -> bool:
     """Whether an email that gives no day to come says something is off or moved, or is about today or a week. Today may
     be a date in a sentence; alone, it's the day of a newsletter."""
@@ -236,9 +241,9 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         if ends and not passed_on:
             cut += lines[i:]
             break
-        if line.startswith(">") and not passed_on:
+        if line.startswith(">") and not passed_on or skip:
             cut.append(line)
-        elif not (skip or passed_on and (ends or _HEADER.match(line))):
+        elif not (passed_on and (ends or _HEADER.match(line))):
             out.append(line)
     out = [x for n, x in enumerate(out) if x or n and out[n - 1]]
     for i in range(len(out) - 1, 0, -1):
@@ -248,9 +253,10 @@ def own(text: str, subject: str = "") -> tuple[str, bool]:
         if _CLOSING.match(out[i]) and not _says(signed):
             del out[i:]
     out, call = _uncalled(out)
+    call += " " + _uncalled([subject])[1]
     return re.sub(r"\n{3,}", "\n\n", bare("\n".join(out))).strip(), passed_on or _says(cut) or _says([call])
 
 
 def _says(lines: list[str]) -> bool:
     text = _undotted(" ".join(lines))
-    return bool(dates._DATE.search(text) or _SAID.search(text))
+    return bool(dates._DATE.search(text) or _SAID.search(text) or _OFF.search(text) or _SPOKEN.search(text))

@@ -1582,16 +1582,24 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   it open: moved, called off, corrected, or passed on from someone else. "Details to follow" leaves the day itself
   settled. If the second one can't be reached, the date keeps its card. So does one that comes up when what's left of this
   month's Claude budget may not pay for the answer, or that has no answer when three minutes on the same email are over, or
-  that something goes wrong with; the email's other dates go on as they would. A date that can only be a card (a sender that isn't proven, a reply, a part that wasn't sent, a number
-  or an address in its name) isn't put to it at all.
+  that something goes wrong with; the email's other dates go on as they would. A date that can only be a card (a sender that
+  isn't proven or isn't listed, a reply, a part that wasn't sent, a number or an address in its name, `school_dates` off)
+  isn't put to it at all. A sender you list after an email was read still asks for that email.
 - The second reader quotes the words that put the thing on that day, and Harness checks that those words are in the
   email and have that day in them. A date has to be on the weekday it's written with, and to have its year when it's
   more than 180 days off. A day in words has to be the only one they can mean, counted from the day the email was sent:
   "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
-  isn't. The quote has to hold the whole date itself, and the sentence of the email that it's from can name no other day:
-  "Rehearsal Nov 9, concert Nov 10" keeps the card for both, and so does "Nov 9 or 10" or "the week of Nov 9". The time goes on
-  only when it's in the quote too, with no second one beside it. If not, the event is for the whole day and the message says its
-  time wasn't clear.
+  isn't. A weekday with no date also keeps the card when a line above says "next week" or "week of", or has a date just
+  above it. The quote has to hold the whole date itself, and a second day in its sentence keeps the card, as far as Harness
+  has words for days: "Rehearsal Nov 9, concert Nov 10" does for both, and so does "Nov 9 or 10" or "the week of Nov 9".
+  A full stop that may only shorten a word ("approx. six") doesn't end a sentence.
+- When the email has more than one day, that sentence has to have a word of the thing's name, or the sentence right before it,
+  if that has no day. Words like "day", "class" or the school's name don't count. And no other sentence, the subject included,
+  may have all of those words with another day: "Winter concert rehearsal is Nov 9. The winter concert is Nov 10." keeps the
+  card for a winter concert on Nov 9.
+- Nothing in that sentence or the next one says something is cancelled, moved or put off.
+- The time goes on only when it's in the quote too, with no second one beside it. If not, the event is for the whole day and
+  the message says its time wasn't clear.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
   header), or sent by someone else on its sender's behalf (a `Sender` header with another address).
@@ -1648,7 +1656,12 @@ can't be read it keeps trying, and after a day of that it says Family couldn't b
 that waits for the morning message. An
 *Undo* that Family doesn't confirm within a day of tries says "Couldn't take this off Family; it may still be
 there", with an *Undo* to try again. An email with more than the 5,000 characters that are sent always asks. So does one with anything
-struck through, another email attached, or a cut-off part (a quote, a signature) that has a day or a sentence in it.
+struck through, another email attached, or a part that was taken out (a quoted email, a signature, a disclaimer, a video
+call's details) that has a day, a sentence or a word like "cancelled" in it. A school date from a sender Gmail can't prove
+gets a card too, never your own calendar.
+
+When a school email says something is cancelled or moved and none of the dates found in it is a change, you get a line that
+says so, with the email's days, in the day's one message.
 
 **Kinds you've said no to are skipped.** Mail of a kind on the skip list is passed over before
 anything is sent to the model, matched on who sent it and its subject: no card, no calendar entry, and

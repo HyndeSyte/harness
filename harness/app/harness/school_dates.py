@@ -36,6 +36,7 @@ _WHY = {"private": "Not read, as it has something private in it", "failed": "I c
                    "gives no day to come",
         "below": "Only a part of this email that isn't sent to be read gives a day, such as a quoted email, a "
                  "signature or a video call's details",
+        "off": "This school email says something is called off or moved, and I couldn't tell which of its days that's about",
         "class": "Left off as an ordinary class"}       # read, and no event or card: said, so it's never lost (judged)
 _UNSET = ("What are your children's first names? They go in this App's option <b>children</b>. Until then email with a school word or "
           "a private word stays on the Pi, unread, and nothing from it goes on a calendar. One with neither can still be sent.")
@@ -342,38 +343,102 @@ def _plain(text: str) -> str:
 _NUM = (r"\d{1,2}(?:st|nd|rd|th)?\b(?!:\d|\s?(?:(?:-|\u2013|to|or|and)\s?\d{1,2}(?::\d\d)?\s?)?[ap]m\b|"
         r"\s?(?:noon|hour|minute|grade|percent|%))")
 # Beside a day, which stands as \0 here: a number that is one more day, or words that make it a different one.
-_BESIDE = re.compile(rf"(?i)\0,? ?(?:(?:or|and|to|through|thru|until|till?)\b|[&/,\u2013\u2014-]) ?(?:the )?{_NUM}|"
+_BESIDE = re.compile(rf"(?i)\0,? ?\(?(?:(?:or|and|to|through|thru|until|till?)\b|[&+/,\u2013\u2014-]) ?(?:the )?{_NUM}|"
                      rf"(?<![\w:]){_NUM},? ?(?:(?:or|and|to|through)\b|[&\u2013\u2014-]) ?(?:the )?\0|"
-                     r"\bthe \d{1,2}(?:st|nd|rd|th)\b(?!,? (?:grade|floor|annual|time|period|street|avenue))|"
                      r"\b(?:after|since|(?:weeks?|weekend|month) of|(?:days?|weeks?) from|first|second|third|fourth|fifth|other)(?: the| this)? \0|"
                      r"\0 (?:after|before|of) (?!school|class|lunch|dinner|noon|dismissal|care|\d)")
-# Words that say another day by themselves: "the next day", "a week later", "the night before", "on Halloween".
-_ANOTHER = re.compile(r"(?i)\b(?:following\b|next (?:day|night|morning|afternoon|evening)\b|"
-                      r"(?:day|night|morning|afternoon|evening|week|weekend|month)s? (?:after|before|later)\b|"
-                      r"on (?:halloween|thanksgiving|christmas|new year|election day))")
-# A line that breaks off in a date goes on in the next: "next / Friday", "Nov 9 / or 10".
-_BROKEN = re.compile(r" ?\n ?(?=[a-z])|(?i:\b(next|this|last|the|of|on|or|and|to|through|until|till?|after|before|since|from|following|"
-                     r"first|second|third|fourth|fifth|other|every|each|weeks?)) ?\n ?(?=\S)")
-_ENDS = re.compile(r"(?<!\b[A-Za-z])(?<!\b[A-Z][a-z])(?<!\bMrs)[.!?]\s+(?![a-z])|\n")      # not in "St. Mary" or "Mrs. Lane"
+_UNIT = "(?:day|night|morning|afternoon|evening|week|weekend|month)"
+# A day that no date above has: "the 10th", "November tenth", "-Nov 13", "may 5", "10.11.", "the next day", "a week later".
+_ANOTHER = re.compile(rf"(?i)(?:(?<![\w.])\d{{1,2}}(?:st|nd|rd|th)\b|\b(?:the|{_MONTH}) (?:(?:twenty-|thirty-)?(?:first|second|third)(?! ?\w)|"
+                      r"(?:twenty-)?(?:fourth|fifth|sixth|seventh|eighth|ninth)|tenth|eleventh|twelfth|\w{3,5}teenth|twentieth|thirtieth)\b)"
+                      r"(?!,? (?:grade|floor|annual|time|period|street|avenue))|"
+                      rf"\b{_MONTH} ?\d|\d(?:st|nd|rd|th)? ?(?:of )?(?-i:(?!may)){_MONTH}|"
+                      rf"\bfollowing\b|\b(?:next|previous|prior) (?!week|month){_UNIT}\b|\b{_UNIT}s? (?:after|before|later|earlier|prior)\b|"
+                      r"\bnext year\b|\bthat week(?:end)?\b|\b(?:\d+|two|three|four|five|six|ten) (?:days|weeks) on\b|\bhours later\b|"
+                      r"(?<![\d.])\d{1,2}\.(?:0?[1-9]|1[0-2])\.(?!\d)|"
+                      r"\bon (?:halloween|thanksgiving|christmas|new year|election day)")
+# Words that say which week a weekday under them is in.
+_WHICH_WEEK = re.compile(r"(?i)\b(?:(?:next|following) week|week (?:of|after|beginning|starting)|weeks? from|in \w+ weeks)\b")
+# A line that breaks off in a date goes on in the next: "next / Friday", "Nov 9 / or 10", "Nov 9, / Nov 10", "Nov 9 / Nov 10".
+# Not when the next is a list's: "Nov 10: Hats", "Nov 10 - Hats".
+_BROKEN = re.compile(r" ?\n ?(?=[a-z])|(?<=,) ?\n ?(?=\S)|(?i:\b(next|this|last|the|of|on|or|and|to|through|until|till?|after|before|"
+                     r"since|from|following|first|second|third|fourth|fifth|other|every|each|weeks?)) ?\n ?(?=\S)|"
+                     rf"(?i:(?:(?<=\d)|(?<=\dst)|(?<=\dnd)|(?<=\drd)|(?<=\dth)) ?\n ?(?=\d|{_MONTH}|{_WEEKDAY})"
+                     rf"(?!(?:{_WEEKDAY},? ?)?(?:{_MONTH} ?\d+|\d+ {_MONTH}|\d+/\d+)?(?:st|nd|rd|th)?(?::(?!\d)| [-\u2013\u2014|] )))")
+# What a full stop may stand after with no sentence ending: "St. Mary", "J. Lee", a word with no vowel, one that is cut short.
+_SHORT = re.compile(r"(?:^|[^\w'\u2019])(?:[A-Za-z]|[A-Z][a-z]|(?i:[b-df-hj-np-tv-xz]{3,}|approx|asst|dept|elem|est|etc|incl|max|min|misc|"
+                    r"orig|prob|prof|tent))$")
+# Words that don't tell one thing from another at a school. The school's and a teacher's own name don't either.
+_FILLER = frozenset("""a an and are as at be by for from has have in is it its my no not of off on or our out the their this to up us
+    we will with you your new next all day days class classes school schools event events meeting meetings date dates time am pm
+    grade grades student students child children kid kids family families parent parents week month morning afternoon evening
+    night tonight today tomorrow weekend special annual ms mrs mr dr miss coach""".split())
+_OWN_NAME = re.compile(r"((?:\b[A-Z][\w'\u2019]+ ){1,3})School\b|\b(?:Ms|Mrs|Mr|Dr|Miss|Coach)\b\.? ([A-Z]\w+)")
 
 
-def _gives(quote: str, m, day: date) -> bool:
-    """Whether the quote itself gives this day, at each place it stands in the email: a whole date, or words that code reckons
-    to the same day. And whether the sentence it is in, or the line, gives no other: with a second day there, code can't tell
-    which of the two a thing is on."""
+def _telling(text: str) -> set[str]:
+    """The words of a text that tell what it's about, as stems: "plays" and "play" are one."""
+    words = re.sub(rf"(?i)\b(?:{_MONTH}|{_WEEKDAY})", " ", text).casefold()
+    return {re.sub(r"(?<=\w{3})[iye]$", "", re.sub(r"(?<=\w{3})(?:ing|ed|e?s)$", "", w))
+            for w in re.findall(r"\b[^\W\d_]{2,}", words) if w not in _FILLER}
+
+
+def _sentences(text: str) -> list[tuple[int, int]]:
+    """From where to where each sentence goes, or each line where there is no full stop. Where a full stop may only shorten a
+    word, or a day comes right after it, the sentence goes on: the longer one is the careful one."""
+    out, start = [], 0
+    for e in re.finditer(r"[.!?]\s+(?![a-z])|\n|$", text):
+        if e[0][:1] == "." and "\n" not in e[0] and (_SHORT.search(text[max(0, e.start() - 12):e.start()]) or re.match(
+                rf"(?i)\d|{_MONTH}|{_WEEKDAY}", text[e.end():e.end() + 12])):
+            continue
+        if text[start:e.start()].strip():
+            out.append((start, e.start()))
+        start = e.end()
+    return out
+
+
+def _gives(quote: str, m, f, again: bool = False) -> bool:
+    """Whether the quote itself gives this date's day, at each place it stands in the email: a whole date, or words that code
+    reckons to the same day. What stands around it can only say no: _settled."""
     text, want = _BROKEN.sub(r"\1 ", _undotted(_sent(m))), _plain(_undotted(quote)).split()
     words = [(w[0].casefold(), w.start(), w.end()) for w in re.finditer(r"\w+", text)]
     spots = [(words[i][1], words[i + len(want) - 1][2]) for i in range(len(words) - len(want) + 1)
              if words[i][0] == want[0] and [w for w, _, _ in words[i:i + len(want)]] == want] if want else []
-    ends, read = [(e.start(), e.end()) for e in _ENDS.finditer(text)] + [(len(text), 0)], {}
+    parts, read = _sentences(text), {}
     for a, b in spots:
-        at = max(e for _, e in ends if e <= a), min(s for s, _ in ends if s >= b)
+        at = max(i for i, x in enumerate(parts) if x[0] <= a), min(i for i, x in enumerate(parts) if x[1] >= b)
         if at not in read:
-            read[at] = _one_day(text[slice(*at)], m.sent, day)
-        dates = read[at]
-        if dates is None or not (any(x + at[0] >= a and y + at[0] <= b for x, y in dates) or mail_gate.said(text[a:b], m.sent, day)):
+            read[at] = _settled(text, parts, at, m.sent, f, again)
+        if read[at] is None or not (any(x >= a and y <= b for x, y in read[at]) or mail_gate.said(text[a:b], m.sent, f.day)):
             return False
     return bool(spots)
+
+
+def _settled(text: str, parts: list, at: tuple[int, int], sent: datetime, f, again: bool) -> list | None:
+    """Where the sentence that is quoted (or more than one, from `at` to `at`) writes the date's day. None when it's not
+    settled that the day is this date's: it or the next one says something is off or moved, it gives another day, or it has only
+    a weekday and what stands above may put that in another week. And when the email has a second day anywhere: it has no word
+    of the date's name, or a sentence with another day has all of those words too, unless the thing meets `again` and again, as
+    a class does. The words of the sentence right before count as well, if that gives no day."""
+    first, last = at
+    start, end = parts[first][0], parts[last][1]
+    on = _one_day(text[start:end], sent, f.day)
+    if on is None or mail_gate._OFF.search(text[start:parts[min(last + 1, len(parts) - 1)][1]]):
+        return None
+    if not on and any(w["weekday"] for w in mail_gate._SPOKEN.finditer(text[start:end])):       # which week's, one above may say
+        if _WHICH_WEEK.search(text[:start]) or any(_DATE.search(text[a:b]) for i, (a, b) in enumerate(parts[:first])
+                                                   if i == first - 1 or text[b] not in ".!?"):
+            return None
+    if _one_day(text, sent, f.day) is None:
+        said = [re.sub(r"(?i)\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b", "", text[a:b]) for a, b in parts]     # a habit, no day
+        dated = [any(x.search(t) for x in (_DATE, mail_gate._SPOKEN, _ANOTHER)) or bool(mail_gate.coming(t, sent.date())) for t in said]
+        name = _telling(f.what) - _telling(" ".join(x for w in _OWN_NAME.findall(f"{text}\n{f.what}") for x in w))
+        has = [name & (_telling(t) | (_telling(said[i - 1]) if i and not dated[i - 1] else set())) for i, t in enumerate(said)]
+        own = set().union(*has[first:last + 1])
+        if not own or not again and any(own <= has[i] and dated[i] and _one_day(t, sent, f.day) is None
+                          for i, t in enumerate(said) if not first <= i <= last):
+            return None
+    return [(start + x, start + y) for x, y in on]
 
 
 def _one_day(text: str, sent: datetime, day: date) -> list | None:
@@ -385,7 +450,8 @@ def _one_day(text: str, sent: datetime, day: date) -> list | None:
     for h in dates + said:
         bare[h.start():h.end()] = ["\0"] + [""] * (h.end() - h.start() - 1)
     rest, own = "".join(bare), {f"{day:%b}".lower(), "may"}
-    if _BESIDE.search(rest) or _ANOTHER.search(rest) or {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", rest)} - own:
+    if (_BESIDE.search(rest) or _ANOTHER.search(rest) or {x[:3].lower() for x in re.findall(rf"(?i)\b{_MONTH}", rest)} - own
+            or set(re.findall(r"(?<!\d)20\d\d-\d\d-\d\d(?!\d)", rest)) - {str(day)}):
         return None
     if not dates:
         return [] if mail_gate.said(text, sent, day) else None
@@ -396,11 +462,11 @@ def _one_day(text: str, sent: datetime, day: date) -> list | None:
     return [(max(h.start(2), h.start(4), h.start(6)), h.end()) for h in dates] if fits else None      # its weekday may be cut off
 
 
-def judged(m, f, a: dict | None, known: bool):
+def judged(m, f, a: dict | None):
     """This date after the second reader's answer `a`: to go on, with its time only when the quote has it and no other; or a
     card, also when there is no answer, or not a plain no to each of the sentences with a conditional word, each once. None for
     a class that meets as usual, which gets neither, only a line (_unread): school days are on Family. Only an answer that is
-    as clean as for a date that goes on leaves a class off, and only from a proven sender he lists (`known`)."""
+    as clean as for a date that goes on leaves a class off. Asked only on a date from a proven sender he lists (_checked)."""
     if f.change:                               # never asked about: he is told, or asked, by _changed
         return f
     a = a if isinstance(a, dict) else {}
@@ -410,8 +476,8 @@ def judged(m, f, a: dict | None, known: bool):
         isinstance(x, dict) and type(x.get("number")) is int and x.get("open") is False for x in said) and sorted(
         x["number"] for x in said) == list(range(1, len(listed) + 1))
     clean = (f.direct and settled and a.get("happening") is True and a.get("for_them") is True and a.get("open") is False
-             and a.get("doubt") == "" and _gives(quote, m, f.day))
-    if clean and known and a.get("kind") == "class":
+             and a.get("doubt") == "" and _gives(quote, m, f, a.get("kind") == "class"))
+    if clean and a.get("kind") == "class":
         return None
     on = clean and a.get("kind") == "date"
     whole = bool(on and f.at) and _starts(_undotted(quote)) != {f.at}
@@ -478,7 +544,7 @@ class SchoolDates:
         if self.option_on() and self.md.family_on():
             db.execute("UPDATE mail_dates SET state=?, shown=?, told=? WHERE key=? AND state='found'",
                        ("fam_cancel" if f.cancelled else "fam_moved" if f.moved else "fam_new",
-                        "day" if f.whole_day and not f.change else f.was, "unproven" if f.change and not f.proven else "", key))
+                        "day" if f.whole_day and not f.change else f.was, "unlisted" if not f.listed else "unproven" if f.change and not f.proven else "", key))
         elif f.cancelled:
             self._set(key, db, state="skipped")
 
@@ -530,7 +596,7 @@ class SchoolDates:
                     f"<b>{_WHY[u['why']]}:</b> {render.escape(u['subject'])}\nFrom: {render.escape(u['sender'])}"
                     + (f"\nNot on a calendar: {', '.join(map(_day, u['days']))}." if u["why"] == "class" else
                        f"\nIt writes {', '.join(map(_day, u['days'][:10]))}." if u["days"] else "")
-                    for u in some) + "\n\nNone of this went on a calendar." * any(u["why"] != "class" for u in some), db)
+                    for u in some) + "\n\nNone of this went on a calendar." * any(u["why"] not in ("class", "off") for u in some), db)
             if now and due:
                 self.ledger.set_meta(_FOLDED, self.today, db)
             self.ledger.set_meta(UNREAD, json.dumps([u for u in rest if u not in now]), db)
@@ -561,7 +627,8 @@ class SchoolDates:
         midnight = iso(self.local.replace(hour=0, minute=0, second=0, microsecond=0))   # both in UTC: iso
         today = len(self._rows("batch LIKE ? AND wrote_at>=?", GROUP + "%", midnight))
         sender = (rows + close)[0]["sender"]  # one for all of them: _batch
-        trusted, on = self._trusted(sender), self.option_on()
+        # One that wasn't listed when it was read wasn't put to the second reader: listed since, it asks all the same.
+        trusted, on = self._trusted(sender) and not any(r["told"] == "unlisted" for r in rows + close), self.option_on()
         go = on and trusted and len(rows) <= MAIL_CAP and today + len(rows) <= DAY_CAP
         if go:
             ask, batch = close, mail + "n"
