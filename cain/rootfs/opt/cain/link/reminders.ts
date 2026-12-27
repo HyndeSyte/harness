@@ -8,8 +8,8 @@
 // reminder; here they are counted). `on` works here and isn't offered yet: it comes with the check that a phone showed one.
 // It is read each turn, and while it can't be, or has another value, his choice isn't known and nothing goes. Home
 // Assistant writes the file only when the App starts, so a new choice counts from then. A site that keeps no list has no
-// alarm of its own: nothing would come while the App starts, and nobody could know. So `on` is refused there: once the
-// site has said so it goes as dry, until the site says it keeps one. One word is on disk (reminders-told), what the site
+// alarm of its own: nothing would come while the App starts, and nobody could know. So `on` is refused there: none
+// goes as on until the site has said in this run that it keeps one, and after a no it goes as dry. One word is on disk (reminders-told), what the site
 // last said of the switch, kept by moments.ts's LinkStep, which every list goes through. No word: no list ever went from here.
 // One clock says how long something has been wrong, whatever the reason: after LATE_MS Cain gets a line.
 import { readFileSync } from "node:fs";
@@ -78,8 +78,10 @@ export class Reminders {
   private fails = 0;                               // tries since the site last took one
   private why: string | null = null;               // why the last wasn't taken
   private since: number | null = null;             // the one clock: since when what should be there isn't
-  private keepless = false;                        // the site said last that it keeps no list
-  private holds = false;                           // the site keeps the list it took last; not so until it has said it
+  private keeps: boolean | null = null;            // whether the site keeps lists; null: it hasn't said so in this run
+  private until = 0;                               // it did and then didn't: on isn't tried again before
+  private bad = 0;                                 // when the first of these tries failed
+  private futile = false;                          // the last failed in a way that another try soon won't change
   private sent = 0;                                // the minute the last one went, by the site's clock
   private skew = false;                            // the Pi's clock is off
   private began: number;                           // when this run did, by the steady clock
@@ -98,7 +100,8 @@ export class Reminders {
   // The days the calendar's own upload took; never throws. Days without his reminder settings (Harness couldn't read them) don't empty the site's list: each event keeps its own.
   take(days: DaysAhead): void {
     this.part("the days", () => {
-      this.partial = days.read.me === null || days.read.family === null;
+      // His work calendar isn't asked for: its events come apart, in days.work, and a list has none of them.
+      this.partial = days.read.me == null || days.read.family == null;
       if (this.partial) return;
       const lacks = days.read.alerts == null, minutes = lacks ? this.minutes : new Map(days.events.map((e) => [e.k, e.a]));
       if (!minutes) return;
@@ -115,7 +118,7 @@ export class Reminders {
     return this.busy;
   }
   private async turn(): Promise<void> {
-    const choice = this.d.state(), on = choice === "on", state = on && this.keepless ? "dry" : choice; let why: string | null = NO_OPTIONS;
+    const choice = this.d.state(), on = choice === "on", refused = this.keeps === false || this.d.steady() < this.until, state = on && refused ? "dry" : choice; let why: string | null = NO_OPTIONS;
     if (state) {
       if (state !== this.state) Object.assign(this, { state, fresh: true, fails: 0, why: null });
       const run = (this.run ??= new LinkStep(this.disk, state, this.d.steady()));
@@ -123,16 +126,17 @@ export class Reminders {
       this.part("the day's count", () => this.daily(state, run));
       try { await this.list(state, run); } catch { this.failed("an error of its own"); }
       const now = this.time(run.heard);
-      why = this.why ?? (!run.kept ? NO_WORD : state === "off" ? null : this.partial ? NO_CALENDAR : !on ? null : this.keepless ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
+      why = this.why ?? (!run.kept ? NO_WORD : state === "off" ? null : this.partial ? NO_CALENDAR : !on ? null : refused ? NO_KEEP : this.unset.some((s) => s > now && s < now + WEEK_MS) ? NO_MINUTES
         : !this.minutes && this.d.steady() - this.began >= DAYS_MS ? NO_DAYS : null);
     }
-    const t = this.d.steady(), bare = !!state && state !== "off" && !this.minutes;
+    const t = this.d.steady(), { known } = this.run ?? {};
+    // The site has the switch as he chose it, by its own word in this run; off with no word has nothing to end.
+    const settled = choice === "off" ? known?.word === "off" || this.none() : !!known?.sure && known.word === choice;
     if (why) this.since ??= t; else this.since = null;
-    // The end of one that was told waits for a list that was taken: with no settings yet none goes.
-    if (why ? t - this.since! >= LATE_MS : !bare) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
+    if (why ? why === NO_DAYS || t - this.since! >= LATE_MS : settled) this.is("late", !!why, lateLine(why ?? ""), STEP_LINE);
     // While his choice isn't known these two stand as they were.
     if (state) {
-      this.is("none", bare && !on && t - this.began >= NONE_MS, NONE_LINE);
+      this.is("none", choice === "dry" && !this.minutes && t - this.began >= NONE_MS, NONE_LINE);
       this.is("lacks", state !== "off" && this.lacks, MINUTES_LINE);
     }
     this.is("skew", this.skew, CLOCK_LINE);
@@ -148,8 +152,9 @@ export class Reminders {
     if (!line) return;
     this.log(line.replace(` ${LOG}`, "")); this.lines.push([what, line]);
     if (this.lines.length <= LINES_MAX) return;
-    // The oldest goes. One that has an end goes with it, or not at all: Cain never hears of an end alone, nor waits for one.
-    const l = this.lines, i = l.findIndex(([w, x], n) => w !== "late" || (x !== STEP_LINE && l.some(([v], k) => k > n && v === w)));
+    // The oldest goes but the first, which may have reached Cain and thrown after. One that has an end goes with it, or not
+    // at all: he never hears of an end alone, nor waits for one.
+    const l = this.lines, i = l.findIndex(([w, x], n) => n > 0 && (w !== "late" || (x !== STEP_LINE && l.some(([v], k) => k > n && v === w))));
     if (l[i][0] === "late") l.splice(l.findIndex(([, x], k) => k > i && x === STEP_LINE), 1);
     l.splice(i, 1);
   }
@@ -179,8 +184,8 @@ export class Reminders {
     if (state === "off" && (step.known.word === "off" || this.none())) { this.why = null; return; }
     if (state !== "off" && !this.minutes) return;
     const { heard } = step, now = this.time(heard);
-    const waits = state === "on" && (heard ? waiting(this.due, heard, this.holds, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
-    const soon = waits || (state === "off" && hears(state, step.known) === "him");
+    const waits = state === "on" && (heard ? waiting(this.due, heard, !!this.keeps, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
+    const soon = waits || (state === "off" && hears(state, step.known) === "him" && !this.futile && this.d.steady() - this.bad < AGAIN_MIN * MIN);
     const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
     // New days don't hurry a site that didn't take the last.
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again && !(waits && minuteOf(now) !== this.sent)) return;
@@ -194,8 +199,12 @@ export class Reminders {
       const own = status === 200 ? !body?.error : [400, 409].includes(status) && !!body?.error, other = own && (body?.v ?? 1) !== 1;
       const a = sent && own && !other && isAnswer(body) && step.answered(sent, body, this.d.steady()) ? body : null;
       if (a) this.skew = skewed(a, this.d.now());
-      this.holds = !!a && !a.error && a.holds;
-      if (a) this.keepless = !a.holds;
+      // The first word on it counts whatever it came with; the answer to the question before any list has it.
+      if (a && (!a.error || this.keeps === null)) {
+        if (this.keeps && !a.holds) this.until = this.d.steady() + AGAIN_MIN * MIN;
+        this.keeps = a.holds;
+      }
+      if (a && state === "on" && !this.keeps) return;   // it goes as dry, at the next tick
       if (a && !a.error && step.known.word === state) {
         if (this.why) this.log("it goes again");
         this.why = null; this.fails = 0;
@@ -205,11 +214,13 @@ export class Reminders {
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
       this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
-        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`);
+        : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`, [400, 401, 403, 404].includes(status));
       return;
     }
   }
-  private failed(why: string): void {
+  private failed(why: string, futile = false): void {
+    if (!this.fails) this.bad = this.d.steady();
+    this.futile = futile;
     if (why !== this.why) this.log(`the list wasn't taken (${why}); trying again`);
     this.why = why; this.fails++;
   }

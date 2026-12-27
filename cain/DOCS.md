@@ -341,16 +341,20 @@ can undo a later one. The minutes go by the site's clock, so a wrong clock on th
 
 Off counts once the site has said so. The link keeps one word on disk for it, `/data/link/reminders-told`: what the site last said of
 the switch, written before a list that could change it goes. A list with no answer is followed by another, within seconds and then
-slower, to each 5 minutes; every 15 seconds if reminders may still be on there. At a site that keeps no list nothing would remind you
-while the App starts, so on is refused there: it goes as a dry run until the site says it keeps one.
+slower, to each 5 minutes; an off every 15 seconds if reminders may still be on there, for an hour, and not at a site that refuses it.
+At a site that keeps no list nothing would remind you while the App starts, so on is refused there. After each start the link asks first,
+with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
+that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
+hasn't been said sent, from half a minute after its time.
 Off is sent only when there is something to end: with no word there, or the word off, nothing goes and nothing
 is asked. If the App's folder is lost in a dry run, a later off isn't sent: the list runs out by itself within 7 days
 and alerts nobody. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
 
 Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
-when it goes again (not if the App restarted in between). A line that can't reach him waits and
+when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
+reminder times can't be read, so that it has no reminder, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
 goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
-end, and the log has each. He gets one too, once each time it begins, when the Pi's clock is over
+end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
 2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
 event then keeps the minutes last read, and a new one has none. If none have come in a dry run's first half hour, he hears that
 as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
