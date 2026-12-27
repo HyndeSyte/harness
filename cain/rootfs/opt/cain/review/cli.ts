@@ -179,7 +179,7 @@ switch (cmd) {
   case "useful": {
     const r = a1 ? loadReview(cfg.queueDir, a1) : null;
     if (!r) fail(`no review ${a1 ?? ""}`.trim(), 1);
-    const seat = r!.seats.find((s) => s.key === a2 || s.seat === a2);
+    const seat = [...r!.seats, ...(r!.trial ? [r!.trial] : [])].find((s) => s.key === a2 || s.seat === a2);
     const n = Number(a3);
     if (!seat || seat.state !== "done") fail(`${a2} didn't answer review ${a1}`);
     if (!Number.isInteger(n) || n < 0 || n > (seat!.findings?.length ?? 0)) fail(`useful must be 0 to ${seat!.findings?.length ?? 0}`);
@@ -209,6 +209,8 @@ switch (cmd) {
       const u = useful[s] ?? 0;
       out(`  ${LABEL[s]}: ${money(r.usd)} / ${cap[s]}, ${r.runs} runs, ${r.findings} findings, ${u} useful, ${u ? money(r.usd / u) : "-"}`);
     }
+    const tr = l[month]?.router;                     // the trial seat, once it has been asked
+    if (tr) out(`  ${LABEL.router}: ${money(tr.usd)} / ${caps ? money(caps.router ?? 0) : "?"}, ${tr.runs} runs, ${tr.findings} findings, ${useful.router ?? 0} useful, on trial`);
     // The round count per open change: one with no decision card yet and a round in the last 30 days.
     const rounds = readRounds(cfg.roundsFile!);
     const capN = roundCap();

@@ -15,19 +15,21 @@ import {
   FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
-import { pick } from "./models.ts";
+import { pick, trialFor } from "./models.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
 import { effectiveCap, emptyGrants, readGrants, type Grants } from "./grants.ts";
 import { DEFAULT_RESERVE_PERCENT, SETTINGS_FORMAT, guard, labelOf } from "../guard.ts";
 import { CANT_CHECK, CUT_BASE, CUT_EARLIER_MAX, admitCut, answeredSince, checkCutBrief, cutBody, cutDiffPart, fetchCutDiff, isCutBrief, type Answers, type CutBrief } from "./cut.ts";
-import { PartialDiff } from "./diff.ts";
+import { PartialDiff, diffBody } from "./diff.ts";
 import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
 import { judgeOut, mayCost, outOfTries, readClass, splitNext, waitLine, type Next } from "./core.ts";
+import { publicDiff } from "./seats/router.ts";
+import { trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -38,7 +40,8 @@ export type RunnerConfig = {
   inboxDir?: string;
   inboxUid?: number;                 // whose files the inbox takes (default his user, ../owned.ts)
   spendDaysFile?: string;            // spend per day and seat, for the security watch (none: beside spendFile)
-  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number };
+  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number; router?: number };   // router: the trial seat's; none or 0: it is off
+  trialS?: number;                   // the trial seat's time limit, in seconds (absent: TRIAL_S)
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
@@ -86,7 +89,7 @@ export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName
 export const WAIT_TELL_MS = 90 * 60_000;
 
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
-  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
+  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200, router: 5 },
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: GEMINI_OUT, perplexity: 4_000, claude: 16_000 },
@@ -94,8 +97,13 @@ export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };
 
+// The trial seat (Cain 0.35.35): its time limit and the most it may write, thinking included.
+export const TRIAL_S = 240, TRIAL_OUT = 16_000;
+
 export type Unavailable = { kind: ErrorKind; detail: string } | null;
 export type RunnerDeps = {
+  trial?: SeatFn;                                  // the trial seat (seats/router.ts); absent with no key
+  publicDiff?: typeof publicDiff;                  // how it reads the public change (a test's own)
   seats: Partial<Record<SeatName, SeatFn>>;
   unavailable?: (seat: SeatName) => Unavailable;   // e.g. Codex not signed in
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
@@ -105,11 +113,11 @@ export type RunnerDeps = {
 };
 
 export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
-export type Ledger = Record<string, Partial<Record<SeatName, SpendRow>>>;
+export type Ledger = Record<string, Partial<Record<Spender, SpendRow>>>;
 // Spend per day (YYYY-MM-DD in the runner's time zone) and seat, kept 62 days: the security
 // watch's daily lines and its jump rule read it (../security/core.ts).
 export type DayRow = { usd: number; runs: number };
-export type DayLedger = Record<string, Partial<Record<SeatName, DayRow>>>;
+export type DayLedger = Record<string, Partial<Record<Spender, DayRow>>>;
 export const DAYS_KEPT = 62;
 // Whether a seat's monthly cap is reached already (runs for Codex, dollars for the others):
 // review.sh refuses a review whose seats are all there, and the security watch says so.
@@ -199,7 +207,7 @@ export class Runner {
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
   relay(text: string) { mkdirSync(dirname(this.cfg.relayFile), { recursive: true }); appendFileSync(this.cfg.relayFile, JSON.stringify({ text }) + "\n"); }
 
-  addSpend(seat: SeatName, usd: number, findings: number, searches = 0): number {
+  addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1): number {
     const l = this.ledger(), m = this.month();
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
@@ -207,13 +215,13 @@ export class Runner {
       const over = Math.max(0, row.searches + searches - Math.max(GROUNDING_FREE, row.searches));
       extra = over * GROUNDING_USD;
     }
-    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs++; row.findings += findings; row.searches += searches;
+    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
     writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
     try {
       const file = daysFileOf(this.cfg), d = this.day();
       const days = readJson<DayLedger>(file, {});
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
-      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs++;
+      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
       const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
       for (const k of Object.keys(days)) if (k < oldest) delete days[k];
       writeAtomic(file, JSON.stringify(days, null, 1));
@@ -778,13 +786,14 @@ export class Runner {
     // can't go is blocked before any pass.
     const why = this.sendGate(r);
     if (why) return this.block(r, why);
+    if (r.trial?.state === "running") this.trialFailed(r.trial, "transient", "interrupted by a restart");   // asked once, whatever came of it
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
       const now = this.now().toISOString();
       const due = r.seats.filter((s) => this.isDue(r, s, now));
       if (due.length === 0) break;
       r.status = "running";
-      await Promise.all(due.map((s) => this.runSeat(r, s)));
+      await Promise.all([...due.map((s) => this.runSeat(r, s)), this.runTrial(r, due)]);
       if (r.status === BLOCKED) return;                  // a send's gate blocked it: nothing more goes, and it isn't settled
       this.substitute(r);
     }
@@ -876,6 +885,60 @@ export class Runner {
       this.log(`review ${shownId(r)}: ${LABEL[s.seat]} try ${s.attempts} failed after ${took} s (${err.kind})`);
       this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
     } finally { clearTimeout(timer); }
+  }
+
+  // The trial seat (Cain 0.35.35): one more reader beside a first review of public code, asked once. It is kept in
+  // r.trial, apart from the seats, so no verdict, count, wait, stand-in or fix-only round reads it. Whatever happens
+  // here is logged and never thrown, and it holds the round no longer than its own time limit. It is skipped when the
+  // round is short of time (no seat called now may take as long) or of money (the seats' worst cases come first).
+  private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
+    const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
+    if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined, held = 0;
+    const use = trialFor(r.id), t = trialRun(use.name), ctl = new AbortController(), s = this.cfg.trialS ?? TRIAL_S;
+    const settle = (usd: number, findings: number) => { this.addSpend("router", usd - held, findings, 0, 0); t.cost_usd = usd; };
+    try {
+      const why = this.sendGate(r);                      // the gate every seat's send passes
+      if (why) return this.block(r, why);
+      Object.assign(t, { model: use.model, effort: use.effort, started_at: this.now().toISOString() });
+      r.trial = t;
+      const own = this.outFor(r), paid = due.filter((d) => d.seat !== "openai" && !this.unavailable(d.seat));
+      const room = this.cfg.reviewLimit - r.cost_usd - paid.reduce((n, d) => n + estimate(d.seat, pick(d.seat, own).model, own, maxOutFor(this.cfg, d.seat), this.day()), 0);
+      if (!due.some((d) => seatTimeoutS(this.cfg, d.seat, own) >= s)) throw new SeatError("timeout", "skipped: the round is short of time");
+      const call = async () => {
+        const out = await this.publicText(r, ctl.signal), est = estimate("router", use.model, out, TRIAL_OUT, this.day());
+        if (est > room) throw new SeatError("cap", "skipped: the round is short of money");
+        if ((this.ledger()[this.month()]?.router?.usd ?? 0) + est > cap) throw new SeatError("cap", `the monthly cap of $${cap} is reached`);
+        if (ctl.signal.aborted || this.isStopped()) throw new SeatError("refused", "stopped before anything was sent");
+        t.cost_usd = held = this.addSpend("router", est, 0);   // its worst case is set aside before the call
+        saveReview(this.cfg.queueDir, r);
+        return fn({ brief: out, label: "public", role: "reviewer", signal: ctl.signal, maxOutputTokens: TRIAL_OUT, day: this.day(), ask: use });
+      };
+      const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${s} s`)); }, s * 1000); });
+      const a = await Promise.race([call(), deadline]);
+      settle(a.cost_usd, a.findings.length);
+      Object.assign(t, { state: "done", verdict: a.verdict, findings: this.cfg.rules === "two-round" ? a.findings.map(readClass) : a.findings,
+        model: a.model, tokens: a.tokens, finished_at: this.now().toISOString() });
+    } catch (e) {
+      const err = e instanceof SeatError ? e : new SeatError("transient", "the trial seat had an error");
+      if (err.model) t.model = err.model;
+      this.trialFailed(t, err.kind, err.message);
+      // What was set aside goes back only when the call is known to have cost less.
+      try { if (held && (err.cost_usd || ["refused", "auth", "credit", "quota"].includes(err.kind))) settle(err.cost_usd, 0); } catch { /* the ledger can't be written */ }
+      this.log(`review ${shownId(r)}: the trial reviewer didn't answer (${err.kind})`);
+    } finally { clearTimeout(timer); }
+  }
+  // The one place text is labelled public. Nothing of the brief goes in, since a brief is written by hand and carries no
+  // such label: only fixed words, and the change as anyone can read it (publicDiff), checked for private terms as well.
+  private async publicText(r: Review, signal: AbortSignal): Promise<Outbound> {
+    const diff = await (this.deps.publicDiff ?? publicDiff)(r.brief!.pr!, r.brief!.head!, signal), terms = this.terms();
+    const b: Brief = { id: r.id, topic: "A change to a public repository", needs_facts: false, consequential: false,
+      question: "Is this change right and safe? Name what is wrong, the most serious first.", body: diffBody(diff, terms) };
+    if (!privacyCheck(b, terms).ok) throw new SeatError("refused", "the change didn't pass the private-terms check; nothing was sent");
+    return { ...outbound(b), ...(this.cfg.rules === "two-round" ? { rules: "two-round" as const } : {}) };
+  }
+  private trialFailed(t: TrialRun, kind: ErrorKind, detail: string): void {
+    Object.assign(t, { state: kind === "cap" ? "blocked" : "failed", error: { kind, detail, fix: trialFix(kind) }, finished_at: this.now().toISOString() });
   }
 
   private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {

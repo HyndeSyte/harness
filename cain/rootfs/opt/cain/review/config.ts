@@ -26,6 +26,8 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
       perplexity: num(env.REVIEW_CAP_PERPLEXITY_USD, d.caps.perplexity),
       claude: num(env.REVIEW_CAP_ANTHROPIC_USD, d.caps.claude),
       openaiRuns: num(env.REVIEW_CAP_CODEX_RUNS, d.caps.openaiRuns),
+      // The trial seat reads only what Gemini reads, so its cap is never above Gemini's.
+      router: Math.min(num(env.REVIEW_CAP_OPENROUTER_USD, d.caps.router!), num(env.REVIEW_CAP_GEMINI_USD, d.caps.gemini)),
     },
     reviewLimit: num(env.REVIEW_LIMIT_USD, d.reviewLimit),
     timeoutS: { ...d.timeoutS },

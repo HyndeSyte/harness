@@ -11,7 +11,9 @@ export const FAMILY: Record<SeatName, string> = { openai: "openai", gemini: "goo
 export const PROVIDER: Record<SeatName, string> = {
   openai: "OpenAI Codex CLI (ChatGPT plan)", gemini: "Gemini API", perplexity: "Perplexity Agent API", claude: "Claude API",
 };
-export const LABEL: Record<SeatName, string> = { openai: "OpenAI", gemini: "Gemini", perplexity: "Perplexity", claude: "Claude" };
+// The trial seat (Cain 0.35.35) is no SeatName, so nothing that lists, counts, waits for or stands in for seats sees it.
+export type Spender = SeatName | "router";
+export const LABEL: Record<Spender, string> = { openai: "OpenAI", gemini: "Gemini", perplexity: "Perplexity", claude: "Claude", router: "The trial reviewer (OpenRouter)" };
 // The judges that count for a consequential decision: two non-Claude families.
 // Perplexity's Sonar checks facts; it is not a judge (accepted review change).
 export const JUDGES: SeatName[] = ["openai", "gemini"];
@@ -658,7 +660,7 @@ export function tokenCost(model: string, day: string, input: number, output: num
   return (input * p.in + output * p.out) / 1e6;
 }
 // Before a call: the most it could cost, from the brief's length and the output cap.
-export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
+export function estimate(seat: Spender, model: string, b: Outbound, maxOut: number, day: string): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
   const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
   const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
@@ -678,10 +680,28 @@ export type SeatRun = {
   // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
   tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
 };
+// The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
+export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string };
+export function trialRun(name: string): TrialRun {
+  return { key: "router", seat: "router", name, role: "reviewer", state: "running", provider: "OpenRouter", family: name.toLowerCase(),
+    counts: false, attempts: 1, cost_usd: 0 };
+}
+// Who gets one: a change's first full round, on a pull request of the public repo (REVIEW_PR), that Gemini reads as well.
+export function wantsTrial(r: Pick<Review, "brief" | "cut" | "round" | "round_kind" | "seats">): boolean {
+  return !!r.brief?.pr && !!r.brief.head && !r.cut && r.round_kind !== "fixes" && (r.round ?? 1) === 1 && r.seats.some((s) => s.seat === "gemini" && s.role === "reviewer");
+}
+// Its failures, each with the fix. Fixed text only; it is not tried again.
+export function trialFix(kind: ErrorKind): string {
+  if (kind === "credit") return "the OpenRouter balance is empty: top it up at openrouter.ai/settings/credits (auto top-up stays off)";
+  if (kind === "auth") return "OpenRouter refused the key, or a limit set on the key or the account is reached: see openrouter.ai/settings/keys; the key is openrouter_api_key in the App's options";
+  if (kind === "cap") return "its cost limit is reached: openrouter_monthly_usd, never above gemini_monthly_usd, or review_limit_usd";
+  return "nothing to do: it is an extra opinion, asked once";
+}
 export type ReviewStatus = "queued" | "running" | "waiting for seats" | "done" | "incomplete" | "blocked: privacy";
 export type Review = {
   id: string; brief: Brief | null; digest: string; created_at: string; updated_at: string;
   status: ReviewStatus; consequential: boolean; needs_facts: boolean; topic: string;
+  trial?: TrialRun;                  // Cain 0.35.35: its cost is its own, never part of cost_usd below
   seats: SeatRun[]; cost_usd: number; wait_until?: string; finished_at?: string;
   blocked_why?: string[]; record_dir?: string; recorded?: boolean; relayed?: boolean; id_private?: boolean;
   wait_told?: string;                // Cain 0.35.9: when Cain was told it still waits (waitLine)
@@ -817,14 +837,16 @@ export function recordDir(r: Review): string {
 }
 
 export function verdictsMd(r: Review): string {
+  const t = r.trial;
   const rows = r.seats.map((s) => {
     const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? `Down (${s.error?.kind ?? "failed"}), stand-in ran` : human(s.state);
     const note = s.counts ? "" : s.seat === "claude" && !s.stands_in_for ? " (Claude: not independent)" : s.stands_in_for ? " (substituted: not independent)" : "";
     const detail = s.state === "done" ? String(s.findings?.length ?? 0) : cell(s.error?.detail ?? "");
     return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")}${s.model && s.effort ? `, ${s.effort}` : ""} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
   });
+  const listed = (s: Pick<SeatRun, "findings">) => (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
-    const list = (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
+    const list = listed(s);
     return `## ${seatName(s)}: ${human(s.verdict)}\n\n${list}\n`;
   });
   const ind = independent(r);
@@ -837,6 +859,10 @@ export function verdictsMd(r: Review): string {
     "| Seat | Model | Verdict | Findings | Cost |", "| --- | --- | --- | --- | --- |", ...rows, "",
     ...sections,
     `${reviewedLine(r) ?? (r.cut ? "Cut checked: no seat answered, so it did not pass." : "Reviewed: no seat answered.")} Cost $${r.cost_usd.toFixed(3)}.`, "",
+    ...(t ? [`## Trial: ${t.name}${t.verdict ? `, ${human(t.verdict)}` : ""}`, "",
+      "An extra opinion on the public change, kept to be scored. It is no part of the review above and holds nothing.", "",
+      `Model ${cell(t.model ?? "-")}, ${t.effort ?? "no effort set"}. Cost $${t.cost_usd.toFixed(3)}, from its own cap.`, "",
+      t.state === "done" ? listed(t) : `No answer: ${cell(t.error?.detail ?? t.state)}.`, ""] : []),
   ];
   let out = lines.join("\n");
   if (Buffer.byteLength(out) > 55_000) out = out.slice(0, 54_000) + "\n\n(cut at the record's size limit; result.json has every finding)\n";
@@ -852,6 +878,8 @@ export function resultJson(r: Review): string {
       ...(r.round_kind === "fixes" ? { serious_left: seriousLeft(r).length } : {}) } : {}),
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
+    ...(r.trial ? { trial: { name: r.trial.name, model: r.trial.model, effort: r.trial.effort, state: r.trial.state, verdict: r.trial.verdict,
+      findings: r.trial.findings, cost_usd: Number(r.trial.cost_usd.toFixed(4)), tokens: r.trial.tokens, error: r.trial.error } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
       provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, attempts: s.attempts,
       tries: s.tries,
@@ -937,10 +965,14 @@ export function relayLine(r: Review): string {
     : `Review ${shownId(r)} done: ${tally || "no verdicts"}${who ? ` (${who})` : ""}.`;
   const line = sayLine(r);
   const round = roundLine(r);
+  // The trial reviewer: that there is an answer to read, or a failure only he can fix. Never part of the Reviewed line.
+  const t = r.trial;
+  const trial = t?.state === "done" ? [`${t.name} read the change too, on trial: its findings are at the end of that file, to be scored (review.sh useful ${shownId(r)} router <n>), and hold nothing.`]
+    : t?.error && ["credit", "auth"].includes(t.error.kind) ? [`The trial reviewer didn't answer, which changes nothing here: ${t.error.fix}.`] : [];
   const cut = r.cut ? [r.status === "done" && cutResult(r)?.pass
     ? `The cut check of ${r.cut.key} passed: once the required checks on exactly the cut head have all passed on GitHub, show the Ship card for that head with --review ${shownId(r)}; it carries the last round's line and this one, and the link refuses it while any check failed or hasn't run.`
     : `The cut check of ${r.cut.key} did not pass, so the change stays held: no second cut and no second check. Tell him in one line that it's held and why, and ask him nothing about rounds, risk or cuts.`] : [];
-  return [head, ...(round ? [round] : []), ...cut, ...(down.length ? [`${down.join("; ")}.`] : []), where, ...(line ? [`Say it as: ${line}`] : [])].join(" ");
+  return [head, ...(round ? [round] : []), ...cut, ...(down.length ? [`${down.join("; ")}.`] : []), where, ...trial, ...(line ? [`Say it as: ${line}`] : [])].join(" ");
 }
 
 // The runner's own line on a round (Cain 0.16.0): which round of the cap, and after a fix-only round

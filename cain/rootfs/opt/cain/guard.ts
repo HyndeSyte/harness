@@ -52,7 +52,7 @@ export const paths = (env: Record<string, string | undefined> = process.env) => 
 // uses, so review.sh and the Build hook, run as Cain, read the runner's numbers and not their own.
 export type Settings = {
   format: number; written_at: string; round_cap: number; reserve_percent: number;
-  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number }; review_limit: number;
+  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number; router?: number }; review_limit: number;
 };
 export function readSettings(path: string): Settings | null {
   try {
