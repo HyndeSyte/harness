@@ -49,7 +49,7 @@ test("every route in the table is somebody's: each method and path pair that isn
         walked.push(`${role} ${method} ${path}: ${who}`);
         expect([role, method, path, who]).toEqual([role, method, path, role === "ingest" ? "link" : "owner"]);
       }
-  expect(walked.length).toBe(13);
+  expect(walked.length).toBe(15);
 });
 
 test("every route: an upload is only on the link's hostname, only the snapshot's, the reminder minutes' or a sealed page's, and every sealed page has exactly its pair", () => {

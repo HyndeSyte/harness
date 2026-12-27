@@ -1248,8 +1248,8 @@ its event has begun: the push service is told to hold it no longer than that, a 
   that it can't go twice. GET `/alerts` says what a push service took: `failed`, as for questions, when a device's last
   send failed, and `unsent`, `{"n","at","late"}`: the last run with a reminder none took, how many, when, and how many of
   those because their event had begun before the alarm came. The rest had no device on, no key or another one, a send
-  that failed everywhere, or a run that was cut off. No later success takes it away; it goes after two days. Home can't
-  learn it from the answer to a list, nor whether a phone showed one: the check that asks that is a part of its own.
+  that failed everywhere, or a run that was cut off. No later success takes it away; it goes after two days. What no phone
+  has confirmed is in GET `/alerts/shown`; the check at home that asks it is a part of its own.
 - **Which list counts.** A list names the store it is for and has a number, off included. One for another store, or whose
   number isn't past the last one taken, is refused (409; off wins a tie), so a list replayed or held back can't bring back
   alerts he turned off, not even at a store that was emptied. No clock has a say, and no signing key is remembered: a
@@ -1271,7 +1271,7 @@ its event has begun: the push service is told to hold it no longer than that, a 
   address away after a few of those. So no list may say `"on"` before that.
 - **The log holds counts and status numbers**, as for questions: never a minute, an address or a device.
 
-**The route.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher
+**The routes.** PUT `/calendar/moments` on the ingest hostname, with the exporter's service token and publisher
 header: `{"list":{"v":1,"store","n","state","moments":[[at,start],...]},"key_id","sig"}`, up to 16 KB, signed by the
 snapshot's key over `heycain-moments-upload v1\n` and the canonical `{key_id, list}` (so neither a snapshot's nor the
 calendar parcel's signature passes for it). Every list is answered with
@@ -1279,6 +1279,19 @@ calendar parcel's signature passes for it). Every list is answered with
 clock, whether it keeps lists, and the pairs that fired and are still of use. The house calls them off only by that
 `"state"`, since a store that keeps a list goes on by it while the house can't reach it. 200: taken. 409, with `"error"`: for another store, or not newer. 400, with
 `"error"`: wrong by itself.
+POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (exact `Origin`, `X-Surface-Reset:
+alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
+copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
+there. 409: one of them hasn't gone yet; the others are noted, and the device says it all again later. Only a phone's word
+counts, by the name the site has for the address (one ending in "on iPhone" or "on Android").
+GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
+milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
+minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).
+**Open means "not confirmed", never "not shown":** a phone can show one and fail to say so. A row is written once, before
+its push, and is open until its event starts, or 8 minutes from its push if later. A newer list that lacks it closes it
+(off and a dry run close all), and one that has it again opens it as it was. `ended` counts those that ended unconfirmed:
+it only grows, so a lost answer loses nothing, and starts again from 0 at a store emptied or kept by another version. Two
+events with the same minute and the same start are one pair, so one reminder.
 
 ### Areas
 
@@ -1605,11 +1618,11 @@ application on his own hostname.
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
   served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts`: Alerts, above, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
@@ -1626,15 +1639,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments` and PUT `/mail`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown` and PUT `/mail`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the

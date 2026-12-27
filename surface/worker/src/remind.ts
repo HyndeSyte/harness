@@ -8,7 +8,7 @@
 // emptied is refused, and no pair fires twice. The sending is the store's alarm's.
 //
 // Fired is written down before a push goes, so it means neither that one went (GET /alerts has `unsent`) nor that a
-// phone showed it, which is home's to ask.
+// phone showed it. Which no phone has confirmed is kept apart, below, and home reads that (GET /alerts/shown).
 import { fromBase64, isPlainObject, type KeyEntry } from "../../shared/canonical";
 import { type Answer, closed, closes, fire, type Held, mayPush, minuteOf, type Moment, type Moments, momentsBytes, newStore, take } from "../../shared/moments";
 import { type AlertDeps, devicesOf, noteSends, type PushKey, type Token, tokenFor } from "./alerts";
@@ -28,6 +28,8 @@ interface Kept {
   out: Unsent | null; // the run whose pushes are out: written before they go, so one still here was cut off
   unsent: Unsent | null;
   tokens: Record<string, Token>;
+  open: Row[]; // what no phone has confirmed, and how many ended so
+  ended: number;
 }
 // The last run with a reminder no push service took: how many, when, and how many of those because their event had
 // begun. No later success takes it away; it goes after two days.
@@ -36,7 +38,7 @@ export interface Unsent { n: number; at: string; late: number }
 // anyone is told.
 const keptOf = async (s: DOStorage): Promise<Kept> => {
   const k = (await s.get(REMIND)) as Kept | undefined;
-  return k?.v === V ? k : { v: V, held: newStore(crypto.randomUUID()), list: [], due: [], out: null, unsent: null, tokens: {} };
+  return { open: [], ended: 0, ...(k?.v === V ? k : { v: V, held: newStore(crypto.randomUUID()), list: [], due: [], out: null, unsent: null, tokens: {} }) };
 };
 export async function unsentOf(s: DOStorage, now: number): Promise<Unsent | null> {
   const { out, unsent } = await keptOf(s), age = (u: Unsent) => now - Date.parse(u.at);
@@ -78,6 +80,11 @@ export async function takeList(state: DOState, sent: unknown, hold: boolean, now
       // One that comes with its event begun was never to go: only one held since before is missed (sendReminders).
       k.list = t.keep.filter((p) => !closed(p, m) || before.list.some((q) => same(p, q)));
       k.due = [...k.due.filter((p) => moments.some((q) => same(p, q))), ...t.due];
+      const on = t.held.state === "on", rows = pruned(before, m);
+      k.ended = rows.ended;
+      // His list has no pair whose event has begun: such a row stays, and one the alarm never came for gets its own here.
+      k.open = rows.open.map((r) => ({ ...r, gone: !on || (closed(r.p, m) ? !!r.gone : !moments.some((q) => same(q, r.p))) }));
+      if (on) k.open.push(...rowsOf(t.due, at), ...rowsOf(overdue(before, m).filter((p) => closed(p, m) && !k.list.some((q) => same(q, p)))));
     }
     await storage.put(REMIND, k);
     return { status: t.status, answer: t.answer, counted: k.held.state === "dry" ? t.due.length : 0 };
@@ -119,7 +126,8 @@ export async function sendReminders(state: DOState, key: PushKey | null, site: s
       }
     }
     const out = all.length ? { n: all.length, at: new Date(now).toISOString(), late: all.length - open().length } : null;
-    await storage.put(REMIND, { ...k, held, list: k.list.filter((p) => p[0] > m), due: [], out, unsent: k.out ?? k.unsent } satisfies Kept);
+    const rows = on ? [...k.open, ...rowsOf(due, now), ...rowsOf(missed)] : k.open;
+    await storage.put(REMIND, { ...k, open: rows, held, list: k.list.filter((p) => p[0] > m), due: [], out, unsent: k.out ?? k.unsent } satisfies Kept);
     if (!out) return null;
     const t = deps.now(), pairs = all.filter((p) => mayPush(held, p, minuteOf(t))), left = Math.max(...pairs.map(closes)) * MIN - t;
     const push = async (url: string): Promise<number> => {
@@ -153,4 +161,47 @@ export async function sendReminders(state: DOState, key: PushKey | null, site: s
   };
   // Once more when it fails: a run that isn't noted counts as cut off, though its pushes went.
   await state.blockConcurrencyWhile(() => note().catch(note).catch(() => deps.log("reminders: what was sent could not be written down")));
+}
+
+// --- what no phone has confirmed --------------------------------------------------------------------------------------
+// One row a pair, made in the write that says it fired, so before its push, and never anew. It stays until its event
+// starts, or STAY_MIN from its push if that is later: home waits 4 minutes before it tells him. A row ends confirmed by a
+// phone (`seen`), left out by a newer list (`gone`, while the lists lack it), or not confirmed, and counted in `ended`.
+export const STAY_MIN = 8;
+interface Row { p: Moment; from: number; seen?: boolean; gone?: boolean }
+const over = ({ p, from }: Row, m: number) => m >= Math.max(closes(p), minuteOf(from) + STAY_MIN);
+const pruned = ({ open, ended }: Kept, m: number) => ({ open: open.filter((r) => !over(r, m)), ended: ended + open.filter((r) => over(r, m) && !r.seen && !r.gone).length });
+// A pair fires once (Held), so no row is made twice.
+const rowsOf = (pairs: readonly Moment[], from?: number): Row[] => pairs.map((p) => ({ p, from: from ?? p[0] * MIN }));
+// Kept, its minute has come, and it hasn't fired: the alarm is late.
+const overdue = ({ held, list }: Kept, m: number) => (held.state === "on" ? list.filter((p) => p[0] <= m && !held.fired.some((q) => same(q, p))) : []);
+
+// For home (GET /alerts/shown): also those the alarm is late for.
+export async function unconfirmed(storage: DOStorage, now: number): Promise<{ open: { at: number; end: number; from: number }[]; ended: number }> {
+  const k = await keptOf(storage), m = minuteOf(now), { open, ended } = pruned(k, m);
+  const rows = [...open, ...rowsOf(overdue(k, m))].filter((r) => !over(r, m) && !r.seen && !r.gone);
+  return { open: rows.map(({ p, from }) => ({ at: p[0], end: closes(p), from: minuteOf(from) })), ended };
+}
+
+// A device's word that it showed these pairs, as its own copy of his calendar has them: so an event that moved isn't
+// confirmed by its old time, nor one of two in a minute by the other. Only a phone's counts, by the name kept here with
+// its address. "early": one of them hasn't gone yet. The rest are noted, and the phone says it again.
+const WORD_MAX = 40;
+const isPair = (p: unknown): p is Moment => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isSafeInteger(n) && n > 0) && p[0] <= p[1];
+export async function noteShown(state: DOState, pub: string | undefined, word: unknown, deps: { now: () => number; log: (line: string) => void }): Promise<{ result: "noted" | "early" } | { result: "refused"; error: string }> {
+  const refused = (error: string) => ({ result: "refused", error }) as const;
+  if (!isPlainObject(word) || Object.keys(word).sort().join() !== "pairs,url" || typeof word.url !== "string") return refused("not exactly a shown word's fields");
+  const { url, pairs } = word;
+  if (!Array.isArray(pairs) || !pairs.length || pairs.length > WORD_MAX || !pairs.every(isPair)) return refused(`pairs: not 1 to ${WORD_MAX} pairs of minutes`);
+  return state.blockConcurrencyWhile(async () => {
+    const { storage } = state, name = (await devicesOf(storage, pub))[url];
+    if (!name) return refused("url: alerts aren't on for this device");
+    if (!/ on (iPhone|Android)$/.test(name)) return { result: "noted" };
+    const k = await keptOf(storage), now = deps.now(), m = minuteOf(now), { open, ended } = pruned(k, m);
+    const names = (r: Row) => !r.seen && pairs.some((p) => same(p, r.p)), took = open.filter(names);
+    if (took.length) await storage.put(REMIND, { ...k, ended, open: open.map((r) => (names(r) ? { ...r, seen: true } : r)) } satisfies Kept);
+    for (const r of took) deps.log(`reminders: a phone showed one after ${Math.round((now - r.from) / 1000)} s`);
+    const early = pairs.some((p) => !closed(p, m) && !k.held.fired.some((q) => same(q, p)));
+    return { result: early ? "early" : "noted" };
+  });
 }
