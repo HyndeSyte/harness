@@ -277,7 +277,6 @@ test("turned off, reminders stay off: a list from before, replayed, brings nothi
   s.restart("off"); await s.tick(); expect(before.map((l) => s.arrive(l).status)).toEqual(before.map(() => 409)); await s.run("14:30"); expect([s.w.fires, s.w.last.state]).toEqual([fired, "off"]);
 });
 
-// --- his alerts ---
 
 test("he hears that off isn't off yet only when something here says reminders may be on there; Cain in either case", async () => {
   for (const [word, his, cain] of [["?", 1, 1], ["on", 1, 1], ["", 0, 1], ["zebra", 0, 1], ["-", 0, 1], ["dry", 0, 1], [null, 0, 0], ["off", 0, 0]] as const) {
@@ -295,7 +294,9 @@ test("he hears that off isn't off yet only when something here says reminders ma
   // The word lost with its folder: an off asks nothing. But an alert that stood stays until the site has said so.
   const l = setup("on", false); await l.give([ev("a", "15:35", "16:00")]); rmSync(l.told); l.x.up = "off"; const n = l.w.asked; l.restart("off"); await l.give([ev("a", "15:35", "16:00")]); await l.run("15:30"); expect([l.w.asked, l.w.fires, l.x.him, l.health]).toEqual([n, [], [], []]);
   l.w.state = "dry"; await l.give([]); expect(l.x.him).toEqual(["end"]);
-  // Refused for a minute, then taken: he hears nothing. For 3 minutes, and he hears both; the reminder after it stays away either way.
+  const m = setup("off"); writeFileSync(m.told, m.x.up = "off"); await m.tick(); expect(m.x.him).toEqual(["end"]);
+  const h = setup("on"); h.w.silent = true; await h.run("14:09"); expect(h.x.him).toEqual([]);
+  // Refused for a minute, then taken: he hears nothing. For 3 minutes, and he hears both.
   for (const [to, his] of [["14:02:30", []], ["14:04:30", ["off", "end"]]] as const) {
     const r = setup("on"); await r.give([ev("a", "14:36", "15:00")]); await r.run("14:01:30"); r.w.gate = [403, { error: "x" }]; r.w.state = "off"; await r.run(to); r.w.gate = null; await r.run("14:40"); expect([to, r.x.him, r.w.fires]).toEqual([to, his as unknown as string[], []]);
   }
@@ -326,7 +327,7 @@ test("on, and his list isn't taken for 10 minutes: Cain hears, and he does once 
   await s.run("14:34"); expect([s.x.him, s.health]).toEqual([[], [NO_ANSWER]]);           // the last came due before that
   await s.run("14:36"); expect(s.x.him).toEqual(["stuck"]); await s.give([]); await s.run("15:30"); expect(s.x.him).toEqual(["stuck"]);
   s.w.silent = false; await s.run("15:36"); expect([s.x.him, s.health]).toEqual([["stuck", "end"], [NO_ANSWER, STEP_LINE]]);
-  // His choice can't be read any more: no list goes, so a new event has no reminder. He hears with none due.
+  // His choice can't be read any more: no list goes, so a new event has no reminder.
   const o = setup("on"); await o.give([]); o.w.state = null; await o.run("14:09"); expect(o.x.him).toEqual([]); await o.run("14:11"); expect(o.x.him).toEqual(["stuck"]); o.w.state = "on"; await o.tick(); expect(o.x.him).toEqual(["stuck", "end"]);
   // One reason after another: one alert.
   const c = setup("on"); await c.give([]); await c.give([], undefined, { me: null }); await c.run("14:12"); expect(c.x.him).toEqual(["stuck"]); c.w.silent = true; await c.give([]); await c.run("14:20"); expect(c.x.him).toEqual(["stuck"]); c.w.silent = false; await c.run("14:26"); expect(c.x.him).toEqual(["stuck", "end"]);
@@ -438,7 +439,7 @@ test("while his choice isn't known, what was wrong with his settings stands: sai
 test("the App hands it the days as they are taken and ticks it; the option offers off and dry", () => {
   const read = (f: string) => readFileSync(join(import.meta.dir, "..", f), "utf8"), main = read("rootfs/opt/cain/link/main.ts");
   for (const x of ["dir: DIR, now: Date.now, steady: () => performance.now()", "took: (days) => reminders.take(days)", "health: (line) => link.relayLine(line) });", "setInterval(() => { void reminders.tick(); }, TICK_MS)", "state: () => reminderState(options()),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
-  expect(main.split("alert: handTo(notice),")).toHaveLength(2);
+  expect(main.split("alert: handTo(notice),")).toHaveLength(2); expect(main).toContain('"90", NOTICE');
   // A line that can't be written down throws at once, so it is tried again.
   expect(main).toContain("relay: (text) => appendSynced(QUEUE,"); expect(read("rootfs/opt/cain/link/core.ts")).toContain("relayLine(text: string): void { this.d.relay(text); }"); expect(() => appendSynced(join(tmpdir(), "no-such-folder", "q"), "x")).toThrow();
   expect(read("config.yaml").match(/^  site_reminders: .*$/gm)).toEqual(['  site_reminders: "off"', "  site_reminders: list(off|dry)?"]);
