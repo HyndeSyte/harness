@@ -3,8 +3,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MODELS } from "../rootfs/opt/cain/review/models.ts";
-import { TAKES, choose, chooseRound, onList, priceOn, readList, stops, type Ask, type List } from "../rootfs/opt/cain/review/picker.ts";
+import { searchCost } from "../rootfs/opt/cain/review/core.ts";
+import { MODELS, PRICES } from "../rootfs/opt/cain/review/models.ts";
+import { TAKES, asUse, choose, chooseRound, onList, priceOn, readList, stops, type Ask, type List } from "../rootfs/opt/cain/review/picker.ts";
 import type { SeatInput } from "../rootfs/opt/cain/review/seats/common.ts";
 import { claudeSeat } from "../rootfs/opt/cain/review/seats/claude.ts";
 import { geminiSeat } from "../rootfs/opt/cain/review/seats/gemini.ts";
@@ -21,7 +22,7 @@ const entry = (id: string, over: any = {}) => ({ name: id.toUpperCase(), vendor:
 const far = (name: string, over: any = {}) => ({ name, vendor: "elsewhere", family: "elsewhere", route: "none", status: "not connected", read_on: "2026-12-27", ...over });
 // Every job's set: the models marked use, in the order given.
 const JOBS = ["first review", "fix check", "cut check", "costly-to-undo decision"];
-const file = (models: any[], sets: any = Object.fromEntries(JOBS.map((j) => [j, models.filter((m) => m.status === "use").map((m) => ({ model: m.name, effort: "high" }))]))) =>
+const file = (models: any[], sets: any = Object.fromEntries(JOBS.map((j) => [j, models.filter((m) => m.status === "use").map((m) => ({ model: m.name, effort: m.vendor === "gemini" && j === JOBS[3] ? undefined : "high" }))]))) =>
   JSON.stringify({ format: 1, read_on: "2026-12-27", models, sets });
 const list = (models: any[], sets?: any) => { const l = readList(file(models, sets))!; expect(l.problems).toEqual([]); return l; };
 const LIVE = ["claude-one", "claude-two", "claude-three"];
@@ -66,17 +67,29 @@ describe("the list", () => {
       expect(l.sets["fix check"].map((x) => [x.entry.id, x.effort])).toEqual([["claude-one", "low"]]);
       expect(l.problems).toHaveLength(1); expect(l.problems[0]).toStartWith("place 1 for a fix check: "); expect(l.problems[0]).toContain(why);
     }
-    for (const effort of ["medium", undefined]) expect(readList(file(models, { "costly-to-undo decision": [{ model: "CLAUDE-ONE", effort }] }))!.problems[0]).toContain("less effort");
+    const costly = (m: any, effort?: string) => readList(file([m], { "costly-to-undo decision": [{ model: m.name, effort }] }))!;
+    expect(costly(models[0], "medium").problems[0]).toContain("less effort");
+    // The table sends the big Gemini no effort, so a place that names one could lower it.
+    const big = entry("gemini-x", { vendor: "gemini", family: "google", route: "gemini-api" });
+    for (const effort of ["low", "medium", "high"]) expect(costly(big, effort).problems[0]).toContain("less effort");
+    expect(costly(big).sets["costly-to-undo decision"].map((x) => x.effort)).toEqual([undefined]);
+  });
+  test("a place with no effort gets the table's for that job, unless its entry says it hasn't got it", () => {
+    const l = list([entry("claude-one"), entry("claude-two", { efforts: undefined })], Object.fromEntries(JOBS.map((j) => [j, [{ model: "CLAUDE-ONE" }, { model: "CLAUDE-TWO" }]])));
+    for (const [i, job] of (["first", "later", "cut", "consequential"] as const).entries()) expect(l.sets[JOBS[i]].map((x) => x.effort)).toEqual([MODELS.claude[job].effort, MODELS.claude[job].effort]);
+    const models = [entry("claude-one", { efforts: ["low"] })];
+    expect(readList(file(models, { "first review": [{ model: "CLAUDE-ONE" }] }))!.problems[0]).toContain("an effort");
     expect(readList(file(models, { "current facts": [{ model: "CLAUDE-ONE" }] }))!.problems[0]).toContain("doesn't do this job");
   });
   test("a price goes by date and size, and never under the one in code", () => {
-    const e = list([entry("claude-opus-9", { prices: [{ in: 5, out: 25, until: "2026-12-31" }, { in: 6, out: 30, up_to_input: 100 }] })]).entries[0];
-    expect(priceOn(e, "2026-12-31", 9_000)).toEqual({ in: 5, out: 25 });
-    expect(priceOn(e, "2027-01-01", 100)).toEqual({ in: 6, out: 30 });
+    const e = list([entry("claude-opus-9", { prices: [{ in: 15, out: 75, until: "2026-12-31" }, { in: 16, out: 80, up_to_input: 100 }] })]).entries[0];
+    expect(priceOn(e, "2026-12-31", 9_000)).toEqual({ in: 15, out: 75 });
+    expect(priceOn(e, "2027-01-01", 100)).toEqual({ in: 16, out: 80 });
     expect(priceOn(e, "2027-01-01", 101)).toBeNull();
     const cheap = (id: string) => priceOn(list([entry(id, { prices: [{ in: 0.001, out: 0.001 }] })]).entries[0], "2026-12-27", 1);
-    expect(cheap("claude-opus-9")).toEqual({ in: 4, out: 20 });
-    expect(cheap("claude-unheard-of")).toEqual({ in: 10, out: 50 });
+    expect(cheap(MODELS.claude.first.model)).toEqual({ in: 4, out: 20 });
+    // No price in the code: the dearest, whatever family its name says.
+    for (const id of ["claude-opus-9", "claude-haiku-9", "claude-unheard-of"]) { expect(PRICES[id]).toBeUndefined(); expect(cheap(id)).toEqual({ in: 10, out: 50 }); }
   });
 });
 
@@ -86,7 +99,9 @@ describe("the pick", () => {
     const x = list([entry("claude-one"), entry("claude-two")], { "first review": [{ model: "CLAUDE-TWO", effort: "low" }, { model: "CLAUDE-ONE", effort: "medium" }], "fix check": [{ model: "CLAUDE-ONE", effort: "low" }] });
     expect(choose(x, ask())).toMatchObject({ model: "claude-two", effort: "low", listed: true, reason: "leads for a first review", next: { model: "claude-one", effort: "medium" } });
     expect(choose(x, ask())).toEqual(choose(x, ask()));
-    expect(choose(x, ask({ job: "later" }))).toMatchObject({ model: "claude-one", effort: "low", next: { model: table } });
+    expect(choose(x, ask({ job: "later" }))).toMatchObject({ model: "claude-one", effort: "low", next: undefined });       // the table's is gone, so it isn't next either
+    expect(choose(x, ask({ job: "later", live: [...LIVE, table] })).next).toEqual({ model: table, effort: MODELS.claude.later.effort });
+    expect(choose(list([entry(table)]), ask({ live: [table] })).next).toBeUndefined();          // never itself
     expect(choose(x, ask({ job: "cut", live: null })).reason).toBe("today's table: no approved model for a cut check");
   });
   // One table of what stops a model, run for the leader, the next in order and the table's own.
@@ -108,6 +123,20 @@ describe("the pick", () => {
     expect(choose(l, ask({ live: ["claude-two", table] })).model).toBe("claude-two");
     expect(choose(l, ask({ usdLeft: 0.5, live: [...LIVE, table] }))).toMatchObject({ model: table, listed: false, stop: undefined });    // dearer than what's left; the table's isn't
     expect(choose(l, ask({ usdLeft: 0.5 }))).toMatchObject({ model: "claude-one", stop: "cost" });      // the table's is gone, so the limit is what stands in the way
+  });
+  test("a stopped pick, the list's or the table's, throws; what may go is sent as a pick, the table's row too", () => {
+    const listed = choose(l, ask({ usdLeft: 0.5 })), gone = choose(null, ask()), dear = choose(null, ask({ usdLeft: 0.1, live: [table] }));
+    expect([listed.listed, listed.stop, gone.stop, dear.stop]).toEqual([true, "cost", "gone", "cost"]);
+    for (const c of [listed, gone, dear]) expect(() => asUse(c)).toThrow("not to be called");
+    expect(asUse(choose(null, ask({ live: null })))).toEqual({ model: table, effort: "high", price: { in: 4, out: 20 } });
+    expect(asUse(choose(l, ask()))).toEqual({ model: "claude-one", effort: "high", price: { in: 10, out: 50 } });
+  });
+  test("the table's model costs the higher of the list's and the code's; searches count toward the limit", () => {
+    const at = (i: number, o: number) => choose(list([entry(table, { status: "trial", prices: [{ in: i, out: o }] })]), ask({ live: [table] })).price;
+    expect(at(9, 90)).toEqual({ in: 9, out: 90 }); expect(at(1, 1)).toEqual({ in: 4, out: 20 });
+    const usdLeft = 0.36 + searchCost("claude", true) / 2;        // 10,000 in and 16,000 out at the table's price is $0.36
+    expect(choose(null, ask({ live: [table], usdLeft })).stop).toBeUndefined();
+    expect(choose(null, ask({ live: [table], usdLeft, needsFacts: true })).stop).toBe("cost");
   });
   test("no usable list: the table, under the same check; a vendor's list never read stops only a listed model", () => {
     expect(choose(null, ask({ live: null }))).toMatchObject({ model: table, listed: false, stop: undefined, reason: "today's table: no usable list" });
@@ -140,6 +169,8 @@ describe("the pick", () => {
     expect(chooseRound(x, seats({ gemini: gone }), false).short).toBe(false);
     expect(chooseRound(x, seats({ gemini: { ...gone, done: true } }), true).short).toBe(false);
     expect(chooseRound(x, seats({ claude: { live: ["claude-else"] } }), true).short).toBe(false);
+    const other = { ...ask({ seat: "perplexity", job: "consequential", live: null }), outside: true };   // outside, but no judge
+    expect(chooseRound(x, [...seats({ gemini: gone }), other], true).short).toBe(true);
     expect(chooseRound(x, seats({ gemini: { usdLeft: 0 } }), true).short).toBe(false);          // a limit can be raised while it waits
   });
 });
@@ -166,10 +197,10 @@ describe("the seats", () => {
     const exec = async (cmd: string[]) => { seen.push(cmd); writeFileSync(cmd[cmd.indexOf("-o") + 1], '{"verdict":"approve","findings":[]}'); return { code: 0, stdout: "", stderr: "" }; };
     const home = tmp(); writeFileSync(join(home, "auth.json"), "{}");
     const seat = codexSeat({ home, exec: exec as any });
-    await seat(i);
-    expect(seen[0]).not.toContain("-m");
+    await seat(i); await seat({ ...i, use: asUse(choose(null, ask({ seat: "openai", live: null }))) });
+    for (const cmd of seen.splice(0)) { expect(cmd).not.toContain("-m"); expect(cmd).toContain('model_reasoning_effort="high"'); }
     expect((await seat({ ...i, use: { model: "gpt-x", effort: "low", price: { in: 0, out: 0 } } })).model).toBe("gpt-x");
-    expect(seen[1][seen[1].indexOf("-m") + 1]).toBe("gpt-x");
-    expect(seen[1]).toContain('model_reasoning_effort="low"');
+    expect(seen[0][seen[0].indexOf("-m") + 1]).toBe("gpt-x");
+    expect(seen[0]).toContain('model_reasoning_effort="low"');
   });
 });

@@ -13,10 +13,10 @@ import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
   BACKOFF_S, FINAL, JUDGES, inputTokens, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
-  newReview, parseBrief, relayLine, reviewCheck, safeId, searchCost, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
+  newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
 import { pick, roundOf } from "./models.ts";
-import { ROUTES, asUse, chooseRound, type Choice, type Rated } from "./picker.ts";
+import { ROUTES, asUse, chooseRound, fromTable, type Choice, type Rated } from "./picker.ts";
 import { modelsNow } from "./vendors.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
@@ -241,13 +241,12 @@ export class Runner {
   // yet what its text is, so each counts as private. No list set up: the table, as before.
   private picks(r: Review, out: Outbound): { by: Map<SeatRun, Choice>; short: boolean } {
     const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
-    if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, { ...pick(s.seat, out), listed: false, reason: "today's table" }])), short: false };
+    if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
     const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledger()[this.month()];
     r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
     const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
       input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), live: live[s.seat], skip: s.skip,
-      usdLeft: s.seat === "openai" ? Infinity : Math.min(this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd)
-        - searchCost(s.seat, out),
+      usdLeft: s.seat === "openai" ? Infinity : Math.min(this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
       outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
     return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
   }
@@ -872,7 +871,8 @@ export class Runner {
     const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
     const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
-    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use));
+    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use))
+      ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;

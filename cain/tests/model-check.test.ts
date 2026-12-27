@@ -121,16 +121,16 @@ describe("the runner", () => {
     const all = async (models: any[]) => { tried.length = 0; return run(async (i) => { tried.push(i.use?.model); return no(i); }, models); };
     const table = MODELS.claude.first.model;
     expect((await all([...CLAUDES, entry(table, { status: "trial" })])).claude.state).toBe("failed");
-    expect(tried).toEqual(["claude-one", "claude-two", undefined]);                  // the table once, then it fails as it does today
+    expect(tried).toEqual(["claude-one", "claude-two", table]);                  // the table once, then it fails as it does today
     await all(["a", "b", "c", "d", "e", "f"].map((x) => entry(`claude-${x}`)));
     expect(tried).toHaveLength(4);                                                   // never more than four tries
     expect((await all([entry(table)])).filed.switches).toBeUndefined();
     expect(tried).toHaveLength(1);                                                   // the table's own isn't asked again
   });
   test("the caps use the picked model's price: one that would pass the limit isn't sent", async () => {
-    // At the floor for a name it doesn't know, 16,000 tokens out are $0.80; the table's are $0.32.
+    // At the price of a model the code has none for, 16,000 tokens out are $0.80; the table's are $0.32.
     const table = MODELS.claude.first.model;
-    expect((await run(says, [...CLAUDES, entry(table, { status: "trial" })], { reviewLimit: 0.5 })).claude).toMatchObject({ model: "table", state: "done" });
+    expect((await run(says, [...CLAUDES, entry(table, { status: "trial" })], { reviewLimit: 0.5 })).claude).toMatchObject({ model: table, state: "done" });
     expect((await run(says, [entry("claude-haiku-99", { prices: [{ in: 0.1, out: 0.5 }] })], { reviewLimit: 0.1 })).claude).toMatchObject({ model: "claude-haiku-99", state: "done" });
   });
   test("a model only a limit stops is held by that limit; one that is gone is never sent, and the seat says so", async () => {
