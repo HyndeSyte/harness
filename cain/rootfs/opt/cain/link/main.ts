@@ -84,7 +84,8 @@ import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
-import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, SiteCalendar } from "./calendar";
+import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
@@ -366,11 +367,14 @@ const link = new Link({
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
 // publisher header, from the App's options, through one descriptor with no link followed (never printed).
 const OPTIONS = process.env.CAIN_OPTIONS ?? "/data/options.json";
-function siteTokens(): SiteTokens | null {
+function options(): Record<string, unknown> | null {
   const b = readNoFollow(OPTIONS, 1 << 20, { uid: 0, mode: 0o600 });
   if (typeof b === "string") return null;
-  let o: Record<string, unknown> = {};
-  try { o = JSON.parse(b.toString("utf8")); } catch { return null; }
+  try { return JSON.parse(b.toString("utf8")); } catch { return null; }
+}
+function siteTokens(): SiteTokens | null {
+  const o = options();
+  if (!o) return null;
   const s = (k: string) => (typeof o[k] === "string" ? (o[k] as string).trim() : "");
   const t = { id: s("surface_access_client_id"), secret: s("surface_access_client_secret"), token: s("surface_publisher_token") };
   return t.id && t.secret && t.token ? t : null;
@@ -380,14 +384,18 @@ function siteTokens(): SiteTokens | null {
 const siteStore = new SiteStore(DIR);
 // His calendar goes up signed with the key that signs the snapshot (the feed's, in its uploader's folder; root reads it
 // for each parcel and keeps no copy).
+const siteSigner = (): Signer | null => {
+  const b = readNoFollow(`${KEY_DIR}/surface.key`, 4096);
+  if (typeof b === "string") return null;
+  const pem = b.toString("utf8");
+  try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
+};
+// Reminders on his phone (reminders.ts).
+const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
+setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
-  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore,
-  signer: () => {
-    const b = readNoFollow(`${KEY_DIR}/surface.key`, 4096);
-    if (typeof b === "string") return null;
-    const pem = b.toString("utf8");
-    try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
-  },
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),
   // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
   alarm: (cause) => {
     raiseAlarm(cause, capLog, "site-calendar");
