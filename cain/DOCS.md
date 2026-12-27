@@ -588,13 +588,17 @@ With `openrouter_api_key` set, the first full review of a pull request that Gemi
 GLM, Grok, Nemotron or DeepSeek, in turn by the review's id.
 
 - **Public text only.** The review service reads the change from GitHub with no login and sends that, with a fixed
-  question. Nothing of the brief goes. Text that isn't labelled public is refused in the code.
+  question. Nothing of the brief goes. A line with a private term is left out, and a change
+  that holds one of the App's own secret values isn't sent.
 - **Hosts that keep nothing.** Each call asks for zero data retention and no training, and names the hosts that promise
   both. With no such host, nothing is sent. It never moves to another model.
 - **Scored, never gating.** Its findings are at the end of the review's file under its model's name. They count for no
   verdict, no independent family and no fix round. `review.sh useful <id> router <n>` scores them.
+- **It holds nothing up.** It reads beside the others, and a finished review waits for it 20 seconds at most. What comes
+  later goes into `trial.md` beside the review's file. A restart ends it.
 - **Its own money.** `openrouter_monthly_usd` (5), never above `gemini_monthly_usd`. A call's worst case is set aside
-  first. It is skipped when the review is short of time or money, asked once, and given up after 4 minutes.
+  first. It is asked once, and given up after 4 minutes. It counts in `review_limit_usd`, not in the cost a
+  review shows, and is skipped unless that still holds the others' worst cases and one more call.
 
 ### Which model reads what (since 0.35.33)
 

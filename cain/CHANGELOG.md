@@ -4,7 +4,7 @@
 
 - **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
 - **It gets public code only**: the change as GitHub shows it to anyone, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
-- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of time or money.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of money. A review waits for it 20 seconds at most; a later answer gets a file of its own.
 
 ## 0.35.34
 

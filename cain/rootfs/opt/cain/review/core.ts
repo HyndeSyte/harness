@@ -681,7 +681,7 @@ export type SeatRun = {
   tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
 };
 // The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
-export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string };
+export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string; filed?: boolean };   // filed: it is in the record
 export function trialRun(name: string): TrialRun {
   return { key: "router", seat: "router", name, role: "reviewer", state: "running", provider: "OpenRouter", family: name.toLowerCase(),
     counts: false, attempts: 1, cost_usd: 0 };
@@ -859,14 +859,28 @@ export function verdictsMd(r: Review): string {
     "| Seat | Model | Verdict | Findings | Cost |", "| --- | --- | --- | --- | --- |", ...rows, "",
     ...sections,
     `${reviewedLine(r) ?? (r.cut ? "Cut checked: no seat answered, so it did not pass." : "Reviewed: no seat answered.")} Cost $${r.cost_usd.toFixed(3)}.`, "",
-    ...(t ? [`## Trial: ${t.name}${t.verdict ? `, ${human(t.verdict)}` : ""}`, "",
-      "An extra opinion on the public change, kept to be scored. It is no part of the review above and holds nothing.", "",
-      `Model ${cell(t.model ?? "-")}, ${t.effort ?? "no effort set"}. Cost $${t.cost_usd.toFixed(3)}, from its own cap.`, "",
-      t.state === "done" ? listed(t) : `No answer: ${cell(t.error?.detail ?? t.state)}.`, ""] : []),
   ];
-  let out = lines.join("\n");
+  let out = lines.join("\n"), own = t ? trialPart(t) : "";
+  if (own && Buffer.byteLength(out + own) > 55_000) own = `## Trial: ${t!.name}\n\nLeft out at the record's size limit; it is in result.json.\n`;
   if (Buffer.byteLength(out) > 55_000) out = out.slice(0, 54_000) + "\n\n(cut at the record's size limit; result.json has every finding)\n";
-  return out;
+  return out + own;
+}
+// The trial's part of that file, or all of trial.md. No severity tags: it holds nothing.
+function trialPart(t: TrialRun): string {
+  const list = (t.findings ?? []).map((f, i) => `${i + 1}. ${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
+  return [`## Trial: ${t.name}${t.verdict ? `, ${human(t.verdict)}` : ""}`, "",
+    "An extra opinion on the public change, kept to be scored. It is no part of the review and holds nothing.", "",
+    `Model ${cell(t.model ?? "-")}, ${t.effort ?? "no effort set"}. Cost $${t.cost_usd.toFixed(3)}, from its own cap.`, "",
+    t.state === "done" ? list : t.state === "running" ? "Still reading when this was written: what comes of it is in trial.md." : `No answer: ${cell(t.error?.detail ?? t.state)}.`, ""].join("\n");
+}
+// One that ended after its review was recorded: its own request to the record ("new": never a second copy), and a line
+// to Cain when there is an answer.
+export function lateTrial(r: Review): { req: { id: string; [k: string]: unknown }; line: string } {
+  const t = r.trial!, path = `reviews/${recordDir(r)}/trial.md`;
+  return {
+    req: { id: `cain-trial-${r.id}`, from: "cain", kind: "change", summary: `Review ${r.id}: the trial reviewer, ${t.state}`, ops: [{ op: "put", path, content: trialPart(t), base: "new" }] },
+    line: t.state === "done" ? `Review ${shownId(r)}, already reported: ${t.name}, on trial, answered later. Its findings are in ${path}, to be scored (review.sh useful ${shownId(r)} router <n>), and hold nothing. Nothing to tell him.` : "",
+  };
 }
 
 export function resultJson(r: Review): string {
@@ -887,8 +901,8 @@ export function resultJson(r: Review): string {
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
   };
   let text = JSON.stringify(out, null, 2) + "\n";
-  if (Buffer.byteLength(text) > 58_000) {
-    for (const s of out.seats) if (s.findings) s.findings = s.findings.map((f) => ({ ...f, problem: f.problem.slice(0, 300), fix: f.fix.slice(0, 300) }));
+  for (const part of [out.trial ? [out.trial] : [], out.seats]) if (Buffer.byteLength(text) > 58_000) {   // the trial's first
+    for (const s of part) if (s.findings) s.findings = s.findings.map((f) => ({ ...f, problem: f.problem.slice(0, 300), fix: f.fix.slice(0, 300) }));
     text = JSON.stringify(out, null, 2) + "\n";
   }
   return text;

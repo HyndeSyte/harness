@@ -6,8 +6,9 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { pinSocket } from "../pinned.ts";
 import { readStop } from "../stop.ts";
 import { configFromEnv } from "./config.ts";
-import { Runner, type RunnerDeps } from "./runner.ts";
+import { Runner, readTerms, type RunnerDeps } from "./runner.ts";
 import { selfCheck } from "../capfiles.ts";
+import { secretValues } from "../c1/tools.ts";
 import { claudeSeat } from "./seats/claude.ts";
 import { geminiSeat } from "./seats/gemini.ts";
 import { codexSeat } from "./seats/openai.ts";
@@ -40,7 +41,7 @@ if (import.meta.main) {
     try { return JSON.parse(readFileSync(cfg.healthFile, "utf8"))?.openai; } catch { return undefined; }
   } });
   const runner = new Runner(cfg, {
-    seats, log, trial: keys.router ? routerSeat({ key: keys.router }) : undefined,
+    seats, log, trial: keys.router ? routerSeat({ key: keys.router, terms: () => readTerms(cfg.termsFile), secrets: secretValues }) : undefined,
     stopped: () => readStop().stopped,
     unavailable: (s) => (s === "openai" ? openaiUnavailable(login) : null),
   });
