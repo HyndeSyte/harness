@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.34
+
+- **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
+
 ## 0.35.33
 
 - **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
