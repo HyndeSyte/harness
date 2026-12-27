@@ -376,6 +376,8 @@ class Found:
     change: bool = False                  # to a school date: he's told, or asked
     was: str = ""                         # the old day the email gives
     proven: bool = False                  # Gmail proves its sender (school_dates.proof)
+    listed: bool = True                   # its sender is in school_senders: else it asks, and no second reader is asked
+    whole_day: bool = False               # its time isn't in the words quoted, so it goes on for the whole day
 
 
 def whose(sender: str, subject: str, what: str) -> str:
