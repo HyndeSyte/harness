@@ -238,6 +238,12 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
     const all = Object.keys(await devicesOf(storage, key?.pub));
     const to = s.left ? all.filter((d) => s.left!.includes(d)) : all;
     s.due = s.due.filter((id) => open.includes(id));
+    // Each run that sends is a try, counted before it does: one whose end can't be written down isn't run without end.
+    if (key && s.due.length && s.tries > TRIES_MIN.length) {
+      deps.log(`alerts: given up after ${s.tries} tries, ${to.length} not known to have it`);
+      for (const d of to) s.bad[d] ??= { status: 0, at: new Date(now).toISOString() };
+      s.due = [];
+    }
     if (!key || !to.length) s.due = [];
     if (!s.due.length || !key) {
       await storage.put(STATE, { ...s, left: null, tries: 0 });
@@ -252,6 +258,7 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
     // Before the send, so a quick tap already finds it, and a run cut off knows whom it still owes.
     s.sent = s.due;
     s.left = to;
+    s.tries++;
     for (const id of s.due) s.again[id] ??= againAt(now);
     await storage.put(STATE, s);
     return { s, to, pub: key.pub };
@@ -299,9 +306,9 @@ export async function sendAlerts(state: DOState, key: PushKey | null, site: stri
     const later = s.due.filter((id) => !job.s.due.includes(id));
     // A question that came meanwhile has set its own alarm, for every device.
     if (later.length) s.due = later;
-    else if (failed.length && s.tries < TRIES_MIN.length) {
+    else if (failed.length && s.tries <= TRIES_MIN.length) {
       s.left = failed;
-      await storage.setAlarm?.(deps.now() + TRIES_MIN[s.tries++] * 60_000);
+      await storage.setAlarm?.(deps.now() + TRIES_MIN[s.tries - 1] * 60_000);
     } else {
       Object.assign(s, { due: [], left: null, tries: 0 });
       await wake(storage, s);

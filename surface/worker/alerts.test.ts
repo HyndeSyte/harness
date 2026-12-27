@@ -467,6 +467,14 @@ test("a store that can't write once the pushes are out never fails the alarm, wh
   expect(sent).toEqual([]);
 });
 
+test("a run whose end is never written down isn't sent without end: five in all, and then the log and his page say so", async () => {
+  await post(PHONE, true); await upload([]); await upload([1]);
+  during = async () => void (full = true); let n = 0;
+  for (let i = 0; i < 12; i++) { full = false; alarm = now; n += (await ring()).length; now += 60_000; }
+  full = false; expect([n, (mem.get(STATE) as { due: string[] }).due]).toEqual([5, []]);
+  expect(logged.filter((l) => l.includes("given up"))).toEqual(["alerts: given up after 5 tries, 1 not known to have it"]); expect((mem.get(STATE) as { bad: object }).bad).toEqual({ [PHONE]: { status: 0, at: expect.any(String) } });
+});
+
 test("a device its push service refuses is said to be failing, with the status and the time, until a push goes through", async () => {
   await post(PHONE, true);
   await post(PC, true);
