@@ -11,7 +11,7 @@ export const CALENDAR_AHEAD_MS = 5 * 60_000;
 // Every sealed page the Worker takes, by its path.
 export const ROADS: Readonly<Record<string, Names>> = roads<Names>([CALENDAR, MAIL]);
 // Where one is kept: a name no other thing in the store can have. His calendar keeps the name it had before there were roads.
-export const keptAs = (road: Names) => (road === CALENDAR ? "calendar" : `parcel:${road.path.slice(1)}`);
+export const keptAs = (road: Pick<Names, "path">) => (road.path === CALENDAR.path ? "calendar" : `parcel:${road.path.slice(1)}`);
 
 const held = async (road: Names, state: DOState): Promise<Sealed | null> => {
   const v = await state.storage.get(keptAs(road));

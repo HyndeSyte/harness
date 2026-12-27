@@ -8,7 +8,7 @@ import { toBase64 } from "../shared/canonical";
 import { type Names, open, parcelProblem, type Road, roads, seal, uploadBytes } from "../shared/sealed";
 import { makeBoxPair, rawOf } from "../shared/talk";
 import { keptAs, readUpload, ROADS } from "./src/calendar";
-import { type DataRoute, type Env, roadRouteProblem, routeAllows, ROUTES } from "./src/worker";
+import { type DataRoute, type Env, roadRouteProblem, routeAllows, ROUTES, STORE_PATHS } from "./src/worker";
 
 const NOW = Date.parse("2027-01-05T14:00:00Z");
 const DEV = "0123456789abcdef";
@@ -39,6 +39,19 @@ test("a sealed page's GET is the owner's alone and its PUT the link's alone; one
   expect([allowed("GET /snapshot/digest"), allowed("GET /snapshot/digest", "ingest.example.com")]).toEqual(["owner", "link"]);
 });
 
+test("every route in the table is somebody's: each method and path pair that isn't a sealed page's has a rule that lets exactly one side in", () => {
+  const walked: string[] = [];
+  for (const [role, table] of Object.entries(ROUTES))
+    for (const [path, methods] of Object.entries(table))
+      for (const method of methods) {
+        if (Object.hasOwn(ROADS, path)) continue;
+        const who = allowed(`${method} ${path}` as DataRoute, role === "ingest" ? "ingest.example.com" : "surface.example.com");
+        walked.push(`${role} ${method} ${path}: ${who}`);
+        expect([role, method, path, who]).toEqual([role, method, path, role === "ingest" ? "link" : "owner"]);
+      }
+  expect(walked.length).toBe(10);
+});
+
 test("every route: an upload is only on the link's hostname, only the snapshot's or a sealed page's, and every sealed page has exactly its pair", () => {
   const puts = Object.entries(ROUTES).flatMap(([role, table]) => Object.entries(table).filter(([, methods]) => methods.includes("PUT")).map(([path]) => `${role} ${path}`));
   expect(puts.sort()).toEqual(["ingest /snapshot", ...Object.keys(ROADS).map((p) => `ingest ${p}`)].sort());
@@ -48,6 +61,9 @@ test("every route: an upload is only on the link's hostname, only the snapshot's
   // A page listed on a path another route has, or with no route of its own, stops the Worker from loading.
   for (const p of ["/snapshot", "/snapshot/digest", "/answers", "/answers/ack", "/devices", "/outages", "/other"]) expect(roadRouteProblem(p)).toBe(`${p} is not a sealed page's route`);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET"] }, ingest: { "/other": ["PUT"] } })).toBeNull();
+  // Nor a path the store itself is asked on, even with a page's pair of routes.
+  for (const p of STORE_PATHS) expect(roadRouteProblem(p, { app: { [p]: ["GET"] }, ingest: { [p]: ["PUT"] } })).toBe(`${p} is not a sealed page's route`);
+  expect(STORE_PATHS).toEqual(["/latest", "/answers"]);
   expect(roadRouteProblem("/other", { app: { "/other": ["GET", "DELETE"] }, ingest: { "/other": ["PUT"] } })).not.toBeNull();
 });
 
@@ -80,5 +96,8 @@ test("each page refuses the other's parcel, the other's upload and the other's s
 
 test("each page is kept under a name of its own, and a body with no true moment isn't sealed", async () => {
   expect([keptAs(CALENDAR), keptAs(OTHER)]).toEqual(["calendar", "parcel:other"]);
+  // By what the page is, not which object it is: a copy of the calendar's row is kept where the calendar is.
+  expect([keptAs({ ...CALENDAR }), keptAs({ path: "/calendar" }), keptAs({ path: "/mail" })]).toEqual(["calendar", "calendar", "parcel:mail"]);
+  expect(new Set(Object.values(ROADS).map(keptAs)).size).toBe(Object.keys(ROADS).length);
   await expect(seal({ ...OTHER, problem: () => null, made: () => "2027-01-05 13:59" }, pi.privateKey, days, boxes, NOW)).rejects.toThrow("made: not a moment");
 });
