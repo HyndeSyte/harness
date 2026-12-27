@@ -1580,12 +1580,17 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
   second, stronger model then reads the email afresh for each date, and is sent no more of it than the
   first one (the numbered sentences below are its own words again). It says whether the thing is on that day, is for these families, and has nothing in the email that leaves
   it open: moved, called off, corrected, or passed on from someone else. "Details to follow" leaves the day itself
-  settled. If the second one can't be reached, the date keeps its card.
+  settled. If the second one can't be reached, the date keeps its card. So does one that comes up when this month's Claude
+  budget is used up, or after three minutes on the same email, or that something goes wrong with; the email's other dates
+  go on as they would. A date that can only be a card (a sender that isn't proven, a reply, a part that wasn't sent, a number
+  or an address in its name) isn't put to it at all.
 - The second reader quotes the words that put the thing on that day, and Harness checks that those words are in the
   email and have that day in them. A date has to be on the weekday it's written with, and to have its year when it's
   more than 180 days off. A day in words has to be the only one they can mean, counted from the day the email was sent:
   "tomorrow", "this Friday" or a plain "Friday" is, "next Friday", "on Fridays", "in two days" or "Friday the 9th"
-  isn't. The time goes on only when it's in the quote too. If it isn't, the event is for the whole day and the message
+  isn't. The quote is read where it stands in the email, with all of the date
+  around it: "Friday" out of "next Friday", or "Nov 9" out of "Nov 9 or 10", isn't enough, and a quote with two days in it
+  keeps the card. The time goes on only when it's in the quote too. If it isn't, the event is for the whole day and the message
   says its time wasn't clear.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
   theirs: not a reply, a forward, a quote, from a list others can post to, from a group or mailing list (a `List-Id`
@@ -1615,7 +1620,9 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 gets no event and no card, since the school days are already on Family. You're still told: one line for each email, with
 its subject and the days left off, in the same one message a day as email that stays on the Pi, or at once when a day is
 today or tomorrow, never at night. That holds when the email's other dates went on or got a card, and the same email
-isn't said twice. So a day taken for a class by mistake, like a term's first, is never lost. One that's moved,
+isn't said twice. So a day taken for a class by mistake, like a term's first, is never lost.
+A class is left off only when the second reader's answer is as clean as for a date that goes on, its quote included, and the
+email is from a proven sender in `school_senders`. With anything else, like "class may not meet Friday", it's a card. One that's moved,
 cancelled, extra, somewhere else, may not meet, or asks for something is not ordinary: it goes on, or you're asked or
 told. Homework, tests and due dates go on like the rest. A day with no school isn't an event either. Tell Cain if you
 want either of these on.

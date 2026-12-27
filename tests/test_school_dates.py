@@ -812,10 +812,12 @@ def test_7_an_undo_that_fails_says_so_and_can_be_tried_again(s):
 
 @pytest.mark.parametrize("lines", [4000, 300])
 def test_8_a_message_cut_short_asks(s, lines):
-    """Longer than is fetched, or than is sent: what isn't read may take the date back."""
+    """Longer than is fetched, or than is sent: what isn't read may take the date back. So the second reader isn't asked."""
+    sent, answer = [], s.engine.complete
+    s.engine.complete = lambda **k: (sent.append(k["user"]), answer(**k))[1]
     get(s, "Winter concert", CONCERT_TEXT + "\n" + "Books are on sale.\n" * lines, CONCERT)
     only_a_card(s)
-    assert len(s.second.sent[-1]) < mail_dates.MAX_TEXT + 1000
+    assert len(sent[0]) < mail_dates.MAX_TEXT + 1000 and s.second.sent == []
 
 
 def test_9_mail_read_again_under_the_new_key_reuses_its_0_29_3_row(s):

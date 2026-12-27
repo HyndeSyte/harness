@@ -2,18 +2,21 @@
 code sends them and does with their answers. How the real models read is measured apart (the pull request has the
 counts). All mail is made up. Today is Wed Oct 21, 2026, 9 AM."""
 import ast
-from datetime import date
+import time
+from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from harness import school_dates
 from harness.chat import ChatError
+from harness.engines import EngineResult
 from test_family_add import on, rig  # noqa: F401
 from test_family_gmail import g  # noqa: F401
 from test_mail_gate import arrives
-from test_school_dates import (CONCERT, CONCERT_TEXT, OFFICE, PUT, TEACHER, family, get, item, no_network, numbered, s,  # noqa: F401
-                               tap, tick, told, whole)  # noqa: F401
+from test_school_dates import (CONCERT, CONCERT_TEXT, OFFICE, PUT, TEACHER, family, get, item, no_network, numbered,  # noqa: F401
+                               only_a_card, options, s, tap, tick, told, whole)  # noqa: F401
 
 
 # -- the second reader ----------------------------------------------------------------------------------------------
@@ -40,6 +43,107 @@ def test_a_quote_that_does_not_settle_the_day_asks_though_both_readers_are_sure(
     s.second.says["Fair"] = {"quote": words}
     get(s, "Maple School news", f"{words} Hats are due on October 30.", item("Fair", day))
     assert len(family(s)) == on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
+
+
+@pytest.mark.parametrize("text, quote, day, on_", [
+    ("The fair is next Friday.", "Friday", "10-23", False), ("The fair is this Friday.", "Friday", "10-23", True),
+    ("The fair is the second Friday.", "Friday", "10-23", False), ("The fair is the Friday after Thanksgiving.", "The fair is the Friday", "10-23", False),
+    ("The fair is Friday after school.", "The fair is Friday", "10-23", True), ("The fair is Friday or Monday.", "The fair is Friday", "10-23", False),
+    ("The fair is a week from tomorrow.", "tomorrow", "10-22", False), ("The fair is Friday. Hats are due next Friday.", "Friday", "10-23", False),
+    ("The fair is Nov 9th or the 10th.", "The fair is Nov 9th", "11-09", False), ("The fair is Nov 9-10.", "The fair is Nov 9", "11-09", False),
+    ("The fair is 11/9-11/10.", "The fair is 11/9", "11-09", False), ("The fair is Nov 9, 10 and 11.", "The fair is Nov 9", "11-09", False),
+    ("The fair is Nov 9 through Friday.", "The fair is Nov 9", "11-09", False), ("The fair is Nov 9, not Nov 10.", "The fair is Nov 9", "11-09", False),
+    ("The fair is the 8th or 9th of November.", "9th of November", "11-09", False), ("The fair is the week of Nov 9.", "Nov 9", "11-09", False),
+    ("Tuesday, Nov 9 is the fair.", "Nov 9 is the fair", "11-09", False),
+    ("Hats are due Nov 2 and the fair is Nov 9.", "Hats are due Nov 2 and the fair is Nov 9", "11-09", False),
+    ("Hats are due tomorrow and the fair is Nov 9.", "Hats are due tomorrow and the fair is Nov 9", "11-09", False),
+    ("Hats are due Nov 2 and the fair is Nov 9.", "the fair is Nov 9", "11-09", True), ("The fair is Nov 9 - 6 to 8 PM.", "The fair is Nov 9", "11-09", True),
+    ("Fair tomorrow, Oct 23.", "Fair tomorrow", "10-22", False), ("Nov 9: Hats\nNov 10: Fair", "Nov 10: Fair", "11-10", True),
+    ("A 1/2 day and fair on Nov 9.", "A 1/2 day and fair on Nov 9", "11-09", True), ("Fair Nov 9 and 3rd grade trip Nov 10.", "Fair Nov 9", "11-09", True)])
+def test_the_words_quoted_are_read_with_all_of_the_date_they_stand_in(s, text, quote, day, on_):
+    s.second.says["Fair"] = {"quote": quote}
+    arrives(s, "School news", text, item("Fair", f"2026-{day}"))
+    assert [x[:8] for x in family(s)] == ["2026" + day.replace("-", "")] * on_
+    assert [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
+
+
+def test_a_long_run_of_the_same_words_is_read_in_a_moment(s):
+    """One odd email can't hold up the App."""
+    m = SimpleNamespace(subject="News", sent=datetime(2026, 10, 21, 8))
+    begun = time.monotonic()
+    for m.own, quote in (("or " * 1600 + "x Nov 9 fair", "Nov 9 fair"), ("or, " * 1200 + "x Nov 9", "Nov 9"), ("Nov 9 x " * 600, "Nov 9"),
+                         ("9 " * 2400 + "x Nov 9", "Nov 9"), ("Friday x " * 550, "Friday"), ("the " * 1200, "the the the")):
+        school_dates._gives(quote, m, date(2026, 11, 9))
+    assert time.monotonic() - begun < 5
+
+
+# -- when it is asked, and what one date's trouble costs the others -----------------------------------------------------
+
+THREE = [CONCERT, item("Hat day", "2026-11-09"), item("Book fair", "2026-11-16")]
+THREE_TEXT = f"{CONCERT_TEXT} Hat day is Nov 9. The book fair is Nov 16."
+
+
+@pytest.mark.parametrize("subject, what, kw", [
+    ("Maple School news", "Winter concert", {"proven": False}), ("Re: Maple School news", "Winter concert", {}),
+    ("Maple School news", "Winter concert 1 - 2 - 3", {}), ("Maple School news", "Winter concert", {"cut": True})])
+def test_a_date_that_can_only_be_a_card_is_not_put_to_the_second_reader(s, subject, what, kw):
+    text = CONCERT_TEXT + "\n\n-- \nMs. Lane\nThe concert is off until we hear more." * bool(kw.pop("cut", ""))
+    arrives(s, subject, text, item(what, "2026-12-10", "18:30"), **kw)
+    assert s.second.asked == [] and only_a_card(s)
+
+
+def test_a_proven_date_that_does_not_go_on_by_itself_is_a_card_and_its_apply_puts_it_on_family(s):
+    handed = []
+    s.md.to_family = lambda title, day, start: handed.append((title, str(day))) or True
+    get(s, "Re: Hello", CONCERT_TEXT, CONCERT)
+    assert only_a_card(s) and handed == []
+    tap(s, "Apply")
+    assert handed == [("On: Winter concert", "2026-12-10")] and s.google.live() == {}
+
+
+def by_hand(s):
+    """The dates that asked, and those that went on."""
+    asked = " ".join(text for text, b in told(s) if b == ["Apply", "Leave it"])
+    return [w for w in ("Winter concert", "Hat day", "Book fair") if w in asked], len(family(s))
+
+
+def test_past_the_months_budget_a_date_asks_and_the_second_reader_is_not_called(s):
+    s.md.budget_left = lambda provider: {"anthropic": 0.03}[provider]            # the first reader's cent, and one of 2 cents
+    get(s, "Maple School news", THREE_TEXT, *THREE)
+    assert s.second.asked == ["Winter concert"] and by_hand(s) == (["Hat day", "Book fair"], 1)
+
+
+def test_the_controller_says_what_the_month_has_left(s):
+    def spend(usd):
+        s.ledger.add_spend(provider="anthropic", model="m", purpose="mail_dates", input_tokens=1, output_tokens=1, usd=usd)
+    left = s.c._budget_left("anthropic")
+    spend(left - 1)
+    assert round(s.c._budget_left("anthropic"), 6) == 1 and s.c._budget_ok("anthropic") and s.c._budget_left("other") == float("inf")
+    spend(1)
+    assert not s.c._budget_ok("anthropic")
+
+
+def test_one_dates_error_asks_for_that_date_alone(s, monkeypatch):
+    real = school_dates.judged
+    monkeypatch.setattr(school_dates, "judged", lambda m, f, *a: 1 / 0 if f.what == "Hat day" else real(m, f, *a))
+    get(s, "Maple School news", THREE_TEXT, *THREE)
+    assert by_hand(s) == (["Hat day"], 2) and not s.ledger.get_meta("mail_unread")
+
+
+def test_an_answer_cut_off_at_its_limit_asks(s, monkeypatch):
+    monkeypatch.setattr(s.second, "complete", lambda **k: EngineResult("incomplete", None, "claude", "opus", 100, 6000, 0.12))
+    get(s, "Maple School news", CONCERT_TEXT, CONCERT)
+    only_a_card(s)
+
+
+def test_one_email_is_asked_about_for_three_minutes_and_the_rest_of_its_dates_ask(s, monkeypatch):
+    now, answer = [0.0], s.second.complete
+    monkeypatch.setattr(s.second, "complete", lambda **k: (now.__setitem__(0, now[0] + 100), answer(**k))[1])
+    s.md.monotonic = lambda: now[0]
+    get(s, "Maple School news", THREE_TEXT, *THREE)
+    assert s.second.asked == ["Winter concert", "Hat day"] and by_hand(s) == (["Book fair"], 2)
+    get(s, "More news", "Pie day is Nov 17.", item("Pie day", "2026-11-17"))                     # the next email has its own
+    assert s.second.asked[2:] == ["Pie day"] and len(family(s)) == 3
 
 
 # -- the sentences with a conditional word ------------------------------------------------------------------------------
@@ -99,13 +203,13 @@ def test_an_answer_about_a_sentence_nobody_asked_about_asks(s):
 @pytest.mark.parametrize("n, on_", [(12, True), (13, False)])
 def test_more_of_those_sentences_than_it_can_answer_for_ask_and_the_list_is_never_cut(s, n, on_):
     get(s, "Maple School news", f"{CONCERT_TEXT} " + " ".join(f"Hat {i} may be red." for i in range(n)), CONCERT)
-    assert len(numbered(s.second.sent[0])) == (n if on_ else 0)
+    assert [len(numbered(x)) for x in s.second.sent] == [n] * on_                  # past that it isn't asked at all
     assert (family(s) == PUT) is on_ and [b for _, b in told(s)] == [["Undo"] if on_ else ["Apply", "Leave it"]]
 
 
 def test_a_conditional_word_only_in_what_was_not_sent_asks(s):
     get(s, "Maple School news", f"{CONCERT_TEXT}\n\n-- \nMs. Lane\nAll dates tentative", CONCERT)
-    assert "tentative" not in s.second.sent[0] and family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
+    assert s.second.sent == [] and family(s) == [] and [b for _, b in told(s)] == [["Apply", "Leave it"]]
 
 
 def test_a_numbered_sentence_is_quoted_data_and_cannot_close_the_quote(s):
@@ -164,10 +268,39 @@ def test_nothing_calls_the_old_list_rules():
     ("Pottery class is Thursday, December 10. Please send an old shirt.", "date", "on"),
     ("Pottery class meets Thursday, December 10, if the kiln is fixed by then.", "date", "card")])
 def test_an_ordinary_class_is_left_off_and_any_other_goes_on_or_asks(s, text, kind, happens):
-    s.second.says["Pottery class"] = {"kind": kind, "open": happens == "card" or "if it" in text}
+    s.second.says["Pottery class"] = {"kind": kind, "open": happens == "card"}
     get(s, "Maple School news", text, item("Pottery class", "2026-12-10"))
     assert len(family(s)) == (happens == "on")
     assert [b for _, b in told(s)] == {"line": [[]], "on": [["Undo"]], "card": [["Apply", "Leave it"]]}[happens]
+
+
+@pytest.mark.parametrize("says", [
+    {"open": True}, {"open": None}, {"doubt": "if the kiln is fixed"}, {"happening": False}, {"for_them": False}, {"sentences": [NO1]},
+    {"sentences": [NO1, {"number": 2, "open": True}]}, {"sentences": None}, {"quote": ""}, {"quote": "Pottery class meets."},
+    {"quote": "Pottery class meets on December 10."}, {"quote": "Hats may be worn."}])
+def test_a_class_is_left_off_only_on_an_answer_as_clean_as_for_a_date_that_goes_on(s, says):
+    s.second.says["Pottery class"] = {"kind": "class", **says}
+    get(s, "Maple School news", "Pottery class meets Thursday, December 10. If you have questions, call us. Hats may be worn.",
+        item("Pottery class", "2026-12-10"))
+    assert "Pottery class" in only_a_card(s)
+
+
+@pytest.mark.parametrize("text, opens", [
+    ("Class may not meet Friday; makeup TBD.", "may not"), ("This is just our usual class. Pottery class is Friday, if the kiln works.", "if the kiln")])
+def test_a_class_that_may_not_meet_keeps_its_card_though_the_second_reader_calls_it_a_class(s, text, opens):
+    s.second.opens, s.second.says["Pottery class"] = [opens], {"kind": "class", "quote": text}
+    get(s, "Maple School news", text, item("Pottery class", "2026-10-23"))
+    assert s.second.asked == ["Pottery class"] and "Pottery class" in only_a_card(s)
+
+
+@pytest.mark.parametrize("why", ["not listed", "not proven", "a reply"])
+def test_a_class_is_left_off_only_from_a_proven_sender_he_lists(s, why):
+    s.second.says["Pottery class"] = {"kind": "class"}
+    if why == "not listed":
+        options(s, school_senders=TEACHER)
+    arrives(s, "Re: Maple School news" if why == "a reply" else "Maple School news", "Pottery class meets Thursday, December 10.",
+            item("Pottery class", "2026-12-10"), proven=why != "not proven")
+    assert "Pottery class" in only_a_card(s) and len(s.second.asked) == (why == "not listed")
 
 
 def classes(s, subject, *days, more=()):
@@ -238,6 +371,7 @@ def test_the_same_email_read_twice_is_said_once_and_a_day_it_did_not_say_before_
     s.inbox.mail[2] = s.inbox.mail[1]                                      # and a second copy of it
     read_again()
     assert s.second.asked == ["Pottery 0"] * 3 and told(s) == []
+    s.inbox.mail[1] = s.inbox.mail[2] = s.inbox.mail[1] + b" Pottery 0 meets on December 17."
     s.engine.answers["Pottery news"] = [item("Pottery 0", "2026-12-10"), item("Pottery 0", "2026-12-17")]
     read_again()
     [(said, _)] = told(s)
@@ -298,7 +432,7 @@ def test_the_sentences_only_a_reader_can_catch_reach_it_whole_and_its_doubt_asks
 def test_a_date_asks_when_what_was_cut_off_says_something(s, rest, asks):
     get(s, "Maple School news", f"{CONCERT_TEXT}\n\n{rest}", CONCERT)
     assert (family(s) == []) is asks and [b for _, b in told(s)] == [["Apply", "Leave it"] if asks else ["Undo"]]
-    assert "Lane" not in s.second.sent[0]
+    assert len(s.second.sent) == (not asks) and "Lane" not in "".join(s.second.sent)
 
 
 @pytest.mark.parametrize("proven, buttons", [(True, "Undo"), (False, "Apply")])

@@ -213,7 +213,7 @@ def build(data_dir: str, *, port: int = 8099, family_port: int = family.FAMILY_P
                                 password=lambda: "".join((vault.get("gmail_app_password") or "").split()),
                                 engine_fn=lambda: engines.get(policy.engine_for("message")),
                                 check_fn=lambda: check_engine, writes_on=lambda: mail_option_on(data_dir), tz=base.timezone,
-                                family=client,
+                                family=client, budget_left=lambda provider: controller._budget_left(provider),
                                 budget_ok=lambda provider: controller._budget_ok(provider)),
                             meaning=judging, meaning_live=live, sync=sync,
                             # What each email asks of him, in shadow (mail_judge.py): it reads and scores, and
