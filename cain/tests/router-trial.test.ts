@@ -109,13 +109,46 @@ describe("an extra opinion, on trial", () => {
     await run;
     expect(states()).toEqual(["done", "done", "done", "done"]);
   });
-  test("what it cost counts in the per-review limit, and not in the cost shown", async () => {
-    const t = rig(async () => reply()), r = await t.run({}, { trial: { ...trialRun("GLM"), state: "done", findings: [], cost_usd: 1.49 } });
-    expect(r.seats.find((s) => s.seat === "gemini")).toMatchObject({ state: "blocked", error: { kind: "cap" } });
-    expect([...(t.runner as any).heldByCap(r).keys()]).toContain("gemini");
-    expect(r.cost_usd).toBe(0.01);
+  test("its money never stops a seat: two paid ones that failed are both asked again", async () => {
+    // $0.80 spent and the two retries, $0.446 at worst, fit in $1.30. With the trial's $0.50 neither would.
+    const asked: string[] = [], once = (seat: string, cost: number): SeatFn => async (i) => {
+      asked.push(seat);
+      if (asked.filter((s) => s === seat).length === 1) throw new SeatError("transient", "no", cost);
+      return yes(i);
+    };
+    const t = rig(async (i) => { i.hold(0.5); throw new SeatError("timeout", "no"); }, { reviewLimit: 1.3 }, { openai: yes, gemini: once("gemini", 0.4), claude: once("claude", 0.39) }, true), r = await t.run();
+    expect([r.trial!.cost_usd, Number(r.cost_usd.toFixed(6)), asked.length]).toEqual([0.5, 0.8, 2]);
+    expect([...(t.runner as any).heldByCap(r).keys()]).toEqual([]);
+    t.clock.at = "2026-12-27T15:05:00Z";
+    await t.runner.tick();
+    expect(asked.sort()).toEqual(["claude", "claude", "gemini", "gemini"]);
+    expect(t.get().seats.map((s) => s.state)).toEqual(["done", "done", "done"]);
+  });
+  test("no paid request goes unless the trial is on file first, and the ledger is back where it was", async () => {
+    for (const fault of ["read", "write"]) {
+      const t = rig(async (i) => {
+        const file = join(t.cfg.queueDir, "r-1.json"), text = readFileSync(file, "utf8"), own = (t.runner as any).trials.get("r-1");
+        if (fault === "read") writeFileSync(file, ""); else own.toJSON = () => { throw new Error("the disk is full"); };
+        try { i.hold(MOST); } finally { delete own.toJSON; writeFileSync(file, text); }
+        t.calls.push(i);
+        return reply();
+      }, {}, undefined, true);
+      const before = { usd: 1, runs: 2, findings: 3, useful: 0, searches: 0 };
+      writeFileSync(t.cfg.spendFile, JSON.stringify({ "2026-12": { router: before } }));
+      const r = await t.run();
+      expect([t.calls.length, t.spend().router]).toEqual([0, before]);
+      expect(r).toMatchObject({ status: "done", trial: { cost_usd: 0, error: { kind: "refused" } } });
+    }
+  });
+  test("a second paid request is refused, and what the first set aside stays", async () => {
+    const t = rig(async (i) => { i.hold(MOST); i.hold(MOST); return reply(); }, {}, undefined, true);
+    expect((await t.run()).trial).toMatchObject({ state: "failed", cost_usd: MOST });
+    expect(t.spend().router).toMatchObject({ usd: MOST, runs: 1 });
   });
   test("it is booked in the month and day its money was set aside in", async () => {
+    const u = rig(async (i) => { u.clock.at = "2027-01-02T15:00:00Z"; i.hold(MOST); return reply(); }, {}, undefined, true);
+    await u.run();
+    expect(["2026-12", "2027-01"].map((m) => u.runner.ledger()[m]?.router?.usd)).toEqual([undefined, 0.02]);
     const t = rig(async () => { t.clock.at = "2027-01-02T15:00:00Z"; return reply(); });
     await t.run();
     expect(t.spend().router).toMatchObject({ usd: 0.02, runs: 1, findings: 1 });

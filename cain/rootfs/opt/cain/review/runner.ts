@@ -876,7 +876,7 @@ export class Runner {
       const held = new Map<string, string>(), out = this.outFor(r), { by } = this.picks(r, out);
       for (const s of r.seats) {
         if (s.state === "done" || this.unavailable(s.seat)) continue;
-        const c = this.capCheck(s.seat, out, this.spent(r), false, maxOutFor(this.cfg, s.seat), by.get(s));
+        const c = this.capCheck(s.seat, out, r.cost_usd, false, maxOutFor(this.cfg, s.seat), by.get(s));
         if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
       }
       return held;
@@ -893,7 +893,7 @@ export class Runner {
     const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
     const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
-    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, this.spent(r), false, maxOut, use))
+    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use))
       ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
@@ -956,23 +956,23 @@ export class Runner {
   }
 
   private trials =new Map<string, TrialRun>();    // the trial calls out now, by review
-  // What the per-review limit counts. The cost a review shows is the seats' alone.
-  private spent(r: Review): number { return r.cost_usd + (r.trial?.cost_usd ?? 0); }
   // The trial seat (Cain 0.35.35): one more reader beside a first review of public code, asked once. It is kept in
   // r.trial, apart from the seats, so no verdict, count, wait, stand-in or fix-only round reads it. Whatever happens
   // here is logged and never thrown, and the review waits for it only the grace. It goes only beside a Gemini call
-  // that can be made, and is skipped when the round is short of money (hold).
+  // that can be made, and is skipped when the round is short of money (hold). It gives way: no seat's check counts it.
   private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
     const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
     if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
     const out = this.outFor(r), gemini = due.find((d) => d.seat === "gemini"), its = gemini && this.picks(r, out).by.get(gemini);
-    if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, this.spent(r), false, undefined, its)) return;
+    if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, r.cost_usd, false, undefined, its)) return;
     let timer: ReturnType<typeof setTimeout> | undefined, held = 0, at = { month: this.month(), day: this.day() };
     const use = trialFor(r.id), t = trialRun(use.name), ctl = new AbortController(), s = this.cfg.trialS ?? TRIAL_S;
     const settle = (usd: number, findings: number) => { this.addSpend("router", usd - held, findings, 0, 0, at); t.cost_usd = usd; };
     // The route calls this just before its one paid request, with its worst case. A throw stops it.
     const hold = (most: number) => {
-      const now = loadReview(this.cfg.queueDir, r.id) ?? r;   // as it stands by now
+      if (held) throw new SeatError("transient", "only one paid request is made");   // a kind that gives nothing back
+      const now = loadReview(this.cfg.queueDir, r.id);   // as it stands by now
+      if (!now) throw new SeatError("refused", "the review couldn't be read, so nothing was sent");
       if (ctl.signal.aborted || this.isStopped() || this.sendGate(now)) throw new SeatError("refused", "stopped before anything was sent");
       const own = this.outFor(now), open = now.seats.filter((d) => ["queued", "running"].includes(d.state) && !this.unavailable(d.seat));
       const { by } = this.picks(now, own), worst = (seat: SeatName, use: Rated = pick(seat, own)) => estimate(seat, use.model, own, maxOutFor(this.cfg, seat), this.day(), use);
@@ -980,9 +980,15 @@ export class Runner {
       const out = open.map((d) => worst(d.seat, by.get(d)));
       const room = this.cfg.reviewLimit - now.cost_usd - out.reduce((n, usd) => n + usd, 0) - Math.max(worst("gemini"), worst("perplexity"), worst("claude"), ...out);
       if (most > room) throw new SeatError("cap", "skipped: the round is short of money");
+      at = { month: this.month(), day: this.day() };
       if ((this.ledger()[at.month]?.router?.usd ?? 0) + most > cap) throw new SeatError("cap", `the monthly cap of $${cap} is reached`);
       t.cost_usd = held = this.addSpend("router", most, 0, 0, 1, at);
-      this.keepTrial(r.id, t);   // on file before it goes: a restart never asks twice
+      // On file before it goes, or it doesn't go: a restart never asks twice.
+      try { saveReview(this.cfg.queueDir, Object.assign(now, { trial: t })); } catch {
+        this.addSpend("router", -held, 0, 0, -1, at);
+        t.cost_usd = held = 0;
+        throw new SeatError("refused", "the review couldn't be saved, so nothing was sent");
+      }
     };
     try {
       Object.assign(t, { model: use.model, effort: use.effort, started_at: this.now().toISOString() });

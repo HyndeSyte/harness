@@ -613,8 +613,9 @@ GLM, Grok, Nemotron or DeepSeek, in turn by the review's id.
 - **It holds nothing up.** It reads beside the others, and a finished review waits for it 20 seconds at most. What comes
   later goes into `trial.md` beside the review's file. A restart ends it.
 - **Its own money.** `openrouter_monthly_usd` (5), never above `gemini_monthly_usd`. A call's worst case is set aside
-  first. It is asked once, and given up after 4 minutes. It counts in `review_limit_usd`, not in the cost a
-  review shows, and is skipped unless that still holds the others' worst cases and one more call.
+  first. It is asked once, and given up after 4 minutes. It is skipped unless `review_limit_usd` still
+  holds the others' worst cases and one more call. It isn't in the cost a review shows and never counts against the
+  other reviewers, so a review can pass that limit by this one call at most.
 
 ### Which model reads what (since 0.35.33)
 
