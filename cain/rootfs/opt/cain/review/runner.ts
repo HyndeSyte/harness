@@ -250,13 +250,16 @@ export class Runner {
       outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
     return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
   }
-  // A switch away from a seat's model, or from the seat: counted by why, on the review and in the month's spend file.
+  // A switch away from a seat's model, or from the seat: counted by why, on the review and in the month's spend file. A
+  // count that can't be kept never stops what comes after it.
   private switched(r: Review, seat: SeatName, why: string): void {
     const add = (o: Record<string, number>, k: string) => { o[k] = (o[k] ?? 0) + 1; };
     add(r.switches ??= {}, `${seat}: ${why}`);
-    const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
-    add(row.switches ??= {}, why);
-    writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+    try {
+      const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+      add(row.switches ??= {}, why);
+      writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+    } catch (e) { this.log(`a switch of ${LABEL[seat]} wasn't counted in the spend file: ${(e as Error).message}`); }
   }
   // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
   capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
@@ -876,7 +879,7 @@ export class Runner {
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
     // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
     if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
-    this.out.set(s, s.seat === "openai" ? 0 : estimate(s.seat, use.model, out, maxOut, this.day(), use));
+    const send = asUse(use);
     s.started_at = this.now().toISOString();
     s.attempts++;
     s.model = use.model; s.effort = use.effort; s.picked = use.reason; s.route = ROUTES[s.seat].route;   // kept on a failure too; an answer names the one that answered
@@ -892,9 +895,10 @@ export class Runner {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
+    // Set aside only now, with the queue file written: from here the finally below always gives it back.
+    this.out.set(s, s.seat === "openai" ? 0 : estimate(s.seat, use.model, out, maxOut, this.day(), use));
     try {
-      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day(),
-        use: asUse(use) }), deadline]);
+      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day(), use: send }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // Round 2: the round was blocked while this call was out (another send's gate): its spend counts, its answer
       // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are

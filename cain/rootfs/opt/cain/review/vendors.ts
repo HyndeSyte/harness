@@ -10,12 +10,13 @@ import { idOk, onList, readList, type List } from "./picker.ts";
 import type { Fetch } from "./seats/common.ts";
 import { bunExec, type Exec } from "./seats/openai.ts";
 
-export type Lister = () => Promise<string[]>;
+export type Lister = (now: Date) => Promise<string[]>;
+type Line = { key: string; line: string };
 export type ModelsState = {
-  format: 1; told: string[]; notes: { at: string; text: string }[];
+  format: 1; told: string[]; owed?: Line[]; notes: { at: string; text: string }[];
   vendors: Partial<Record<SeatName, { ids?: string[]; ok_at?: string; ok_day?: string; tried_at: string; error?: string }>>;
 };
-const LIST_MS = 30_000, RETRY_MS = 3_600_000, AHEAD_DAYS = 14, OLD_DAYS = 8, MAX_PAGES = 5;
+const LIST_MS = 30_000, RETRY_MS = 3_600_000, AHEAD_DAYS = 14, OLD_DAYS = 8, MAX_PAGES = 5, LINES = 30;
 
 async function get(fetcher: Fetch, url: string, headers: Record<string, string>): Promise<any> {
   let r: Response;
@@ -25,37 +26,43 @@ async function get(fetcher: Fetch, url: string, headers: Record<string, string>)
   try { return await r.json(); } catch { throw new Error("not JSON"); }
 }
 // Every page, or an error: half a list would read as models gone.
-async function pages(one: (after: string) => Promise<{ ids: unknown[]; next?: unknown }>): Promise<string[]> {
-  const ids: unknown[] = [];
+async function pages(one: (after: string) => Promise<{ ids: string[]; next?: unknown }>): Promise<string[]> {
+  const ids: string[] = [];
   let after = "";
   for (let i = 0; i < MAX_PAGES; i++) {
     const p = await one(after);
     ids.push(...p.ids);
-    if (!p.next) return ids.map(String);
-    after = String(p.next);
+    if (p.next === undefined || p.next === "") return ids;
+    if (typeof p.next !== "string") throw new Error("another page, and no way to ask for it");
+    after = p.next;
   }
   throw new Error("more pages than expected");
 }
-const rows = (v: unknown): any[] => { if (!Array.isArray(v)) throw new Error("not a list of models"); return v; };
+// Every row must name its model: one that doesn't is an error too, not a row to skip.
+const rows = (v: unknown, key: string): any[] => {
+  if (!Array.isArray(v)) throw new Error("not a list of models");
+  if (!v.every((m) => typeof m?.[key] === "string" && m[key])) throw new Error("a model with no name on the list");
+  return v;
+};
 
 // platform.claude.com/docs/en/api/models/list, ai.google.dev/api/models and docs.perplexity.ai/api-reference/models-get,
 // read 2026-12-27. Perplexity's page asks for no key, but without one it answered 401 that day.
 export const claudeLister = (key: string, fetcher: Fetch = fetch): Lister => () => pages(async (after) => {
   const j = await get(fetcher, `https://api.anthropic.com/v1/models?limit=1000${after ? `&after_id=${encodeURIComponent(after)}` : ""}`,
     { "x-api-key": key, "anthropic-version": "2023-06-01" });
-  return { ids: rows(j?.data).map((m) => m?.id), next: j.has_more ? j.last_id : undefined };
+  return { ids: rows(j?.data, "id").map((m) => m.id), next: j.has_more ? j.last_id || null : undefined };
 });
 export const geminiLister = (key: string, fetcher: Fetch = fetch): Lister => () => pages(async (after) => {
   const j = await get(fetcher, `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000${after ? `&pageToken=${encodeURIComponent(after)}` : ""}`,
     { "x-goog-api-key": key });
-  return { ids: rows(j?.models).filter((m) => m?.supportedGenerationMethods?.includes?.("generateContent"))
-    .map((m) => String(m?.name).replace(/^models\//, "")), next: j.nextPageToken };
+  return { ids: rows(j?.models, "name").filter((m) => m.supportedGenerationMethods?.includes?.("generateContent"))
+    .map((m) => m.name.replace(/^models\//, "")), next: j.nextPageToken };
 });
 export const perplexityLister = (key: string, fetcher: Fetch = fetch): Lister => async () =>
-  rows((await get(fetcher, "https://api.perplexity.ai/v1/models", { authorization: `Bearer ${key}` }))?.data).map((m) => String(m?.id));
+  rows((await get(fetcher, "https://api.perplexity.ai/v1/models", { authorization: `Bearer ${key}` }))?.data, "id").map((m) => m.id);
 // Codex 0.167.0: `codex debug models` prints what the ChatGPT plan may use. When it can't reach OpenAI it prints an older
 // list and no error, so its cache file must say it was fetched within the day (cli and models-manager at that tag).
-export const codexLister = (home: string, exec: Exec = bunExec, bin = "codex"): Lister => async () => {
+export const codexLister = (home: string, exec: Exec = bunExec, bin = "codex"): Lister => async (now) => {
   const tmp = mkdtempSync(join(tmpdir(), "codex-models-"));
   try {
     const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: home, HOME: tmp, LANG: "C.UTF-8" };
@@ -64,8 +71,8 @@ export const codexLister = (home: string, exec: Exec = bunExec, bin = "codex"): 
     let j: any, at = 0;
     try { j = JSON.parse(r.stdout); } catch { throw new Error("not JSON"); }
     try { at = Date.parse(JSON.parse(readFileSync(join(home, "models_cache.json"), "utf8")).fetched_at); } catch { /* none */ }
-    if (!(Date.now() - at < 86_400_000)) throw new Error("it gave a list it hadn't fetched today");
-    return rows(j?.models).filter((m) => m?.visibility === "list").map((m) => String(m.slug));
+    if (!(now.getTime() - at < 86_400_000)) throw new Error("it gave a list it hadn't fetched today");
+    return rows(j?.models, "slug").filter((m) => m.visibility === "list").map((m) => m.slug);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 };
 
@@ -95,17 +102,17 @@ export async function checkLists(o: CheckOptions): Promise<boolean> {
   const due = SEATS.filter((s) => o.listers[s] && st.vendors[s]?.ok_day !== today
     && !(o.now.getTime() - Date.parse(st.vendors[s]?.tried_at ?? "") < RETRY_MS));
   if (!due.length) return false;
-  const list = readModels(o.listFile), lines: string[] = [];
+  let owed: Line[] = Array.isArray(st.owed) ? st.owed : [];         // found before, not said yet
+  const list = readModels(o.listFile);
   // Said once; when it turns round (a model back on the list) the other may be said again.
   const tell = (key: string, line: string, undo?: string) => {
-    if (undo) st.told = st.told.filter((k) => k !== undo);
-    if (st.told.includes(key)) return;
-    st.told.push(key); lines.push(line);
+    if (undo) { st.told = st.told.filter((k) => k !== undo); owed = owed.filter((l) => l.key !== undo); }
+    if (!st.told.includes(key) && !owed.some((l) => l.key === key)) owed.push({ key, line });
   };
   await Promise.all(due.map(async (s) => {
     const had = st.vendors[s];
     try {
-      const ids = [...new Set((await o.listers[s]!()).filter((x) => idOk(s, x)))].sort();
+      const ids = [...new Set((await o.listers[s]!(o.now)).filter((x) => idOk(s, x)))].sort();
       if (!ids.length) throw new Error("no model of its own on the list");
       st.vendors[s] = { ids, ok_at: at, ok_day: today, tried_at: at };
       const mine = (list?.entries ?? []).filter((e) => e.vendor === s && e.id && (e.status === "use" || e.status === "trial")).map((e) => e.id!);
@@ -123,11 +130,18 @@ export async function checkLists(o: CheckOptions): Promise<boolean> {
   if (list && Date.parse(today) - Date.parse(list.read_on) > OLD_DAYS * 86_400_000)
     tell(`old:${list.read_on}`, `the list was last read against its sources on ${list.read_on}; it still works`);
   for (const p of list?.problems ?? []) tell(`bad:${p}`, `state/models.json, ${p}, so that was left out`);
-  st.told = st.told.slice(-500);
-  const text = lines.length ? `The daily check of the review models: ${lines.slice(0, 30).join("; ")}${lines.length > 30 ? `; and ${lines.length - 30} more` : ""}. `
-    + "A note for you: bring state/models.json up to date where it matters. Nothing to tell him." : "";
-  if (text) st.notes = [...st.notes, { at, text }].slice(-20);
-  o.save(o.stateFile, JSON.stringify(st, null, 1));            // before the note, so a note is never said twice
-  if (text) o.relay(text);
+  // Kept as owed first. A line counts as told only once the note that holds it has gone: one that didn't go, or didn't fit,
+  // goes with the next check. A stop between the two can say a note twice, never lose it.
+  const keep = () => o.save(o.stateFile, JSON.stringify({ ...st, told: st.told.slice(-500), owed }, null, 1));
+  owed = owed.slice(0, 500);
+  keep();
+  if (!owed.length) return true;
+  const now = owed.slice(0, LINES), more = owed.length - now.length;
+  const text = `The daily check of the review models: ${now.map((l) => l.line).join("; ")}${more ? `; and ${more} more with the next check` : ""}. `
+    + "A note for you: bring state/models.json up to date where it matters. Nothing to tell him.";
+  o.relay(text);
+  st.told.push(...now.map((l) => l.key)); owed = owed.slice(LINES);
+  st.notes = [...st.notes, { at, text }].slice(-20);
+  keep();
   return true;
 }

@@ -64,23 +64,58 @@ describe("the daily check", () => {
     for (const d of ["05", "06"]) await t.check(`2027-01-${d}T15:00:00Z`, { claude });
     expect(t.said).toHaveLength(3); expect(t.said[2]).toContain("last read against its sources on 2026-12-27");
   });
+  test("more than 30 lines: the rest go with the next check; a note that couldn't be sent goes again, whole", async () => {
+    const t = setup(file([])), ids = Array.from({ length: 40 }, (_, i) => `claude-n${i}`), claude = async () => ["claude-one", ...ids];
+    await t.check("2026-12-01T15:00:00Z", { claude: async () => ["claude-one"] });
+    const down = checkLists({ listFile: t.listFile, stateFile: t.stateFile, listers: { claude }, now: at("2026-12-02T15:00:00Z"), tz: "America/New_York",
+      save: (f, x) => writeFileSync(f, x), relay: () => { throw new Error("no way to Cain"); }, log: () => {} });
+    await expect(down).rejects.toThrow("no way");
+    expect(readState(t.stateFile)).toMatchObject({ told: [], notes: [] }); expect(readState(t.stateFile).owed).toHaveLength(40);
+    for (const d of ["03", "04", "05"]) await t.check(`2026-12-${d}T15:00:00Z`, { claude });
+    const count = (x: string) => x.split("new at Claude").length - 1;
+    expect(t.said.map(count)).toEqual([30, 10]); expect(t.said[0]).toContain("10 more with the next check");
+    for (const id of ids) expect(t.said.join(" ").match(new RegExp(`${id}\\b`, "g"))).toHaveLength(1);
+    expect(readState(t.stateFile)).toMatchObject({ owed: [] }); expect(readState(t.stateFile).told).toHaveLength(40);
+  });
+  test("a line found again before it was said is owed once; a lister is given the check's own clock", async () => {
+    const t = setup(file(["x"])), clocks: string[] = [];
+    for (const d of ["02", "03"]) await expect(checkLists({ listFile: t.listFile, stateFile: t.stateFile, now: at(`2026-12-${d}T15:00:00Z`), tz: "America/New_York",
+      listers: { claude: async (now) => { clocks.push(now.toISOString().slice(0, 10)); return ["claude-one"]; } },
+      save: (f, x) => writeFileSync(f, x), relay: () => { throw new Error("no way to Cain"); }, log: () => {} })).rejects.toThrow("no way");
+    const keys = readState(t.stateFile).owed!.map((l) => l.key);
+    expect(keys.length).toBeGreaterThan(0); expect(new Set(keys).size).toBe(keys.length); expect(clocks).toEqual(["2026-12-02", "2026-12-03"]);
+  });
+  test("a line that turned round before it was said isn't said", async () => {
+    const t = setup(file([]));
+    await t.check("2026-12-01T15:00:00Z", { claude: async () => ["claude-one"] });
+    writeFileSync(t.stateFile, JSON.stringify({ ...readState(t.stateFile), owed: [{ key: "gone:claude-two", line: "claude-two is gone" }] }));
+    await t.check("2026-12-02T15:00:00Z", { claude: async () => ["claude-one", "claude-two"] });
+    expect(t.said).toHaveLength(1); expect(t.said[0]).toContain("new at Claude: claude-two"); expect(t.said[0]).not.toContain("is gone");
+  });
   test("every page is read, and never half a list; the key stays out of errors", async () => {
     const page = (n: number) => async (u: string) => Response.json(u.includes(`p${n}`) ? { data: [{ id: "claude-two" }] } : { data: [{ id: "claude-one" }], has_more: true, last_id: "p1" });
-    expect(await claudeLister("k", page(1))()).toEqual(["claude-one", "claude-two"]);
-    await expect(claudeLister("k", page(2))()).rejects.toThrow("more pages");
-    await expect(claudeLister("a-made-up-key", async () => { throw new Error("a-made-up-key"); })()).rejects.toThrow("no answer");
-    await expect(claudeLister("k", async () => Response.json({ error: 1 }))()).rejects.toThrow("not a list");
-    expect(await geminiLister("k", async () => Response.json({ models: [{ name: "models/gemini-x", supportedGenerationMethods: ["generateContent"] }, { name: "models/gemini-embed", supportedGenerationMethods: ["embedContent"] }] }))()).toEqual(["gemini-x"]);
+    expect(await claudeLister("k", page(1))(new Date())).toEqual(["claude-one", "claude-two"]);
+    await expect(claudeLister("k", page(2))(new Date())).rejects.toThrow("more pages");
+    // More to come and no cursor, or a row that names no model: an error, never a whole list.
+    const NOW = new Date();
+    for (const last_id of [undefined, null, "", 7]) await expect(claudeLister("k", async () => Response.json({ data: [{ id: "claude-one" }], has_more: true, last_id }))(NOW)).rejects.toThrow("no way to ask");
+    await expect(geminiLister("k", async () => Response.json({ models: [], nextPageToken: 7 }))(NOW)).rejects.toThrow("no way to ask");
+    for (const bad of [{}, null, "claude-two", { id: 5 }, { id: "" }]) for (const f of [claudeLister, perplexityLister])
+      await expect(f("k", async () => Response.json({ data: [{ id: "claude-one" }, bad] }))(NOW)).rejects.toThrow("no name");
+    await expect(geminiLister("k", async () => Response.json({ models: [{ supportedGenerationMethods: ["generateContent"] }] }))(NOW)).rejects.toThrow("no name");
+    await expect(claudeLister("a-made-up-key", async () => { throw new Error("a-made-up-key"); })(new Date())).rejects.toThrow("no answer");
+    await expect(claudeLister("k", async () => Response.json({ error: 1 }))(new Date())).rejects.toThrow("not a list");
+    expect(await geminiLister("k", async () => Response.json({ models: [{ name: "models/gemini-x", supportedGenerationMethods: ["generateContent"] }, { name: "models/gemini-embed", supportedGenerationMethods: ["embedContent"] }] }))(new Date())).toEqual(["gemini-x"]);
     let auth = "";
-    expect(await perplexityLister("k", async (_, i) => { auth = (i.headers as any).authorization; return Response.json({ data: [{ id: "perplexity/x" }] }); })()).toEqual(["perplexity/x"]);
+    expect(await perplexityLister("k", async (_, i) => { auth = (i.headers as any).authorization; return Response.json({ data: [{ id: "perplexity/x" }] }); })(new Date())).toEqual(["perplexity/x"]);
     expect(auth).toBe("Bearer k");
   });
   test("Codex's list counts only when it was fetched within the day, without its hidden models", async () => {
-    const home = tmp(), exec = async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ models: [{ slug: "gpt-x", visibility: "list" }, { slug: "gpt-y", visibility: "hide" }] }) });
-    await expect(codexLister(home, exec as any)()).rejects.toThrow("hadn't fetched");
-    const fetched = (ms: number) => writeFileSync(join(home, "models_cache.json"), JSON.stringify({ fetched_at: new Date(Date.now() - ms).toISOString() }));
-    fetched(2 * 86_400_000); await expect(codexLister(home, exec as any)()).rejects.toThrow("hadn't fetched");
-    fetched(1000); expect(await codexLister(home, exec as any)()).toEqual(["gpt-x"]);
+    const now = new Date("2026-12-01T15:00:00Z"), home = tmp(), exec = async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ models: [{ slug: "gpt-x", visibility: "list" }, { slug: "gpt-y", visibility: "hide" }] }) });
+    await expect(codexLister(home, exec as any)(now)).rejects.toThrow("hadn't fetched");
+    const fetched = (ms: number) => writeFileSync(join(home, "models_cache.json"), JSON.stringify({ fetched_at: new Date(now.getTime() - ms).toISOString() }));
+    fetched(2 * 86_400_000); await expect(codexLister(home, exec as any)(now)).rejects.toThrow("hadn't fetched");
+    fetched(1000); expect(await codexLister(home, exec as any)(now)).toEqual(["gpt-x"]);
   });
 });
 
@@ -131,7 +166,7 @@ describe("the runner", () => {
     // At the price of a model the code has none for, 16,000 tokens out are $0.80; the table's are $0.32.
     const table = MODELS.claude.first.model;
     expect((await run(says, [...CLAUDES, entry(table, { status: "trial" })], { reviewLimit: 0.5 })).claude).toMatchObject({ model: table, state: "done" });
-    expect((await run(says, [entry("claude-haiku-99", { prices: [{ in: 0.1, out: 0.5 }] })], { reviewLimit: 0.1 })).claude).toMatchObject({ model: "claude-haiku-99", state: "done" });
+    expect((await run(says, [entry(MODELS.claude.selftest.model, { prices: [{ in: 0.1, out: 0.5 }] })], { reviewLimit: 0.1 })).claude).toMatchObject({ model: MODELS.claude.selftest.model, state: "done" });
   });
   test("a model only a limit stops is held by that limit; one that is gone is never sent, and the seat says so", async () => {
     const t = await run(says, [entry("claude-one")], { reviewLimit: 0.5 });
@@ -152,6 +187,34 @@ describe("the runner", () => {
       const t = await round({ gemini: slow, claude: slow }, { consequential: true, seats: ["gemini", "claude"] }, [], { reviewLimit }, { claude: [MODELS.claude.consequential.model] });
       expect(max).toBe(most); expect(t.filed.status).toBe("done"); expect(t.filed.seats.every((s: any) => s.state === "done")).toBe(true);
     }
+  });
+  test("a queue file that can't be written sets nothing aside: the next try isn't held by a call that never went", async () => {
+    let bad = true, calls = 0;
+    const t = await round({ claude: async (i) => { calls++; return says(i); } }, { seats: ["claude"] }, [], { reviewLimit: 0.5 }, { claude: [MODELS.claude.first.model] }, 0);
+    const cfg = (t.runner as any).cfg as RunnerConfig, dir = cfg.queueDir, blocked = join(tmp(), "a-file");
+    writeFileSync(blocked, "");
+    Object.defineProperty(cfg, "queueDir", { get: () => (bad ? join(blocked, "q") : dir) });
+    const r = loadReview(dir, "r-1")!;
+    await expect(t.runner.runSeat(r, r.seats[0])).rejects.toThrow();
+    expect(calls).toBe(0); expect((t.runner as any).aside("claude")).toEqual({ seat: 0, all: 0 });
+    bad = false;                                                 // loaded again, as the next pass does; two of these don't fit in $0.50
+    await t.runner.tick();
+    expect(calls).toBe(1); expect(loadReview(dir, "r-1")!.seats[0].state).toBe("done");
+  });
+  test("a switch that can't be counted in the spend file doesn't stop the next try", async () => {
+    const dir = tmp(), real = Runner.prototype as any, was = real.ledger;
+    let broken = false;
+    real.ledger = function () { const l = was.call(this); if (broken) { broken = false; Object.defineProperty(l, this.month(), { get() { throw new Error(dir); } }); } return l; };
+    const sw = real.switched;
+    real.switched = function (...a: any[]) { broken = true; return sw.apply(this, a); };
+    try {
+      const t = await run(async (i) => (i.use?.model === "claude-one" ? no(i) : says(i)));
+      expect(t.claude).toMatchObject({ state: "done", model: "claude-two", attempts: 2 });
+      expect(t.claude.error).toBeUndefined(); expect(t.filed.switches).toEqual({ "claude: refused": 1 }); expect(t.spend.claude!.switches).toBeUndefined();
+      // The failed try is still written up as one: queued, with its wait and why.
+      const one = (await round({ claude: no }, { seats: ["claude"] }, undefined, {}, {}, 1)).done.seats[0]!;
+      expect(one).toMatchObject({ state: "queued", attempts: 1, error: { kind: "refused" } }); expect(one.next_at! > "2026-12-27T15:00:00Z").toBe(true);
+    } finally { real.ledger = was; real.switched = sw; }
   });
   test("each vendor failing in turn: a costly-to-undo review keeps two outside families or says out loud that it can't", async () => {
     for (const seat of ["openai", "gemini", "perplexity", "claude"] as const) for (const how of ["fails", "has no model left"]) {
