@@ -65,6 +65,7 @@ export interface CalendarDeps {
   log: (line: string) => void;
   alarm: (cause: string) => void;                  // LATE, REMOVED, UNSURE or UNREAD: one message while it lasts, two if a removal's follows another
   clearAlarm: () => void;
+  took?: (days: DaysAhead) => void;                // each set of days taken, for the reminders (reminders.ts)
   later?: (run: () => void, ms: number) => () => void;   // the retry's timer; gives what cancels it (tests hand in their own)
 }
 const timer = (run: () => void, ms: number) => { const t = setTimeout(run, ms); t.unref(); return () => clearTimeout(t); };
@@ -117,6 +118,7 @@ export class SiteCalendar {
     if (this.days && days.made < this.days.made && Date.parse(this.days.made) <= this.d.now() + AHEAD_MS) return no(409, "made: older than the days held");
     this.days = days;
     void this.send();
+    this.d.took?.(days);
     return { status: 200, body: JSON.stringify({ status: "ok" }) };
   }
 

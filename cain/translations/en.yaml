@@ -1,0 +1,6 @@
+configuration:
+  site_reminders:
+    name: Reminders on your phone (site_reminders)
+    description: >-
+      off, or dry: Cain's App counts the reminders it would send, and sends none. In a dry run the minutes they are due
+      go to your site at Cloudflare, with no names or places. Turning them on comes later.
