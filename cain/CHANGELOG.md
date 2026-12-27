@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.34
+
+- **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
+
 ## 0.35.33
 
 - **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
