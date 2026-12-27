@@ -52,12 +52,12 @@ async function setup() {
     if (new URL(String(url)).pathname !== "/calendar") return Response.json([], { headers: { "x-surface-reads": "3,4,5,6,7" } });
     expect([init.method, init.redirect, init.headers["x-surface-publisher"]]).toEqual(["PUT", "manual", "fake-publisher"]);
     if (w.refuse) throw Object.assign(new TypeError("Unable to connect"), { code: w.refuse });
-    const parcel = await readUpload(JSON.parse(init.body), list, w.clock ?? t.now, "signature");
+    const parcel = await readUpload(CALENDAR, JSON.parse(init.body), list, w.clock ?? t.now, "signature");
     if ("error" in parcel) return Response.json(parcel, { status: parcel.status });
     w.puts.push(parcel);
     if (w.gate) await w.gate;
     if (w.down) return w.bare ? new Response("<html>an error page</html>", { status: w.down, headers: { "content-type": "text/html" } }) : Response.json({ error: "x" }, { status: w.down });
-    const r = (await (await calendarFetch(state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
+    const r = (await (await parcelFetch(CALENDAR, state, new Request("https://store/calendar", { method: "POST", body: JSON.stringify(parcel) }))).json()) as { result: string; n: number; at: string };
     if (r.result === "stored") w.held = parcel;
     if (w.mute) throw new Error("no answer");
     return r.result === "stored" ? Response.json({ stored: parcel.n }) : Response.json({ error: "not newer than the calendar held", n: r.n, at: r.at }, { status: 409 });
