@@ -250,11 +250,12 @@ export class LinkStep {
   known: Known;
   heard: Heard | null = null; // what the site last said, in this run
   last: Moments | null = null; // the list made last
-  tries = 0; // lists made since the site last answered, or that couldn't be
+  tries = 0; // lists that went since the site last answered
   kept = false; // the disk has the word that is known. False: it can't be read or written, a health item
   state: State;
   since: number; // when the switch was changed, or this run began
   private word: string | null | undefined; // what the disk has; undefined: to be read, at the start and after a write that failed (it may have landed)
+  private loose = false; // that write may be there and still be lost with the power: only one that goes well settles it
   private starts: Map<Told, Known> | null; // until the first read: what is known by now, for each word it may find
   private disk: WordDisk;
   constructor(disk: WordDisk, state: State, steady: number) {
@@ -281,7 +282,7 @@ export class LinkStep {
     this.known = f(this.known);
     this.starts?.forEach((k, w, all) => all.set(w, f(k)));
   }
-  // The switch as it is now. True: it was changed.
+  // The switch as it is now, every tick: a file that can be read again is then read and written with no list. True: it was changed.
   turn(state: State, steady: number): boolean {
     this.look();
     if (state === this.state) return false;
@@ -294,8 +295,8 @@ export class LinkStep {
     this.look();
     const heard = this.heard && { ...this.heard }; // makeList moves its number: only a list that goes counts
     const list = makeList(this.state, due, heard, steady, this.last, this.tries);
-    this.tries++;
     if (!this.save(onSend(this.known, list)) && list.state !== "off") return null;
+    this.tries++;
     this.learn((k) => onSend(k, list));
     Object.assign(this, { heard, last: list });
     this.made.set(list, ++this.no);
@@ -304,6 +305,7 @@ export class LinkStep {
   // False: another list has gone since, and nothing of this answer counts.
   answered(list: Moments, a: Answer, steady: number): boolean {
     if (this.made.get(list) !== this.no) return false;
+    this.look();
     this.learn((k) => onAnswer(k, list, a));
     this.save(this.known);
     this.heard = { ...a, read: steady };
@@ -314,12 +316,14 @@ export class LinkStep {
   says = () => switchSays(this.state, this.known);
   private save(known: Known): boolean {
     if (this.word === undefined) return (this.kept = false);
-    const word = toWrite(known, this.word);
+    const word = this.loose ? known.word : toWrite(known, this.word);
     try {
       if (word !== null) this.disk.write(word);
       this.word = word ?? this.word;
+      this.loose = false;
     } catch {
       this.word = undefined;
+      this.loose = true;
     }
     return (this.kept = this.word !== undefined);
   }
