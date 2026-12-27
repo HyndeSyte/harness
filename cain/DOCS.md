@@ -30,7 +30,7 @@ the oldest first whenever the inbox passes 200 MB.
 Only one place may run the bot at a time. Stop any other session using the same
 token first, or both will answer.
 
-## What Cain keeps, and for how long (since 0.35.36)
+## What Cain keeps, and for how long (since 0.35.37)
 
 The App's log carries ids, kinds, counts and times, never a calendar event's title, a place, a
 person's name or the words of a message. The Discord plugin's own error lines are logged by their
@@ -627,6 +627,16 @@ stands in only if Gemini is down too. A decision that is costly to undo still ne
 round. A brief that names its reviewers keeps them. OpenAI's model isn't set here, only its
 effort. Each review's record says which model and effort every
 reviewer it called was set to, a failed one too.
+
+**The picker (since 0.35.36).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
+we know, and for each review job the approved ones in order, the leader first. In 0.35.36 nothing calls it yet, and the
+table above answers every review. Each reviewer takes its own vendor's models in that order. A model we aren't connected to can be in the list, but never in an order. What text a connection may take, the
+spending limits, the connections and who must answer are set in the code, and an entry that tries to change them is dropped
+and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
+it, the text fits, and the most it is estimated to cost fits what is left. There are two exceptions to "still lists it": the
+table's model may answer while its vendor's list has never been read, and OpenAI's own default has no name to look for. A
+model that only a limit stops is named as stopped, never sent. A model whose price isn't in the code counts at $10 and $50
+per million tokens, whatever the list says below that. Without a usable list, the table above answers.
 
 Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
 Sonnet unless he, or the helper's own file, names another model.

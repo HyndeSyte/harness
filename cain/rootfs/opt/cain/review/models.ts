@@ -53,9 +53,10 @@ export const PRICES: Record<string, Price[]> = {
   [OPUS]: [{ in: 4, out: 20 }],
   "claude-haiku-5-5": [{ in: 0.1, out: 0.5 }],
   [SONAR]: [{ in: 0.25, out: 2.5 }],
+  // Not in the table above, but known to the picker's list (picker.ts), at the same pages' rates.
+  "claude-opus-5-6": [{ in: 4, out: 20 }], "gemini-4-neon": [{ in: 3, out: 15 }], "gemini-helium": [{ in: 1.5, out: 7.5 }],
 };
 const UNKNOWN: Price = { in: 10, out: 50 };   // an unknown model is priced high, never as free
-
 export function price(model: string, day: string): Price {
   const list = PRICES[model];
   if (!list) return UNKNOWN;
