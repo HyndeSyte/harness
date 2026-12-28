@@ -862,7 +862,8 @@ export function addedNotes(body: string): string | null {
   const m = /^\n((?:- [A-Za-z0-9"'(][A-Za-z0-9 .,;:!?'"()\/%+$-]*\n){1,8})\n$/.exec(body);
   if (!m) return null;
   const notes = m[1].slice(0, -1);
-  return notes.length > ADDED_MAX || / ( |\n|$)|:\/\/|www\.|[a-z0-9]\.[a-z]{2}|:[a-z0-9+-]+:|(?:\d+\.){3}\d/i.test(notes) || claimsReview(notes) ? null : notes;
+  // A file name has a dot between a letter or digit and a letter (run.c, a.b); a path, a slash at a word's start or two in one.
+  return notes.length > ADDED_MAX || / ( |\n|$)|:\/\/|www\.|[a-z0-9]\.[a-z]|(?:^|[^a-z0-9])\/[a-z0-9]|[a-z0-9]\/[a-z0-9.]+\/|:[a-z0-9+-]+:|(?:\d+\.){3}\d/i.test(notes) || claimsReview(notes) ? null : notes;
 }
 
 // One version line of an App's file. Exactly one line may mention it (LOOSE), and that line must

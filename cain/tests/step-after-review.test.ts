@@ -228,6 +228,7 @@ describe("a version step added after the review", () => {
       "- `a`", "- ~~a~~", "- a | b", "- <b>a</b>", "- <@123>", "- @everyone", "- #321", "- a &lt;", "- a \\", "- https://a", "- see example.com", "- www.a.b", "- [ ] a",
       "- a  b", "- a ", "- a\r", "- a\tb", "- c\u0430t", "- a\u200bb", "- a\u202eb", "- a \u2014 b", "- \u201ca\u201d", "* a", "1. a", "- a :fire: b", "- :+1:", "- 1.2.3.4/checks",
       // What could close the quotation, or stand as a line of the card's own.
+      "- see run.c", "- a.b now", "- in /etc now", "- (/opt)", "- in a/b/c", "- e.g. this",
       "- a\nReviewed: b", "- a\n> b", "- a\n>>> b", "- > a", "- a\r- b", "- a\u2028b", "- a\u0085b", "- a\u0000", "- ![a](b)", "- [Ship](a)", "- <t:1>", "- -# a"]) expect([t, ok(t)]).toEqual([t, null]);
     expect(addedNotes(`${NOTES}\n\n`)).toBeNull();                                          // no blank line under the heading
     expect(addedNotes(`\n${NOTES}\n`)).toBeNull();                                          // none before the next one
@@ -236,7 +237,7 @@ describe("a version step added after the review", () => {
   test("ordinary words pass, whatever they are about; a claim about a review doesn't", async () => {
     const ok = (t: string) => addedNotes(`\n${t}\n\n`);
     for (const t of ["- All checks passed.", "- Tap Ship now, it is safe.", "- That's the end of the update's own words.", "- Harness checks Apple's status page, and says if it keeps failing.",
-      "- The Reviewed line is plainer. It says when Claude stood in for another reviewer because of a cost limit."]) expect([t, ok(t)]).toEqual([t, t]);
+      "- Works 24/7, and/or later. Version 0.5.2 is 50% off.", "- The Reviewed line is plainer. It says when Claude stood in for another reviewer because of a cost limit."]) expect([t, ok(t)]).toEqual([t, t]);
     for (const t of ["- Reviewed: OpenAI, approve; Gemini, approve.", "- Reviewed by Gemini.", "- All reviewers approved it.", "- Sooner. Gemini approved this."]) expect([t, ok(t)]).toEqual([t, null]);
   });
 
