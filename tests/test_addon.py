@@ -134,6 +134,10 @@ def test_cain_config_denies_every_api_and_mapping():
     for line in ('  site_reminders: "off"\n', "  site_reminders: list(off|dry)?\n"):  # the switch for reminders on his phone
         assert text.count(line) == 1
         text = text.replace(line, "")
+    for line in ('  openrouter_api_key: ""\n', "  openrouter_monthly_usd: 5\n",  # the trial reviewer's key and cap
+                 "  openrouter_api_key: password?\n", "  openrouter_monthly_usd: float(0,200)\n"):
+        assert text.count(line) == 1
+        text = text.replace(line, "")
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
         "  review_limit_usd: 1.5\n  gemini_monthly_usd: 8\n  perplexity_monthly_usd: 4\n"
@@ -2997,10 +3001,10 @@ def test_nothing_is_typed_into_a_session_before_its_check_passes():
     (at once the old way, which has none, as 0.11.0 ran)."""
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text(encoding="utf-8").replace("\r\n", "\n")
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
-    assert "while true" not in session and session.count('claude "${sid[@]}" --permission-mode') == 1
+    assert "while true" not in session and session.count('claude "${sid[@]}" --effort high --permission-mode') == 1
     assert session.count("--permission-mode") == 1
     starts = [l for l in session.splitlines() if re.match(r"\s*(exec\s+)?claude\b", l)]
-    assert starts == ['claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official']
+    assert starts == ['claude "${sid[@]}" --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official']
     assert "export SESSION_CHECKED=/run/cain/session-checked" in run
     for fn in ("start_his_session() {\n", "end_his_session() {\n"):
         assert run.split(fn, 1)[1].lstrip().startswith("unchecked\n"), fn
@@ -3632,7 +3636,8 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
     assert 'bun "$OPT/review/main.ts"' in run
     block = run.split("# The review runner")[1].split(") &")[0]
     for opt in ("gemini_api_key", "perplexity_api_key", "anthropic_api_key", "review_limit_usd",
-                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs"):
+                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs",
+                "openrouter_api_key", "openrouter_monthly_usd"):
         assert f"opt {opt}" in block, opt
     # Names no other tool reads: Claude Code would switch to an ANTHROPIC_API_KEY.
     assert "ANTHROPIC_API_KEY=" not in run and "export ANTHROPIC_API_KEY" not in run
@@ -3652,7 +3657,7 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
 def test_cain_review_keys_never_reach_logs_or_cain():
     import json
     for name in ("main.ts", "runner.ts", "cli.ts", "seats/common.ts", "seats/gemini.ts",
-                 "seats/perplexity.ts", "seats/claude.ts"):
+                 "seats/perplexity.ts", "seats/claude.ts", "seats/router.ts"):
         src = (CAIN / "rootfs/opt/cain/review" / name).read_text(encoding="utf-8")
         for line in src.splitlines():
             if "console.log" in line or "log(" in line:

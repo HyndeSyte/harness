@@ -11,6 +11,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ANSWER_SCHEMA, SeatError, prompt, validateAnswer } from "../core.ts";
+import { pick } from "../models.ts";
+import { idOk } from "../picker.ts";
 import { type SeatAnswer, type SeatFn } from "./common.ts";
 
 export type Exec = (cmd: string[], o: { env: Record<string, string>; signal: AbortSignal }) =>
@@ -26,7 +28,7 @@ export const bunExec: Exec = async (cmd, o) => {
   return { code, stdout, stderr };
 };
 
-export type CodexOptions = { bin?: string; home: string; model?: string; exec?: Exec; scratch?: string };
+export type CodexOptions = { bin?: string; home: string; exec?: Exec; scratch?: string };
 
 export function codexSignedIn(home: string): boolean {
   return existsSync(join(home, "auth.json"));
@@ -148,33 +150,38 @@ export function codexSeat(o: CodexOptions): SeatFn {
       const p = prompt(input.brief, input.role === "facts" ? "facts" : input.role);
       const cmd = [bin, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-C", work,
         "--output-schema", schema, "-o", out, "--json"];
-      if (o.model) cmd.push("-m", o.model);
+      cmd.push("-c", `model_reasoning_effort="${input.use?.effort ?? pick("openai", input.brief, input.selftest).effort}"`);
+      if (idOk("openai", input.use?.model)) cmd.push("-m", input.use!.model);   // the table's row has no id: Codex's own default
       if (input.brief.needs_facts && !input.selftest) cmd.push("-c", 'web_search="live"');
       cmd.push(`${p.system}\n\n${p.user}`);
       const env = { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", CODEX_HOME: o.home, HOME: home, LANG: "C.UTF-8" };
       let r;
       try { r = await exec(cmd, { env, signal: input.signal }); }
       catch (e) { throw new SeatError(input.signal.aborted ? "timeout" : "transient", `Codex didn't run: ${(e as Error).message.slice(0, 120)}`); }
-      if (input.signal.aborted) throw new SeatError("timeout", "no answer before the seat's deadline");
       let model = "", usage = { input: 0, output: 0 }, problem = "";
       for (const line of r.stdout.split("\n")) {
         if (!line.trim().startsWith("{")) continue;
         let ev: any; try { ev = JSON.parse(line); } catch { continue; }
         if (typeof ev.model === "string") model = ev.model;
         if (typeof ev?.thread?.model === "string") model = ev.thread.model;
+        // Codex names a model only when it moved the run to another one (exec 0.167.0).
+        const moved = ev.item?.type === "error" ? /^model rerouted: \S+ -> (\S+)/.exec(String(ev.item.message ?? "")) : null;
+        if (moved) model = moved[1];
         if (ev.type === "turn.completed" && ev.usage) usage = {
           input: Number(ev.usage.input_tokens ?? 0) + Number(ev.usage.cached_input_tokens ?? 0),
           output: Number(ev.usage.output_tokens ?? 0) + Number(ev.usage.reasoning_output_tokens ?? 0) };
         if (ev.type === "turn.failed" || ev.type === "error") problem += ` ${ev.error?.message ?? ev.message ?? ""}`;
       }
+      const named = model || undefined;
+      if (input.signal.aborted) throw new SeatError("timeout", "no answer before the seat's deadline", 0, named);
       if (r.code !== 0 || problem.trim()) {
         const words = `${problem} ${r.stderr}`.trim();
-        throw new SeatError(classifyCodex(words), `Codex: ${words.replace(/\s+/g, " ").slice(0, 200) || `exit ${r.code}`}`);
+        throw new SeatError(classifyCodex(words), `Codex: ${words.replace(/\s+/g, " ").slice(0, 200) || `exit ${r.code}`}`, 0, named);
       }
-      if (!existsSync(out)) throw new SeatError("bad_output", "Codex finished without a final answer");
+      if (!existsSync(out)) throw new SeatError("bad_output", "Codex finished without a final answer", 0, named);
       const v = validateAnswer(readFileSync(out, "utf8"));
-      if (!v.answer) throw new SeatError("bad_output", v.error!);
-      return { ...v.answer, model: model || o.model || "Codex default model (ChatGPT plan)", cost_usd: 0, tokens: usage };
+      if (!v.answer) throw new SeatError("bad_output", v.error!, 0, named);
+      return { ...v.answer, model: model || input.use?.model || pick("openai", input.brief).model, cost_usd: 0, tokens: usage };
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
