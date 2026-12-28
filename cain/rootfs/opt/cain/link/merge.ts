@@ -91,7 +91,9 @@ export function landingLog(path: string, sync: (dir: string) => void = syncFolde
 }
 // reviewed (0.19.6): the earlier head of this pull request its review was of, when the card's head
 // only adds main to it (onlyMain); checked again here before anything is pushed.
-export interface Landing { repo: string; pr: number; head: string; reviewed?: string }
+// clean: for a version step added after the review (onlyMain's added), whether every review of the reviewed head is still clean,
+// read at the tap (core.ts uncleanOf): its refusal, or null. Missing: that step never lands.
+export interface Landing { repo: string; pr: number; head: string; reviewed?: string; clean?: () => string | null }
 export type Landed =
   | { ok: true; already: boolean }
   | { ok: false; why: string; again: boolean; stopped?: boolean };
@@ -1004,6 +1006,10 @@ export async function land(d: MergeDeps, l: Landing): Promise<Landed> {
     const only = await onlyMain(d, l.reviewed, l.head, main);
     if (only.result === "no") return no(`its review was of an earlier head, and that review can't stand for this one (${only.why}): it needs a review of its own`);
     if (only.result !== "yes") return no(`its review was of an earlier head, and whether this head only adds main to it can't be told yet (${"why" in only ? only.why : "no answer"})`, true);
+    if (only.added) {
+      const unclean = l.clean ? l.clean() : "the link can't read its reviews here, and it adds a version step no review saw";
+      if (unclean) return no(unclean);
+    }
     lease = [`--force-with-lease=refs/heads/main:${main}`];   // still a fast-forward (main is an ancestor of the head): only from the main judged
   }
   if (d.stopped()) return { ok: false, why: "everything is stopped", again: false, stopped: true };

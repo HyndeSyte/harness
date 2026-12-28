@@ -242,7 +242,7 @@ describe("a version step added after the review", () => {
 
   test("the landing judges it again: a good step lands, one with anything more doesn't", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]);
-    for (const [more, lands] of [[{}, true], [{ "cain/code.ts": "more\n" }, false]] as [Files, boolean][]) {
+    for (const [more, lands, clean] of [[{}, true, null], [{ "cain/code.ts": "more\n" }, false, null], [{}, false, "review x wasn't clean"]] as [Files, boolean, string | null][]) {
       const H = g.commit([g.M], { ...files, ...more }), repoName = "HyndeSyte/harness";
       const origin = repo(), link = repo();
       origin.git(["config", "uploadpack.allowAnySHA1InWant", "true"]);
@@ -253,8 +253,8 @@ describe("a version step added after the review", () => {
         const name = new URL(`http://x${path}`).searchParams.get("check_name"), mine = runs.filter((x) => x.name === name);
         if (path.includes("/check-runs")) return { status: 200, body: { total_count: mine.length, check_runs: mine } };
         return path.includes("/actions/runs?") ? { status: 200, body: { total_count: 0, workflow_runs: [] } } : { status: 404, body: null };
-      } }, { repo: repoName, pr: 13, head: H, reviewed: g.R });
-      expect(r).toMatchObject(lands ? { ok: true, already: false } : { ok: false, again: false });
+      } }, { repo: repoName, pr: 13, head: H, reviewed: g.R, clean: () => clean });
+      expect(r).toMatchObject(lands ? { ok: true, already: false } : { ok: false, again: false, ...(clean ? { why: clean } : {}) });
       expect(origin.git(["rev-parse", "main"])).toBe(lands ? H : g.N);
     }
   });
@@ -326,6 +326,15 @@ describe("the Ship card for it", () => {
       cut: { pass: true, reviewed: SHA2, last: "Reviewed: OpenAI, approve; Gemini, approve." } } as any);
     await expect(card()).rejects.toThrow("review 2026-11-11-cut is a cut check of the reviewed head, and a version step added after the review never follows a cut check");
     expect(r.posts()).toBe(0);
+  });
+  test("a review turned to reject between the card and the tap stops the landing", async () => {
+    const { r, card } = cardRig(), id = (await card()).message;
+    r.reviews.list.push({ id: "2026-11-11-round-4", line: "Reviewed: OpenAI, reject; Gemini, approve.", finished_at: new Date(NOV11_8AM - 1 * MIN).toISOString(), pr: PR, head: SHA2 } as any);
+    await r.tap(JSON.parse(JSON.stringify(r.msg(id))), r.ids(id)[0]);
+    await r.link.whenLanded();
+    expect(r.github.landings).toEqual([{ pr: PR, head: SHA1, reviewed: SHA2 }]);
+    expect(r.github.main).not.toContain(SHA1);
+    expect(String(r.msg(id).content)).toContain("review 2026-11-11-round-4 wasn't clean");
   });
   test("a card that can't be built with them is refused, never sent without them", async () => {
     const { r, card } = cardRig();

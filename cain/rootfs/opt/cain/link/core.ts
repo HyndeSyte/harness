@@ -1022,7 +1022,8 @@ export interface Deps {
   enableFeed?: (id: string) => { ok: boolean; why: string };
   clearDrill?: () => boolean;                                      // (Keeper 0.1.15) his Clear tap: the refused drill intent removed
   // His Ship tap, landed in main with the deploy key (merge.ts); absent: no key, nothing lands.
-  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean }) => Promise<Landed>;
+  // clean: asked by the landing only for a version step added after the review: the refusal while every review of the reviewed head isn't clean.
+  land?: (l: { pr: string; head: string; reviewed?: string; stopped: () => boolean; clean?: () => string | null }) => Promise<Landed>;
   // 0.19.6: whether head only adds main to the earlier head its review was of (merge.ts onlyMain); null: can't be read.
   onlyMain?: (pr: string, reviewed: string, head: string) => Promise<OnlyMain | null>;
   landed?: (ship: { pr: string; head: string }) => Promise<boolean | null>;   // that head in main now; null: can't tell
@@ -4467,7 +4468,10 @@ export class Link {
       let r: Landed;
       if (this.voided(tapped)) r = STOPPED_FIRST;
       else {
-        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(m.ship.reviewed ? { reviewed: m.ship.reviewed } : {}), stopped: () => this.voided(tapped) }); }
+        const reviewed = m.ship.reviewed;
+        // A step added after the review: the reviews are read again at the tap, so a reject recorded since the card stops it.
+        const clean = () => { const list = this.published(); return !list ? "its reviews can't be read right now, and it adds a version step no review saw" : uncleanOf(list, reviewed!); };
+        try { r = await this.d.land!({ pr: m.ship.pr, head: m.ship.head, ...(reviewed ? { reviewed, clean } : {}), stopped: () => this.voided(tapped) }); }
         catch (e) { r = { ok: false, why: `the link hit an error (${String(e).slice(0, 80)})`, again: true }; }
       }
       await this.settleLanding(msgId, r);
