@@ -85,14 +85,14 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
-import { Reminders, reminderState, TICK_MS } from "./reminders";
+import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
 import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -391,7 +391,10 @@ const siteSigner = (): Signer | null => {
   try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
 };
 // Reminders on his phone (reminders.ts).
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
 const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+  alert: handTo(notice),
+  missed: (words) => notice("tell", "reminder-missed", words),
   log: (line) => console.log(line), health: (line) => link.relayLine(line) });
 setInterval(() => { void reminders.tick(); }, TICK_MS);
 const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),

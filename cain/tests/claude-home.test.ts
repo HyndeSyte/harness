@@ -529,6 +529,6 @@ describe("nothing the start hands his session moves his sign-in", () => {
     for (const f of ["opt/cain/as-cain", "opt/cain/session.sh"]) expect([f, vars.test(code(read(f)))]).toEqual([f, false]);
     // What session.sh sets for his session, all of it: none touches his sign-in.
     const exported = [...code(read("opt/cain/session.sh")).matchAll(/export ([^\n]+)/g)].flatMap((m) => m[1].split(/\s+/).map((v) => v.split("=")[0]));
-    expect([...new Set(exported)].sort()).toEqual(["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_PLUGIN_SEED_DIR", "DISABLE_AUTOUPDATER", "HOME"]);
+    expect([...new Set(exported)].sort()).toEqual(["CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_CODE_SUBAGENT_MODEL", "DISABLE_AUTOUPDATER", "HOME"]);
   });
 });

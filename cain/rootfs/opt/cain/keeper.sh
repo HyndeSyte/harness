@@ -169,7 +169,7 @@
 #                                        note when a key the App holds expires (the security watch
 #                                        names it 14 days ahead in the morning check-in); names:
 #                                        github_token, pc_jobs_token, discord_bot_token, gemini_api_key,
-#                                        perplexity_api_key, anthropic_api_key, deploy_key, ship_key
+#                                        perplexity_api_key, anthropic_api_key, openrouter_api_key, deploy_key, ship_key
 #   keeper.sh key-ack <name> <YYYY-MM-DD>
 #                                        a key that never expires by design (the deploy and Ship keys): its
 #                                        "same for over 90 days" line stays quiet until that date

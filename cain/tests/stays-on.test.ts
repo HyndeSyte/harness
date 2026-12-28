@@ -357,10 +357,10 @@ exit 0
     expect(code).not.toMatch(/kill -9 "\$\{p#\/proc\/\}"|grep -qa "discord\/plugin\/server\.ts"/);
     expect(code.match(/kill_exact (root|cain) /g)?.length).toBe(3);
     expect(drillSrc).toContain("PLUGIN_SERVER=(/usr/local/bin/bun /usr/local/bin/bun /opt/cain/discord/plugin/server.ts)");
-    expect(drillSrc).toContain("CLAUDE_CODE=(/usr/local/bin/claude claude --permission-mode auto --channels plugin:discord@claude-plugins-official)");
+    expect(drillSrc).toContain("CLAUDE_CODE=(/usr/local/bin/claude claude --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official)");
     // The exact command lines match what the App starts.
-    expect(drillSrc).toContain('CLAUDE_CODE=(/usr/local/bin/claude claude ${id:+--session-id "$id"} --permission-mode auto --channels plugin:discord@claude-plugins-official)');
-    expect(readFileSync(join(OPT, "session.sh"), "utf8")).toContain('\nclaude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official\n');
+    expect(drillSrc).toContain('CLAUDE_CODE=(/usr/local/bin/claude claude ${id:+--session-id "$id"} --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official)');
+    expect(readFileSync(join(OPT, "session.sh"), "utf8")).toContain('\nclaude "${sid[@]}" --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official\n');
     expect(readFileSync(join(OPT, "discord", "broker-main.ts"), "utf8")).toContain('"/usr/local/bin/bun", join(PLUGIN, "server.ts")');
   });
   // Fourth round: step 7's gate proves the probe itself, not only that /health can be reached.
