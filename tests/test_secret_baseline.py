@@ -1,0 +1,193 @@
+"""The secret scan's baseline matches its history (.github/scripts/baseline_check.py, Dec 28, 2026).
+
+The outside review of the first baseline (Nov 18) asked for: entries that match exactly the findings,
+commits that are in the history scanned, reasons bound to the line they excuse, no exempt docs/, and
+made-up values in new commits marked on their own lines instead of listed. The full run needs the
+pinned gitleaks and the whole history: the `secrets` job runs it on every pull request and push to
+main; here it runs when a gitleaks is at hand (GITLEAKS or PATH) and is skipped otherwise.
+"""
+import hashlib
+import importlib.util
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+
+import pytest
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("baseline_check", ROOT / ".github" / "scripts" / "baseline_check.py")
+bc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bc)
+ALLOW = "gitleaks" + ":allow"
+
+
+def repo(tmp_path):
+    def g(*a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a],
+                              cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text)
+        g("add", "-A")
+        g("commit", "--quiet", "-m", "x")
+        return g("rev-parse", "HEAD")
+    g("init", "--quiet", "-b", "main")
+    return g, commit
+
+
+def tag(text: str, line: int) -> str:
+    return hashlib.sha256(text.split("\n")[line - 1].encode()).hexdigest()[:12]
+
+
+def test_the_baseline_must_equal_the_findings_and_name_real_history(tmp_path):
+    g, commit = repo(tmp_path)
+    a_text = "one\nkey = value-a\n"
+    a = commit({"tests/a.test.ts": a_text})
+    b = commit({"tests/b.test.ts": "key = value-b\n"})
+    fa, fb = f"{a}:tests/a.test.ts:generic-api-key:2", f"{b}:tests/b.test.ts:generic-api-key:1"
+    why = "A made-up value for a test, checked by hand"
+    good = f"# header\n\n# {why} [line:{tag(a_text, 2)}]\n{fa}\n"
+    entries, problems = bc.parse(good)
+    assert problems == [] and set(entries) == {fa}
+    assert bc.judge(tmp_path, b, entries, {fa}) == []
+    # An unlisted finding, and a stale entry (no finding for it), each fail.
+    assert bc.judge(tmp_path, b, entries, {fa, fb}) == [f"found but not in the baseline: {fb}"]
+    assert bc.judge(tmp_path, b, entries, set()) == [f"in the baseline but no such finding in the history scanned (stale): {fa}"]
+    # A commit that isn't there, or isn't behind the head, or doesn't hold the file.
+    gone = "0" * 40 + ":tests/a.test.ts:generic-api-key:2"
+    e, _ = bc.parse(f"# {why} [line:{tag(a_text, 2)}]\n{gone}\n")
+    assert f"no such commit here: {gone}" in bc.judge(tmp_path, b, e, {gone})
+    g("checkout", "--quiet", "-b", "side", a)
+    side = commit({"tests/c.test.ts": "key = value-c\n"})
+    g("checkout", "--quiet", "main")
+    fc = f"{side}:tests/c.test.ts:generic-api-key:1"
+    e, _ = bc.parse(f"# {why} [line:{tag('key = value-c', 1)}]\n{fc}\n")
+    assert bc.judge(tmp_path, b, e, {fc}) == [f"its commit isn't an ancestor of the head scanned: {fc}"]
+    nofile = f"{a}:tests/b.test.ts:generic-api-key:1"
+    e, _ = bc.parse(f"# {why} [line:{tag(a_text, 2)}]\n{nofile}\n")
+    assert bc.judge(tmp_path, b, e, {nofile}) == [f"its file isn't in its commit: {nofile}"]
+    far = f"{a}:tests/a.test.ts:generic-api-key:9"
+    e, _ = bc.parse(f"# {why} [line:{tag(a_text, 2)}]\n{far}\n")
+    assert bc.judge(tmp_path, b, e, {far}) == [f"its file has no line 9 at its commit: {far}"]
+
+
+def test_a_reason_is_bound_to_its_line_and_long_enough(tmp_path):
+    g, commit = repo(tmp_path)
+    text = "key = value-a\nkey = value-b\n"
+    a = commit({"tests/a.test.ts": text})
+    fp1, fp2 = f"{a}:tests/a.test.ts:generic-api-key:1", f"{a}:tests/a.test.ts:generic-api-key:2"
+    why = "A made-up value for a test, checked by hand"
+    # The reason for line 1 moved onto line 2's entry: its hash no longer matches.
+    e, problems = bc.parse(f"# {why} [line:{tag(text, 1)}]\n{fp2}\n")
+    assert problems == []
+    assert bc.judge(tmp_path, a, e, {fp2}) == [
+        f"its reason's line hash isn't the flagged line's at that commit (moved onto another value?): {fp2}"]
+    # The hash is of the line at the entry's own commit, so a later edit of the file doesn't change it.
+    b = commit({"tests/a.test.ts": "changed\n"})
+    e, _ = bc.parse(f"# {why} [line:{tag(text, 1)}]\n{fp1}\n")
+    assert bc.judge(tmp_path, b, e, {fp1}) == []
+    for bad, says in [
+        (f"# {why}\n{fp1}\n", "doesn't end with the flagged line's hash"),
+        (f"# a test key [line:{tag(text, 1)}]\n{fp1}\n", "shorter than 20 characters"),
+        (f"#   [line:{tag(text, 1)}]\n{fp1}\n", "shorter than 20 characters"),
+        (f"\n{fp1}\n", "no reason on the line above"),
+        (f"# {why} [line:{tag(text, 1)}]\n{a}:tests/a.test.ts::1\n", "not a fingerprint"),
+        (f"# {why} [line:{tag(text, 1)}]\n{fp1}\n# {why} [line:{tag(text, 1)}]\n{fp1}\n", "listed twice"),
+        (f"# {why} [line:{tag(text, 1).upper()}]\n{fp1}\n", "doesn't end with the flagged line's hash"),
+    ]:
+        _, problems = bc.parse(bad)
+        assert any(says in p for p in problems), (bad, problems)
+    # Problems name files, lines, rules and commits; never the line's text.
+    assert not any("value-a" in p for p in bc.judge(tmp_path, a, bc.parse(f"# {why} [line:{'0' * 12}]\n{fp1}\n")[0], set()))
+
+
+def test_the_line_hash_helper_prints_only_the_tag(tmp_path, capsys):
+    g, commit = repo(tmp_path)
+    a = commit({"tests/a.test.ts": "x\nkey = value-a\r\n"})
+    assert bc.main(["--repo", str(tmp_path), "--line-hash", a, "tests/a.test.ts", "2"]) == 0
+    out, want = capsys.readouterr().out, tag("x\nkey = value-a", 2)    # the line end's \r is not hashed
+    assert out == f"[line:{want}]\n" and "value" not in out
+    assert bc.main(["--repo", str(tmp_path), "--line-hash", a, "tests/a.test.ts", "7"]) == 2
+
+
+def _gitleaks():
+    path = os.environ.get("GITLEAKS") or shutil.which("gitleaks")
+    if not path:
+        return None
+    v = subprocess.run([path, "version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+    return path if v == "8.28.0" else None
+
+
+@pytest.mark.skipif(not _gitleaks(), reason="no gitleaks 8.28.0 here; the secrets job runs this with the pinned one")
+def test_the_real_baseline_matches_the_whole_history():
+    shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if shallow != "false":
+        pytest.skip("a shallow clone; the secrets job fetches the whole history")
+    assert bc.check(_gitleaks(), ROOT, "HEAD") == []
+
+
+def test_both_full_scans_run_the_baseline_check_unskipped():
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text())
+    main = yaml.safe_load((ROOT / ".github/workflows/secrets-main.yml").read_text())
+    for steps in (tests["jobs"]["secrets"]["steps"], main["jobs"]["main-history"]["steps"]):
+        names = [s.get("name") for s in steps]
+        step = steps[names.index("Baseline")]
+        assert names.index("Baseline") > names.index("Install gitleaks")
+        assert step["run"].strip() == 'python3 .github/scripts/baseline_check.py --gitleaks "$RUNNER_TEMP/gitleaks/gitleaks"'
+        assert not any(k in s for s in steps for k in ("if", "continue-on-error"))
+
+
+def _tracked():
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    return [p for p in out.decode().split("\0") if p]
+
+
+def test_no_path_is_exempt_from_the_scan():
+    # The scans run gitleaks' own settings: no .gitleaks.toml of ours, no --config, no path or folder
+    # allowlist. Should one ever come, docs/ may not be in it and folders match whole path segments.
+    assert ".gitleaks.toml" not in _tracked()
+    for wf in (".github/workflows/tests.yml", ".github/workflows/secrets-main.yml", ".github/scripts/secrets-scan.sh"):
+        runs = [l for l in (ROOT / wf).read_text().splitlines() if re.search(r'(gitleaks|\$bin)" git ', l)]
+        assert runs, wf
+        for line in runs:
+            assert not re.search(r"(--config\b| -c |--enable-rule|--max-target)", line), (wf, line)
+    assert not exempt_problems([r"(?:^|/)node_modules(?:/.*)?$"])
+    assert exempt_problems([r"(?:^|/)docs/"]) == ["(?:^|/)docs/ exempts docs/"]
+    assert exempt_problems([r"test"]) == ["test matches a folder name as a prefix or part (tests/ vs testsx/)"]
+
+
+def exempt_problems(paths: list) -> list:
+    """For a would-be path allowlist: docs/ never exempt, folders only as whole segments."""
+    problems = []
+    for p in paths:
+        r = re.compile(p)
+        if r.search("docs/notes.md") or r.search("x/docs/notes.md"):
+            problems.append(f"{p} exempts docs/")
+        elif r.search("testsx/a.ts") or r.search("xtests/a.ts") or r.search("a/attests/b"):
+            problems.append(f"{p} matches a folder name as a prefix or part (tests/ vs testsx/)")
+    return problems
+
+
+def test_made_up_values_in_new_commits_are_marked_on_their_own_line():
+    # gitleaks skips a line carrying its allow marker. Ours always says TESTONLY on the same line, sits
+    # in a tests or fixtures folder, never in what ships (rootfs/), and never names a whole file.
+    marked = []
+    for path in _tracked():
+        try:
+            text = (ROOT / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, IsADirectoryError):
+            continue
+        for n, line in enumerate(text.split("\n"), 1):
+            if ALLOW in line:
+                marked.append(f"{path}:{n}")
+                parts = path.split("/")
+                assert "TESTONLY" in line, f"{path}:{n} carries the allow marker without TESTONLY"
+                assert {"tests", "fixtures", "__tests__"} & set(parts[:-1]), f"{path}:{n} isn't in a tests folder"
+                assert "rootfs" not in parts, f"{path}:{n} ships"
+    # The lines the baseline excuses in history that are still in today's tree, marked (Dec 28).
+    assert len(marked) >= 10

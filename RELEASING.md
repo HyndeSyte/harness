@@ -68,9 +68,14 @@ branch is up to date with `main` and these checks passed on it:
     since it rests on network lookups: it becomes required (in the pr check's list and the
     ruleset) once a week of its runs shows no network failures. The `secrets` scan honours a
     baseline, `.gitleaksignore` at the repository's root (one finding's fingerprint a line, each
-    under a `#` line with its reason), empty to start: the first full-history run after this lands
-    on `main` may surface old findings, and they are triaged into it (a real secret is revoked and
-    replaced, never listed). `tests.yml` has no push trigger (each pull request push runs it
+    under a `#` line with its reason), triaged from the first full-history run (a real secret is
+    revoked and replaced, never listed). Since Dec 28 both scans' `Baseline` step
+    (`.github/scripts/baseline_check.py`) holds it to the history: a scan with no baseline over the
+    head's whole history must find exactly its entries (a stale entry or an unlisted finding fails),
+    each entry's commit is behind the head and holds its file, and each reason is at least 20
+    characters ending with `[line:<12 hex>]`, the flagged line's hash at that commit
+    (`baseline_check.py --line-hash <commit> <file> <line>` prints it). No path is exempt from the
+    scan, docs/ included. `tests.yml` has no push trigger (each pull request push runs it
     once); `.github/workflows/secrets-main.yml` (job `main-history`, not required) runs the same
     pinned, hash-checked scan over `main`'s whole history on each push to `main`, or by hand.
 
@@ -385,8 +390,11 @@ above, which is off.
      (with the gitleaks already there; with none it says the scan did not run); a Build runs
      it by hand. A finding names the file and line, never the value. In a commit not yet
      pushed it is fixed in that commit (rewrite it locally, take the value from the fakes
-     above); never list a new made-up value in `.gitleaksignore` to get past it. That file is
-     only for a value already pushed, under the owner's Nov 19 rule.
+     above); a made-up value a test must spell out (a public RFC sample, a file hash) is marked
+     on its own line with a comment `TESTONLY: <why>,` then gitleaks' inline allow marker (its name,
+     a colon, `allow`; `tests/test_secret_baseline.py` keeps it to test folders), never by file or folder.
+     Never list a new made-up value in `.gitleaksignore` to get past it: that file is for history
+     only, a value already pushed, under the owner's Nov 19 rule, with its line hash.
    - A change to Cain's managed settings (`cain/rootfs/opt/cain/settings.json`) also needs
      the connector check, `cain/tools/connector-check.sh`, which CI can't run (no signed-in
      account; `cain/docs/connector-check.md`). Cain runs it himself on the live server (the

@@ -270,8 +270,8 @@ jobs:
   # a push to main, the weekly run and a manual run, main's whole history. No step is skipped, so
   # it always reports (the pr check refuses one with an `if`). The baseline, .gitleaksignore at the
   # repository's root, lists findings triaged as not secrets (one fingerprint a line, each under a
-  # "#" line giving its reason); it starts empty, and the first full-history run after merge is
-  # triaged into it (RELEASING.md).
+  # "#" line giving its reason, ending with the flagged line's hash); it was triaged from the first
+  # full-history run, and is for history only (RELEASING.md). The Baseline step holds it to that.
   secrets:
     runs-on: ubuntu-latest
     permissions:
@@ -310,6 +310,10 @@ jobs:
           else
             "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 --gitleaks-ignore-path .gitleaksignore --log-opts="--full-history origin/main" .
           fi
+      # The baseline lists exactly what a scan with none finds in this head's whole history, each entry's
+      # commit behind the head and its reason bound to the flagged line (baseline_check.py, Dec 28).
+      - name: Baseline
+        run: python3 .github/scripts/baseline_check.py --gitleaks "$RUNNER_TEMP/gitleaks/gitleaks"
 
   # Harness's image for the Pi's processor, the rehearsal in its build included (harness/Dockerfile), and how long the
   # rehearsal took. Not a required check. This machine is faster than the Pi: the time there is not proven here.
