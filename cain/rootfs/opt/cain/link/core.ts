@@ -1177,6 +1177,13 @@ export function cleanFor(line: string): boolean {
   const seats = /^Reviewed: (.+)\.$/.exec(line)?.[1].split("; ").map((s) => SAID.exec(s)) ?? [];
   return seats.every(Boolean) && ["OpenAI", "Gemini"].every((n) => seats.some((m) => m![1] === n && !m![2]));
 }
+// Every review on record of the reviewed head must be clean for a step to follow, not the named one alone (an older clean one
+// can't stand for a newer reject), and none may be a cut check: a step after review never follows one. The refusal, or null.
+export function uncleanOf(list: Reviewed[], head: string): string | null {
+  const x = list.find((x) => x.head === head && (x.cut || !cleanFor(x.line)));
+  return !x ? null : x.cut ? `review ${x.id} is a cut check of the reviewed head, and a version step added after the review never follows a cut check: get a review of this head as it is now`
+    : `review ${x.id} wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw: get a review of this head as it is now`;
+}
 // Cain 0.26.0: on the Ship card of a held change's cut head whose one cut check passed (review/cut.ts), above the last
 // round's Reviewed line and the cut check's own line: the cut named in one line.
 export const CUT_NAMED = "After the last review round, the parts its serious finding was about were cut from this change, and one outside check of the cut passed.";
@@ -3198,10 +3205,8 @@ export class Link {
           throw new Refusal(`review ${review} was of an earlier head, and this head doesn't only add main to it (${only.why}): get a review of this head as it is now`);
         if (only?.result !== "yes")
           throw new Refusal(`review ${review} was of an earlier head, and whether this head only adds main to it can't be read right now: try again in a minute`);
-        // Every review on record of that head, not the named one alone: an older clean one can't stand for a newer reject.
-        const unclean = only.added && list.find((x) => x.head === rev!.head && !(x.cut ? x.cut.pass : cleanFor(x.line)));
-        if (unclean)
-          throw new Refusal(`review ${unclean.id} wasn't clean (every reviewer must approve, OpenAI and Gemini both among them, neither stood in for), and this head adds a version step no review saw: get a review of this head as it is now`);
+        const unclean = only.added ? uncleanOf(list, rev.head) : null;
+        if (unclean) throw new Refusal(unclean);
         earlier = rev.head;
         added = only.added;
       }

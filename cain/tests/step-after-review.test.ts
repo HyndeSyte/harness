@@ -313,12 +313,19 @@ describe("the Ship card for it", () => {
     for (const min of [5, 60]) for (const [line, more] of [["Reviewed: OpenAI, reject; Gemini, approve.", {}], ["Cut checked: OpenAI, fail.", { cut: { pass: false, reviewed: SHA1, last: "Reviewed: OpenAI, reject." } }]] as const) {
       const { r, card } = cardRig();
       r.reviews.list.push(other(line, min, more) as any);
-      await expect(card()).rejects.toThrow("review 2026-11-11-round-4 wasn't clean");
+      await expect(card()).rejects.toThrow(more.cut ? "review 2026-11-11-round-4 is a cut check of the reviewed head" : "review 2026-11-11-round-4 wasn't clean");
       expect(r.posts()).toBe(0);
     }
     const again = cardRig();
     again.r.reviews.list.push(other("Reviewed: OpenAI, approve; Gemini, approve.", 60) as any, { ...other("Reviewed: OpenAI, reject.", 90), id: "2026-11-11-round-1", head: "e".repeat(40) } as any);
     expect((await again.card()).status).toBe("posted");                                    // an earlier head's reject is what was fixed
+  });
+  test("a passing cut check on record of the reviewed head refuses it too: a step never follows a cut check", async () => {
+    const { r, card } = cardRig();
+    r.reviews.list.push({ id: "2026-11-11-cut", line: "Cut checked: OpenAI, pass.", finished_at: new Date(NOV11_8AM - 5 * MIN).toISOString(), pr: PR, head: SHA2,
+      cut: { pass: true, reviewed: SHA2, last: "Reviewed: OpenAI, approve; Gemini, approve." } } as any);
+    await expect(card()).rejects.toThrow("review 2026-11-11-cut is a cut check of the reviewed head, and a version step added after the review never follows a cut check");
+    expect(r.posts()).toBe(0);
   });
   test("a card that can't be built with them is refused, never sent without them", async () => {
     const { r, card } = cardRig();
