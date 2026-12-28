@@ -145,6 +145,20 @@ describe("a version step added after the review", () => {
     expect((await g.judge(g.R, g.commit([g.M], { ...files, "cain/CHANGELOG.md": null, "cain/changelog.md": files["cain/CHANGELOG.md"] }), g.N)).result).toBe("no");
   });
 
+  test("the step's own files on the way: anything put in them and taken out again is refused", async () => {
+    const g = start(), files = g.step("0.5.2", [THEIRS, OLD]), log = files["cain/CHANGELOG.md"] as string;
+    const later = (more: Files) => g.commit([g.commit([g.M], { ...files, ...more })], files);
+    for (const [more, path] of [[{ "cain/CHANGELOG.md": `${log}\nSomething no review read.\n` }, "cain/CHANGELOG.md"],
+      [{ "cain/CHANGELOG.md": log.replace(NOTES, "- Other words.") }, "cain/CHANGELOG.md"], [{ "cain/Dockerfile": `${files["cain/Dockerfile"]}RUN more\n` }, "cain/Dockerfile"],
+      [{ "cain/config.yaml": `${files["cain/config.yaml"]}extra: 1\n` }, "cain/config.yaml"]] as [Files, string][])
+      expect(await g.judge(g.R, later(more), g.N)).toEqual({ result: "no", why: `${NOT_MAIN.why} (it changes ${path} on the way)` });
+    // Before the merge too, and a step in two commits (its section first, its number after) is still the one step.
+    const early = g.commit([g.R], { "cain/Dockerfile": `${DOCK("0.5.0")}RUN more\n` });
+    expect(await g.judge(g.R, g.merge(g.commit([early], { "cain/Dockerfile": DOCK("0.5.0") }), g.N, files), g.N))
+      .toEqual({ result: "no", why: `${NOT_MAIN.why} (it changes cain/Dockerfile on the way)` });
+    expect(await g.judge(g.R, g.commit([g.commit([g.M], { "cain/CHANGELOG.md": log })], files), g.N)).toEqual(YES("0.5.2"));
+  });
+
   test("only an App whose shipped files the review saw change, each by itself, and never Keeper", async () => {
     const g = start(), files = g.step("0.5.2", [THEIRS, OLD]), harness = g.step("0.5.1", [OLD], g.M, "harness");
     expect(await g.judge(g.R, g.commit([g.M], { ...files, ...harness }), g.N)).toEqual(also("harness/CHANGELOG.md"));
