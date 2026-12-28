@@ -91,7 +91,7 @@ case "${1:-}" in
   status)
     id="${2:?id}"
     f="$outcomes/$(printf '%s' "$id" | tr -c 'A-Za-z0-9._:-' '_').json"
-    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)"' "$f"; else echo waiting; fi ;;
+    if [ -f "$f" ]; then jq -r '"\(.state)\(if .reason then ": " + .reason else "" end)\(if .owed then ". Still owed: a line on his site for \(.owed.items | join(", ")) (\(.owed.count))\(if .owed.why then ": " + .owed.why else "" end)" else "" end)"' "$f"; else echo waiting; fi ;;
   overdue|migrate-dry-run)
     RECORD_DIR="$dir" exec bun "${CAIN_RECORD_MAIN:-/opt/cain/record/main.ts}" "$1" ;;
   *) echo "usage: record.sh sha <path> | rowsha <item> | holds | notes [<item>|-] [<since>] | submit <file> | status <id> | overdue | migrate-dry-run" >&2; exit 2 ;;

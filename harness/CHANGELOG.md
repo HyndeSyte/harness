@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.29.15
+
+- **One live test can turn on Yes, Maybe and No on your site.** It runs only on your tap. Cain asks for a card that says what is mailed between which two of your own addresses. When you tap Go ahead, Harness makes one meeting, answers it, reads the answer on both sides, deletes the meeting and tells you: it works, or it doesn't. If it works, your site gets its buttons at once; if not, it stays as it is. A second run needs a second card. A new Google key or another calendar needs a new test; an ordinary update doesn't.
+- **This is looser than before:** once the test works, a tap on your site has Harness email your answer to whoever invited you. The `invitations` setting, on `off`, stops all of it.
+- **"Every one" goes out only while the series repeats as it did on your page.** If whoever invited you turns a weekly event into a daily one, makes it longer or moves its first day or hours, nothing is sent and you hear that it changed. Single days that they moved or took out on their own aren't compared, except the one you tapped.
+- **An answer goes only to the sender your page had.** If the address behind the name is another one by then, nothing is sent.
+
+## 0.29.14
+
+- **Nothing looks different yet.** This is how Harness takes a Yes, Maybe or No that you tap on an invitation on your site. Your site shows no buttons until a live test, in the next version, shows that Google lets Harness answer for you and that whoever invited you is told.
+- **This will be looser than before:** once that test says yes, a tap on your site has Harness email your answer to whoever invited you. The new `invitations` setting, on `off`, stops all of it.
+- **One tap is one answer.** A tap counts for one event only, just as your site showed it. If its title, time, place or sender changed since, no answer goes out and you hear that it changed. Nobody ever gets a second email for it. While one answer is on its way, another to the same invitation isn't taken.
+- **Your site says "sent" only once your calendar shows your answer.** If it didn't go through, or can't be confirmed, it says so within about 5 minutes, or after an hour when your calendar can't be read. Then you can answer again.
+- **A repeating invitation asks "This one" or "Every one".** Only what you chose is answered.
+- **Some can't be answered from your site:** an invitation that a program put on your calendar, or one from a group's or a room's calendar.
+- **Harness tells you itself.** Every answer made from your site gets a line in your Discord DM from Harness: which device, which invitation, what you answered.
+
+## 0.29.13
+
+- **A calendar change you type on your site now waits on a card.** Before, Harness did nothing with it. Now the change Cain builds from your words comes as a card with Do it and Not now, and nothing goes to your calendar until you answer.
+- **For now you answer that card in Discord.** Your site shows it under your message once the next Cain update is in.
+- **The card says exactly what will change,** and your device signs those very lines with your answer.
+- **That means every detail of it:** a repeat is said in words ("repeats every 2 weeks on Mon, Wed with no end date"), and times are in your home time. A repeat that has an end date is answered in Discord only, for now. So is any change with a detail your site can't show, and the card there says so.
+- **If Cain can't be asked about a tap for a moment,** the tap waits and is asked about again.
+- **Only one answer wins,** and a press from your site that your device didn't sign is turned down.
+- **If the event changed after the card was made, nothing is written** and a fresh card comes.
+
+## 0.29.12
+
+- **Nothing looks different yet.** This is groundwork for answering from your site: Harness can now check a tap you make there for itself. Nothing uses it until the next updates.
+- **A tap counts only for exactly what you saw.** Your device signs which thing it was, your answer and the very words on the screen. If anything was changed on the way, Harness takes nothing and tells you so.
+- **A tap counts once.** The same tap arriving again gets the same answer back and does nothing more. If Harness stopped halfway, it finds out what became of that tap before it says anything.
+- **Harness tells you in your Discord DM itself** when a tap did something, whatever the link does.
+- **A device you take off your site and add again is asked about at once,** and after that once a day at most. If a message can't be sent yet, the tap says when it can.
+- **Take your thumbs up off and you are not asked again every 10 minutes.** The next message about that device comes a day later at the soonest. Putting your thumbs up back on the same message counts again at once.
+
+## 0.29.11
+
+- **A change is compared with your own words before it runs.** When you ask Cain for a calendar change in Discord and it would go through with no card, Harness first has a second Claude model read two things cold: your words, and the exact change about to be written. Only a plain yes, with your own words quoted for the action, the event and the time, lets it run.
+- **What you sent after it is read too.** If you wrote more before Cain handed the change over, that read also gets those messages (yours only, at most 10) and is asked whether any of them takes the request back or changes it. "what's for dinner" changes nothing; "actually never mind" makes it a card. If one of them can't be read as plain words (a picture, a forward, more than 10), it's a card.
+- **If the event changed while this was happening,** nothing is written and the change comes on a fresh card for your tap, with the event as it is now.
+- **Anything else comes to you as a card.** If that read says no, quotes something you didn't write, or doesn't answer within 8 seconds, the change waits for your tap, and the card says which it was. It can only add a card, never take one away.
+- **What leaves your Pi for this:** your words for that one request, your own messages after it up to the handover, the change, and the event it moves or removes. It goes to Anthropic only. Nothing of Cain's, no mail and no other event.
+- **Its cost has its own ceiling** of 5 dollars a month, and the settings page shows this month's count: asked, agreed, sent to a card, no answer.
+- Cards you tap, "undo that", dates from your mail and Family adds are not touched.
+
+## 0.29.10
+
+- **Nothing looks different yet.** This is groundwork for answering from your site: Harness now keeps its own list of the devices you added. Nothing uses it until the next updates.
+- **Harness keeps its own list of your devices.** A device gets on it only by your thumbs up on a message Harness posts in your Discord DM. That message shows the same characters your site shows under the message box as "This device's ID", in fours, so you can see they match.
+- **Your thumbs up is checked again before every change.** Take it off and that device is off the list.
+- **The message leads with this device's ID.** The device's name in it is only what your site says, so the ID is what to compare. A device already on the list is never replaced by another key.
+- **A made-up device can't hold up one you approved.** Harness asks for a thumbs up at most once every 10 minutes for each device, and devices it has never listed share one turn. A device you gave a thumbs up before is asked again without waiting behind them.
+- **A device taken off your site stays off.** Harness can mark it removed. It then counts for nothing until your thumbs up on a new message, asked at most once a day for one device.
+
+## 0.29.9
+
+- **Dates from your mail show on your site's calendar.** A deadline, a last day or an appointment that Harness wrote to your Gmail calendar from an email is yours, and is listed like any other event. Before, these were taken for Harness's own busy blocks and left out. Harness knows them by its record of each one and by the mark it puts on them.
+- **The hours you have the kids are on your site's calendar.** When Harness has blocked your calendar because you have the kids during a Family event, the page lists "You have the kids" as a line of yours, with the hours that are blocked. It is listed only while that block is really on your calendar. A block Harness made because it couldn't tell what a Family event means is not listed.
+- **A calendar with an event that can't be placed says so at once.** When an event that repeats, runs over several days or names no day can't be read, that calendar counts as not read whole from the moment the event comes until it reads again. Before, the page could go up to 45 minutes without saying some of it may be missing.
+- **Work times: smaller fixes.** A health item that is open stays one item when the reason changes, with the new words in it, and closes when an answer comes. A question to Google is not given up early when the clock is set back, and one that never comes back counts as failing from when it was asked. The log says again that a work time couldn't be read if that comes back after a good answer. The hours of a drive, a school run or "You have the kids" are the ones really on your calendar, not a newer plan that isn't written yet, and a work time is taken for your own copy only against those. When the reason work's times can't be read changes, you are told once in the new words; a restart never tells you the same reason again. The log counts events left out only because they carry Harness's mark with no record of them, as a number and never a title.
+
+## 0.29.8
+
+- **When work is busy can show on your site's calendar.** Harness asks Google for the busy times on your work calendar and sends only when each one starts and ends. No title, place or person is in Google's answer, so none can be shown or kept.
+- **Your own events aren't shown a second time as work.** Your work calendar holds copies of your own events and drives as Busy. A work time with exactly the hours of one of yours, or of several of yours in a row, is left out, but only when that event of yours is one that gets copied to work and is really on the page. A work meeting that happens to have exactly the same hours as such an event isn't shown either; your own event is there at that time, so the time never looks free, and the message counts how many were left out. Anything else stays.
+- **One new permission, read-only.** Harness signs in a second time for "see when calendars are busy" and nothing more. Its sign-in for your own events is as it was. It can change nothing with the new one.
+- **If your work calendar isn't shared with Harness, the page says work times aren't there.** It never shows those days as free. Harness asks again once a day. After a day of that, or two hours of Google not answering, it is listed under health until an answer comes.
+- **Work times cover the same days as your events.** They are cut to the days on the page by the day at home, at both ends. An answer from Google counts only for the days it was asked about: after midnight, the new last day is never shown as clear at work from an older answer. Harness asks for one day more than the page shows, and asks again at once if that still isn't enough.
+
+## 0.29.7
+
+- **A yearly event that names a day and no month is read now.** Harness takes it as once a year, in the month it starts, on Family and on your Gmail calendar. It was left unread before, so changes to it were missed and your site would have said Family wasn't read whole. The event itself is never changed. On Family this follows what Apple's phones show; another calendar program may show it every month.
+- **Only the plain case is read.** The event must start on that day, and the day must exist in that month every year. With anything else in its rule it stays unread, as before.
+- **Nothing comes off because of it on your Gmail calendar.** Google may show such an event in other months too. Whenever Harness reads that calendar from its feed, it counts the event as not fully read, today and ahead, so no block is removed for seeming to be gone.
+- **On Family, blocks made for such an event in other months come off,** since Apple shows it once a year. The log says so once.
+- **Repairs to the days for your site, from its review.** A Family event that can't be read marks its own day, not the whole calendar, also when iCloud's text carries time zone rules or an alarm; one whose day is already past marks nothing. The health item for days that don't arrive is shut while Harness is paused. No day is sent that the sync didn't read. A web address in a title is cut whatever its capitals.
+
+## 0.29.6
+
+- **Your calendar is on its way to your site.** Harness now hands the next six weeks from your Gmail and Family calendars to Cain, which locks them so only your added devices can open them. The page itself comes with a later update of your site, so nothing looks different yet.
+- **Each thing is in it once.** The copies and blocks Harness makes are left out. Drives and school runs go with the event they are for, so the page can say when to leave.
+- **It carries times, titles, places, and whether something repeats or has other people on it.** Private events keep their real title there. Notes, who else is on an event, links and mail addresses are never sent. Something you declined isn't in it.
+- **A day never looks free because something couldn't be read.** An event Harness can't read shows on its day as "Something here couldn't be shown". If its day isn't known, or it repeats, runs over several days or began before today, that calendar counts as not read whole. A yearly event that names no month is one of those for now.
+- **It never gets in the way of the calendar sync.** If Cain can't take it yet, Harness keeps trying quietly. After half an hour it shows in Harness's health.
+
+## 0.29.5
+
+- **A new Harness version that can't start is no longer installed.** While Home Assistant prepares an update, the new version now starts once for practice, with no network, none of your keys and none of your records. If it can't start or keep running, the update fails and the version you have goes on working. This catches only a version that can't run, not one that runs and gets something wrong.
+
 ## 0.29.4
 
 - **Dates in mail from your kids' school or a teacher now go straight on Family**, with one line to you and an Undo. Only dates in a list of three or more go on this way, like a newsletter's table or bullets, each on a line of its own, with nothing but blank lines between them. A heading or a line of a paragraph between them means it asks. You get one message for the email. A date in a sentence still asks, and so does one that runs over several days, like an exhibit that opens one day and comes down later, or anything unclear.

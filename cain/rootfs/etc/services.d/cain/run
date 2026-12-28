@@ -619,7 +619,9 @@ link_loop=$!
   REVIEW_GEMINI_KEY="$(opt gemini_api_key)"
   REVIEW_PERPLEXITY_KEY="$(opt perplexity_api_key)"
   REVIEW_ANTHROPIC_KEY="$(opt anthropic_api_key)"
+  REVIEW_OPENROUTER_KEY="$(opt openrouter_api_key)"
   REVIEW_LIMIT_USD="$(opt review_limit_usd)"
+  REVIEW_CAP_OPENROUTER_USD="$(opt openrouter_monthly_usd)"
   REVIEW_CAP_GEMINI_USD="$(opt gemini_monthly_usd)"
   REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
   REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
@@ -632,7 +634,7 @@ link_loop=$!
   REVIEW_RULES="$(opt review_rules)"; export REVIEW_RULES
   export REVIEW_GEMINI_KEY REVIEW_PERPLEXITY_KEY REVIEW_ANTHROPIC_KEY REVIEW_LIMIT_USD \
     REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS \
-    REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT
+    REVIEW_ROUND_CAP USAGE_RESERVE_PERCENT REVIEW_OPENROUTER_KEY REVIEW_CAP_OPENROUTER_USD
   mkdir -p -m 700 /data/codex
   while true; do bun "$OPT/review/main.ts" 2>&1; sleep 10; done
 ) &
@@ -646,7 +648,7 @@ link_loop=$!
   # No xtrace in this subshell (third round): a trace would print the URL and the keys it hashes.
   { set +x; } 2>/dev/null
   opt() { v="$(bashio::config "$1" 2>/dev/null || true)"; [ "$v" = "null" ] && v=""; printf '%s' "$v"; }
-  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key; do
+  for k in github_token pc_jobs_token gemini_api_key perplexity_api_key anthropic_api_key openrouter_api_key; do
     v="$(opt "$k")"
     if [ -n "$v" ]; then export "KEY_SHA_$k=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"; else export "KEY_SHA_$k="; fi
   done
@@ -684,7 +686,8 @@ checkins() {
     REVIEW_CAP_PERPLEXITY_USD="$(opt perplexity_monthly_usd)"
     REVIEW_CAP_ANTHROPIC_USD="$(opt anthropic_monthly_usd)"
     REVIEW_CAP_CODEX_RUNS="$(opt codex_monthly_runs)"
-    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS
+    REVIEW_CAP_OPENROUTER_USD="$(opt openrouter_monthly_usd)"
+    export REVIEW_CAP_GEMINI_USD REVIEW_CAP_PERPLEXITY_USD REVIEW_CAP_ANTHROPIC_USD REVIEW_CAP_CODEX_RUNS REVIEW_CAP_OPENROUTER_USD
     while true; do "$OPT/checkin.sh" || true; sleep 5; done
   ) &
 }
@@ -1133,8 +1136,8 @@ while session_up; do
   # this run was ended for the mark. The timeouts below bound that at 2 minutes 13 seconds from the taken
   # marker (probe/core.ts TAKE_WORST_S); a take with no fresh-done one probe interval past that counts as
   # abandoned. The
-  # replacement run's own start record confirms the fresh start, and the probe's 30 minutes and its hour
-  # both run from that recorded start. The owner is told only when the fresh start doesn't bring him back,
+  # replacement run's own start record confirms the fresh start, and the probe's hour runs from it;
+  # the 30 minutes run from his last sign of life. The owner is told only when he isn't back by then,
   # when it can't be made in time, or when one was already made within the hour before this freeze.
   if [ -e /run/cain/probe/fresh ]; then
     fresh_out="${TMPDIR:-/run/cain/root-tmp}/fresh-take.$$"; out_file "$fresh_out"

@@ -68,10 +68,11 @@ export function snapshotFiles(dir) {
 }
 
 // Addresses a reload or a direct link must get the app at: every screen's own (In motion, Needs you,
-// each of the nine areas), the old addresses that now redirect (/roadmap, /everything-else), an unknown
+// each of the nine areas), the old address that now redirects (/everything-else), an unknown
 // area, and dotted ones typed by hand, which the app shows as no area.
 export const SAMPLE_PATHS = [
   "/in-motion",
+  "/overdue",
   "/needs-you",
   "/area/farm",
   "/area/family",

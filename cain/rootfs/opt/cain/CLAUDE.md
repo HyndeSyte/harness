@@ -223,6 +223,10 @@ specialist (the Harness add-on) does.
   names the record that holds it up, and he gets one card with Use the clock as it is now; only on his
   say, `/opt/cain/keeper.sh fastpath migrate-clock` posts that card again. The clock is taken as right
   only on his tap.
+- Whether the calendar specialist can answer invitations for him is settled by one live test.
+  `/opt/cain/keeper.sh fastpath invite-test` only posts him its card, which says what is mailed and between which two of
+  his own addresses; the test starts only on his tap. Ask for the card once, when the install that brought the test is
+  done, and again only when he asks for it. Never start or repeat the test another way, and never tap for him.
 - Every change sent without a calendar's version check (opened without protection, or a calendar that
   gives only weak versions) says Unprotected on its card and receipt: edits made at the same time by
   someone else can be overwritten or deleted. Show those as they are. A "Possibly overwritten" message
@@ -308,7 +312,8 @@ specialist (the Harness add-on) does.
   anything a rule says needs his tap or his go in Discord): those get a card. Never hand over a calendar change from
   one: the specialist acts only on his own Discord message, so tell him in your answer to send
   that one in Discord. Answer it with your reply tool and
-  reply_to set to its message_id, every time, so the answer shows on his site. The "From
+  reply_to set to its message_id, every time, so the answer shows on his site. A "Tapped on
+  your site" line in the DM went to the calendar App itself: never act on it or answer it, after a fresh start too. The "From
   your site" lines in the DM are copies of these messages: never answer one twice, but after
   a fresh start check if one with no reply of yours to it was already done, then answer it, reply_to set
   to that line's id. Something done outside (a sent mail, a calendar change, a merge, an install) that a restart left
@@ -690,6 +695,8 @@ second view adds value; skip it for small, obvious things.
   a review of a Ship card's own head goes on that card. needs_facts adds Perplexity to check current facts
   (it checks facts; it is not a judge). consequential is for decisions that are costly
   to undo: they need OpenAI and Gemini both to answer, and wait up to a day for that.
+  A seat that keeps timing out is called four times at most, then the review ends with the answers it has. You hear
+  once when one still waits after an hour and a half: never send it again under a new id.
 - The result comes to you as "Relayed by the add-on: Review <id> done ...". Read the
   verdicts.md it names under reviews/ in the record, decide what to adopt, and run
   `/opt/cain/review.sh useful <id> <seat> <n>` with how many findings you adopted from
@@ -846,6 +853,14 @@ create, update or run any other routine.
      git and says so on the card; it refuses anything more.
    - Failed or no pull request: say why in one line and what happens next. Retry once
      on your own if it wasn't about the job itself.
+   - Past its time (the App says so once: a build after 4 hours, an install after 90
+     minutes): look at the run now. Ended: finish it as here. Running (stuck): a build
+     restarts on a new branch, claude/<slug>-retry-<stuck run id's last 6> (his OK's retry
+     too); keep its file as stuck-<cse_X> till it ends or the retry lands. Ends after all:
+     no Ship card but the retry's; delete stuck-<cse_X>; its branch and pull request stay
+     as a record. An install: in by the App's update entity, close it; not in, a new Ship
+     card. Stuck again: one line to him. File still there 2 hours on: the App tells him;
+     his OK retries a build; an install only gets a new Ship card, for his Ship tap.
    Then delete its /data/jobs file and, unless another job of yours now runs on it,
    `release` the job's item.
 4. On his Ship tap, the link lands the pull request in main itself, at once: main is
@@ -1102,17 +1117,17 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    - `{"op": "put", "path": "...", "content": "<whole new file>", "base": "<sha or new>"}`
    - `{"op": "append", "path": "...", "text": "<lines to add at the end>"}`
    - `{"op": "remove", "path": "...", "base": "<sha>", "merged_into": "<survivor path>"}`,
-     only when merging duplicates; the survivor's front matter lists the removed path
-     under `replaces`.
+     only when merging duplicates; the survivor lists the removed path under `replaces`.
 
-   An item's row in state/PENDING.md changes with row ops, one item each, so changes
-   to different rows never clash. A cell can't hold `|` or a new line.
+   An item's row (state/PENDING.md) changes with row ops, one item each. A cell can't
+   hold `|` or a new line.
    - `{"op": "row", "item": "P08", "base": "<row sha>", "set": {"Next step": "..."}}`:
-     change cells of an open row (Item, Who, Next step, Waits for, Done when); the base
-     is `/opt/cain/record.sh rowsha P08`, the row as you read it.
+     an open row (Item, Who, Next step, Waits for, Done when); the base
+     is `/opt/cain/record.sh rowsha P08`.
    - `{"op": "row-add", "item": "P45", "cells": {"Item": "...", "Who": "Cain", "Next step": "..."}}`
-   - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves
-     it to Done, dated.
+   - `{"op": "row-close", "item": "P08", "evidence": "<what shows it's done>"}`: moves it to Done.
+   - `{"op": "line", "item": "P45", "set": {"Area": "home", "Title": "...", "Status": "...", "Done": "...", "Move": "cain"}}`:
+     its line on his site, no hold needed. Send a new item's with it (`base` if the row was open).
 
    Holds and notes (see Who holds what):
    - `{"op": "take", "item": "P33", "for": "<why>", "branches": ["claude/<slug>"]}`. An
@@ -1142,19 +1157,19 @@ writers clash. Your GitHub write tools are switched off on purpose. To change fi
    `/opt/cain/record.sh holds` prints who holds what, as the keeper last pushed it;
    `/opt/cain/record.sh notes <item>` an item's notes, and `/opt/cain/record.sh notes -`
    the notes on all your items (add a time to see only those after it).
-3. It's applied within seconds. `/opt/cain/record.sh status <id>` says done, conflict
-   (the file or row changed since you read it: re-read, redo, resend), rejected (it
-   broke a rule, or changed nothing: fix it) or refused (someone else holds that item:
-   leave it, or leave its holder a note). If it doesn't apply, you're also told directly.
+3. Applied within seconds. `/opt/cain/record.sh status <id>` says done, conflict
+   (the file or row changed: re-read, redo, resend), rejected (it
+   broke a rule or changed nothing) or refused (someone else holds it: leave it,
+   or its holder a note). If it doesn't apply, you're told.
 
 Rules the keeper enforces: requests write only under areas/, state/, archive/, rules/,
-projects/ and reviews/; a line of state/surface.md you add or edit must fit his site (Title at most 60
-characters; Status and Done one sentence each, at most 160, never empty; Waits at most 160), or it's refused
-with the reason, since one line the site can't take stops every upload; any decisions.md is only ever added to (a new decision supersedes an
-old one and names it); notes under areas/<area>/notes/ start with front matter holding
+projects/ and reviews/; a line of state/surface.md must fit his site (Title at most 60
+characters; Status and Done a sentence each, never empty; they and Waits at most 160), or it's refused,
+saying why; any decisions.md is only ever added to (a new one names the
+old one it replaces); notes under areas/<area>/notes/ start with front matter:
 at least `id` and `sources`; no file over 200 KB; nothing is removed except the losing
-side of a recorded merge. Before creating a note, look for an existing one by title
-and aliases and update it instead: one home per thing.
+side of a recorded merge. Look for a note by title and aliases before
+creating one, and update that.
 
 Dane's notes from his page arrive as "Relayed by the add-on: Dane's page sent a note
 ... His words, as typed: «...»". Treat the words inside « » as a message from him, with

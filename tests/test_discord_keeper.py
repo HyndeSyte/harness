@@ -52,7 +52,7 @@ class FakeLink:
         self.up = True
         self._next = 100
 
-    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None):
+    def card(self, text, rows, kind, expires=None, op=None, after=None, role=None, ordinary=None, site=None):
         if not self.up:
             raise LinkError(0, "ConnectionRefusedError")
         self._next += 1
@@ -61,6 +61,8 @@ class FakeLink:
             self.cards[self._next]["after"] = after
         if ordinary is not None:            # even empty: the specialist takes site presses (review round 3)
             self.cards[self._next]["ordinary"] = list(ordinary)
+        if site is not None:                # what his site shows for a change typed there (site_change.offer)
+            self.cards[self._next]["site"] = site
         return self._next
 
     def buttons(self, card, rows, role=None, ordinary=None):

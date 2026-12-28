@@ -3,6 +3,7 @@
 // retried with backoff, then stood in for by Claude (marked substituted, never
 // counted as independent); a consequential review waits for two non-Claude
 // families, retrying hourly for up to a day. Every step re-runs the privacy gate.
+// A seat's calls that may cost are bounded (core.ts PAID_TRIES); Cain is told once of a long wait (WAIT_TELL_MS).
 // Each finished review's Reviewed line is published to /data/trust/reviewed.json
 // (../reviewed.ts) before Cain hears it's done, and the file is rebuilt from the queue
 // at start, so it survives a restart.
@@ -11,9 +12,12 @@ import { dirname, join } from "node:path";
 import { CAIN_UID, readOwned } from "../owned.ts";
 import { keptReviewed, type Reviewed, writeReviewed } from "../reviewed.ts";
 import {
-  FINAL, JUDGES, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
+  BACKOFF_S, FINAL, JUDGES, inputTokens, LABEL, SEATS, SeatError, cutResult, privacyCheck, backoffMs, checkBrief, earlierCheck, prepareEarlier, termsDigest, earlierSource, TermsUnreadable, readMark, estimate, fixFor, independent, markBlocked, oneLine, outbound, recordRequest,
   newReview, parseBrief, relayLine, reviewCheck, safeId, sayLine, seatName, seriousLeft, shownId, retryLimit, seatRun, type Brief, type ErrorKind, type Outbound, type Review, type SeatName, type SeatRun, type TermsText,
 } from "./core.ts";
+import { pick, roundOf, trialFor } from "./models.ts";
+import { ROUTES, asUse, chooseRound, fromTable, type Choice, type Rated } from "./picker.ts";
+import { modelsNow } from "./vendors.ts";
 import type { SeatFn } from "./seats/common.ts";
 import { codexCredentialGone, failureOnFile, type AuthStreak, type CredentialFailure } from "./seats/openai.ts";
 import { DEFAULT_ROUND_CAP, addRound, admit, countedRounds, decisionOf, readRounds, writeRounds, type CutRec, type DecisionRec, type Rounds } from "./rounds.ts";
@@ -25,7 +29,9 @@ import { readDecided } from "../link/cap.ts";
 import { recordStart } from "../other-cap.ts";
 import type { PlanReading } from "../plan-usage.ts";
 import { holdNext, needNext } from "./rounds.ts";
-import { readClass, splitNext, type Next } from "./core.ts";
+import { judgeOut, mayCost, outOfTries, readClass, splitNext, waitLine, type Next } from "./core.ts";
+import type { TrialFn } from "./seats/router.ts";
+import { lateTrial, trialFix, trialRun, wantsTrial, type Spender, type TrialRun } from "./core.ts";
 
 export type RunnerConfig = {
   queueDir: string; spendFile: string; healthFile: string; termsFile: string; recordQueue: string; relayFile: string;
@@ -36,11 +42,12 @@ export type RunnerConfig = {
   inboxDir?: string;
   inboxUid?: number;                 // whose files the inbox takes (default his user, ../owned.ts)
   spendDaysFile?: string;            // spend per day and seat, for the security watch (none: beside spendFile)
-  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number };
+  caps: { gemini: number; perplexity: number; claude: number; openaiRuns: number; router?: number };   // router: the trial seat's; none or 0: it is off
+  trialS?: number;                   // the trial seat's time limit, in seconds (absent: TRIAL_S)
+  trialGraceS?: number;              // absent: TRIAL_GRACE_S
   reviewLimit: number;
   timeoutS: Record<SeatName, number>;
   maxOut: Record<SeatName, number>;
-  models: { gemini: string; geminiBig: string; perplexity: string; claude: string };
   hourlyS: number; tz: string;
   // Cain 0.16.0: the review-round cap and the usage guard's reserve floor (the App's options, root's),
   // where the rounds are kept, where the runner writes the settings it really uses (for review.sh and
@@ -58,6 +65,7 @@ export type RunnerConfig = {
   // Cain 0.26.0 review round 1: the owner's taps at the review cap (the link's decisions file, link/cap.ts), so a cut
   // check is refused once he has answered the decision.
   decisionsFile?: string;
+  modelsFile?: string; modelsState?: string;   // Cain 0.35.37: the picker's list and the vendors' own (vendors.ts); absent: the table
 };
 
 // Cain 0.26.0 review round 2: how long a resumed cut check held by the usage guard waits before it asks the guard again.
@@ -72,18 +80,34 @@ export function maxOutFor(cfg: Pick<RunnerConfig, "maxOut">, seat: SeatName): nu
   return seat === "gemini" ? GEMINI_OUT : cfg.maxOut[seat];
 }
 
+// Cain 0.35.9: how long a call may take. The big Gemini model wrote 23,067 tokens in under 239 s, so its whole budget
+// (GEMINI_OUT) can take about 340 s: it gets 360 s and a second per 200 characters sent, never over 600 s, the most
+// Google allows a call that isn't streamed (aistudio.google.com/docs/long-decode, read 2026-12-23). Others: timeoutS, as set.
+export const BIG_BASE_S = 360, SEAT_MAX_S = 600;
+export function seatTimeoutS(cfg: Pick<RunnerConfig, "timeoutS">, seat: SeatName, b: Outbound, big = b.consequential): number {
+  if (seat !== "gemini" || !big) return cfg.timeoutS[seat];        // their own limits (round 1 of its review)
+  const chars = [b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length;
+  return Math.min(SEAT_MAX_S, BIG_BASE_S + Math.ceil(chars / 200));
+}
+// Cain 0.35.9: a review with no full answer this long after it was sent is told to Cain, once.
+export const WAIT_TELL_MS = 90 * 60_000;
+
 export const DEFAULTS: Omit<RunnerConfig, "queueDir" | "spendFile" | "healthFile" | "termsFile" | "recordQueue" | "relayFile"> = {
-  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200 },
+  caps: { gemini: 8, perplexity: 4, claude: 30, openaiRuns: 200, router: 5 },
   reviewLimit: 1.5,
   timeoutS: { openai: 600, gemini: 240, perplexity: 180, claude: 420 },
   maxOut: { openai: 0, gemini: GEMINI_OUT, perplexity: 4_000, claude: 16_000 },
-  models: { gemini: "gemini-3.8-flash", geminiBig: "gemini-4-argon", perplexity: "perplexity/sonar", claude: "claude-opus-5-5" },
   hourlyS: 3_600, tz: "America/New_York",
   roundCap: DEFAULT_ROUND_CAP, reservePercent: DEFAULT_RESERVE_PERCENT,
 };
 
+// The trial seat (Cain 0.35.35): its time limit and the most it may write, thinking included.
+export const TRIAL_S = 240, TRIAL_OUT = 16_000;
+export const TRIAL_GRACE_S = 20;   // how long a round waits for it once its seats settled
+
 export type Unavailable = { kind: ErrorKind; detail: string } | null;
 export type RunnerDeps = {
+  trial?: TrialFn;                                 // the trial seat (seats/router.ts); absent with no key
   seats: Partial<Record<SeatName, SeatFn>>;
   unavailable?: (seat: SeatName) => Unavailable;   // e.g. Codex not signed in
   now?: () => Date; rand?: () => number; log?: (m: string) => void;
@@ -92,12 +116,12 @@ export type RunnerDeps = {
   cutCrash?: () => void;                           // tests only: throws between a cut check's reservation and its queue file
 };
 
-export type SpendRow = { usd: number; runs: number; findings: number; searches: number };
-export type Ledger = Record<string, Partial<Record<SeatName, SpendRow>>>;
+export type SpendRow = { usd: number; runs: number; findings: number; searches: number; switches?: Record<string, number> };
+export type Ledger = Record<string, Partial<Record<Spender, SpendRow>>>;
 // Spend per day (YYYY-MM-DD in the runner's time zone) and seat, kept 62 days: the security
 // watch's daily lines and its jump rule read it (../security/core.ts).
 export type DayRow = { usd: number; runs: number };
-export type DayLedger = Record<string, Partial<Record<SeatName, DayRow>>>;
+export type DayLedger = Record<string, Partial<Record<Spender, DayRow>>>;
 export const DAYS_KEPT = 62;
 // Whether a seat's monthly cap is reached already (runs for Codex, dollars for the others):
 // review.sh refuses a review whose seats are all there, and the security watch says so.
@@ -121,7 +145,7 @@ export const SELFTEST: Brief = {
   body: "Claim: 2 + 2 = 4. Approve if it is correct, with no findings.", needs_facts: false, consequential: false,
 };
 
-function writeAtomic(path: string, text: string) {
+export function writeAtomic(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
   // Readable by the folder's group (C1: his user's group), so review.sh can show status and
@@ -187,21 +211,22 @@ export class Runner {
   health(): Health { return readJson<Health>(this.cfg.healthFile, {}); }
   relay(text: string) { mkdirSync(dirname(this.cfg.relayFile), { recursive: true }); appendFileSync(this.cfg.relayFile, JSON.stringify({ text }) + "\n"); }
 
-  addSpend(seat: SeatName, usd: number, findings: number, searches = 0): number {
-    const l = this.ledger(), m = this.month();
+  // at: a trial settles where its money was set aside.
+  addSpend(seat: Spender, usd: number, findings: number, searches = 0, runs = 1, at = { month: this.month(), day: this.day() }): number {
+    const l = this.ledger(), m = at.month;
     const row = (l[m] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
     let extra = 0;
     if (seat === "gemini" && searches) {
       const over = Math.max(0, row.searches + searches - Math.max(GROUNDING_FREE, row.searches));
       extra = over * GROUNDING_USD;
     }
-    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs++; row.findings += findings; row.searches += searches;
+    row.usd = Number((row.usd + usd + extra).toFixed(6)); row.runs += runs; row.findings += findings; row.searches += searches;
     writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
     try {
-      const file = daysFileOf(this.cfg), d = this.day();
+      const file = daysFileOf(this.cfg), d = at.day;
       const days = readJson<DayLedger>(file, {});
       const r = (days[d] ??= {})[seat] ??= { usd: 0, runs: 0 };
-      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs++;
+      r.usd = Number((r.usd + usd + extra).toFixed(6)); r.runs += runs;
       const oldest = new Date(Date.parse(`${d}T12:00:00Z`) - DAYS_KEPT * 86_400_000).toISOString().slice(0, 10);
       for (const k of Object.keys(days)) if (k < oldest) delete days[k];
       writeAtomic(file, JSON.stringify(days, null, 1));
@@ -214,20 +239,49 @@ export class Runner {
     if (!this.fnFor(seat)) return { kind: "unconfigured", detail: `no ${LABEL[seat]} key in the add-on's options` };
     return this.deps.unavailable?.(seat) ?? null;
   }
-  private estModel(seat: SeatName, b: Outbound): string {
-    const m = this.cfg.models;
-    return seat === "gemini" ? (b.consequential ? m.geminiBig : m.gemini) : seat === "perplexity" ? m.perplexity : m.claude;
+  // Cain 0.35.37: the worst case of each call that is out, set aside until its real cost is known.
+  private out = new Map<SeatRun, number>();
+  private aside(seat: SeatName) {
+    let mine = 0, all = 0;
+    for (const [s, usd] of this.out) { all += usd; if (s.seat === seat) mine += usd; }
+    return { seat: mine, all };
   }
-  // Monthly caps per seat, and the per-review limit, checked before every call.
-  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat)): Unavailable {
+
+  // Cain 0.35.37: every seat's model and effort for its next call, in one step for the round (picker.ts). No review says
+  // yet what its text is, so each counts as private. No list set up: the table, as before.
+  private picks(r: Review, out: Outbound): { by: Map<SeatRun, Choice>; short: boolean } {
+    const { modelsFile, modelsState } = this.cfg, job = roundOf(out);
+    if (!modelsFile || !modelsState) return { by: new Map(r.seats.map((s) => [s, fromTable(s.seat, job, this.day())])), short: false };
+    const { list, live } = modelsNow(modelsFile, modelsState), spent = this.ledger()[this.month()];
+    r.not_connected = list?.entries.filter((e) => e.status === "not connected").map((e) => e.name);
+    const { picks, short } = chooseRound(list, r.seats.map((s) => ({ seat: s.seat, job, needsFacts: out.needs_facts || s.role === "facts-stand-in",
+      input: inputTokens(out), output: maxOutFor(this.cfg, s.seat), day: this.day(), live: live[s.seat], skip: s.skip,
+      usdLeft: s.seat === "openai" ? Infinity : Math.min(this.cfg.caps[s.seat] - (spent?.[s.seat]?.usd ?? 0), this.cfg.reviewLimit - r.cost_usd),
+      outside: s.counts && JUDGES.includes(s.seat), done: s.state === "done" })), r.consequential);
+    return { by: new Map(r.seats.map((s, i) => [s, picks[i]])), short };
+  }
+  // A switch away from a seat's model, or from the seat: counted by why, on the review and in the month's spend file. A
+  // count that can't be kept never stops what comes after it.
+  private switched(r: Review, seat: SeatName, why: string): void {
+    const add = (o: Record<string, number>, k: string) => { o[k] = (o[k] ?? 0) + 1; };
+    add(r.switches ??= {}, `${seat}: ${why}`);
+    try {
+      const l = this.ledger(), row = (l[this.month()] ??= {})[seat] ??= { usd: 0, runs: 0, findings: 0, searches: 0 };
+      add(row.switches ??= {}, why);
+      writeAtomic(this.cfg.spendFile, JSON.stringify(l, null, 1));
+    } catch (e) { this.log(`a switch of ${LABEL[seat]} wasn't counted in the spend file: ${(e as Error).message}`); }
+  }
+  // Monthly caps per seat, and the per-review limit, checked before every call. aside: what calls still out may cost.
+  capCheck(seat: SeatName, b: Outbound, spentThisReview: number, selftest = false, maxOut = maxOutFor(this.cfg, seat),
+    use: Rated = pick(seat, b, selftest), aside = { seat: 0, all: 0 }): Unavailable {
     const row = this.ledger()[this.month()]?.[seat];
     if (seat === "openai") {
       return (row?.runs ?? 0) >= this.cfg.caps.openaiRuns ? { kind: "cap", detail: `the monthly cap of ${this.cfg.caps.openaiRuns} Codex runs is reached` } : null;
     }
-    const est = estimate(seat, this.estModel(seat, b), b, selftest ? 2_048 : maxOut, this.day());
+    const est = estimate(seat, use.model, b, selftest ? 2_048 : maxOut, this.day(), use);
     const cap = this.cfg.caps[seat];
-    if ((row?.usd ?? 0) + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
-    if (!selftest && spentThisReview + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
+    if ((row?.usd ?? 0) + aside.seat + est > cap) return { kind: "cap", detail: `the monthly cap of $${cap} for ${LABEL[seat]} is reached` };
+    if (!selftest && spentThisReview + aside.all + est > this.cfg.reviewLimit) return { kind: "cap", detail: `over the per-review limit of $${this.cfg.reviewLimit}` };
     return null;
   }
 
@@ -357,7 +411,7 @@ export class Runner {
         if (!u.ok) this.log(`couldn't record a ${label} review start: ${u.why}`);
       }
     }
-    const r = newReview(b, this.now());
+    const r = newReview(b, this.now(), undefined, a.kind);
     Object.assign(r, { change: a.key, round: a.round, cap: a.cap, round_kind: a.kind,
       ...(a.granted.length ? { granted: a.granted.map((g) => ({ rounds: g.rounds, at: g.at })), base_cap: this.roundCap } : {}) });
     // Cain 0.30.4: the one place a fix-only round's earlier findings are assembled for sending. They are
@@ -643,7 +697,7 @@ export class Runner {
     if (rec) {
       rec.done = true;
       if (r.status === "blocked: privacy") rec.blocked = true;
-      else rec.state = r.seats.some((s) => s.state === "done") ? "answered" : "lost";
+      else rec.state = r.status === "done" ? "answered" : "lost";
       if (r.round_kind === "fixes" && rec.state === "answered") rec.serious = serious.length;
     }
     if (rec && !rec.blocked) {
@@ -726,9 +780,11 @@ export class Runner {
       // up. Asked again for each review, since a seat's call can take minutes.
       if (!FINAL.includes(r.status) && this.isStopped()) continue;
       try {
+        // The one its call writes to. "running" with no call out: a restart ended it.
+        const before = JSON.stringify(r), trial = this.trials.get(r.id);
+        if (trial) r.trial = trial;
+        else if (r.trial?.state === "running") this.trialFailed(r.trial, "transient", "interrupted by a restart");
         if (FINAL.includes(r.status)) {
-          // Saved only when after() changed it (recorded, relayed, or blocked at the record gate).
-          const before = JSON.stringify(r);
           this.after(r);
           if (JSON.stringify(r) !== before) { r.updated_at = this.now().toISOString(); saveReview(this.cfg.queueDir, r); }
           continue;
@@ -739,11 +795,23 @@ export class Runner {
           s.state = "queued";
           s.error = { kind: "transient", detail: "interrupted by a restart", fix: fixFor(s.seat, "transient") };
           s.next_at = new Date(this.now().getTime() + backoffMs(Math.max(1, s.attempts), this.rand)).toISOString();
+          (s.tries ??= []).push({ at: s.started_at ?? r.updated_at, why: s.error.detail });
+          s.paid_tries = (s.paid_tries ?? 0) + 1;           // it may have been answered and billed
           if (s.attempts > retryLimit("transient")) { s.state = "failed"; delete s.next_at; s.finished_at = this.now().toISOString(); }
         }
         if (r.seats.some((s) => s.state === "failed" && s.error?.detail === "interrupted by a restart")) this.substitute(r);
         await this.advance(r);
       } catch (e) { this.log(`review ${shownId(r)}: ${(e as Error).message}`); }
+      // Outside the try: a review that fails at every tick is told too. In its own try (round 1 of its review), so the
+      // notice never stops the tick. Round 2: sent first, and marked told only once relay() returned, so a write that
+      // fails is tried again next tick (a crash between the send and the save may repeat it once).
+      // Not while everything is stopped: that wait is his, on purpose.
+      if (!FINAL.includes(r.status) && !r.wait_told && !this.isStopped() && this.now().getTime() - Date.parse(r.created_at) >= WAIT_TELL_MS) {
+        try {
+          this.relay(waitLine(r, this.cfg.tz, this.heldByCap(r)));
+          r.wait_told = this.now().toISOString();
+        } catch (e) { this.log(`review ${shownId(r)}: its waiting notice wasn't sent: ${(e as Error).message}`); }
+      }
       r.updated_at = this.now().toISOString();
       saveReview(this.cfg.queueDir, r);
     }
@@ -758,15 +826,31 @@ export class Runner {
     // can't go is blocked before any pass.
     const why = this.sendGate(r);
     if (why) return this.block(r, why);
+    // Cain 0.35.37: two outside families can't be had, whoever stands in: it ends now, said out loud, and nothing is sent.
+    if (r.consequential && !this.isStopped()) {
+      const { by, short } = this.picks(r, this.outFor(r));
+      if (short) {
+        for (const [s, c] of by) if (c.stop && c.stop !== "cost" && s.state !== "done") this.fail(r, s, "no_model", c.reason, false, 0);
+        r.short = true;
+        return this.finish(r, "incomplete");
+      }
+    }
+    const asked: Promise<void>[] = [];
     for (let pass = 0; pass < 4; pass++) {
       if (this.isStopped()) break;                       // Stop between passes: the rest waits
       const now = this.now().toISOString();
       const due = r.seats.filter((s) => this.isDue(r, s, now));
       if (due.length === 0) break;
       r.status = "running";
+      asked.push(this.runTrial(r, due).catch((e) => this.log(`the trial reviewer: ${(e as Error).message}`)));
       await Promise.all(due.map((s) => this.runSeat(r, s)));
       if (r.status === BLOCKED) return;                  // a send's gate blocked it: nothing more goes, and it isn't settled
       this.substitute(r);
+    }
+    if (r.trial?.state === "running" && !r.seats.some((s) => s.state === "queued" || s.state === "running")) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(asked), new Promise((ok) => { timer = setTimeout(ok, (this.cfg.trialGraceS ?? TRIAL_GRACE_S) * 1000); })]);
+      clearTimeout(timer);
     }
     this.settle(r);
   }
@@ -778,6 +862,27 @@ export class Runner {
       && r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for;
   }
 
+  private outFor(r: Review): Outbound {
+    const out = outbound(r.brief!, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
+      r.cut ? { earlier: r.earlier ?? [] } : undefined);
+    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    return out;
+  }
+  // Round 2 of its review: the seats a cost limit holds now, each with its fix, by the very check runSeat makes before a
+  // send (a seat that is down isn't held by a limit). Read for the waiting notice only. When the check can't run (a brief
+  // or a time zone it can't read), undefined: the notice goes by each seat's last error instead of not going.
+  private heldByCap(r: Review): Map<string, string> | undefined {
+    try {
+      const held = new Map<string, string>(), out = this.outFor(r), { by } = this.picks(r, out);
+      for (const s of r.seats) {
+        if (s.state === "done" || this.unavailable(s.seat)) continue;
+        const c = this.capCheck(s.seat, out, r.cost_usd, false, maxOutFor(this.cfg, s.seat), by.get(s));
+        if (c) held.set(s.key, fixFor(s.seat, "cap", c.detail));
+      }
+      return held;
+    } catch { return undefined; }
+  }
+
   async runSeat(r: Review, s: SeatRun): Promise<void> {
     if (r.status === BLOCKED) return;
     // Cain 0.30.6, round 2: every send is gated here, at the one point all of them pass, with one read of the list.
@@ -785,24 +890,34 @@ export class Runner {
     if (why) return this.block(r, why);
     const hourly = s.state !== "queued";
     const fn = this.fnFor(s.seat);
-    const b = r.brief!;
-    const out = outbound(b, r.round_kind === "fixes" ? { earlier: r.earlier ?? [] } : undefined,
-      r.cut ? { earlier: r.earlier ?? [] } : undefined);   // throws on a wrong kind: nothing is sent
-    if (this.cfg.rules === "two-round") out.rules = "two-round";
+    const out = this.outFor(r);                          // throws on a wrong kind: nothing is sent
     const maxOut = maxOutFor(this.cfg, s.seat);
-    const down = this.unavailable(s.seat) ?? this.capCheck(s.seat, out, r.cost_usd, false, maxOut);
+    const use = this.picks(r, out).by.get(s)!, stop = use.stop && use.stop !== "cost";
+    const down = this.unavailable(s.seat) ?? (stop ? { kind: "no_model" as const, detail: use.reason } : this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use))
+      ?? (use.stop ? { kind: "cap" as const, detail: use.reason } : null);     // no stopped pick goes past here
     if (down || !fn) return this.fail(r, s, down?.kind ?? "unconfigured", down?.detail ?? "not set up", hourly, 0);
+    // It fits, but not beside the calls that are out: it stays as it is, and the next pass asks again.
+    if (this.capCheck(s.seat, out, r.cost_usd, false, maxOut, use, this.aside(s.seat))) return;
+    const send = asUse(use);
     s.started_at = this.now().toISOString();
     s.attempts++;
+    s.model = use.model; s.effort = use.effort; s.picked = use.reason; s.route = ROUTES[s.seat].route;   // kept on a failure too; an answer names the one that answered
     const prev = s.state;
     s.state = "running";
     saveReview(this.cfg.queueDir, r);
-    const ms = this.cfg.timeoutS[s.seat] * 1000;
+    const ms = seatTimeoutS(this.cfg, s.seat, out, out.consequential || use.listed) * 1000;
+    const tried = (why: string) => {
+      const at = s.started_at!, took = Math.round((this.now().getTime() - Date.parse(at)) / 1000);
+      (s.tries ??= []).push({ at, s: took, why: why.slice(0, 160) });
+      return took;
+    };
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${ms / 1000} s`)); }, ms); });
+    // Set aside only now, with the queue file written: from here the finally below always gives it back.
+    this.out.set(s, s.seat === "openai" ? 0 : estimate(s.seat, use.model, out, maxOut, this.day(), use));
     try {
-      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day() }), deadline]);
+      const a = await Promise.race([fn({ brief: out, role: s.role, signal: ctl.signal, maxOutputTokens: maxOut, day: this.day(), use: send }), deadline]);
       const cost = this.addSpend(s.seat, a.cost_usd, a.findings.length, a.searches ?? 0);
       // Round 2: the round was blocked while this call was out (another send's gate): its spend counts, its answer
       // is not kept, and the seat stays blocked. Cain 0.31.2: kept at once, so the spend and the seat's state are
@@ -814,22 +929,103 @@ export class Runner {
       Object.assign(s, { state: "done", verdict: a.verdict, findings: a.findings, model: a.model, tokens: a.tokens,
         cost_usd: s.cost_usd + cost, finished_at: this.now().toISOString() });
       delete s.error; delete s.next_at;
+      tried("answered");
       r.cost_usd += cost;
+      // Kept now: a restart while the other seat runs would pay for it again.
+      try { saveReview(this.cfg.queueDir, r); } catch { /* saved again after the pass */ }
       this.markHealth(s.seat, null, true, a.auth_version);
     } catch (e) {
       const err = e instanceof SeatError ? e : new SeatError("transient", String((e as Error)?.message ?? e).slice(0, 200));
       if (err.cost_usd) { const c = this.addSpend(s.seat, err.cost_usd, 0); s.cost_usd += c; r.cost_usd += c; }
       else if (s.seat === "openai") this.addSpend("openai", 0, 0);   // a Codex run counts against the run cap either way
       if (r.status === BLOCKED) { s.state = "blocked"; saveReview(this.cfg.queueDir, r); return; }
+      if (err.model) s.model = err.model;
       s.state = prev;
-      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version);
-    } finally { clearTimeout(timer); }
+      const took = tried(`${err.kind}: ${err.message}`);
+      if (mayCost(err, took)) s.paid_tries = (s.paid_tries ?? 0) + 1;
+      this.log(`review ${shownId(r)}: ${LABEL[s.seat]} try ${s.attempts} failed after ${took} s (${err.kind})`);
+      // Cain 0.35.37: a picked model that is refused or gone: the next in rank answers the next try, which counts as one.
+      let next = false;
+      if (use.listed && (err.kind === "refused" || (s.seat === "openai" && /\bmodel\b.*\b(not (supported|found|available)|does not exist)\b/i.test(err.message)))) {
+        (s.skip ??= []).push(use.model);
+        next = s.attempts <= BACKOFF_S.length && !this.picks(r, out).by.get(s)!.stop;
+        if (next) this.switched(r, s.seat, err.kind);
+      }
+      this.fail(r, s, err.kind, err.message, hourly, s.attempts, err.auth_version, next);
+    } finally { clearTimeout(timer); this.out.delete(s); }
   }
 
-  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string) {
+  private trials =new Map<string, TrialRun>();    // the trial calls out now, by review
+  // The trial seat (Cain 0.35.35): one more reader beside a first review of public code, asked once. It is kept in
+  // r.trial, apart from the seats, so no verdict, count, wait, stand-in or fix-only round reads it. Whatever happens
+  // here is logged and never thrown, and the review waits for it only the grace. It goes only beside a Gemini call
+  // that can be made, and is skipped when the round is short of money (hold). It gives way: no seat's check counts it.
+  private async runTrial(r: Review, due: SeatRun[]): Promise<void> {
+    const fn = this.deps.trial, cap = this.cfg.caps.router ?? 0;
+    if (!fn || cap <= 0 || r.trial || r.status === BLOCKED || !wantsTrial(r)) return;
+    const out = this.outFor(r), gemini = due.find((d) => d.seat === "gemini"), its = gemini && this.picks(r, out).by.get(gemini);
+    if (!its || its.stop || this.unavailable("gemini") || this.capCheck("gemini", out, r.cost_usd, false, undefined, its)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined, held = 0, at = { month: this.month(), day: this.day() };
+    const use = trialFor(r.id), t = trialRun(use.name), ctl = new AbortController(), s = this.cfg.trialS ?? TRIAL_S;
+    const settle = (usd: number, findings: number) => { this.addSpend("router", usd - held, findings, 0, 0, at); t.cost_usd = usd; };
+    // The route calls this just before its one paid request, with its worst case. A throw stops it.
+    const hold = (most: number) => {
+      if (held) throw new SeatError("transient", "only one paid request is made");   // a kind that gives nothing back
+      const now = loadReview(this.cfg.queueDir, r.id);   // as it stands by now
+      if (!now) throw new SeatError("refused", "the review couldn't be read, so nothing was sent");
+      if (ctl.signal.aborted || this.isStopped() || this.sendGate(now)) throw new SeatError("refused", "stopped before anything was sent");
+      const own = this.outFor(now), open = now.seats.filter((d) => ["queued", "running"].includes(d.state) && !this.unavailable(d.seat));
+      const { by } = this.picks(now, own), worst = (seat: SeatName, use: Rated = pick(seat, own)) => estimate(seat, use.model, own, maxOutFor(this.cfg, seat), this.day(), use);
+      // Every seat still out, and one more call of the dearest (a retry, a stand-in).
+      const out = open.map((d) => worst(d.seat, by.get(d)));
+      const room = this.cfg.reviewLimit - now.cost_usd - out.reduce((n, usd) => n + usd, 0) - Math.max(worst("gemini"), worst("perplexity"), worst("claude"), ...out);
+      if (most > room) throw new SeatError("cap", "skipped: the round is short of money");
+      at = { month: this.month(), day: this.day() };
+      if ((this.ledger()[at.month]?.router?.usd ?? 0) + most > cap) throw new SeatError("cap", `the monthly cap of $${cap} is reached`);
+      t.cost_usd = held = this.addSpend("router", most, 0, 0, 1, at);
+      // On file before it goes, or it doesn't go: a restart never asks twice.
+      try { saveReview(this.cfg.queueDir, Object.assign(now, { trial: t })); } catch {
+        this.addSpend("router", -held, 0, 0, -1, at);
+        t.cost_usd = held = 0;
+        throw new SeatError("refused", "the review couldn't be saved, so nothing was sent");
+      }
+    };
+    try {
+      Object.assign(t, { model: use.model, effort: use.effort, started_at: this.now().toISOString() });
+      r.trial = t;
+      this.trials.set(r.id, t);
+      const deadline = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new SeatError("timeout", `no answer within ${s} s`)); }, s * 1000); });
+      const a = await Promise.race([fn({ pr: r.brief!.pr!, head: r.brief!.head!, ask: use, signal: ctl.signal, maxOutputTokens: TRIAL_OUT, day: this.day(), hold }), deadline]);
+      settle(a.cost_usd, a.findings.length);
+      Object.assign(t, { state: "done", verdict: a.verdict, findings: a.findings.map((f) => readClass(readMark(f))),
+        model: a.model, tokens: a.tokens, finished_at: this.now().toISOString() });
+    } catch (e) {
+      const err = e instanceof SeatError ? e : new SeatError("transient", "the trial seat had an error");
+      if (err.model) t.model = err.model;
+      this.trialFailed(t, err.kind, err.message);
+      // What was set aside goes back only when the call is known to have cost less.
+      try { if (held && (err.cost_usd || ["refused", "auth", "credit", "quota"].includes(err.kind))) settle(err.cost_usd, 0); } catch { /* the ledger can't be written */ }
+      this.log(`review ${shownId(r)}: the trial reviewer didn't answer (${err.kind})`);
+    } finally { clearTimeout(timer); }
+    this.keepTrial(r.id, t);
+  }
+  // Writes the trial, and only it, into the review as it is on file now. Nothing is awaited in between, and the round's
+  // own saves carry this same t (r.trial), so neither undoes the other. A write that fails is made by the next tick.
+  private keepTrial(id: string, t: TrialRun): void {
+    try {
+      const r = loadReview(this.cfg.queueDir, id);
+      if (r) saveReview(this.cfg.queueDir, Object.assign(r, { trial: t }));
+      if (t.state !== "running") this.trials.delete(id);
+    } catch (e) { this.log(`a trial's state wasn't written yet: ${(e as Error).message}`); }
+  }
+  private trialFailed(t: TrialRun, kind: ErrorKind, detail: string): void {
+    Object.assign(t, { state: kind === "cap" ? "blocked" : "failed", error: { kind, detail, fix: trialFix(kind) }, finished_at: this.now().toISOString() });
+  }
+
+  private fail(r: Review, s: SeatRun, kind: ErrorKind, detail: string, hourly: boolean, attempts: number, version?: string, next = false) {
     const now = this.now();
     s.error = { kind, detail, fix: fixFor(s.seat, kind, detail) };
-    if (!hourly && attempts > 0 && attempts <= retryLimit(kind)) {
+    if (!hourly && attempts > 0 && (next || attempts <= retryLimit(kind))) {
       s.state = "queued";
       s.next_at = new Date(now.getTime() + backoffMs(attempts, this.rand)).toISOString();
       return;
@@ -837,12 +1033,20 @@ export class Runner {
     if (!hourly) s.state = kind === "cap" ? "blocked" : "failed";
     s.finished_at = now.toISOString();
     delete s.next_at;
-    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && r.wait_until && now.toISOString() < r.wait_until)
+    if (r.consequential && JUDGES.includes(s.seat) && !s.stands_in_for && !outOfTries(s) && r.wait_until && now.toISOString() < r.wait_until)
       s.next_at = new Date(now.getTime() + this.cfg.hourlyS * 1000).toISOString();
     if (["auth", "credit", "unconfigured"].includes(kind)) this.markHealth(s.seat, s.error, true, version);
   }
 
-  // A stand-in only when a seat is down, once per seat, and only from Claude.
+  // Cain 0.35.33: a fix-only round whose brief names no seats leaves Gemini out (models.ts); when OpenAI is down, for
+  // any reason, Gemini answers as itself, so it still counts as independent, instead of a second Claude. If Gemini is
+  // down too, Claude stands in for it as for any seat.
+  private geminiSteps(r: Review): boolean {
+    return !r.brief?.seats && pick("gemini", { consequential: r.consequential, round_kind: r.round_kind }).runs === "stand-in"
+      && (r.seats.some((s) => s.seat === "gemini") || !this.unavailable("gemini"));
+  }
+
+  // A stand-in only when a seat is down, once per seat, and only from Claude (but see geminiSteps).
   substitute(r: Review) {
     // A cut check is never Claude's: when OpenAI is down, Gemini answers it instead, once; otherwise it ends without a pass.
     if (r.cut) {
@@ -850,6 +1054,7 @@ export class Runner {
       if (down && !r.seats.some((s) => s.seat === "gemini") && !this.unavailable("gemini")) {
         if (down.state === "failed") down.state = "substituted";
         r.seats.push(seatRun("gemini", "reviewer"));
+        this.switched(r, "openai", down.error?.kind ?? "down");
         this.log(`cut check ${shownId(r)}: OpenAI is down (${down.error?.kind}); Gemini answers it instead`);
       }
       return;
@@ -857,9 +1062,18 @@ export class Runner {
     for (const s of [...r.seats]) {
       if (s.seat === "claude" || !(s.state === "failed" || s.state === "blocked")) continue;
       if (r.seats.some((x) => x.stands_in_for === s.seat)) continue;
+      if (s.seat === "openai" && this.geminiSteps(r)) {
+        if (r.seats.some((x) => x.seat === "gemini")) continue;
+        if (s.state === "failed") s.state = "substituted";
+        r.seats.push(seatRun("gemini", "reviewer"));
+        this.switched(r, "openai", s.error?.kind ?? "down");
+        this.log(`review ${shownId(r)}: OpenAI is down (${s.error?.kind}); Gemini answers this fix-only round`);
+        continue;
+      }
       if (this.unavailable("claude")) continue;
       if (s.state === "failed") s.state = "substituted";
       r.seats.push(seatRun("claude", s.seat === "perplexity" ? "facts-stand-in" : "stand-in", s.seat));
+      this.switched(r, s.seat, s.error?.kind ?? "down");
       this.log(`review ${shownId(r)}: ${LABEL[s.seat]} is down (${s.error?.kind}); Claude stands in, marked substituted`);
     }
   }
@@ -872,7 +1086,8 @@ export class Runner {
     }
     if (r.consequential) {
       if (independent(r).length >= 2) return this.finish(r, "done");
-      if (r.wait_until && now < r.wait_until) {
+      // A judge with no try left can't answer any more, so two never will: it ends now, with the answers it has.
+      if (!judgeOut(r) && r.wait_until && now < r.wait_until) {
         r.status = "waiting for seats";
         for (const s of r.seats) if (JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && !s.next_at)
           s.next_at = new Date(this.now().getTime() + this.cfg.hourlyS * 1000).toISOString();
@@ -907,6 +1122,7 @@ export class Runner {
       const stamp = this.now().toISOString().replace(/[-:]/g, "").slice(0, 15);
       writeAtomic(join(this.cfg.recordQueue, `${stamp}-${req.id}.json`), JSON.stringify(req));
       r.recorded = true;
+      if (r.trial && r.trial.state !== "running") r.trial.filed = true;
       r.record_dir = req.ops[0].path.split("/").slice(0, 2).join("/");
     }
     if (!r.relayed) {
@@ -914,6 +1130,13 @@ export class Runner {
       this.relay(relayLine(r));
       r.relayed = true;
     }
+    // A trial that ended later is filed once, in its own file.
+    const t = r.trial;
+    if (!t || t.filed || t.state === "running" || !reviewCheck(r, this.terms()).ok) return;
+    const { req, line } = lateTrial(r);
+    writeAtomic(join(this.cfg.recordQueue, `${this.now().toISOString().replace(/[-:]/g, "").slice(0, 15)}-${req.id}.json`), JSON.stringify(req));
+    t.filed = true;
+    if (line) this.relay(line);
   }
 
   block(r: Review, why: string[]) {

@@ -545,7 +545,7 @@ class FamilyCalDav:
                 if "BEGIN:VCALENDAR" not in data:
                     self.seen(INPUT, "error", "iCloud's answer couldn't be read")
                     return None                  # an answer with no event in it is no answer
-                w = ical.window(data, start=start, end=end, tz=tz, fallback_name=CALENDAR_NAME)
+                w = ical.window(data, start=start, end=end, tz=tz, fallback_name=CALENDAR_NAME, start_month=True)
                 unreadable += w.unreadable
                 out += [Item(occ, href, etag, data) for occ in w.occurrences]
             return Read(out, unreadable)

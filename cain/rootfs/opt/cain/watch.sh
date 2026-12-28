@@ -12,7 +12,9 @@
 #     clears it at 15;
 #   - his screen has waited at a sign-in (a login menu, a code to paste) for 30 minutes on end and
 #     no sign-in alarm went out for it (the probe's, marked by notice.sh, 0.27.2): notice.sh
-#     tell signin, with the way to sign in; never a fresh start for it (outside round 24).
+#     tell signin, with the way to sign in, unless his sign-in file holds a good sign-in (0.35.11,
+#     c1/signin-facts.ts state): then stalled, saying what his screen shows; never a fresh start
+#     for it (outside round 24).
 # It comes down, with a line saying so (notice.sh clear delivered), once nothing is stuck and
 # something has gone in since, or nothing waits. Its state is root's, in $WATCH_DIR, for this
 # container. Prints nothing; always exits 0.
@@ -100,6 +102,17 @@ fi
 cause=""; kind=stalled
 if [ -n "$odd_since" ] && [ "$odd" = signin ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then
   kind=signin; cause="for $(( (now - odd_since) / 60 )) minutes"
+  # (0.35.11) His screen's words alone never call him signed out: a /login left open looks the same. His session's own
+  # sign-in file is asked, as him, once a stretch: "ok" is no sign-out, "out" (no file there included) is one. A file that
+  # can't be read (empty, cut short, no answer) keeps the steps, and the alarm says so. In the old way (no user of his) it
+  # is never read as root: the words stand, for no other alarm tells of it there.
+  if [ -z "$(num told)" ] && [ -n "${CAIN_AS:-}" ]; then
+    case "$(timeout -k 2 10 $CAIN_AS bun "$OPT/c1/signin-facts.ts" state /data/cain/.claude 2>/dev/null)" in
+      ok) kind=stalled; cause="his screen has shown a sign-in $cause, though his sign-in file doesn't say he is signed out" ;;
+      out) ;;
+      *) cause="$cause, and his saved sign-in couldn't be read" ;;
+    esac
+  fi
 elif [ -n "$waiting" ] && { [ "$idle" -ge "$IDLE_S" ] || [ $((now - since)) -ge "$ALL_S" ]; }; then
   cause="nothing has gone in for $(( (now - since) / 60 )) minutes"
 elif [ -n "$odd_since" ] && [ $((now - odd_since)) -ge "$ODD_S" ]; then

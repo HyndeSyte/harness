@@ -578,7 +578,7 @@ describe("the proper-noun gate", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const lines = readFileSync(file, "utf8").split(/\r?\n/);
     expect(lines[0]).toBe(PRIVATE_REPORT);
-    expect(lines).toContain("strict failures: 0 (each fails --strict and --put; an unknown word also stops the signer)");
+    expect(lines).toContain("strict failures: 0 (each fails --strict and --put, but for row warnings in an unattended run; an unknown word also stops the signer)");
     // Run again: the file is replaced, still 0600.
     chmodSync(file, 0o644);
     expect((await capture(() => main([...run, "--dry-run", "--report", file]))).code).toBe(0);

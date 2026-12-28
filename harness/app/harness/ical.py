@@ -13,6 +13,7 @@ agenda that silently drops a meeting is worse than one that admits a gap.
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -80,6 +81,8 @@ class Window:
     # Of those, the ones whose repeat rule ends (UNTIL or COUNT): a series that can stop, so the
     # old half of a "this and following" split (family_gmail.py).
     bounded: set = field(default_factory=set)
+    # The UID of each series read in its start's month only (month_unnamed).
+    month_open: set = field(default_factory=set)
 
 
 # -- lines and properties -------------------------------------------------------
@@ -327,7 +330,27 @@ def _fast_forward(start: date, rule: dict, skip_before: date) -> tuple[int, int]
     return 0, 0
 
 
-def _candidate_dates(start: date, rule: dict, from_period: int = 0):
+def month_unnamed(rule: dict) -> bool:
+    """A yearly rule with days of the month and no month (FREQ=YEARLY;BYMONTHDAY=n). By RFC 5545 (3.3.10) BYMONTHDAY
+    expands a yearly rule, so it's that day in every month; Apple's own code (swift-foundation, Calendar_Recurrence)
+    takes the start's month when none is named, so once a year. Both have the days in the start's month, so a caller
+    that asks (`start_month`) gets those and never a day that may not be on his calendar. With a COUNT the two end
+    in different years, so that stays unread, and so does a rule with anything beside the day but INTERVAL, UNTIL
+    and WKST: only what was checked against Apple's code is read."""
+    return (rule.get("FREQ") == "YEARLY" and bool(rule.get("BYMONTHDAY"))
+            and not set(rule) - {"FREQ", "BYMONTHDAY", "INTERVAL", "UNTIL", "WKST"})
+
+
+def _month_sure(start: date, days: list[int]) -> bool:
+    """Whether the start's month has each of those days every year, and the start is on one of them. February's
+    29th and its days counted from the end aren't the same every year, so those stay unread."""
+    if start.month == 2:
+        return all(1 <= d <= 28 for d in days) and start.day in days
+    length = monthrange(start.year, start.month)[1]
+    return all(1 <= abs(d) <= length for d in days) and start.day in {d if d > 0 else length + 1 + d for d in days}
+
+
+def _candidate_dates(start: date, rule: dict, from_period: int = 0, start_month: bool = False):
     """Yields candidate dates in order, starting at the period of `start`
     (or `from_period` periods later, for DAILY and WEEKLY)."""
     freq = rule["FREQ"]
@@ -381,7 +404,7 @@ def _candidate_dates(start: date, rule: dict, from_period: int = 0):
     # YEARLY
     if byday and not bymonth and any(n for n, _ in byday):
         raise Unreadable("YEARLY BYDAY ordinal without BYMONTH")
-    if bymonthday and not bymonth:
+    if bymonthday and not bymonth and not (start_month and month_unnamed(rule) and _month_sure(start, bymonthday)):
         raise Unreadable("YEARLY BYMONTHDAY without BYMONTH")
     months = bymonth or [start.month]
     for i in range(MAX_STEPS):
@@ -438,7 +461,7 @@ def _not_after(inst, until) -> bool:
 
 
 def expand(dtstart, rule: dict, *, window_end_date: date, default: ZoneInfo,
-           exdates: set[str], skip_before: date | None = None):
+           exdates: set[str], skip_before: date | None = None, start_month: bool = False):
     """Instance starts of a recurring event, through window_end_date.
     Instances on days before `skip_before` are counted (for COUNT) but not
     built or yielded: a daily series from 2005 is walked cheaply."""
@@ -452,7 +475,7 @@ def expand(dtstart, rule: dict, *, window_end_date: date, default: ZoneInfo,
     jump, seen = _fast_forward(first, rule, skip_before) if skip_before else (0, 0)
     if until_day is not None and jump and seen and first + timedelta(days=1) > until_day:
         jump, seen = 0, 0
-    for d in _candidate_dates(first, rule, jump):
+    for d in _candidate_dates(first, rule, jump, start_month):
         if d < first:
             continue
         if skip_before is not None and d < skip_before:
@@ -514,7 +537,7 @@ def _partstat(ev: Event, me: str | None) -> str:
 
 
 def window(text: str, *, start: datetime, end: datetime, tz: str,
-           fallback_name: str = "Calendar") -> Window:
+           fallback_name: str = "Calendar", start_month: bool = False) -> Window:
     local = ZoneInfo(tz)
     cal, events = parse_calendar(text)
     default = local
@@ -602,7 +625,7 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
             span = dur.days + 2 if dur > timedelta(0) else 2
             skip_before = start.astimezone(local).date() - timedelta(days=span)
             for inst in expand(s0, rule, window_end_date=window_end_date, default=default,
-                               exdates=ex, skip_before=skip_before):
+                               exdates=ex, skip_before=skip_before, start_month=start_month):
                 k = _key(inst)
                 if k in ovs:
                     continue                       # replaced by its override below
@@ -610,6 +633,8 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
             out.series.add(uid)
             if rule.get("UNTIL") or rule.get("COUNT"):
                 out.bounded.add(uid)
+            if month_unnamed(rule) and _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
+                out.month_open.add(uid)
         except Unreadable as exc:
             if _maybe_relevant(ev, ev.first("RRULE"), start, end, default, local):
                 out.unreadable += 1

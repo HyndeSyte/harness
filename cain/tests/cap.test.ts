@@ -2,6 +2,7 @@
 // guard.ts, plan-usage.ts, link/cap.ts, hooks/remote-trigger.ts). The owner's rule: at most three outside
 // review rounds a change; if the third still finds something serious, one decision (ship it with that
 // risk, or hold it), never a fourth round. And "other" work never spends the reserve.
+import { MODELS } from "../rootfs/opt/cain/review/models.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -884,9 +885,9 @@ describe("C: fix-only re-reviews, and the serious or follow-up sort", () => {
     const t = runnerRig();
     const b = outbound(brief({ id: "go-1" }));
     const day = "2026-11-21";
-    const full = estimate("gemini", DEFAULTS.models.gemini, b, 32_768, day);
-    const old = estimate("gemini", DEFAULTS.models.gemini, b, 8_192, day);
-    const self = estimate("gemini", DEFAULTS.models.gemini, outbound(brief({ id: "go-1" })), 2_048, day);
+    const full = estimate("gemini", MODELS.gemini.first.model, b, 32_768, day);
+    const old = estimate("gemini", MODELS.gemini.first.model, b, 8_192, day);
+    const self = estimate("gemini", MODELS.gemini.first.model, outbound(brief({ id: "go-1" })), 2_048, day);
     expect(full).toBeGreaterThan(old);
     // A full round's estimate is the 32,768 one: a per-review limit between the two refuses it, one just above lets it by.
     t.cfg.reviewLimit = (old + full) / 2;
@@ -1231,6 +1232,28 @@ describe("round 2, fix 3: a final round with no result owes the card, saying so"
     expect(t.relays().join("\n")).toContain("Round 3 of 3 for pr-40 (fix-only) was lost: no seat answered");
     expect(t.relays().join("\n")).toContain("its last round was lost (it never produced a result), so by his review rule it's held");
     expect(t.runner.admitAndQueue(brief({ id: "ls-4" }))).toContain("has had 3");
+  });
+
+  // Cain 0.35.9: a costly-to-undo review needs both; one clean answer of two is not a round with nothing serious.
+  test("round 3 of a costly-to-undo review where only one outside seat answers is lost, still counts, and is held", async () => {
+    let hung = false;
+    const t = runnerRig({ openai: answerWith(), seat: async () => { if (hung) throw new SeatError("timeout", "no answer within 600 s"); return answerWith("SERIOUS: x")(); } });
+    for (const id of ["oa-1", "oa-2"]) { t.runner.admitAndQueue(brief({ id })); await t.runner.tick(); }
+    hung = true;
+    t.runner.admitAndQueue(brief({ id: "oa-3", consequential: true }));
+    for (let i = 0; i < 12; i++) { await t.runner.tick(); t.later(10 * 60_000); }
+    const r = t.get("oa-3");
+    expect([r.status, r.seats.filter((s) => s.state === "done").map((s) => s.seat)]).toEqual(["incomplete", ["openai"]]);
+    const rec = t.rounds().changes["pr-40"].rounds[2];
+    expect([rec.state, rec.serious]).toEqual(["lost", undefined]);
+    expect(countedRounds(t.rounds(), "pr-40").length).toBe(3);
+    expect(decisionOf(t.rounds(), "pr-40")).toMatchObject({ id: "pr-40#3", round: 3, lost: true });
+    expect(capStateFor(PRN(40), t.rounds(), {})).toMatchObject({ state: "waiting" });
+    const said = t.relays().join("\n");
+    expect(said).toContain("Round 3 of 3 for pr-40 (fix-only) was lost: it didn't get both outside answers, so it has no result. It still counts.");
+    expect(said).toContain("so by his review rule it's held");
+    expect(said).not.toContain("0 serious findings left");
+    expect(t.runner.admitAndQueue(brief({ id: "oa-4" }))).toContain("has had 3");
   });
 
   test("a round counted but never queued (a crash between the two writes) is lost at the next start, and at the cap is held with no card", async () => {

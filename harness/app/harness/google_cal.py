@@ -158,11 +158,11 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def assertion(email: str, pem: str, now: datetime) -> str:
-    """The signed token Google trades for an hour's access."""
+def assertion(email: str, pem: str, now: datetime, scope: str = SCOPE) -> str:
+    """The signed token Google trades for an hour's access. `scope`: work_busy.py asks for its own, in its own token."""
     at = int(now.timestamp())
     head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    claims = _b64(json.dumps({"iss": email, "scope": SCOPE, "aud": TOKEN_URL,
+    claims = _b64(json.dumps({"iss": email, "scope": scope, "aud": TOKEN_URL,
                               "iat": at, "exp": at + 3600}).encode())
     return f"{head}.{claims}.{_b64(sign(pem, f'{head}.{claims}'.encode()))}"
 
@@ -722,14 +722,15 @@ class GoogleCalendar:
             found = None
         return ("ok", found) if isinstance(found, dict) else ("unknown", None)
 
-    def _ask(self, address: str, method: str, uid: str, body: dict | None, etag: str | None) -> Outcome:
+    def _ask(self, address: str, method: str, uid: str, body: dict | None, etag: str | None,
+             tell: str = "none") -> Outcome:
         url = self._events(address)
         if url is None or (uid and not _ANY_ID_RE.fullmatch(uid)):
             return Outcome("failed")
         token, problem = self._access()
         if token is None:
             return problem
-        where = f"{url}/{uid}?sendUpdates=none" if uid else f"{url}?sendUpdates=none"
+        where = f"{url}/{uid}?sendUpdates={tell}" if uid else f"{url}?sendUpdates={tell}"
         try:
             r = self._call(token, method, where, body=body, etag=etag)
         except TransportError as e:
@@ -746,6 +747,10 @@ class GoogleCalendar:
 
     def change(self, address: str, uid: str, fields: dict, etag: str | None) -> Outcome:
         return self._ask(address, "PATCH", uid, fields, etag)
+
+    def answer(self, address: str, uid: str, fields: dict, etag: str | None) -> Outcome:
+        """His own answer to an invitation, the one write here that has Google mail anyone (invites.py)."""
+        return self._ask(address, "PATCH", uid, fields, etag, "all")
 
     def drop(self, address: str, uid: str, etag: str | None) -> Outcome:
         return self._ask(address, "DELETE", uid, None, etag)

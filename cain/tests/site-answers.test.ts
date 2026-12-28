@@ -9,6 +9,7 @@ import {
   type Answer, bytesOf, challengeOf, DEVICE_LAPSE_MS, deviceIdOf, enrollCode, type Enroll, RP_ID, signWithDevice, SITE_ORIGIN, toBase64url,
 } from "../rootfs/opt/cain/surface/shared/answer";
 import { toBase64 } from "../rootfs/opt/cain/surface/shared/canonical";
+import { DEVICES_MAX } from "../rootfs/opt/cain/surface/shared/v6";
 import { deviceTag, ENROLL_PREFIX, FORGET_LIFE_MS, FORGET_PREFIX, KEEP_PREFIX, SITE_PENDING_MS, SITE_SHIP_LINE, STOP } from "../rootfs/opt/cain/link/core";
 import { linkRoutes } from "../rootfs/opt/cain/link/http";
 import { CODE_KEEP_MS, offersOf, revOf, SITE_ID_MAX, SITE_ID_MIN, SiteAnswers, siteIdOf, SiteStore } from "../rootfs/opt/cain/link/site";
@@ -478,6 +479,20 @@ describe("Cain 0.28.0: adding a device", () => {
       browser: "Safari", system: "iPhone", at: new Date(at).toISOString(), nonce: nonce() } as Enroll;
     return { e, body: { kind: "enroll", enroll: e, sig: await signWithDevice(d.key, bytesOf(e)) } };
   }
+  test("past the most devices there may be, one more gets no card, and his site says why in words its filter keeps", async () => {
+    const t = await setup();
+    for (let i = 0; i < DEVICES_MAX; i++) t.pin(await device());
+    const cards = Object.keys(t.r.state().messages).length;
+    const more = await enroll(await device(), t.r.t.now);
+    t.q.push(more.body);
+    await t.site.tick();
+    const why = "10 devices are already added";
+    expect(t.answers()[0]).toEqual({ nonce: more.e.nonce, state: "refused", why });
+    expect([Object.keys(t.r.state().messages).length, t.store.devices().length, t.store.state().enroll]).toEqual([cards, DEVICES_MAX, undefined]);
+    const { answerWhy, makePolicy } = await import("../rootfs/opt/cain/surface/export/lib");
+    const fixture = (f: string) => readFileSync(join(import.meta.dir, "../../surface/export/fixtures", f), "utf8");
+    expect(answerWhy(why, makePolicy(fixture("private-terms.txt"), JSON.parse(fixture("exporter.json"))))).toEqual({ why, held: false });
+  });
   test("a card with its code; only Add it pins it; one waits at a time; No adds nothing; remove takes it off", async () => {
     const t = await setup();
     const d = await device(), other = await device();

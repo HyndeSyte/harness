@@ -1,0 +1,80 @@
+blueprint:
+  name: An alert on the owner's phone
+  description: >-
+    One push when a trouble starts and one when it is over, and nothing else. It looks every 5
+    minutes. A toggle of its own says whether the start was told; it is changed only after a send
+    that Home Assistant did not report as failed, so a send reported as failed is tried again until
+    it goes. A push dropped further on without an error is not seen, and not sent again.
+  domain: automation
+  source_url: https://github.com/HyndeSyte/harness/blob/main/home-assistant/alerts/alert.yaml
+  homeassistant:
+    min_version: "2026.10.0"
+  input:
+    phone:
+      name: The phone's notify entity
+      selector: {entity: {filter: {domain: notify}}}
+    trouble:
+      name: The helper that is on while there is trouble
+      selector: {entity: {filter: {domain: binary_sensor}}}
+    waited:
+      name: Minutes that helper waits before it goes on (its "Delay on")
+      selector: {number: {min: 0, max: 1440, mode: box, unit_of_measurement: minutes}}
+    told:
+      name: The toggle of this alert alone
+      selector: {entity: {filter: {domain: input_boolean}}}
+    title:
+      name: Title of both messages
+      selector: {text: {}}
+    message:
+      name: What to say when it starts ("since" holds the day and time)
+      selector: {text: {multiline: true}}
+    over_message:
+      name: What to say when it is over
+      selector: {text: {multiline: true}}
+
+# A run that hangs on a send holds the next looks off; each one is a warning in the log.
+mode: single
+max_exceeded: warning
+triggers:
+  - trigger: time_pattern
+    minutes: "/5"
+variables:
+  phone: !input phone
+  trouble: !input trouble
+  waited: !input waited
+actions:
+  # Home Assistant drops a push to an entity that is missing or unavailable and gives no error, so
+  # it would count as sent. Then it sends nothing and says so in the log, at the look on the hour.
+  - if: "{{ states[phone] is none or is_state(phone, 'unavailable') }}"
+    then:
+      - if: "{{ now().minute < 5 }}"
+        then:
+          - action: system_log.write
+            data:
+              level: error
+              logger: home_alerts
+              message: >-
+                {{ this.attributes.friendly_name }}: the phone's entity {{ phone }} is missing or
+                unavailable, so nothing is sent
+      - stop: The phone's entity is missing or unavailable
+  # A send that Home Assistant reports as failed is an error, which ends the run before the toggle
+  # is changed. The next look then tries again, for as long as it is still true. A push dropped
+  # further on without an error counts as sent.
+  - choose:
+      - conditions:
+          - {condition: state, entity_id: !input trouble, state: "on"}
+          - {condition: state, entity_id: !input told, state: "off"}
+        sequence:
+          # "At least", because a restart of Home Assistant makes the helper look younger.
+          - variables:
+              since: >-
+                {{ as_local(states[trouble].last_changed - timedelta(minutes=waited))
+                   .strftime('%A, %I:%M %p') | replace(' 0', ' ') }}
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input message}}
+          - {action: input_boolean.turn_on, target: {entity_id: !input told}}
+      - conditions:
+          - {condition: state, entity_id: !input trouble, state: "off"}
+          - {condition: state, entity_id: !input told, state: "on"}
+        sequence:
+          - {action: notify.send_message, target: {entity_id: !input phone}, data: {title: !input title, message: !input over_message}}
+          - {action: input_boolean.turn_off, target: {entity_id: !input told}}

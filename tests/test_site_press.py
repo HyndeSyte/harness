@@ -169,7 +169,7 @@ def test_choices_with_effects_past_the_calendar_stay_strong(ledger):
     assert choices.ordinary_ids(ledger.db, [[("Gone", "c:" + "0" * 20)]]) == []
     assert {"settings_approve", "rule_approve", "rule_keep_new", "family_add_enable", "family_add_loosen",
             "calendar_change_fast_on", "calendar_change_gate_open", "migration_override", "migration_restore",
-            "migration_clock"} == choices.STRONG_KINDS
+            "migration_clock", "invite_test"} == choices.STRONG_KINDS
 
 
 # -- review round 4 ------------------------------------------------------------------------------------------------

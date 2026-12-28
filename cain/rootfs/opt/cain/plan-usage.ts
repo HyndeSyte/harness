@@ -141,6 +141,17 @@ export function lineTokens(line: string, since: number): number {
   return n;
 }
 
+// The week's figure for probe/ahead.ts. null: unknown.
+export type WeekUsed = { used: number; resets: number; at: number };
+export function readWeekUsed(o: { file?: string; uid?: number; now?: Date } = {}): WeekUsed | null {
+  const f = readPlanFile(o.file ?? planFile(), o.uid ?? planUid());
+  if (!f || typeof f === "string") return null;
+  const p = planFraction(f.text, o.now ?? new Date(), f.mtimeMs), r = p.fraction === null ? null : JSON.parse(f.text);
+  return r && weekUsed(r, Math.floor(Date.parse((p as { at: string }).at) / 1000));
+}
+export const weekUsed = (r: any, at: number): WeekUsed | null =>
+  [r?.used_percentage, r?.resets_at, at].every(Number.isFinite) ? { used: r.used_percentage, resets: r.resets_at, at } : null;
+
 export function readPlanUsage(o: { dir?: string; file?: string; uid?: number; now?: Date } = {}): PlanReading {
   const now = o.now ?? new Date();
   const dir = o.dir ?? transcriptsDir();

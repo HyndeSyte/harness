@@ -408,7 +408,7 @@ def test_what_a_new_run_ends():
     gone = _ended([a, b])
     assert {r for r, _ in gone} == {(9001, 1)}
     assert {n for _, n in gone} == {"pytest", "bun", "image", "image-arm64", "keeper-image",
-                                    "keeper-image-arm64", "audit"}
+                                    "keeper-image-arm64", "harness-image-arm64", "audit"}
     # Back to the first commit (A, B, A): its new run stands; neither of the others does.
     assert {r for r, _ in _ended([a, b, again])} == {(9001, 1), (9002, 1)}
     # Two pull requests (from one branch too), a re-run of an older push, the weekly run, manual runs: none ended.

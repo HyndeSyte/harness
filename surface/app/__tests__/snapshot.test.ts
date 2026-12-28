@@ -6,7 +6,7 @@ import { canonical, hex, toBase64 } from "../../shared/canonical";
 import { SIGNED_FIELDS_V4 } from "../../shared/v4";
 import { SIGNED_FIELDS_V7 } from "../../shared/v7";
 import { makeFixture } from "../src/dev/fixture";
-import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, whenLine, stateLine, notice } from "../src/model";
+import { askLine, movedLine, NO_STEP, UNCHECKED, unchecked, waitLine, whenLine, stateLine, notice } from "../src/model";
 import { check, LOAD_LIMIT, loadSnapshot, signedBytesV4, sortItems, toBoard, verify, wellFormedV4 } from "../src/snapshot";
 
 // Version 4 is signed here with a throwaway key, in the canonical form the exporter uses
@@ -96,9 +96,9 @@ describe("version 4: shape and signature", () => {
     expect(verify({ ...clone(), key_id: id2 }, list)).toBe(false);
   });
 
-  test("version 3, 1 or 8, another app or another purpose is unsupported, before the signature is read", () => {
+  test("version 3, 1 or 9, another app or another purpose is unsupported, before the signature is read", () => {
     expect(check(v3, v3pub)).toEqual({ ok: false, reason: "unsupported" });
-    for (const over of [{ version: 1 }, { version: 3 }, { version: 8 }, { app: "other" }, { purpose: "command" }]) {
+    for (const over of [{ version: 1 }, { version: 3 }, { version: 9 }, { app: "other" }, { purpose: "command" }]) {
       expect(check({ ...clone(), ...over }, pub)).toEqual({ ok: false, reason: "unsupported" });
     }
   });
@@ -142,10 +142,15 @@ describe("the board", () => {
       return whenLine(b.items[0], now, false);
     };
     for (const bad of ["garbage", "", 7, undefined]) {
-      expect(line({ asked: bad })).toBe("Outdoors · On the list 18 days");
+      // Text that names no day still says he asked; nothing there says he didn't.
+      const asked = bad === "garbage";
+      expect(line({ asked: bad })).toBe(asked ? "Outdoors · You asked · on the list 18 days" : "Outdoors · On the list 18 days");
       expect(line({ since: bad })).toBe("Outdoors · You asked 18 days ago");
-      expect(line({ asked: bad, since: bad })).toBe("Outdoors");
+      expect(line({ asked: bad, since: bad })).toBe(asked ? "Outdoors · You asked" : "Outdoors");
     }
+    // A day with no offset would be another day on another phone, so it is no day here either, in every line that says one.
+    const loose = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: "2026-11-15T00:00:00", since: "2026-11-15T00:00:00" }], themes: [] }).items[0];
+    expect([whenLine(loose, now, false), askLine(loose, now), waitLine("2026-12-03T10:00:00", now), waitLine("2026-12-03T10:00:00Z", now)]).toEqual(["Outdoors · You asked", "Outdoors · you asked", "In Discord", "In Discord · asked today"]);
     const none = toBoard({ made_at: now.toISOString(), items: [{ ...base, asked: null, since: "x", last_moved: "" }], themes: [] }).items[0];
     expect([whenLine(none, now), askLine(none, now)]).toEqual(["Outdoors · last move can't be checked", "Outdoors · last move can't be checked"]);
   });
@@ -186,6 +191,8 @@ describe("the loader", () => {
     expect(seen.url).toBe("/snapshot");
     expect(seen.init?.redirect).toBe("manual");
     expect(seen.init?.credentials).toBe("same-origin");
+    // The Worker gives version 8 only to a page that names it.
+    expect(seen.init?.headers).toEqual({ "x-surface-reads": "8" });
   });
 
   test("a server error or bad JSON is unreadable", async () => {
@@ -358,6 +365,24 @@ describe("version 7: the sealed talk", () => {
     expect(check({ ...seven, talk: { ...talk, thread: talk.thread.slice(1) } }, pub)).toEqual({ ok: false, reason: "unverified" });
     const { talk: _t, ...noTalk } = seven;
     expect(check(noTalk, pub)).toEqual({ ok: false, reason: "unverified" });
+  });
+
+  test("version 8 carries the overdue count, signed: added, changed or dropped after signing it doesn't verify, and version 7 has none", () => {
+    const overdue = { count: 2, list: [{ item: "F2", days: 4 }, { item: null, days: 1 }] };
+    const eight = (over: unknown) => signed({ ...v6, version: 8, talk, overdue: over, later: null });
+    const over = eight(overdue);
+    const board = (s: unknown) => {
+      const r = check(s, pub);
+      return r.ok ? r.board.overdue : r.reason;
+    };
+    expect([board(over), board(seven), board(eight(null))]).toEqual([overdue, undefined, null]);
+    const { overdue: _o, ...dropped } = over;
+    for (const bad of [dropped, { ...seven, overdue }, { ...over, overdue: { count: 0, list: [] } }]) expect(board(bad)).toBe("unverified");
+    // Signed but not a count, or on a thing this snapshot doesn't have: the rest still loads, and the count can't be told.
+    for (const bad of [{ count: 0, list: overdue.list }, { count: 1, list: [{ item: "P999", days: 4 }] }, { count: 1, list: [{ item: "any words", days: 4 }] }])
+      expect(board(eight(bad))).toBeNull();
+    // No other version carries it.
+    for (const v of [v6, { ...v6, version: 7, talk }]) expect(board(signed({ ...v, overdue }))).toBe("unverified");
   });
 
   test("a talk outside its shape is refused, signed or not", () => {

@@ -231,6 +231,27 @@ describe("the site's posts queue for the Pi: POST /answers and POST /devices", (
     }
   });
 
+  test("the same message, box note or answer posted again is 202 like the first, still held or already taken by the Pi: the Worker never refuses an id it has seen", async () => {
+    at(0);
+    const e = env();
+    for (const b of [message(), boxNote(), plain()]) {
+      const got = [await post(e, "answers", b), await post(e, "answers", b)];
+      await ack(e, { through: (await entriesOf(e)).at(-1)!.seq });
+      got.push(await post(e, "answers", b));
+      expect([b.kind, ...got.map((r) => r.status)]).toEqual([b.kind, 202, 202, 202]);
+      expect((await entriesOf(e)).at(-1)!.body).toEqual(b);
+    }
+    // An enrollment is the one kind held to one at a time: 409 while it waits there, then taken again.
+    const same = enroll();
+    const send = async () => (await post(e, "devices", same)).status;
+    expect([await send(), await send()]).toEqual([202, 409]);
+    await ack(e, { through: (await entriesOf(e)).at(-1)!.seq });
+    expect(await send()).toBe(202);
+    // What a post asks first when the browser says there is no signal is never kept anywhere, whatever it answers.
+    const asked = await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
+    expect([asked.status, asked.headers.get("cache-control")]).toEqual([404, CACHE_CONTROL]);
+  });
+
   test("an enrollment is queued; a second is 409 while the first waits, and taken again once it is acked", async () => {
     at(0);
     const e = env();
@@ -443,7 +464,7 @@ describe("the Pi's side: GET /answers?after=<seq> and POST /answers/ack {through
     expect((await entriesOf(e)).length).toBe(1);
   });
 
-  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it", async () => {
+  test("the Pi's read says which snapshot versions this Worker reads, so the link sends version 7 only to a Worker that takes it; it doesn't name 8 before a page of his reads it", async () => {
     at(0);
     const e = env();
     const r = await list(e, 0);
@@ -719,6 +740,82 @@ describe("snapshot version 7 in the store's order", () => {
       const res = await put(e, bad);
       expect(res.status).toBe(403);
     }
+    expect(e.store.raw().get("latest")).toBeUndefined();
+  });
+
+  const later = { unwritten: 1, excluded: 0, list: [{ area: "farm", title: "Paint the gate", asked: null, since: new Date(START).toISOString() }] };
+  const v8 = (live: number, o: object = {}) => signAs({ ...v7(live), version: 8, overdue: null, later: null, ...o }, signedBytes);
+  test("a version 8 is taken and stored as signed, both ways beside version 7: the higher live wins, and an older version is still a downgrade", async () => {
+    at(0);
+    const e = env();
+    const overdue = { count: 2, list: [{ item: (v4().items as { id: string }[])[0].id, days: 3 }, { item: null, days: 1 }] };
+    expect((await put(e, v7(1))).status).toBe(200);
+    expect((await put(e, v8(2, { overdue, later }))).status).toBe(200);
+    expect(held(e)).toMatchObject({ version: 8, live: 2, overdue, later });
+    expect((await put(e, v7(1))).status).toBe(409);
+    expect((await bodyOf(await put(e, v6(9)))).error).toBe(DOWNGRADE_V7);
+    expect((await put(e, v7(3))).status).toBe(200);
+    expect(held(e)).toMatchObject({ version: 7, live: 3 });
+  });
+
+  // Every pair of an app and this Worker, deployed in any order or put back: what goes up is always what the page reads.
+  test("8 is named only after a page that reads it; a page that can't is refused a stored 8 once, and then 8 isn't named until one can", async () => {
+    at(0);
+    const e = env();
+    const read = async (reads?: string) => {
+      const headers = { "cf-access-jwt-assertion": await ownerJwt(), ...(reads === undefined ? {} : { "x-surface-reads": reads }) };
+      return (await worker.fetch(new Request(`${APP}/snapshot`, { headers }), e)).status;
+    };
+    let live = 0;
+    // Cain's next upload, as his link and feed make it: version 8 only while the Worker names 8.
+    const upload = async () => {
+      const eight = (await list(e, 0)).headers.get("x-surface-reads")!.split(",").includes("8");
+      expect((await put(e, eight ? v8(++live) : v7(++live))).status).toBe(200);
+      return eight ? 8 : 7;
+    };
+    expect([await upload(), await read(), await read("7"), await upload()]).toEqual([7, 200, 200, 7]);   // an older app, or none yet
+    expect([await read("8"), await upload(), await read("8")]).toEqual([200, 8, 200]);                    // the app that reads 8
+    for (const old of [undefined, "7", "x", "0"]) {
+      expect([old, await read(old), await upload(), await read(old), await upload()]).toEqual([old, 401, 7, 200, 7]);   // an old tab, or an older app put back
+      expect([await read("8"), await upload(), await read("9"), await upload()]).toEqual([200, 8, 200, 8]);             // and forward again
+    }
+    // An old page left open beside a new one, each reading in turn: 8, 7, 8 and so on, until the old one is reloaded.
+    for (let turn = 0; turn < 3; turn++) expect([turn, await read("8"), await upload(), await read("7"), await upload()]).toEqual([turn, 200, 8, 401, 7]);
+    expect([await read("8"), await upload(), await read("8"), await upload()]).toEqual([200, 8, 200, 8]);
+    // The exporter's own reads say nothing about a page.
+    await worker.fetch(new Request(`${APP}/snapshot/digest`, { headers: { "cf-access-jwt-assertion": await ownerJwt() } }), e);
+    expect(await upload()).toBe(8);
+  });
+
+  test("a note of what the page reads that can't be kept never keeps the page from its snapshot", async () => {
+    at(0);
+    let broken = false;
+    const map = new Map<string, unknown>();
+    const e = env({ get: async (k) => map.get(k), put: async (k, v) => { if (broken && k === "page:reads") throw new Error("full"); map.set(k, structuredClone(v)); } });
+    await put(e, v7(1));
+    broken = true;
+    const r = await worker.fetch(new Request(`${APP}/snapshot`, { headers: { "cf-access-jwt-assertion": await ownerJwt(), "x-surface-reads": "8" } }), e);
+    expect([r.status, (await list(e, 0)).headers.get("x-surface-reads")]).toEqual([200, "3,4,5,6,7"]);
+  });
+
+  test("a version 8 whose overdue or put-off list isn't its shape is refused", async () => {
+    at(0);
+    const e = env();
+    const row = later.list[0];
+    for (const bad of [
+      { overdue: { count: 1, list: [] } },
+      { overdue: { count: 1, list: [{ item: "P999", days: 1 }] } },
+      { overdue: { count: 1, list: [{ item: "Paint the gate", days: 1 }] } },
+      { overdue: { count: 1, list: [{ item: null, days: 0 }] } },
+      { overdue: { count: 1, list: [{ item: null, days: 1, words: "x" }] } },
+      { later: [] },
+      { later: { ...later, more: 1 } },
+      { later: { ...later, list: [{ ...row, id: "L001" }] } },
+      { later: { ...later, list: [{ ...row, area: "garden" }] } },
+      { later: { ...later, list: [{ ...row, title: "x".repeat(61) }] } },
+      { later: { ...later, list: [{ ...row, since: "2026-12-22" }] } },
+    ]) expect([bad, (await put(e, v8(1, bad))).status]).toEqual([bad, 403]);
+    for (const cut of ["overdue", "later"]) expect((await put(e, Object.fromEntries(Object.entries(v8(1)).filter(([k]) => k !== cut)))).status).toBe(403);
     expect(e.store.raw().get("latest")).toBeUndefined();
   });
 });

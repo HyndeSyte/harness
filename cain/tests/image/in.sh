@@ -706,6 +706,12 @@ ship-card)
   [ "$(jq -r .status <<<"$r")" != posted ] && jq -e '.said | test("its pytest check didn.t pass \\(failure\\)")' <<<"$r" >/dev/null \
     || fail "a pull request with a failing required check wasn't refused its card for it: $r"
   [ "$(shipButtons)" = "$n" ] || fail "a Ship button went out for a pull request with a failing check"
+  # His days ahead (0.35.21), on the running link: taken when signed, only on their own route at that size, and
+  # nowhere on disk or in the log after it, by a marked title.
+  r="$(bun /t/post-days.ts "$OPT" "made-up-bot-token-for-the-image-test" MarkedZebra)"
+  [ "$r" = "200, 413, 403, 403, 413" ] || fail "the days ahead, the same size elsewhere, an unsigned post, a wrong signature and one too big got $r"
+  sleep 2   # past the link's half-second writes
+  ! grep -rqs MarkedZebra $D /run /tmp /fp/link.log || fail "his days ahead reached the disk or the log: $(grep -rls MarkedZebra $D /run /tmp /fp/link.log | tr '\n' ' ')"
   kill "$link" "$stub" 2>/dev/null
   note "the link built the Ship card from the stand-in GitHub, posted it with Ship and Not now, and refused one for a failing check"
   ;;
@@ -751,7 +757,7 @@ surface-feed)
     && git clone -q --bare /tmp/rec.git $D/surface-feed/mirror; } || fail "couldn't make the scratch record"
   r="$(cd "$OPT/feed" && bun -e 'import { makeFeed, defaults } from "./main.ts"; const f = makeFeed(defaults()); const tip = Bun.spawnSync(["git", "-C", "/data/surface-feed/mirror", "rev-parse", "main"]).stdout.toString().trim(); f.pin(tip, f.digests()!); const c = f.check(); console.error(c.err); console.log(JSON.stringify({ code: c.code, counts: c.counts }))' 2>/fp/check.err | tail -n 1)"
   # Version 4 (Cain 0.25.0): both rows up through their plain lines; no row passes by a word list.
-  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
+  [ "$r" = '{"code":0,"counts":{"rowsIn":2,"term":0,"word":0,"other":0,"up":2,"vocab":0,"allow":0,"unread":0}}' ] || fail "the exporter's check as the uploader said: $r; $(grep -v '^unattended:' /fp/check.err | tail -n 6 | tr '\n' ' ')"
   ! as_cain ls $D/surface-feed/run/record >/dev/null 2>&1 || fail "cain listed the run copy"
   note "the feed's files, users and options are as the design says; the uploader's check passed on root's pinned copy"
   ;;

@@ -62,7 +62,7 @@
 // (../stop.ts). The deploy key (deploykey.ts) is the one key main is locked to: with it
 // the link lands his Ship tap in main (merge.ts), over SSH to GitHub, whose host keys
 // are pinned (github_known_hosts). Its public half is in the log, to add on GitHub.
-import { sign as edSign } from "node:crypto";
+import { createPrivateKey, sign as edSign } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { appendSynced, type Caller, checkRequest, RequestLog, RERUN_SAFE, sameKey, SIG_CONTEXT, SIG_HEADER, SignedOps, signResponse, writeSynced, boundedText } from "./auth";
 import { type LinkMode, linkDecides } from "../c1/contract";
@@ -83,13 +83,16 @@ import { attestFlow, rotationNeeded } from "./rotation";
 import { armFlag, drillDeps, drillKeyFrom, linkDrillStore, storeMarkPub } from "./drill";
 import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollment, type PassDeps, registerInstalls, shipPass, acceptWaitMs, reconcilePasses, KEEPER_WATCHES } from "./ship-pass";
 import { linkRoutes, rootFetch } from "./http";
-import { SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
+import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
+import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
-import { readNoFollow } from "../feed/side";
+import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
+import { feedEnable } from "./feedtap";
 import { GrantUnsaved, readGrants, recordGrant } from "../review/grants";
 import { appendCapped, asideOf, capState, DECISIONS_FILE, GRANTS_FILE, GUARD_LOG, holdLogged, keeperArmedText, KEEPER_SLUGS, type KeeperReply, readDecided, recordDecision, roundCapNow, ROUNDS_FILE, SETTINGS_FILE, sweepTemps } from "./cap";
 import { readRounds } from "../review/rounds";
-import { capPaths, clearAlarm, raiseAlarm, selfCheck } from "../capfiles";
+import { capPaths, clearAlarm, NOTICE, raiseAlarm, selfCheck } from "../capfiles";
 import { countStarts, recordStart } from "../other-cap";
 import { guard, paths as guardPaths } from "../guard";
 import { gatewayHealthy, writeGatewayMark } from "./health-gate";
@@ -336,6 +339,8 @@ const link = new Link({
   keeperSent: (at) => { noteAt(KEEPER_SENT, at); },
   // Keeper 0.1.13: his tap on the drill card, signed with the Ship key here and kept by root as the one-shot drill flag (drill.ts)
   armDrill: shipPriv ? (mode, version) => armFlag(drillStore, mode, version, Date.now(), (data) => edSign(null, data, shipPriv)) : undefined,
+  // Cain 0.35.7: his Turn it on tap on the site feed's dry run card, only for the id the feed is waiting on (feedtap.ts)
+  enableFeed: (id) => feedEnable("/data/surface-feed", id),
   // Keeper 0.1.15 item 8: his Clear tap on a refused-drill page
   clearDrill: () => { try { const was = drillStore.clearRefused(); if (was) console.log("[cain] link: the owner cleared the refused drill intent: installs go as usual again"); return was; } catch { return false; } },
   report: (r) => { void appendGate({ at: Date.now(), ...r }, GATE_LOG, GATE_LOG_MAX, (line) => console.log(`[cain] link: ${line}`)); },
@@ -362,18 +367,54 @@ const link = new Link({
 // 0.28.0: answers from his site (site.ts). The queue is read with the feed's own Access service token and
 // publisher header, from the App's options, through one descriptor with no link followed (never printed).
 const OPTIONS = process.env.CAIN_OPTIONS ?? "/data/options.json";
-function siteTokens(): SiteTokens | null {
+function options(): Record<string, unknown> | null {
   const b = readNoFollow(OPTIONS, 1 << 20, { uid: 0, mode: 0o600 });
   if (typeof b === "string") return null;
-  let o: Record<string, unknown> = {};
-  try { o = JSON.parse(b.toString("utf8")); } catch { return null; }
+  try { return JSON.parse(b.toString("utf8")); } catch { return null; }
+}
+function siteTokens(): SiteTokens | null {
+  const o = options();
+  if (!o) return null;
   const s = (k: string) => (typeof o[k] === "string" ? (o[k] as string).trim() : "");
   const t = { id: s("surface_access_client_id"), secret: s("surface_access_client_secret"), token: s("surface_publisher_token") };
   return t.id && t.secret && t.token ? t : null;
 }
 // Review round 2: a poll failing over 10 minutes raises one alarm through the App's own path (notice.sh, as the link's
 // other alarms: kind site-answers, group siteanswers), cleared once a poll works again.
-const site: SiteAnswers = new SiteAnswers({ link, load, store: new SiteStore(DIR), now: Date.now, fetch, tokens: siteTokens,
+const siteStore = new SiteStore(DIR);
+// His calendar goes up signed with the key that signs the snapshot (the feed's, in its uploader's folder; root reads it
+// for each parcel and keeps no copy).
+const siteSigner = (): Signer | null => {
+  const b = readNoFollow(`${KEY_DIR}/surface.key`, 4096);
+  if (typeof b === "string") return null;
+  const pem = b.toString("utf8");
+  try { return { key_id: keyIdOf(pem), sign: (bytes) => edSign(null, bytes, createPrivateKey(pem)).toString("base64") }; } catch { return null; }
+};
+// Reminders on his phone (reminders.ts).
+const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
+const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+  alert: handTo(notice),
+  missed: (words) => notice("tell", "reminder-missed", words),
+  log: (line) => console.log(line), health: (line) => link.relayLine(line) });
+setInterval(() => { void reminders.tick(); }, TICK_MS);
+const siteCalendar = new SiteCalendar({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
+  key: () => siteStore.talk.key(siteStore.talkLive()), store: siteStore, signer: siteSigner, took: (days) => reminders.take(days),
+  // Its own alarm (kind site-calendar, group sitecalendar), and a line for Cain, which the alarm says nothing of.
+  alarm: (cause) => {
+    raiseAlarm(cause, capLog, "site-calendar");
+    link.relayLine(cainLine(cause));
+  },
+  clearAlarm: () => clearAlarm(capLog, "sitecalendar") });
+// His tap on his site, to the calendar App (site.ts handTap): what it made of it, or null when it didn't say.
+async function handTap(id: string, user: string): Promise<{ status: string; him: string } | null> {
+  try {
+    const r = await fetch(`${HARNESS}/handover`, { method: "POST", body: JSON.stringify({ message: id, paired: user }), redirect: "error",
+      headers: { "content-type": "application/json", "x-harness-key": key("harness-handover-v1") }, signal: AbortSignal.timeout(15_000) });
+    const b: any = r.ok ? await r.json().catch(() => null) : null;
+    return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
+  } catch { return null; }
+}
+const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
   clearAlarm: () => clearAlarm(capLog, "siteanswers") });
@@ -536,7 +577,7 @@ const passAndPause = async (b: any) => {
   return a;
 };
 const routeDeps = { link, toHarness, tz: process.env.CHECKIN_TZ, shipPass: passAndPause,
-  site: { list: () => site.list(), find: (who: unknown) => site.find(who) } };
+  site: { list: () => site.list(), find: (who: unknown) => site.find(who), proof: (id: string) => site.proof(id) } };
 const route = linkRoutes(routeDeps);
 
 // The specialist's signed requests: each id handled once (SignedOps, auth.ts), its answer kept
@@ -600,10 +641,11 @@ function oldKeySeen(): void {
 
 Bun.serve({
   // A Ship card asks GitHub first (a few seconds at most): the default 10 is too tight.
-  port: PORT, hostname: "0.0.0.0", idleTimeout: 30, maxRequestBodySize: MAX_BODY,
+  // The size here is the server's, one for every route; bodyMax holds each route to its own before its body is read.
+  port: PORT, hostname: "0.0.0.0", idleTimeout: 30, maxRequestBodySize: CALENDAR_BODY,
   async fetch(req, server) {
     const url = new URL(req.url);
-    const raw = req.method === "POST" ? await boundedText(req, MAX_BODY) : "";
+    const raw = req.method === "POST" ? await boundedText(req, bodyMax(url.pathname, MAX_BODY)) : "";
     if (raw === null) return json({ status: "too large" }, 413);
     const target = url.pathname + url.search;
     const signKey = key(SIG_CONTEXT);
@@ -616,6 +658,8 @@ Bun.serve({
         const res = url.pathname === "/health" ? health(true) : await route(req, url, "specialist", raw);
         return signed(res.status, await res.text());
       }
+      // Never on disk, so outside the record of operations. A repeat does no harm: older days never replace newer.
+      if (url.pathname === CALENDAR_PATH) { const a = siteCalendar.take(raw); return signed(a.status, a.body); }
       // Each operation once (SignedOps): done, its stored answer; still running, the first's
       // answer; received but never done, reconciled, never simply repeated.
       const a = await ops.run(id, url.pathname, async () => { const res = await route(req, url, "specialist", raw, id); return { status: res.status, body: await res.text() }; });

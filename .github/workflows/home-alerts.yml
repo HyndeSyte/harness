@@ -1,0 +1,23 @@
+name: home-alerts
+
+# The home alerts in Home Assistant's own engine, only when their files change. Not a required check, and
+# not in tests.yml, whose required jobs allow no path filter. Python 3.14 is what this Home Assistant needs.
+on:
+  pull_request:
+    paths: ["home-assistant/alerts/**", "tests/test_home_alerts.py", ".github/workflows/home-alerts.yml"]
+permissions:
+  contents: read
+jobs:
+  home-alerts-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+      - run: pip install homeassistant==2026.12.2 freezegun==1.5.5 pytest==9.2.0
+      - shell: bash # with pipefail
+        run: |
+          python -m pytest -q -p no:cacheprovider tests/test_home_alerts.py | tee out.txt
+          if grep -q skipped out.txt; then echo "the engine did not load"; exit 1; fi

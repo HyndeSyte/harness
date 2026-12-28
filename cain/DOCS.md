@@ -288,6 +288,93 @@ Worker refuses an older version until the next record change), and the log says 
 nothing stops. A settled answer, a new device, a device waiting for your tap or a new count in the file makes an
 upload due. (surface/README.md, Answering from the site.)
 
+**Your calendar on your site (0.35.21).** The calendar App posts the days ahead to Cain's link, signed. The link keeps
+them in memory only, seals them for the devices you added, signs the parcel with the key that signs the snapshot, and
+sends it to the site. Nothing of it is written to disk or to a log. A device added, removed or lapsed gets a new parcel
+at once. After a restart there are none until the calendar App's next post; the site keeps the last one meanwhile,
+unless a device it may be sealed for isn't added any more: then a parcel with no days, for no device, takes its place at
+once. While the device list can't be read, or has no last use for one of its devices, nothing new is sealed.
+`/data/link/calendar-for.json` keeps those ids and the number and time of the last parcel the site took, so the next goes
+past them after a restart or a clock set back. If that note can't be read while the list can't be either, the
+parcel for no device goes up, since a removed one could not be told from the rest.
+
+An upload that fails is tried again after 30 seconds, then less often, up to every 5 minutes, and at once when something
+changes. One message reaches you, and one line Cain, when none has gone through for 10 minutes or the device list can't
+be read for that long; from 9 PM to 9 AM yours waits for the morning. When the one that failed leaves out a device the
+site's parcel is, or may be, sealed for, it comes at once, at night too, and over an earlier
+one. With that note damaged it comes for a device removed or lapsed since the link started; and whenever the parcel for
+no device is the one that failed, since a device may have gone while Cain was down, though none is known to have: that
+one says it can't be told whether a device that left your list can still open the calendar, not that one can. A removal's
+message stays the standing one over a late update, so it never waits for the morning. It clears with the next upload
+the site takes; while the device list can't be read, only the removal is over then, and no new message comes. A device
+file that can't be read at all counts as a list that can't be read, whoever the site's calendar is for. Until the
+site has taken its first calendar, a site that isn't ready raises nothing, and one that refuses it is told by day. A
+first one that never left (no address for the site's name, or nothing took the connection) is noted only by who it was
+for, and nothing is told of it. One that may have got there (no answer after it went, or an error once the site had it
+whole) is written as maybe there at once: a device you remove while the next one doesn't go is told at once, after a
+restart too. Late is told of it only once the site has answered, in this run, as only one that takes a calendar does
+(taken, older than the one held, or a field refused, in the Worker's own words: the same number from anything in front
+of the site doesn't count); an error of the site's own every time (a 500, or a 5xx in the Worker's words) is told by
+day all the same. A note Cain 0.35.21 left (who it was for, no number) counts as maybe there once the site has answered
+so. An answer that the site takes no calendar empties a note, unless it was written as maybe there (a send whose answer
+was lost may have landed, and a site put back to an older version still holds it), and while that was its last answer
+(until a send may have reached it again) nothing it never took is late. A removal is told all the same once the next
+send fails any other way, and telling you comes before taking it back: no such answer ends that note or the message,
+however many. With a site that answers nothing else for good, the message stands until the first calendar the site
+takes; nothing in the App ends it sooner. By hand, `/opt/cain/notice.sh clear sitecalendar` in the App's container
+takes the message down and leaves the note. The log says each reason once. (surface/README.md, His calendar.)
+
+**Reminders on your phone.** The option `site_reminders` is `off`, as it ships, or `dry`: the App works out when your site
+would remind you, sends it those minutes marked as a dry run, and counts them. No reminder is sent; turning them on isn't
+offered yet. Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on, and its minutes
+keep going to your site. While your choice can't be read, or isn't one of the two, nothing goes.
+Each event has the minutes your own calendar has for it, of several, the one nearest its start. With a drive to it, they
+count back from when you leave, the event's start less the length of the drive, so 0 minutes means "leave now". A drive
+that begins at another time, as for a flight you are early for, brings one more, your minutes before that drive. An event
+you set to no reminder, an all-day one, and the drives themselves get none. Two with the same reminder minute and the same start are
+one reminder. A calendar that Harness couldn't read whole changes nothing: the last whole one stands, and Cain hears after 10 minutes.
+The same goes once one was last read whole over 45 minutes ago, whether or not days still come. If your reminder times can't be read, each
+event keeps the ones it had, and one that is gone has none. One the App doesn't know, as when the calendar App gave each a new key, gets
+those of the ones gone from the same start; that is a guess, so with reminders on you hear of it.
+
+In a dry run, beside each calendar and once an hour, the link sends the site a signed list for the next 7 days: for each alert the minute it is due
+and the minute its event starts (or its drive, or a day after the alert, if that is sooner), and nothing else, no title, place or
+calendar. Each list has a later number than the last and names the site's store it is for. The site takes no other, so no earlier list
+can undo a later one. The minutes go by the site's clock, so a wrong clock on the Pi moves none.
+
+Off counts once the site has said so. The link keeps one word on disk for it, `/data/link/reminders-told`: what the site last said of
+the switch, written before a list that could change it goes. A list with no answer is followed by another, within seconds and then
+slower, to each 5 minutes; an off every 15 seconds if reminders may still be on there, for an hour, whatever the site answers.
+At a site that keeps no list nothing would remind you while the App starts, so on is refused there. After each start the link asks first,
+with no minute in the question. No list goes as on until the site has said that it keeps one; after a no it goes as a dry run. A site
+that says yes and then no isn't tried with on again for an hour. With reminders on, a list also goes each minute while one that is due
+hasn't been said sent, from half a minute after its time.
+Two alerts come to your phone. "Reminders may still be on": you turned them off, the word above says they were on at your site, and it hasn't
+said otherwise in 2 minutes; another says when it's done. "Your reminders can't be relied on right now": they are on, and the word above
+can't be read or written, so no list goes (after 2 minutes); or for 10 minutes no list was taken and a reminder came due meanwhile, a
+calendar of yours wasn't read whole, your reminder times can't be read and an event is new, or is gone while another is new (or, after 15 minutes, none were read since
+the start), your choice in the options can't be read, or the site keeps no list. Another says when your site has them again. If the script that sends them fails, it is run again, within minutes and then each hour.
+An error in this part of the App, or a try that hangs, for 10 minutes gets you the same alert, and Cain a line, that one with any choice.
+You get it too after 7 minutes in which your site hasn't said what your phone showed, if a reminder came due in them. A restart of the App
+doesn't start these minutes again: with reminders on it keeps the time all was last well, to 5 minutes, in `/data/link/reminders-well`. If the script fails 3 times in a row, Cain gets a line.
+The word can be lost with the App's folder, or be an old one from a backup. So with no word there, or the word off, the site is still sent
+an off after each start, once, and then each hour until it has said so. You hear nothing of that unless the site says they are on; Cain
+gets one line after an hour without it saying off, whatever came instead. With no tokens for a site set up, nothing is asked. After a start no dry list goes until your calendar has come with your reminder times, so the site keeps the list it has.
+
+With reminders on, the App asks your site each minute which of them no iPhone of yours has confirmed. One still open 4 minutes after it
+went is told you by Home Assistant and your bot: "Your phone hasn't confirmed a reminder", with the time to look at in your calendar. It is
+tried each minute until one of the two takes it or the site closes the reminder, and comes once, but after a restart of the App
+it can come again. It can also come for one you did see, when your phone's word didn't reach the site. The log has no times of these, and Cain hears only how many ended unconfirmed.
+
+Cain gets a line when what should be at your site hasn't been taken for 10 minutes, whatever the reason, with the latest one, and another
+when the site has it as you chose it (not if the App restarted in between). With reminders on he gets it for two more: a new event while your
+reminder times can't be read, or one gone then, so that a reminder may be missing or wrong, and, 15 minutes after a start, no calendar with them yet. A line that can't reach him waits and
+goes again, after a minute and then slower, so one may reach him twice. Past 50 the oldest goes, an outage's beginning only with its
+end, and neither if he may have the beginning already; the log has each. He gets one too, once each time it begins, when the Pi's clock is over
+2 minutes off the site's, when an error of the App's own stops a part of this, and when your own reminder times (your calendar App's page, Your reminder times) come no more: each
+event then keeps the minutes last read, and a new one may have none. If none have come in a dry run's first half hour, he hears that
+as well. The log has one line of counts for each day of a dry run that had any, and no times. A restart loses the day's count so far.
+
 **Talking to Cain from your site (0.30.0).** What you type in the Talk sheet is sealed on your device for home alone.
 The link posts a silent copy in your DM ("From your site: ..."), keeps it in `/data/link/talk.json`, and leaves it in
 `/data/site-talk/in` until Cain's session has it: it never expires, and one alarm reaches your phone after 10 minutes.
@@ -298,6 +385,14 @@ and no answer is threaded to it, the link reminds Cain once, naming the copy to 
 yet. Cain has been reminded; it may be in Discord." until one joins; still none 10 minutes later, one alarm reaches your
 phone. Both marks are kept in `talk.json`, so a restart neither repeats them nor loses one. It is never your go: what needs your tap still gets its card, and a calendar
 change is still asked for in Discord. (surface/README.md, Talking to Cain on the site.)
+
+**Tapping something on your site (0.35.24).** An answer you tap on your site comes the same sealed way as what you type,
+with your device's own signed tap inside: what it was on, your answer, and a digest of what the page showed. The link posts
+its copy in your DM ("Tapped on your site: ..."), gives that copy's id to Harness, and never leaves it for Cain's session.
+Harness fetches the signed tap from the link and checks it itself; the link's word counts for nothing but that a device was
+removed. When Harness takes it, the page shows how it goes. When it doesn't, the reason joins your talk as the answer.
+While Harness says nothing the link asks again, and Harness says the same of a tap it already has, so asking twice never
+acts twice. The signed tap is kept only until Harness has settled it.
 
 **Answering from your site (0.28.0).** A question of Cain's, a Ship card and a calendar card that asks you to
 choose can be answered from your site, on a device you added. Never Stop or Turn back on, and never Cain's own
@@ -347,7 +442,9 @@ uploads and says so at once.
 **How it decides.** Every minute it asks GitHub whether main moved and fetches only then (every 5 minutes
 after an error). Before each upload it pins the commit and the filter, runs the exporter's check on them
 (rows in, left out and up), holds the upload when the list is empty or far more rows than before would be
-left out (at least 5 more and at least twice as many) or many new rows pass only through the large word list
+left out (at least 5 more and at least twice as many, against the last upload; rows that can't be read are counted
+apart from private ones and ones with no line yet, against the dry run you last turned on, so they can't go missing a
+few at a time, and you and Cain, who keeps the list, are told of each once, by its item, and at most once a day if it keeps breaking) or many new rows pass only through the large word list
 or your allow list, and only then sends the very bytes it checked. A row counts as new for that only when the
 dry run you turned on and the last upload both lacked it (the App keeps a digest of each such row, never its
 text, in its own state); new rows hold the upload by the same rule as rows left out (at least 5 new, and at
@@ -368,7 +465,26 @@ against the filter, the added terms and your enabled file on every use. The App 
 writing another id, emptying the file or making it unreadable, or a change of the filter or the added terms, ends it
 and the last upload as its source for good, even once the old value is back. A carry needs an earlier upload made by
 0.29.1 or later (it keeps the digests of the rows it held back), so the first exporter update after installing 0.29.1
-may still ask for a dry run. A failed check runs again at the next change of the record or the
+may still ask for a dry run. Since 0.35.7 what a carry protects is a row's words, not its number: for each row held
+back at your approval the App keeps a digest of the words of its line in `state/surface.md` (title, status, waits,
+done) as the dry run you approved read them, by root from the record itself, and adds the words of every later check that still held it. Under a
+carry such a row goes up only with words never held, as it would under your own approval, and the App log says
+so; with the same words, words held before, no single line or none kept, it is refused and the dry run ask goes
+out, as before. A new exporter's first upload lets up no such row at all, reworded or not, unless it is on your site already with those very words.
+Only a row whose first words were kept at your approval may go up reworded: each kept digest says whether it was
+taken at your approval or at a later check, and at most the newest 32 are kept a row (a row that loses its first
+one that way is refused from then on); a row closed in the record loses its words. **An install from before 0.35.7
+kept no words at your approval, so until your next approval of a dry run every rewording of a held row under a
+carry is refused and asks for a dry run, as before 0.35.7.** Your next Turn it on starts a baseline that keeps them.
+Since 0.35.7 too, an open row with no line in `state/surface.md` yet (the exporter's dry run line counts them) no longer
+counts toward the jump in rows left out, when it was never on your site: new rows are added all day. A row that was
+on your site at the last upload, is still open and isn't up now (a truncated or badly merged `state/surface.md`) still counts,
+so that upload stops. When the App can't tell which rows were on your site (an upload from before 0.35.7 whose
+report doesn't match it), every row with no line counts, as before, and the upload that follows saves its count without
+them (none is on your site after it). Counts of rows left out saved before 0.35.7
+(the last upload's, a dry run's) counted those rows too: they are worked out again from that upload's or dry run's
+held rows (never higher than a count made now), and where they can't be, the next upload waits on a fresh dry run.
+A failed check runs again at the next change of the record or the
 filter, and not before, when it is a refusal (the exporter's own answer no, its exit 5, given only when the bytes themselves are refused: the same record fails the same
 way); any other failed check (one that crashed, even after its counts, timed out, left no result or gave no approval),
 a failed upload, or a failed run copy, is tried
@@ -400,14 +516,43 @@ variables that script reads.
    "Your site is paused for a new filter", with the counts and the filter's id. To turn that filter on, at the Pi
    (0.27.2: the command is here, not in the message, which is read on a phone):
    `echo <id> | sudo docker exec -i $(sudo docker ps --format '{{.Names}}' | grep 0fcc2575_cain) sh -c 'cat > /data/surface-feed/enabled'`.
+   (0.35.8: the enabled file names the dry run's id and its run's token. An id alone, written after the pending file
+   names that run, is bound by the feed to that run, and never turns on a later run of the same report.)
+   Since 0.35.7 the ask comes as a card in your DM with one button, Turn it on, and the command above is only the
+   way back. The feed names the dry run it waits on in `/data/surface-feed/pending` (root's) and asks the link for the
+   card on root's socket, which Cain can't open. Only your own tap in your DM counts, never while everything is
+   stopped, and only for the dry run named there: a card for an older one is dead and writes nothing. Only the
+   newest filter run can be turned on: when the filter changes, or a newer dry run fails under any filter (a fresh dry
+   run follows when the filter goes back), the feed takes the pending
+   id away and the old card loses its button, saying it was replaced; a tap on it writes nothing and says so. Each
+   dry run's card carries a token of its own, new at each run, named with the dry run's id in the pending file: a card
+   from an earlier run of the same filter, the same report again, turns nothing on (0.35.8), and a tap's approval counts
+   for its own run alone: a later run of the same report asks again. A dry run from before 0.35.8 whose counts come from
+   its message gives words and other reasons as one number on the card. While the App can't tell
+   which rows are on your site, a dry run's count of rows left out leaves out every row with no line yet, and the
+   upload after your tap counts a row that was up in that dry run and has lost its line, so rows that turn private
+   before your tap still stop it. His
+   tap writes the enabled file as the command above leaves it (the link's user, root, and 0644). The feed still
+   checks the id against the filter in force before any upload. If the link doesn't take the card, the plain message
+   goes as before and the card follows once it does. When a site that has uploaded before stays behind for half an
+   hour, the App tells Cain once, through the link's own relay, to open an item in his record, and once more when it
+   clears; it counts as told only once the link takes the line. A setup wait or the backoff after a failed dry run
+   doesn't start the half hour alone, but two in a row do, and a pause already running goes on through them, so a dry
+   run that keeps failing is told too (0.35.8). When a carried approval ends because a held row would go up, the line
+   says why. A tap the link can't check against the pending file (it can't be read) says so and keeps the button; only
+   a pending file that is gone or names another run makes the card stale. The feed alike: a pending file it can't read
+   keeps the card, logged once, and is read again next tick. An exporter from before 0.35.8, whose report doesn't list
+   its rows with no line, has those rows counted as left out in the saved count, said in one log line.
 
 **Alarms** come through the App's own channel (Discord and your phone), once each, each kind on its own so
 none replaces another: "Your site stopped updating" (a failed check or upload, a broken run copy, an added
 terms file it can't read; a failed check says whether it retries soon or waits for the next change to your list, and
 is told again only when that changes: one notice per refusal, and one per outage however its failures alternate; a notice that couldn't be sent is tried again after 5, 10, 20, 40 minutes, then hourly; right after installing 0.27.1 one more notice may come for an outage already told), "Your site's feed can't take its lock" (an alarm of its own, told once per cause),
-"Your site's feed stopped running" (its
-status over 15 minutes old, or missing 15 minutes after the App started; it clears once the status is written
-again), "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
+"Your site isn't being updated" (the feed's
+status over 15 minutes old, or missing 15 minutes after the App started; or a feed that
+runs while your site stays behind your list for 2 hours, a site that never uploaded included; when it waits on an OK of yours, a day, for you were asked).
+That one pushes, comes once an outage and only from 9 AM to 9 PM, not in the App's first 15 minutes nor for a site
+behind while the feed's own stop, lock or setup alarm stands (one not yet through stays back too, and gives way to the stop alarm if the feed stops); one line says when your site is up to date again, not merely when the feed runs. "Your site's record isn't fresh" (no fetch for a day; it clears once the App's copy
 matches GitHub), "Your site held an upload" or "...an empty list", "Your site's keys need you" (options
 unset or the old key unchecked a day after the first start, the rotation unproven a day, failing after
 uploads began, any probe answered 200, or the token 30 days from expiring), "Your site's feed is waiting on
@@ -446,11 +591,73 @@ updates are shorter than 5 minutes and say nothing.
    `gemini_api_key` (Google AI Studio, prepaid, auto-reload off),
    `perplexity_api_key` (Perplexity API, prepaid, auto-reload off),
    `anthropic_api_key` (Claude Console, in the organization linked to your Claude plan,
-   so it uses the plan's monthly API credit). Save and restart the add-on.
+   so it uses the plan's monthly API credit),
+   `openrouter_api_key` (OpenRouter, prepaid, auto top-up off; the trial reviewer below). Save and restart the add-on.
 3. Caps: `review_limit_usd` per review; `gemini_monthly_usd`, `perplexity_monthly_usd`,
-   `anthropic_monthly_usd` and `codex_monthly_runs` per month.
+   `anthropic_monthly_usd`, `openrouter_monthly_usd` and `codex_monthly_runs` per month.
 
-A seat with no key or sign-in is simply off; Cain is told once, with the fix.
+A seat with no key or sign-in is simply off; Cain is told once, with the fix. The trial reviewer is off without a word.
+
+### The trial reviewer (since 0.35.35)
+
+With `openrouter_api_key` set, the first full review of a pull request that Gemini reads too gets one more reader: Kimi,
+GLM, Grok, Nemotron or DeepSeek, in turn by the review's id.
+
+- **Public text only.** The review service reads the change from GitHub with no login and sends that, with a fixed
+  question. Nothing of the brief goes. A line with a private term is left out, and a change
+  that holds one of the App's own secret values isn't sent.
+- **Hosts that keep nothing.** Each call asks for zero data retention and no training, and names the hosts that promise
+  both. With no such host, nothing is sent. It never moves to another model.
+- **Scored, never gating.** Its findings are at the end of the review's file under its model's name. They count for no
+  verdict, no independent family and no fix round. `review.sh useful <id> router <n>` scores them.
+- **It holds nothing up.** It reads beside the others, and a finished review waits for it 20 seconds at most. What comes
+  later goes into `trial.md` beside the review's file. A restart ends it.
+- **Its own money.** `openrouter_monthly_usd` (5), never above `gemini_monthly_usd`. A call's worst case is set aside
+  first. It is asked once, and given up after 4 minutes. It is skipped unless `review_limit_usd` still
+  holds the others' worst cases and one more call. It isn't in the cost a review shows and never counts against the
+  other reviewers, so a review can pass that limit by this one call at most.
+
+### Which model reads what (since 0.35.33)
+
+One table, `review/models.ts`, says which model each reviewer uses in each kind of round, how hard it thinks and
+whether it runs. Nothing else in the review service names a model.
+
+| Reviewer | First round | Later, fix-only rounds | Cut check | Costly to undo |
+| --- | --- | --- | --- | --- |
+| OpenAI (the model your ChatGPT plan picks) | high effort | medium | medium | high |
+| Claude (Opus) | high | medium | never | high |
+| Gemini | low, the Flash model | only when OpenAI is down | only when OpenAI is down | the big model |
+| Perplexity | only when facts are needed | the same | never | the same |
+
+When OpenAI is down in a later round, Gemini answers instead and counts as an independent reviewer; Claude
+stands in only if Gemini is down too. A decision that is costly to undo still needs OpenAI and Gemini both, in every
+round. A brief that names its reviewers keeps them. OpenAI's model isn't set here, only its
+effort. Each review's record says which model and effort every
+reviewer it called was set to, a failed one too.
+
+**The picker (since 0.35.36).** `review/picker.ts` can read a list, meant for `state/models.json` in the record: the models
+we know, and for each review job the approved ones in order, the leader first. In 0.35.36 nothing calls it yet, and the
+table above answers every review. Each reviewer takes its own vendor's models in that order. A model we aren't connected to can be in the list, but never in an order. What text a connection may take, the
+spending limits, the connections and who must answer are set in the code, and an entry that tries to change them is dropped
+and named. One check stands before every model, the table's own too: its text is allowed there, its vendor still lists
+it, the text fits, and the most it is estimated to cost fits what is left. There are two exceptions to "still lists it": the
+table's model may answer while its vendor's list has never been read, and OpenAI's own default has no name to look for. A
+model that only a limit stops is named as stopped, never sent. A model whose price isn't in the code counts at $10 and $50
+per million tokens, whatever the list says below that. Without a usable list, the table above answers.
+
+Since 0.35.37 the runner picks for the whole round in one step. A costly-to-undo review that can't have two outside
+families ends incomplete before anything is sent, and Cain is told. The most each call could cost is set aside while it is
+out. A refused or gone model is followed by the next in order, which counts as a try. Each switch after a failed try, or away from a
+reviewer that is down, is counted by reason in the review's result and the month's spend file. A model passed over before
+any try isn't counted there; the result says why it was passed over. The result also names the models we aren't connected to.
+
+Once a day the App asks each service for its own list of models (`review/vendors.ts`). A failed check keeps the last good
+answer and is tried again an hour later; a model missing from a good answer isn't used. What changed, a price step within
+14 days and a list older than 8 days are kept in `/data/review-models.json` and told to Cain, 30 at a time; one that
+couldn't be sent goes with the next check.
+
+Cain himself is set to high effort, and shortens his history at about 400,000 tokens, a guard against very long ones. His helpers use
+Sonnet unless he, or the helper's own file, names another model.
 
 ### The privacy backstop (since 0.18.1)
 
@@ -929,7 +1136,8 @@ are named in the next one, however many. If nothing goes in for half an hour whi
 waits (his screen not busy), or for two hours in all, or a draft or a screen the App doesn't know
 stays half an hour, you hear "Cain isn't getting messages", once, and when it's back; a sign-in
 waiting half an hour that no sign-in alarm told you of gets "Cain is waiting at a sign-in", with
-the way to sign in.
+the way to sign in, unless his saved sign-in is still good: then "Cain isn't getting messages",
+saying what his screen shows.
 If a try of the move fails, he keeps running the old way (after a restart of the App, when the
 try ran as his user) and the App says so. Each time, the App tells you itself, from outside his
 session (`/opt/cain/notice.sh`), what happened and the way back:
@@ -1205,6 +1413,11 @@ back anything, it has no Supervisor access, and no switch.
   the last check-in over an hour old. Two failed passes in a row alarm, once for the stretch, with
   its all-clear when a pass goes through. The model's API errors on his screen alarm "The model's API
   isn't answering" instead of a failure.
+- **Late builds and installs** (0.35.12). Cain keeps one file in `/data/jobs` for each cloud build or
+  install, until he has dealt with its end. A build's file still there after 4 hours, or an install's after
+  90 minutes, is said to him once; 2 hours later it is said to you, once, between 7 AM and 10 PM, at most
+  one line an hour. What was said is kept in `/data/probe/late.json`; one that can't be read is set
+  aside as `late.json.bad`, a new one started, and Cain told. A job Cain never wrote a file for isn't seen.
 - **His Claude sign-in.** "Cain needs sign-in" goes out when Claude refused it or it is gone, and nothing
   has worked since. Two things show that, and his screen is neither of them: Claude Code's own error entry in
   his session's transcript (a field it writes, which no text he reads or prints can make; only the session the App
@@ -1216,10 +1429,11 @@ back anything, it has no Supervisor access, and no switch.
   his session starts those 10 minutes again, but 35 minutes after the refusal you are told whatever restarts. If he
   is signed in again in the last few minutes of that wait, the alarm can still go out, with its all-clear
   after it. You hear it once, and once when he works again, on your phone and from his bot, never again daily and
-  not again after a restart. His bot says he works again at most once: one cut off while it was being sent isn't sent
-  again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
+  not again after a restart. Of his bot's word that he works again, one cut off while it was being sent, by a stop of the
+  App, isn't sent again, and the App log warns of it. While his bot hasn't said it, or may not have, Home Assistant's notification
   no longer says his sign-in is refused: it says "Cain's sign-in works again; his bot may not have said so". One his
-  bot didn't take is tried again until it does; one that may not have been said stays a day, then is let go.
+  bot didn't take is tried again until it does, but for the first window below; one that may not have been said stays a
+  day, then that notification comes down with the usual "Cain's Claude sign-in works again", tried until it does.
   Two windows remain where the all-clear can go wrong. It can be lost: his bot refuses it and the App then can't
   save that it is still owed, so the next try finds it under way and, as it may have gone, never says it (where a
   notification was shown, Home Assistant's words above still tell you). It can come twice: his bot takes it but the send runs out of time before
@@ -1229,7 +1443,13 @@ back anything, it has no Supervisor access, and no switch.
   is kept apart from the liveness alarms, so one never replaces the other. A usage limit, a network error or an API
   error is none of this and keeps its own alarm. Until it is settled no all-clear and no quiet fresh start go out; the outside heartbeat goes on, for the
   App is alive. In the old way of running him nothing shows this sign-in works, so no all-clear for it goes out there. At a sign-in menu
-  with nothing refused and his file good, the only word is "Cain is waiting at a sign-in" after half an hour (above).
+  with nothing refused and his file good, the only word is "Cain isn't getting messages" after half an hour, saying that
+  his screen shows a sign-in though his file doesn't say he is signed out; "Cain is waiting at a sign-in", with the
+  steps, comes when the file holds no sign-in or can't be read (in the old way, on the screen's words alone).
+- **When his sign-in ends.** Every 5 minutes the App looks at when it ends and tells you once, when 7 days or fewer
+  are left, with the date and the steps; one that comes due at night waits for 9 AM. Signing in again brings it down with one line.
+  The date is the one Claude Code keeps, its own count when Claude's service gives none, so it says "about"; one that
+  can't be read says nothing. Once he is refused, "Cain needs sign-in" takes its place, and its end is the one you hear.
 - **The liveness check of his session** (every 15 minutes since 0.21.0; it was hourly): the App
   hands his session one fixed line on his Discord channel and he must answer it with a fixed reply.
   It shows his session takes a turn. It never reaches Discord or you, and costs a few short turns of
@@ -1248,10 +1468,14 @@ back anything, it has no Supervisor access, and no switch.
   run, the App's own way, under 5 minutes old, still asked for, no answer or transcript change since, and
   his screen read again with no unsent draft, dialog or turn at work on it; a screen it can't read counts
   against) and writes a taken marker before it ends the run. The fresh start counts only once the
-  replacement run's own start is recorded, and the 30 minutes and the hour run from that start; only an
+  replacement run's own start is recorded, and the hour runs from that start; only an
   answer to a liveness check asked after it counts as healed, never one from the old run before it ended.
-  You hear "Cain is frozen" only if he still doesn't answer a full 30 minutes after the replacement run
-  started (at most an hour after it, whatever holds the judgement), and at once, worded as a session that
+  You hear "Cain is frozen" only if he still hasn't answered 30 minutes after his last sign of life, whatever
+  step the fresh start is at (meanwhile the probe looks every 30 seconds instead of every 5 minutes); one line says when he
+  answers. While another alarm tells of the same outage (his parts down, a sign-in, the App's own stop) this one is held,
+  and the 30 minutes start again once that is over; while a sign-in is only being settled, or a probe alarm stands that
+  isn't this outage's (raised over 30 minutes before the freeze, or his parts work again, or only what the App types hasn't gone in), for an hour at most, then judged from his last sign of life. A freeze first seen with his last sign of life already 30 minutes old is told within a minute when the App looked
+  on time; after the clock jumped, or the App didn't look for 30 minutes, he gets his fresh start first. You hear it at once, worded as a session that
   could not be started fresh, if a step is more than 5 minutes and the slack late: the mark not taken, the
   taken run not ended, or no replacement run after the old one ended. "Cain froze again" comes at once if
   he freezes within an hour of a fresh start that brought him back, and a freeze within an hour of one
@@ -1287,9 +1511,11 @@ back anything, it has no Supervisor access, and no switch.
   were told, counts as told, so its "Cain is answering again" still comes. A usage
   limit is told on the pass that sees Claude Code's own limit line on his screen (its own line under
   a turn, or its limit menu), or its own error entry in his active session's transcript ("Cain hit
-  his Claude usage limit"), during a planned restart too. The limit's words anywhere else on his
-  screen (his own output, a diff, a message of yours) raise nothing by themselves: only when the next
-  liveness check also goes unanswered, and then as the limit. Frozen ("Cain is frozen") is the
+  his Claude usage limit"), during a planned restart too. The limit's words at the start of any other line of
+  his screen raise nothing by themselves: only when the next
+  liveness check also goes unanswered, and then as the limit, with no fresh start first. So does Claude Code's own line for a limit
+  that another model, or paid use, may still work past (one model's, a spend limit, no usage credits left): while he still answers you
+  hear nothing. Quoted inside a line (his own output, a message of yours) the words count for nothing. Frozen ("Cain is frozen") is the
   liveness check not answered within 10 minutes while nothing excuses him, or, whatever excuses him,
   no answer and no change to his transcript for 25 minutes: every excuse ends. His screen moving is
   never progress (Claude Code's timer and spinner move by themselves). The bound: an ask every 15
@@ -1305,8 +1531,8 @@ back anything, it has no Supervisor access, and no switch.
   answers one asked after it ("Cain is answering again", sent only for a stop you were told of): what
   his session writes on its screen or in its transcript can raise it, never clear it. Its state is the App's own, in `/data/probe/stuck.json`, so a restart of
   his session or of the App neither raises nor clears it. The limit's words aren't from a real
-  capture yet: they are Claude Code's known wordings, kept in one list in `probe/core.ts`
-  (`LIMIT_PATTERNS`). A limit they miss is still told as frozen.
+  capture yet: they are Claude Code's known wordings, and those in the program itself (2.1.317), kept in `probe/core.ts`
+  (`LIMIT_PATTERNS`, `LIMIT_HINTS`). A limit they miss is still told as frozen.
 - **Plainly: these are liveness checks.** They show his parts run, not that he answers you. They
   can say alive while your messages are lost. A real round trip (a message of yours seen reaching
   his session) is a later item; this release has none, and the App reads nothing of your messages
@@ -1389,13 +1615,21 @@ back anything, it has no Supervisor access, and no switch.
   that goes to Home Assistant in the same call, as a quiet alarm on its own does. Each send that went through is saved at once, and a group is marked sent only once
   every text it held went through; one still not through keeps its own alarm, sent alone by the next tick.
   One install's start once sent four messages at once.
+- **The week's plan usage:** every 5 minutes the probe reads the week's figure Claude Code reports (the plan reading,
+  above) and tells you once when 80 percent of the week's allowance is used, with the day and time it resets. It comes only
+  from 9 AM to 9 PM; one reached at night waits for the morning, and is dropped if the week was reset meanwhile. A figure
+  that is missing, over 2 hours old or past its reset says nothing. Running out is the usage limit's own alarm, at any
+  hour, and while that stands nothing is said here (a reading of 100 percent included; an 80 percent notice not yet through is dropped, and one only his bot or only Home Assistant has goes no further). After the 80 percent notice, one
+  quiet line comes at the reset, and at an early one, whether or not the week's end moves: a figure 3 points or more under the highest one seen, or of another week, starts the count again
+  once another taken half an hour or more later agrees. What was told is in `/data/probe/usage.json`, so a restart of the
+  App never repeats it.
 - **What his bot says** (0.27.2, the format): each alarm reaches his DM as its title in bold, then a line or
   two (`notice.sh dm <alarm> [cause]` shows it). The stock sentences (that the App's log has the details,
   who can ask for a stop, the documentation's way back, that nothing rolls back by itself) stay in Home
   Assistant's text and here, and a title isn't said twice. Alarms the App heals by itself with nothing
   waiting on him are quiet: the stops the Supervisor asked for (asked-loop and update-asked),
   the App restarting itself, the fresh lock, a long turn, the review cap's holds, and the site feed's passing
-  troubles (dropped, empty, lock, stopped). The restart counts that can mean Cain keeps crashing push, on his
+  troubles (dropped, empty, lock). The restart counts that can mean Cain keeps crashing push, on his
   bot and in Home Assistant (review round 1): restarts, self-loop, unseen-loop, boots, start-loop and their
   update lines (update-exits, update-unseen, update-boots, update-starts). A
   quiet alarm goes to his DM as Discord's silent message (no push) and not to Home Assistant's push, unless his bot
@@ -1560,6 +1794,7 @@ and `remove`:
 | `row` | `item`, `base`, `set` | Changes cells of one open row. `base` is the row's hash as read: sha1 of the row's line, without the line ending (`record.sh rowsha <item>` on the Pi, `record-send.ts --row <item>` on a laptop). A changed row is a conflict; changes to other rows don't matter. `set` covers `Item`, `Who`, `Next step`, `Waits for`, `Done when`. |
 | `row-add` | `item`, `cells` | Adds a row at the end of the open table, `Since` today. Needs `Item`. Refuses an ID in use, or one used before in Done. Anyone may add a row. |
 | `row-close` | `item`, `evidence` | Moves the row to the top of Done as `\| <ID> <Item>: <evidence> \| <date> \|`. |
+| `line` | `item`, `set`, `base?` | Writes the item's line in `state/surface.md`, what he reads on his site, and stamps its Written with the keeper's time. `set` covers `Area`, `Theme`, `Title`, `Status`, `Waits`, `Done`, `Move`, `Asked`; the columns it leaves out stay, and an item with no line gets one. An empty `set` says the line was read again and is still true. `base` is the row's hash as read, needed when the row was open before the request. Every other line stays as it is, so two requests on different lines both land. Refused, with the reason: a line the site's own check won't take, one naming an item id, a file, a pull request or a commit, or one for an item that isn't open. It needs no hold. |
 | `expect` | `item`, and `hash` or `state` | Changes nothing. The whole request is a conflict, with nothing applied, unless it holds when the request is applied: `hash` is the open row's hash (as `row`'s `base`; upper-case hex is read in lower case), `state` is `open` (an open row) or `done` (a row in Done, and not open). IDs are matched in any case here: two open rows that differ only in case are a conflict for `hash` and `open`, and one still open in another case is not `done`. Read against the record as the ops before it in the same request leave it. Anyone may send it, on a held item too. A request of expects alone is rejected as changing nothing. |
 | `note` | `item`, `text` | Anyone, holder or not, on any item the record knows (held, open, or done). Appended with its time and sender to `state/notes/<item>.md`, so it never conflicts and is never refused for a hold. `text` is one line, 1 to 2,000 characters. A note in a request whose `expect` fails is dropped with the request, so a writer sends his words in a request of their own. |
 
@@ -1612,6 +1847,15 @@ and `remove`:
   one line that it did not run last night when `state/stall-check.md` is missing, or its "Last run" is
   the one he already told (kept in `/data/work/markers/stall-check-told.txt`), or is more than 30 hours
   old. A night's other lines are told once and never repeated on a later morning.
+- A new item with no line lands all the same, whole, and its line is **owed**: named in the outcome (`owed`, up to 20
+  ids and the count) and at each check-in until it is written. Owed means an open row, not marked private, with no line,
+  two lines, or a line whose Written is empty. An item that goes to Done takes its line with it, so one opened
+  again owes a new line, and a whole-file put that brings back the line of an item in Done has it taken off. An item
+  that can't be found in the open list, but isn't in Done, keeps its line. The line of an
+  item opened again stays however damaged a put leaves the list, since its old row in Done isn't a new one. The outcome's
+  `reason` and a line to Cain name an item whose brought-back line was taken off. When `state/surface.md` can't be read as one table, or a line would take it over 200 KB, nothing
+  else stops: the `line` op is set aside, the rest lands, and the outcome says why (the check-in too, for a file that
+  can't be read).
 - Cells never hold `|` or a new line. A row that already holds an escaped `\|` is
   changed only with a `put` of the whole file.
 - Every change to `state/PENDING.md`, `put` included, is checked row by row: a row
@@ -1708,7 +1952,9 @@ nothing is installed by this release.
   its outcome in `log/requests` and prints it. Exit 0 done, 1 refused, conflict or
   rejected, 3 still waiting. `--row <item>` prints a row's base. A session acts on a
   hold only once its take prints `done`. New notes on its items are shown first and
-  the request held back once.
+  the request held back once. The tools come from `main`, so after a merge and before the App is updated they are
+  newer than the keeper: a `line` op is sent only once the newest outcome in `log/requests` shows a keeper that takes
+  it (`knows`). Until then the request isn't sent, and says to send the rest without the line, which works on both.
 - `record-holds.ts`: prints what the session holds, new notes on those items (each
   once), its takes still waiting, and tells it once when a hold has ended. `--hook`
   for Claude Code hooks (prints only when there is something to say, never blocks),

@@ -1,5 +1,5 @@
 #!/bin/bash
-# (Cain 0.35.8) Claude Code's renewal notice, through renewal-drop.sh as the App ships it: with the image's own sed
+# (Cain 0.35.8) Claude Code's renewal notice, through renewal-drop.sh as the App ships it: with the image's own perl
 # and locale when c1.sh runs it in the image (LANG and LC_ALL C.UTF-8, as the run script sets them), and on the
 # runner by cain/tests/renewal-notice.test.ts. Each notice shape goes, a wrap anywhere in it included, and a
 # sign-out on the same screen stays. Usage: renewal.sh [the folder holding renewal-drop.sh]
@@ -54,12 +54,16 @@ for s in $'a\nYour login expires today · run /login to renew\nb' $'a\n│ Your 
   n=$((n + 1))
   [ "$(lines "$s")" = "$(printf '%s\n' "$s" | wc -l)" ] || { echo "FAIL: the line count moved: $(printf '%q' "$s")" >&2; fail=1; }
 done
-# (Round 2, 7) Only the last 40 lines are filtered: a notice above them stays, one inside them goes.
-check kept "some earlier output
-Your login expires today · run /login to renew
-$(seq 1 40)"
+# (0.35.11) The whole screen is read, however tall: a notice far above the last lines goes too, a sign-out there stays.
 check gone "some earlier output
+Your login expires today ·
+  run /login to renew
+$(seq 1 400)"
+check gone "some earlier output
+Your login expires today · run /login to renew$(printf '%200s' "" | tr ' ' '\n')end"
+check kept "some earlier output
+Not logged in · Please run /login
 Your login expires today · run /login to renew
-$(seq 1 39)"
+$(seq 1 400)"
 [ "$fail" = 0 ] || exit 1
-echo "renewal notice: $n screens, as the App reads them ($(sed --version 2>/dev/null | head -n 1), LC_ALL=${LC_ALL:-unset})"
+echo "renewal notice: $n screens, as the App reads them (perl $(perl -e 'print $^V'), LC_ALL=${LC_ALL:-unset})"

@@ -421,7 +421,8 @@ def _ours_family(raw: str) -> set[str]:
 
 
 def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
-                  *, unreadable: set[str] | None = None, reasons: dict[str, str] | None = None) -> list[Src]:
+                  *, unreadable: set[str] | None = None, reasons: dict[str, str] | None = None,
+                  month_open: set[str] | None = None) -> list[Src]:
     """Every occurrence on Family in [start, end), each resource expanded by ical.window (its series,
     excluded dates and changed days; a cancelled one is no occurrence). Hrefs with an event that
     couldn't be placed are added to `unreadable`, when given, and its Unreadable reason to `reasons`
@@ -434,7 +435,7 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
     for rid in sorted(view):
         raw = view[rid]
         try:
-            w = ical.window(raw, start=start, end=end, tz=tz, fallback_name=caldav.CALENDAR_NAME)
+            w = ical.window(raw, start=start, end=end, tz=tz, fallback_name=caldav.CALENDAR_NAME, start_month=True)
             ours = _ours_family(raw)
         except (ical.Unreadable, ValueError, TypeError) as exc:
             unread.add(rid)
@@ -443,6 +444,8 @@ def expand_family(view: dict[str, str], start: datetime, end: datetime, tz: str,
         if w.unreadable:
             unread.add(rid)
             why.setdefault(rid, "; ".join(w.reasons) or "an event couldn't be placed")
+        if month_open is not None:               # yearly, no month: read in its start's month only, as Apple shows it
+            month_open |= {f"{FAMILY}|{uid}" for uid in w.month_open}
         for o in w.occurrences:
             s, f = o.start, o.end
             if isinstance(s, datetime):

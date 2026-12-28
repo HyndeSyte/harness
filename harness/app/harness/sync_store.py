@@ -328,6 +328,11 @@ class SyncStore:
                 conn.execute("UPDATE sync_health SET kind=?, detail=?, due=? WHERE key=?",
                              (issue.kind, issue.detail, _earlier(r["due"], due), issue.key))
 
+    def untold(self, key: str, db=None) -> None:
+        """An open item whose reason changed: he is told again, once, in its new words. Its first time stays."""
+        with self._w(db) as conn:
+            conn.execute("UPDATE sync_health SET told_at=NULL WHERE key=? AND cleared_at IS NULL", (key,))
+
     def clear_health(self, key: str, db=None) -> None:
         """Cleared. One he was never told about is just dropped; one he was told about waits for its
         line saying it cleared (cleared_told), then forget."""

@@ -345,7 +345,7 @@ def _mismatches():
     back = _set_all(files, now, released)
     back["changelog"] = back["changelog"][back["changelog"].index(f"## {released}"):]
     out = changelog_versions(files["changelog"])
-    older = out[out.index(released) + 1]   # the release out before the fixture's, however many came since: for the tag cases alone
+    older = out[out.index(released) + 1]     # the release before the fixture's, however many came after; for the tag cases
     return {   # case: (files, the release out, tags, what the failure names)
         "package differs from config":
             (_with(files, package=files["package"].replace(f'"{now}"', f'"{other}"')), released, {}, "package"),

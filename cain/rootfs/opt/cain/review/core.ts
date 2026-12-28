@@ -2,6 +2,8 @@
 // Cain writes a brief; seats (outside models) read it independently and answer
 // in one fixed shape; the runner (runner.ts) keeps one record per review.
 import { createHash } from "node:crypto";
+import { MODELS, price, roundOf, type Price } from "./models.ts";
+export { price };
 
 export const SEATS = ["openai", "gemini", "perplexity", "claude"] as const;
 export type SeatName = typeof SEATS[number];
@@ -9,7 +11,9 @@ export const FAMILY: Record<SeatName, string> = { openai: "openai", gemini: "goo
 export const PROVIDER: Record<SeatName, string> = {
   openai: "OpenAI Codex CLI (ChatGPT plan)", gemini: "Gemini API", perplexity: "Perplexity Agent API", claude: "Claude API",
 };
-export const LABEL: Record<SeatName, string> = { openai: "OpenAI", gemini: "Gemini", perplexity: "Perplexity", claude: "Claude" };
+// The trial seat (Cain 0.35.35) is no SeatName, so nothing that lists, counts, waits for or stands in for seats sees it.
+export type Spender = SeatName | "router";
+export const LABEL: Record<Spender, string> = { openai: "OpenAI", gemini: "Gemini", perplexity: "Perplexity", claude: "Claude", router: "The trial reviewer (OpenRouter)" };
 // The judges that count for a consequential decision: two non-Claude families.
 // Perplexity's Sonar checks facts; it is not a judge (accepted review change).
 export const JUDGES: SeatName[] = ["openai", "gemini"];
@@ -581,11 +585,12 @@ function promptToday(b: Outbound, role: Role): { system: string; user: string } 
 
 // ---- Failures ----
 
-export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap";
+export type ErrorKind = "transient" | "timeout" | "quota" | "credit" | "auth" | "unconfigured" | "bad_output" | "refused" | "cap" | "no_model";
 export class SeatError extends Error {
   // auth_version: the openai seat's auth.json version the run started with (Cain 0.19.6, round 1).
   public auth_version?: string;
-  constructor(public kind: ErrorKind, message: string, public cost_usd = 0) { super(message); }
+  // model: the model that really failed, when it isn't simply the one asked for (0.35.33).
+  constructor(public kind: ErrorKind, message: string, public cost_usd = 0, public model?: string) { super(message); }
 }
 
 export function classifyHttp(status: number, text: string): ErrorKind {
@@ -607,6 +612,15 @@ export function classifyHttp(status: number, text: string): ErrorKind {
 export const BACKOFF_S = [60, 300, 1_500];
 export function retryLimit(kind: ErrorKind): number {
   return kind === "transient" || kind === "timeout" ? BACKOFF_S.length : kind === "bad_output" || kind === "quota" ? 1 : 0;
+}
+// Cain 0.35.9: how many calls of one seat may cost money for nothing (timed out, unusable, cut off): the first and the
+// three retries above. One the service refused isn't counted; a server error after a minute is.
+export const PAID_TRIES = BACKOFF_S.length + 1;
+export const outOfTries = (s: Pick<SeatRun, "paid_tries">) => (s.paid_tries ?? 0) >= PAID_TRIES;
+// An outside judge that didn't answer and has no try left: a consequential review can't get its two any more.
+export const judgeOut = (r: Pick<Review, "seats">) => r.seats.some((s) => JUDGES.includes(s.seat) && !s.stands_in_for && s.state !== "done" && outOfTries(s));
+export function mayCost(err: { kind: ErrorKind; message: string }, tookS: number): boolean {
+  return !/^HTTP [1-4]/.test(err.message) && (err.kind === "timeout" || err.kind === "bad_output" || tookS >= 60);
 }
 export function backoffMs(attempt: number, rand = Math.random): number {
   const s = BACKOFF_S[Math.min(attempt - 1, BACKOFF_S.length - 1)];
@@ -631,43 +645,28 @@ export function fixFor(seat: SeatName, kind: ErrorKind, detail = ""): string {
   if (kind === "cap") return detail.includes("per-review") ? "over the per-review cost limit; shorten the brief or raise review_limit_usd" : `the monthly cap for ${LABEL[seat]} is reached; raise ${seat === "claude" ? "anthropic" : seat}_monthly_usd in the add-on's options if wanted`;
   if (kind === "quota") return "rate limited; it is retried on its own";
   if (kind === "bad_output") return "answered in the wrong shape twice; retried next time, logged for a build session if it repeats";
+  if (kind === "timeout") return `no answer in time; tried again on its own, ${PAID_TRIES} times at most`;
+  if (kind === "no_model") return "no model this seat has may take it; bring state/models.json up to date";
   if (kind === "refused") return "the request was refused as malformed; logged for a build session";
   return "a network or service error; retried on its own";
 }
 
 // ---- Cost ----
 
-type Price = { in: number; out: number; until?: string };
-// USD per 1M tokens, read 2026-11-08 (aistudio.google.com/docs/pricing,
-// platform.claude.com models overview, docs.perplexity.ai agent-api models).
-const PRICES: Record<string, Price[]> = {
-  "gemini-3.8-flash": [{ in: 0.75, out: 3.75, until: "2026-12-31" }, { in: 1.5, out: 7.5 }],
-  "gemini-4-argon": [{ in: 2, out: 10, until: "2026-11-30" }, { in: 4, out: 20 }],
-  "claude-opus-5-5": [{ in: 4, out: 20 }],
-  "claude-sonnet-5-5": [{ in: 2, out: 10 }],
-  "claude-haiku-5-5": [{ in: 0.1, out: 0.5 }],
-  "perplexity/sonar": [{ in: 0.25, out: 2.5 }],
-};
-const UNKNOWN: Price = { in: 10, out: 50 };   // an unknown model is priced high, never as free
 export const CLAUDE_SEARCH_USD = 0.01;        // $10 per 1,000 searches
 export const PERPLEXITY_SEARCH_USD = 0.0025;  // web_search per call
 
-export function price(model: string, day: string): Price {
-  const list = PRICES[model];
-  if (!list) return UNKNOWN;
-  return list.find((p) => !p.until || day <= p.until) ?? list[list.length - 1];
-}
-export function tokenCost(model: string, day: string, input: number, output: number): number {
-  const p = price(model, day);
+export function tokenCost(model: string, day: string, input: number, output: number, p = price(model, day)): number {
   return (input * p.in + output * p.out) / 1e6;
 }
+export const inputTokens = (b: Outbound) => Math.ceil(([b.topic, b.question, b.body, ...(b.earlier ?? [])].join("").length + 2_000) / 3);
 // Before a call: the most it could cost, from the brief's length and the output cap.
-export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string): number {
+export function estimate(seat: SeatName, model: string, b: Outbound, maxOut: number, day: string, use?: { price?: Price }): number {
   if (seat === "openai") return 0;    // the ChatGPT plan; counted in runs, not dollars
-  const input = Math.ceil((b.topic.length + b.question.length + b.body.length + 2_000) / 3);
-  const searches = seat === "claude" && b.needs_facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
-  return tokenCost(model, day, input, maxOut) + searches;
+  return tokenCost(model, day, inputTokens(b), maxOut, use?.price) + searchCost(seat, b.needs_facts);
 }
+export const searchCost = (seat: SeatName, facts: boolean) =>
+  seat === "claude" && facts ? 5 * CLAUDE_SEARCH_USD : seat === "perplexity" ? 5 * PERPLEXITY_SEARCH_USD : 0;
 
 // ---- One record per review ----
 
@@ -675,16 +674,39 @@ export type SeatState = "queued" | "running" | "done" | "failed" | "blocked" | "
 export type SeatRun = {
   key: string; seat: SeatName; role: Role; stands_in_for?: SeatName;
   state: SeatState; provider: string; family: string; counts: boolean;
-  model?: string; attempts: number; next_at?: string; started_at?: string; finished_at?: string;
+  model?: string; effort?: string;   // what its last call used, a failed one too (0.35.33)
+  route?: string; picked?: string; skip?: string[];  // why that one (picker.ts), and the models that refused this review (0.35.37)
+  attempts: number; next_at?: string; started_at?: string; finished_at?: string;
   verdict?: Verdict; findings?: Finding[]; cost_usd: number;
   tokens?: { input: number; output: number }; error?: { kind: ErrorKind; detail: string; fix: string };
+  // Cain 0.35.9: each call, how long it took and how it ended; and how many of the failed ones may have cost.
+  tries?: { at: string; s?: number; why: string }[]; paid_tries?: number;
 };
+// The trial seat's one call (runner.ts runTrial), kept beside the seats and never among them. name: its model's.
+export type TrialRun = Omit<SeatRun, "seat"> & { seat: "router"; name: string; filed?: boolean };   // filed: it is in the record
+export function trialRun(name: string): TrialRun {
+  return { key: "router", seat: "router", name, role: "reviewer", state: "running", provider: "OpenRouter", family: name.toLowerCase(),
+    counts: false, attempts: 1, cost_usd: 0 };
+}
+// Who gets one: a change's first full round, on a pull request of the public repo (REVIEW_PR), that Gemini reads as well.
+export function wantsTrial(r: Pick<Review, "brief" | "cut" | "round" | "round_kind" | "seats">): boolean {
+  return !!r.brief?.pr && !!r.brief.head && !r.cut && r.round_kind !== "fixes" && (r.round ?? 1) === 1 && r.seats.some((s) => s.seat === "gemini" && s.role === "reviewer");
+}
+// Its failures, each with the fix. Fixed text only; it is not tried again.
+export function trialFix(kind: ErrorKind): string {
+  if (kind === "credit") return "the OpenRouter balance is empty: top it up at openrouter.ai/settings/credits (auto top-up stays off)";
+  if (kind === "auth") return "OpenRouter refused the key, or a limit set on the key or the account is reached: see openrouter.ai/settings/keys; the key is openrouter_api_key in the App's options";
+  if (kind === "cap") return "its cost limit is reached: openrouter_monthly_usd, never above gemini_monthly_usd, or review_limit_usd";
+  return "nothing to do: it is an extra opinion, asked once";
+}
 export type ReviewStatus = "queued" | "running" | "waiting for seats" | "done" | "incomplete" | "blocked: privacy";
 export type Review = {
   id: string; brief: Brief | null; digest: string; created_at: string; updated_at: string;
   status: ReviewStatus; consequential: boolean; needs_facts: boolean; topic: string;
+  trial?: TrialRun;                  // Cain 0.35.35: its cost is its own, never part of cost_usd below
   seats: SeatRun[]; cost_usd: number; wait_until?: string; finished_at?: string;
   blocked_why?: string[]; record_dir?: string; recorded?: boolean; relayed?: boolean; id_private?: boolean;
+  wait_told?: string;                // Cain 0.35.9: when Cain was told it still waits (waitLine)
   // Cain 0.16.0: the change it's a round of, which round (1 for the first), of how many the cap allows,
   // its kind, and for a fix-only round the earlier findings it checks the fixes against.
   change?: string; round?: number; cap?: number; round_kind?: RoundKind; earlier?: string[]; rounded?: boolean;
@@ -704,6 +726,9 @@ export type Review = {
   // Cain 0.26.0: a cut check (cut.ts), never a round: the held change, the head its last round reviewed and the cut
   // head (both from the runner's own record and fetch), that round's Reviewed line, and where it was fetched from.
   cut?: CutInfo;
+  // Cain 0.35.37 (picker.ts): switches to another model or seat, counted by what was left and why; the models the list
+  // knows and we aren't connected to; and that too few outside families have a model that may take it.
+  switches?: Record<string, number>; not_connected?: string[]; short?: boolean;
 };
 export type CutInfo = { key: string; pr: string; reviewed: string; head: string; last: string; last_id: string;
   owner: string; repo: string; base: string };
@@ -734,8 +759,10 @@ export function seatRun(seat: SeatName, role: Role, standsInFor?: SeatName): Sea
   return r;
 }
 
-export function seatsFor(b: Brief): SeatRun[] {
-  let want: SeatName[] = b.seats ? [...b.seats] : ["openai", "gemini", "claude"];
+// kind: the round the runner admitted it as, which picks the seats of a brief that names none (models.ts).
+export function seatsFor(b: Brief, kind: RoundKind = "full"): SeatRun[] {
+  const round = roundOf({ consequential: b.consequential, round_kind: kind });
+  let want: SeatName[] = b.seats ? [...b.seats] : SEATS.filter((s) => MODELS[s][round].runs === "yes");
   if (b.consequential) for (const j of JUDGES) if (!want.includes(j)) want.push(j);
   // Sonar is for fresh facts only, and only when the brief needs them.
   want = want.filter((s) => s !== "perplexity");
@@ -744,10 +771,10 @@ export function seatsFor(b: Brief): SeatRun[] {
   return want.sort((a, c) => order(a) - order(c)).map((s) => seatRun(s, s === "perplexity" ? "facts" : "reviewer"));
 }
 
-export function newReview(b: Brief, now: Date, waitHours = 24): Review {
+export function newReview(b: Brief, now: Date, waitHours = 24, kind: RoundKind = "full"): Review {
   const at = now.toISOString();
   return { id: b.id, brief: b, digest: digest(b), created_at: at, updated_at: at, status: "queued",
-    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b), cost_usd: 0,
+    consequential: b.consequential, needs_facts: b.needs_facts, topic: b.topic, seats: seatsFor(b, kind), cost_usd: 0,
     ...(b.consequential ? { wait_until: new Date(now.getTime() + waitHours * 3_600_000).toISOString() } : {}) };
 }
 
@@ -815,14 +842,16 @@ export function recordDir(r: Review): string {
 }
 
 export function verdictsMd(r: Review): string {
+  const t = r.trial;
   const rows = r.seats.map((s) => {
     const what = s.state === "done" ? human(s.verdict) : s.state === "substituted" ? `Down (${s.error?.kind ?? "failed"}), stand-in ran` : human(s.state);
     const note = s.counts ? "" : s.seat === "claude" && !s.stands_in_for ? " (Claude: not independent)" : s.stands_in_for ? " (substituted: not independent)" : "";
     const detail = s.state === "done" ? String(s.findings?.length ?? 0) : cell(s.error?.detail ?? "");
-    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
+    return `| ${seatName(s)}${note} | ${cell(s.model ?? "-")}${s.model && s.effort ? `, ${s.effort}` : ""} | ${what} | ${detail} | $${s.cost_usd.toFixed(3)} |`;
   });
+  const listed = (s: Pick<SeatRun, "findings">) => (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
   const sections = r.seats.filter((s) => s.state === "done").map((s) => {
-    const list = (s.findings ?? []).map((f, i) => `${i + 1}. ${f.severity ? `[${f.severity}] ` : ""}${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
+    const list = listed(s);
     return `## ${seatName(s)}: ${human(s.verdict)}\n\n${list}\n`;
   });
   const ind = independent(r);
@@ -836,28 +865,49 @@ export function verdictsMd(r: Review): string {
     ...sections,
     `${reviewedLine(r) ?? (r.cut ? "Cut checked: no seat answered, so it did not pass." : "Reviewed: no seat answered.")} Cost $${r.cost_usd.toFixed(3)}.`, "",
   ];
-  let out = lines.join("\n");
+  let out = lines.join("\n"), own = t ? trialPart(t) : "";
+  if (own && Buffer.byteLength(out + own) > 55_000) own = `## Trial: ${t!.name}\n\nLeft out at the record's size limit; it is in result.json.\n`;
   if (Buffer.byteLength(out) > 55_000) out = out.slice(0, 54_000) + "\n\n(cut at the record's size limit; result.json has every finding)\n";
-  return out;
+  return out + own;
+}
+// The trial's part of that file, or all of trial.md. No severity tags: it holds nothing.
+function trialPart(t: TrialRun): string {
+  const list = (t.findings ?? []).map((f, i) => `${i + 1}. ${oneLine(f.problem)} Fix: ${oneLine(f.fix)}`).join("\n") || "No findings.";
+  return [`## Trial: ${t.name}${t.verdict ? `, ${human(t.verdict)}` : ""}`, "",
+    "An extra opinion on the public change, kept to be scored. It is no part of the review and holds nothing.", "",
+    `Model ${cell(t.model ?? "-")}, ${t.effort ?? "no effort set"}. Cost $${t.cost_usd.toFixed(3)}, from its own cap.`, "",
+    t.state === "done" ? list : t.state === "running" ? "Still reading when this was written: what comes of it is in trial.md." : `No answer: ${cell(t.error?.detail ?? t.state)}.`, ""].join("\n");
+}
+// One that ended after its review was recorded: its own request to the record ("new": never a second copy), and a line
+// to Cain when there is an answer.
+export function lateTrial(r: Review): { req: { id: string; [k: string]: unknown }; line: string } {
+  const t = r.trial!, path = `reviews/${recordDir(r)}/trial.md`;
+  return {
+    req: { id: `cain-trial-${r.id}`, from: "cain", kind: "change", summary: `Review ${r.id}: the trial reviewer, ${t.state}`, ops: [{ op: "put", path, content: trialPart(t), base: "new" }] },
+    line: t.state === "done" ? `Review ${shownId(r)}, already reported: ${t.name}, on trial, answered later. Its findings are in ${path}, to be scored (review.sh useful ${shownId(r)} router <n>), and hold nothing. Nothing to tell him.` : "",
+  };
 }
 
 export function resultJson(r: Review): string {
   const out = {
     id: shownId(r), topic: topicOf(r), digest: r.digest, status: r.status, consequential: r.consequential, needs_facts: r.needs_facts,
     created_at: r.created_at, finished_at: r.finished_at, cost_usd: Number(r.cost_usd.toFixed(4)),
-    independent: independent(r),
+    independent: independent(r), switches: r.switches, not_connected: r.not_connected,
     ...(r.change ? { change: r.change, round: r.round, cap: r.cap, round_kind: r.round_kind ?? "full",
       ...(r.round_kind === "fixes" ? { serious_left: seriousLeft(r).length } : {}) } : {}),
     ...(r.cut ? { cut_check: { change: r.cut.key, reviewed_head: r.cut.reviewed, cut_head: r.cut.head, last_round: r.cut.last_id,
       pass: r.status === "done" && cutResult(r)?.pass === true } } : {}),
+    ...(r.trial ? { trial: { name: r.trial.name, model: r.trial.model, effort: r.trial.effort, state: r.trial.state, verdict: r.trial.verdict,
+      findings: r.trial.findings, cost_usd: Number(r.trial.cost_usd.toFixed(4)), tokens: r.trial.tokens, error: r.trial.error } } : {}),
     seats: r.seats.map((s) => ({ key: s.key, seat: s.seat, role: s.role, stands_in_for: s.stands_in_for, state: s.state,
-      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, attempts: s.attempts,
+      provider: s.provider, family: s.family, counts_as_independent: s.counts, model: s.model, effort: s.effort, route: s.route, picked: s.picked, attempts: s.attempts,
+      tries: s.tries,
       verdict: s.verdict, findings: s.findings, cost_usd: Number(s.cost_usd.toFixed(4)), tokens: s.tokens,
       error: s.error ? { kind: s.error.kind, detail: s.error.detail } : undefined })),
   };
   let text = JSON.stringify(out, null, 2) + "\n";
-  if (Buffer.byteLength(text) > 58_000) {
-    for (const s of out.seats) if (s.findings) s.findings = s.findings.map((f) => ({ ...f, problem: f.problem.slice(0, 300), fix: f.fix.slice(0, 300) }));
+  for (const part of [out.trial ? [out.trial] : [], out.seats]) if (Buffer.byteLength(text) > 58_000) {   // the trial's first
+    for (const s of part) if (s.findings) s.findings = s.findings.map((f) => ({ ...f, problem: f.problem.slice(0, 300), fix: f.fix.slice(0, 300) }));
     text = JSON.stringify(out, null, 2) + "\n";
   }
   return text;
@@ -881,6 +931,37 @@ export function recordRequest(r: Review): { id: string; from: "cain"; kind: "cha
   };
 }
 
+const CHOICES = "Your choices, by his review rule: act on the answers there are and send the next round if one is left (it counts), or leave the change held. A stand-in never makes up the missing seat.";
+// Cain 0.35.9: the one line he hears when a review still has no full answer (runner.ts WAIT_TELL_MS). Fixed words only.
+// Round 1 of its review: a time zone that can't be read gives UTC, named, instead of throwing (RangeError).
+export function clockTime(at: string, tz: string): string {
+  const d = new Date(at), o = { hour: "numeric", minute: "2-digit" } as const;
+  try { return d.toLocaleTimeString("en-US", { ...o, timeZone: tz }); } catch { return `${d.toLocaleTimeString("en-US", { ...o, timeZone: "UTC" })} UTC`; }
+}
+// Round 2 of its review: held maps each seat a cost limit holds now (by key) to its fix, as the runner's own check before a
+// send finds it (runner.ts heldByCap); with none given, a seat whose last error was a cost limit counts.
+export function waitLine(r: Review, tz = "America/New_York", held?: Map<string, string>): string {
+  const time = (at: string) => clockTime(at, tz);
+  const capped = held ?? new Map(r.seats.filter((s) => s.error?.kind === "cap").map((s) => [s.key, s.error!.fix]));
+  const waits = r.seats.filter((s) => s.state === "queued" || (r.consequential && s.state !== "done" && JUDGES.includes(s.seat) && !s.stands_in_for));
+  const say = (s: SeatRun) => {
+    const fix = capped.get(s.key) ?? s.error?.fix;
+    return `${seatName(s)} (${capped.has(s.key) ? "cap" : s.error?.kind ?? "not tried yet"}, ${s.attempts} ${s.attempts === 1 ? "try" : "tries"}${s.next_at ? `, next ${time(s.next_at)}` : ""})${fix ? `: ${fix}` : ""}`;
+  };
+  const hold = waits.filter((s) => capped.has(s.key)), rest = waits.filter((s) => !capped.has(s.key));
+  const until = r.wait_until ? ` until ${time(r.wait_until)} at the latest, then ends with the answers it has` : "";
+  const again = "Don't send it again under a new id: that spends a round.";
+  const both = r.consequential ? " It needs OpenAI and Gemini both, and a stand-in doesn't count." : "";
+  // Round 1 of its review: held behind a cost limit on purpose is said as held, not as stuck.
+  if (hold.length && !rest.length)
+    return `Review ${shownId(r)} is held by a cost limit, as set: ${hold.map(say).join("; ")}. It goes on by itself once the limit allows${until}. ${again}${both} Nothing to tell him unless he wants the limit raised.`;
+  const which = rest.length ? `It waits on ${rest.map(say).join("; ")}.` : "No seat can be named as the one it waits on; the App's log says why.";
+  // Round 2: some seats held by a cost limit and some not: the held ones are said as held, and the fix-it choice is the others'.
+  if (hold.length)
+    return `Review ${shownId(r)} still has no full answer. ${which} Held by a cost limit, as set: ${hold.map(say).join("; ")}; that goes on by itself once the limit allows. Your choices for ${rest.map(seatName).join(" and ")}: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his or he wants the limit raised.`;
+  return `Review ${shownId(r)} still has no full answer. ${which} Your choices: get that fixed, or let it wait: it is tried again by itself${until}. ${again}${both} Nothing to tell him unless the fix is his.`;
+}
+
 // The line Cain hears. Built from a template: ids, counts, seat names, states and
 // fixed fix texts only; no model text ever goes into it. A review that's done ends with the
 // Reviewed line he says as it is when he reports the work (the gate refuses any other).
@@ -894,19 +975,23 @@ export function relayLine(r: Review): string {
     .filter(([, n]) => n > 0).map(([v, n]) => `${n} ${human(v)}`).join(", ");
   const who = done.map((s) => (s.stands_in_for ? `Claude for ${LABEL[s.stands_in_for]} (substituted)` : LABEL[s.seat])).join(", ");
   const down = r.seats.filter((s) => (s.state === "failed" || s.state === "substituted" || s.state === "blocked") && s.error)
-    .map((s) => `${seatName(s)} ${s.state === "substituted" ? "was down" : "failed"} (${s.error!.kind}): ${s.error!.fix}`);
+    .map((s) => `${seatName(s)} ${s.state === "substituted" ? "was down" : "failed"} (${s.error!.kind})${s.attempts > 1 ? ` after ${s.attempts} tries` : ""}: ${s.error!.fix}`);
   const where = `Verdicts in reviews/${recordDir(r)}/verdicts.md.`;
   const head = r.status === "incomplete"
     ? (r.consequential
-      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} within a day, so the decision waits.`
+      ? `Review ${shownId(r)} incomplete: a consequential review needs two non-Claude families and got ${independent(r).length} ${r.short ? "that have a model that may take it" : judgeOut(r) ? "before a seat's tries ran out" : "within a day"}, so the decision waits. ${CHOICES}`
       : `Review ${shownId(r)} incomplete: no seat answered.`)
     : `Review ${shownId(r)} done: ${tally || "no verdicts"}${who ? ` (${who})` : ""}.`;
   const line = sayLine(r);
   const round = roundLine(r);
+  // The trial reviewer: that there is an answer to read, or a failure only he can fix. Never part of the Reviewed line.
+  const t = r.trial;
+  const trial = t?.state === "done" ? [`${t.name} read the change too, on trial: its findings are at the end of that file, to be scored (review.sh useful ${shownId(r)} router <n>), and hold nothing.`]
+    : t?.error && ["credit", "auth"].includes(t.error.kind) ? [`The trial reviewer didn't answer, which changes nothing here: ${t.error.fix}.`] : [];
   const cut = r.cut ? [r.status === "done" && cutResult(r)?.pass
     ? `The cut check of ${r.cut.key} passed: once the required checks on exactly the cut head have all passed on GitHub, show the Ship card for that head with --review ${shownId(r)}; it carries the last round's line and this one, and the link refuses it while any check failed or hasn't run.`
     : `The cut check of ${r.cut.key} did not pass, so the change stays held: no second cut and no second check. Tell him in one line that it's held and why, and ask him nothing about rounds, risk or cuts.`] : [];
-  return [head, ...(round ? [round] : []), ...cut, ...(down.length ? [`${down.join("; ")}.`] : []), where, ...(line ? [`Say it as: ${line}`] : [])].join(" ");
+  return [head, ...(round ? [round] : []), ...cut, ...(down.length ? [`${down.join("; ")}.`] : []), where, ...trial, ...(line ? [`Say it as: ${line}`] : [])].join(" ");
 }
 
 // The runner's own line on a round (Cain 0.16.0): which round of the cap, and after a fix-only round
@@ -916,9 +1001,9 @@ export function roundLine(r: Review): string | null {
   const g = grantedNote(r);
   const of = r.cap ? ` of ${r.cap}${g ? `, ${g},` : ""}` : "";
   const kind = r.round_kind === "fixes" ? "fix-only" : "full";
-  // Round 2: a round that ended with no seat answering is lost, and still counts.
-  if (r.status === "incomplete" && !r.seats.some((s) => s.state === "done"))
-    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: no seat answered, so it has no result. It still counts.`;
+  // Round 2: a round that ended incomplete is lost, and still counts.
+  if (r.status === "incomplete")
+    return `Round ${r.round}${of} for ${r.change} (${kind}) was lost: ${r.seats.some((s) => s.state === "done") ? "it didn't get both outside answers" : "no seat answered"}, so it has no result. It still counts.`;
   if (r.round_kind !== "fixes") return `Round ${r.round}${of} for ${r.change} (${kind}).`;
   const n = seriousLeft(r).length;
   return `Round ${r.round}${of} for ${r.change} (${kind}): ${n} serious finding${n === 1 ? "" : "s"} left.`;

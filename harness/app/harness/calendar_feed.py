@@ -20,7 +20,7 @@ import logging
 import re
 import secrets
 from concurrent.futures import Executor, Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -216,17 +216,20 @@ def fetch_one(transport: Transport, url: str, *, start: datetime, end: datetime,
     if "END:VCALENDAR" not in text[-2000:]:
         return FeedResult(fid, False, error="the calendar arrived cut off")
     try:
-        w = ical.window(text, start=start, end=end, tz=tz, fallback_name=f"Calendar {fid[:4]}")
+        w = ical.window(text, start=start, end=end, tz=tz, fallback_name=f"Calendar {fid[:4]}",
+                       start_month=True)
     except Exception as e:                       # a parser bug must not kill the loop
         log.info("calendar %s: couldn't read it (%s)", fid[:4], type(e).__name__)
         return FeedResult(fid, False, error="couldn't read the calendar")
+    w = _month_open_unread(w)
     # The mirror's longer window is parsed on its own: whatever goes wrong
     # there leaves it unread for the shadow and never touches today's agenda.
     ahead, ahead_error = None, ""
     if ahead_until is not None and ahead_until > end:
         try:
             ahead = ical.window(text, start=start, end=ahead_until, tz=tz,
-                                fallback_name=f"Calendar {fid[:4]}")
+                                fallback_name=f"Calendar {fid[:4]}", start_month=True)
+            ahead = _month_open_unread(ahead)
         except Exception as e:
             ahead_error = type(e).__name__
     return FeedResult(fid, True, window=w,
@@ -234,6 +237,14 @@ def fetch_one(transport: Transport, url: str, *, start: datetime, end: datetime,
                       ahead_error=ahead_error, feed_ahead=ahead, status=resp.status, size=len(resp.body),
                       complete=text.rstrip().endswith("END:VCALENDAR"), etag=etag, last_modified=modified,
                       body_hash=hashlib.sha256(resp.body).hexdigest()[:32], norm_hash=normalised(text), raw=text)
+
+
+def _month_open_unread(w: ical.Window) -> ical.Window:
+    """A feed's server may show a yearly event with no month on that day of every month (RFC 5545); the App reads only
+    the start's month. So in every window read from a feed, each such series counts as an event not read: the window
+    is never taken for the whole calendar, and nothing comes off for being absent from it. Google's own read, where it
+    replaces a window, carries its own truth."""
+    return replace(w, unreadable=w.unreadable + len(w.month_open)) if w.month_open else w
 
 
 def today_bounds(now: datetime, tz: str) -> tuple[datetime, datetime, str]:

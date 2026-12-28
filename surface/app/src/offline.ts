@@ -37,9 +37,16 @@ export function keepOffline(reload: () => void = () => window.location.reload())
   else window.addEventListener("load", start, { once: true });
 }
 
-// "Sign in again" opens this same address, marked so the service worker waits longer for the network.
+// "Sign in again" opens this same address, marked so the service worker waits longer for the network. The mark comes off
+// as the page starts (entry.ts): left on, every later reload would wait as long.
 export function signInAddress(href: string) {
   const u = new URL(href);
   u.searchParams.set("signin", "1");
   return u.href;
+}
+export function dropSignInMark() {
+  if (typeof window === "undefined" || !window.location?.search.includes("signin")) return;
+  const u = new URL(window.location.href);
+  u.searchParams.delete("signin");
+  window.history.replaceState(window.history.state, "", u.href);
 }

@@ -802,3 +802,46 @@ def test_pr227_r2_1_entries_from_before_the_run_id_are_kept_until_read_gone(w, c
     settle(w, 5)
     assert w.e.proof.owed() == {} and _made(w) == {}
     assert sync_proof.CLEANUP_HEALTH not in {x.key for x in store(w).open_health()}
+
+
+# -- a yearly event that names a day of the month and no month -------------------------------------
+
+def test_a_yearly_family_event_with_no_month_is_followed_on_its_one_day(w, monkeypatch):
+    title = "Car papers"
+    classify(w, monkeypatch, {title: "kids"})
+    activate(w)
+    path = FAMILY_PATH + "y1.ics"
+
+    def ics(start):
+        return fam_ics("y1", title, start, start + timedelta(hours=1)).replace(
+            "SUMMARY:", f"RRULE:FREQ=YEARLY;BYMONTHDAY={start.day}\r\nSUMMARY:")
+    w.ic.seed(path, ics(at(TOMORROW, 10)))
+    settle(w)
+    [block] = w.g.ours().values()                            # one day, not one in every month
+    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T10:00")
+    changed = ics(at(TOMORROW, 13))                          # a change to it is followed; his event is never written
+    w.ic.seed(path, changed)
+    settle(w, 40)
+    [block] = w.g.ours().values()
+    assert block["start"]["dateTime"].startswith(f"{TOMORROW.isoformat()}T13:00") and w.ic.events[path][1] == changed
+
+
+def test_blocks_in_other_months_from_before_it_was_read_come_off_and_the_log_says_so_once(w, monkeypatch, caplog):
+    """Read as every month before (here, by a monthly rule), the event has blocks in months that aren't its start's.
+    Read as once a year, those come off, as on Apple's own calendar, and one line says why."""
+    title = "Car papers"
+    classify(w, monkeypatch, {title: "kids"})
+    activate(w)
+    path, first = FAMILY_PATH + "y1.ics", at(TOMORROW, 10).replace(month=10)
+
+    def ics(rule):
+        return fam_ics("y1", title, first, first + timedelta(hours=1)).replace("SUMMARY:", f"RRULE:{rule}\r\nSUMMARY:")
+    w.ic.seed(path, ics(f"FREQ=MONTHLY;BYMONTHDAY={first.day}"))
+    settle(w)
+    assert len(w.g.ours()) == 2                              # this month's and next month's
+    caplog.set_level(logging.INFO, logger="harness.sync")
+    w.ic.seed(path, ics(f"FREQ=YEARLY;BYMONTHDAY={first.day}"))
+    settle(w, 40)
+    assert w.g.ours() == {}
+    said = [r.getMessage() for r in caplog.records if "names no month" in r.getMessage()]
+    assert len(said) == 1 and title not in said[0]

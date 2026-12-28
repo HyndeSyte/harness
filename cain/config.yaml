@@ -4,7 +4,7 @@
 # page is Ingress: a terminal for the one-time sign-in, reachable only through
 # Home Assistant (nginx admits the Ingress proxy and nothing else).
 name: Cain
-version: "0.35.9"
+version: "0.35.41"
 slug: cain
 description: >-
   A Claude Code session that stays running on this box and answers your private
@@ -60,6 +60,8 @@ timeout: 30
 # The three API keys go only to the review runner: Gemini and Perplexity on small
 # prepaid balances (auto-reload off), Anthropic from his linked Console org (his
 # plan's monthly API credit). Caps: per review, and per seat per month.
+# openrouter_api_key goes there too: the trial reviewer (public code only), on a small
+# prepaid balance, auto top-up off, with its own monthly cap. Empty: off.
 # pc_jobs_token: the PC job keeper's fine-grained token for the PC job queue repo only
 # (pc_jobs_repo, Contents read and write). Empty: no PC jobs.
 # heartbeat_url: the security watch's outside heartbeat (a Healthchecks.io ping URL, or any
@@ -93,6 +95,8 @@ timeout: 30
 # surface_access_expires the day that service token expires (YYYY-MM-DD; the feed alarms 30 days before).
 # Read only by the feed (root), through one descriptor, from this file root's 0600; handed to each upload on
 # its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
+# site_reminders: reminders on his phone (DOCS.md, "Reminders on your phone"): "off" or "dry" (counted, none sent).
+# It counts from the App's next start: only then is the options file written.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
 options:
@@ -100,10 +104,12 @@ options:
   gemini_api_key: ""
   perplexity_api_key: ""
   anthropic_api_key: ""
+  openrouter_api_key: ""
   review_limit_usd: 1.5
   gemini_monthly_usd: 8
   perplexity_monthly_usd: 4
   anthropic_monthly_usd: 30
+  openrouter_monthly_usd: 5
   codex_monthly_runs: 200
   review_round_cap: 3
   usage_reserve_percent: 25
@@ -121,15 +127,18 @@ options:
   surface_access_client_secret: ""
   surface_publisher_token: ""
   surface_access_expires: ""
+  site_reminders: "off"
 schema:
   github_token: password?
   gemini_api_key: password?
   perplexity_api_key: password?
   anthropic_api_key: password?
+  openrouter_api_key: password?
   review_limit_usd: float(0,20)
   gemini_monthly_usd: float(0,200)
   perplexity_monthly_usd: float(0,200)
   anthropic_monthly_usd: float(0,200)
+  openrouter_monthly_usd: float(0,200)
   codex_monthly_runs: int(0,5000)
   review_round_cap: int(1,10)
   usage_reserve_percent: int(0,90)
@@ -147,3 +156,4 @@ schema:
   surface_access_client_secret: password?
   surface_publisher_token: password?
   surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?
+  site_reminders: list(off|dry)?

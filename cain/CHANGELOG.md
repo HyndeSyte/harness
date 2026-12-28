@@ -1,9 +1,210 @@
 # Changelog
 
-## 0.35.9
+## 0.35.41
 
 - A finished change that was checked before it had its version number can now go straight to your Ship card, instead of waiting for another review.
 - When that happens, the card says the version number and its notes were added after the review, and shows you those notes word for word.
+
+## 0.35.40
+
+- **A trial reviewer can read a change beside the others**: Kimi, GLM, Grok, Nemotron or DeepSeek, one per review, through OpenRouter with one key. It is off until `openrouter_api_key` is set.
+- **It gets public code only**: the change as GitHub shows it to anyone, read without a login and checked first, never what Cain wrote about it. A host that keeps or trains on what it reads is never used, and no other model steps in.
+- **Its findings are kept to be scored and hold nothing.** It has its own limit, $5 a month (`openrouter_monthly_usd`), and is skipped when a review is short of money. A review waits for it 20 seconds at most; a later answer gets a file of its own.
+
+## 0.35.39
+
+- **Reminders on your phone: a restart no longer starts the wait for your alert again, before `on` is offered.** You will see no difference now. With them on, the App would keep the time all was last well. So a restart while they can't be relied on wouldn't begin its 10 minutes anew.
+
+## 0.35.38
+
+- **Reminders on your phone: a word when one may not have shown, before `on` is offered.** You will see no difference now. With them on, Home Assistant and your bot would tell you of a reminder that your iPhone hasn't confirmed 4 minutes after it went, and where to look in your calendar. You would also hear when your site stops saying which were shown.
+
+## 0.35.37
+
+- **Each outside review now uses the approved model that leads for its kind of work**, from a list in the record. Until that list names models, today's choices stay. Spending limits and who must answer don't change.
+- **Once a day the App asks each service which models it offers.** One a service no longer lists isn't used, and Cain gets a note when something changes. You get no message.
+- **A model that is refused or gone is replaced by the next approved one**, and each review's record says which model answered and why. A costly-to-undo review still needs two outside companies; if they can't be had, it stops and tells Cain.
+- **The most a call could cost is set aside before it is sent**, so two calls at once can't pass a limit together.
+
+## 0.35.36
+
+- **The App can now read a list that says, for each kind of outside review, which approved models answer and in what order.** This is a first part: nothing uses it yet, so you will see no difference.
+
+## 0.35.35
+
+- **Reminders on your phone, more checks before `on` is offered.** You will see no difference now. After each start with reminders off, the App makes sure at your site that they are. And an old or half-read calendar no longer changes what your site would remind you of. With them on, you would also hear when the App's own part for them fails.
+
+## 0.35.34
+
+- **Reminders on your phone, what you will hear when something is wrong with them.** `on` isn't offered yet, so you will hear none of it now.
+- If you turn reminders off and your site hasn't said so in 2 minutes: "Reminders may still be on". If they are on and something is wrong with them for 10 minutes: "Your reminders can't be relied on right now". Each comes once, at night too, and a second message says when it's over.
+
+## 0.35.33
+
+- **Each kind of review round now has its own reviewers, models and effort**: more thought on a first look or a decision that is costly to undo, less on a check of fixes. OpenAI still uses the model your ChatGPT plan picks; only its effort is set.
+- **Gemini sits out later rounds unless OpenAI is down.** Then it answers as an independent reviewer; Claude stands in only if Gemini fails too. A decision that is costly to undo still needs both.
+- **Each review's record says which model and effort every reviewer it called was set to**, failed ones too.
+- **Cain himself is set to high effort, and shortens his history at about 400,000 tokens**, a guard against very long ones, not a big saving by itself. His own model still follows your account's default. His helpers use Sonnet unless he names another model.
+
+## 0.35.32
+
+- **Reminders on your phone, fixes to the switch before it is offered.** `on` isn't offered yet, so you will see no difference. The App asks your site first whether it can keep reminders at all, and what Cain hears of a fault comes and ends when it should.
+
+## 0.35.31
+
+- **Reminders on your phone, the switch's other half: Cain's App can turn them on. Still no reminder is sent.** `on` isn't offered yet, so you will see no difference. It comes later, with a check that your phone showed each one.
+
+## 0.35.30
+
+- **Reminders on your phone, a first part: Cain's App can count them. No reminder is sent**, and it ships off, so you will see no difference.
+- **With the option on `dry`, the minutes of your reminders do go to your site at Cloudflare**: when each would be due and when it stops being of use. No names, no places. They are your own calendar's, counted back from when you leave if there is a drive.
+- **The App's log says how many would have gone each day**, counted since the App last started.
+- Saving keeps your choice, and it counts once you restart this App; until then a dry run goes on. Turning them on comes later.
+
+## 0.35.29
+
+- **Groundwork for calendar reminders on your phone. Still nothing sends**, and you will see no difference.
+- **Home's own note of whether reminders are on** counts as saved only once it surely is, so a power cut can't leave it wrong.
+- **Your site shows only what it knows.** Anything else in your sealed days is left out when a page opens them.
+
+## 0.35.28
+
+- **Groundwork for calendar reminders on your phone. Nothing sends yet**, and you will see no difference. This settles the rules that home, your site and your phone will all go by.
+- **When a reminder will come:** your own minutes before you have to leave, or before the event starts if there is no drive. If the event or its drive moves, you get one for the new time.
+- **How long it is still worth sending:** until the event starts. After that it won't come.
+- **What off will mean:** reminders count as off only once your site has said so, never by a guess.
+
+## 0.35.27
+
+- **Groundwork for a mail page on your site.** The code that seals your calendar for your site can now seal a second page the same way: a list of the mail you owe someone an answer to. Your calendar is sealed exactly as before.
+- **Nothing reads your mail for this yet.** The switch that does stays off, and nothing sends a list to your site. Home on your site says nothing of mail. The new page for it, at /owed, says "No list of your mail yet".
+- **When a list does come, the page only shows.** Nothing on it sends a reply or changes a mail. A device keeps its copy of the list by the same rules as its copy of your calendar: gone after 3 days, and gone when the device is removed.
+
+## 0.35.26
+
+- **One test, on your tap.** Cain can have Harness post you a card for the one live test of whether it can answer invitations for you. The card says what is mailed between which two of your own addresses. Nothing is mailed and nothing starts unless you tap Go ahead.
+
+## 0.35.25
+
+- **A calendar change you type on your site can now be answered there.** When you type a change to Cain on your site, Harness puts it on a card. That card now also shows in your talk on your site, with exactly what will change and two buttons: Do it and Not now.
+- **Your tap is signed by your device.** It signs the very lines you see with your answer, and Harness checks that before it does anything. Nothing about the tap is readable on the way.
+- **The card in Discord still works.** Whichever you answer first counts, and then the buttons on your site go away.
+- **If your tap isn't taken, your talk says why,** in Harness's own words.
+- This needs the Harness update that makes these cards. Until that is in, nothing looks different.
+
+## 0.35.24
+
+- **Nothing looks different yet.** This is Cain's part of answering things on your site with a tap. It waits for the page and for the part of Harness that offers them.
+- **A tap goes straight to Harness.** It never waits for Cain to be free, and Cain is never asked to act on it. What you type is still a message to Cain, whatever its words.
+- **A tap never just disappears.** If Harness doesn't take one, why it didn't comes back as an answer in your talk on your site, in Harness's own words. If Harness doesn't say, it is asked again; after 10 minutes you hear that the tap isn't confirmed yet, and after a day that it isn't known.
+- **A tap must come from the device that signed it.** One that names another device is refused before anything is posted.
+- **A tap waiting on Harness is never dropped or called undelivered,** also when Harness can't be reached at all. It is asked about again until Harness answers, or for a day, after which you hear that it isn't known.
+
+## 0.35.23
+
+- A first calendar that never left home (your site couldn't be reached at all) is not counted as there: nothing is told of it, however long, and not when you remove a device. Before, a first calendar sent into an outage could bring a message at night.
+- One that may have got there (no answer after it went, or an error from your site once it had it) counts as there at once: a device you remove then is told at once, after a restart too.
+- That an update is late is told only once your site has answered as one that takes a calendar, or when it answers every calendar with an error of its own. While its last answer was that it takes none, nothing is late; a removed device is told all the same when a calendar may be there. Telling you comes first: that message stands until your site takes a calendar again, however long it says it takes none.
+- If Cain can't tell whether a device that left your list can still open your calendar on your site, the message says exactly that, and no longer that one can.
+- A message about a removed device is no longer replaced by one about a late update.
+- A device file that can't be read at all is told like any list that can't be read.
+- The days ahead can carry two more marks on an event, that it is yours to be at and that you marked it free. Shared shape only: nothing shows or changes until your site's page and the calendar App have their halves.
+
+## 0.35.22
+
+- If a device you removed may still open your calendar on your site, you hear at once in two more cases: when Cain's own note of who can open it is damaged, and when the very first calendar sent got no answer. With that note damaged, a calendar that fails to go up after a restart is told at once too, since a device may have been removed while Cain was down.
+- While your site has no calendar yet, nothing is said of a removed device, a dropped connection or a site that isn't ready. If the site answers but refuses it, you hear by day after 10 minutes.
+- A list of your devices that has lost when any of them was last used counts as unreadable: nobody is shut out for it, and you are told. If Cain's own note of who can open your calendar is damaged too, the calendar leaves your site for every device until the list can be read.
+- After a removal just after a restart, your calendar is back on your site with the calendar App's next post, even one made a moment before.
+- When a removed device is shut out, its alarm is over even while that list can't be read: the alarm goes back to the list with no new message, and isn't called over before the list can be read, a restart included. When the calendar's alarm is over, the message says only that Cain's App can update it again. An alarm from before a restart ends sooner.
+
+## 0.35.21
+
+- Your calendar can go to your site: Cain takes the days ahead from the calendar App, seals them so only the devices you added can open them, and sends them up. Nothing shows until the calendar App sends them and the site has its page for them.
+- He keeps those days in memory only, never on disk and never in a log. A device you remove is left out of the next upload, which goes at once, even right after a restart when he holds no days yet: the site then has none to show until the calendar App's next post.
+- An upload that fails is tried again by itself. If none goes through for 10 minutes you get one message, in the morning if it is night. If a device you removed can still open the last calendar sent, it comes at once, whatever the hour. Before the site can take a calendar at all, he stays quiet.
+- The alarm that answers from your site are waiting is now tried again when the first try doesn't reach you. It had been left out of the retries.
+
+## 0.35.20
+
+- More groundwork for your calendar on your site: Cain has the shape of its days and the words of its alarm. Nothing uses either yet, so you won't notice a change.
+
+## 0.35.19
+
+- Groundwork for your calendar on your site: the site can now keep a sealed copy of the days ahead, one only your added devices can open. Nothing is sent to it yet, so you won't notice a change.
+
+## 0.35.18
+
+- Your site's own pages are ready for the overdue promises and your saved ideas: a page for what is late, a Roadmap with Next and Later by area, and both on each area's page. You see them once the site itself is updated; nothing in how Cain works changes with this version.
+- Needs you puts what has an overdue promise first, most days late first. When Cain has no current count, the site says it can't tell instead of showing none.
+
+## 0.35.17
+
+- Your site can show how many promises are past their date, how late the oldest is, and your ideas saved for later. Cain sends them only once the site's own update that can read them is live; until then nothing changes.
+- An idea's title goes through the same privacy check as everything else on the site. One that doesn't pass is only counted.
+- When Cain has no current count of overdue promises, he says so to the site instead of sending an old number.
+- An edit to your list of saved ideas reaches the site by itself, like the other lists do.
+
+## 0.35.16
+
+- More groundwork for showing overdue promises on your site: Cain now passes the count on in a file of its own, and never as a zero when it can't be read. Nothing goes up yet, so you won't notice a change.
+- One row of your list that Cain can't read, such as one with a date he can't make out, no longer stops the site from updating. The rest goes up. You are told once which item it is, and so is Cain, who fixes it; again only if it is fixed and breaks later, at most once a day.
+- If many rows can't be read, he stops updating the site and says that this is why, even if they went a few at a time: at least 5 more, and twice as many, as when you last approved what goes up. So normally 5 of them stop it. It starts again by itself once enough of them can be read.
+
+## 0.35.15
+
+- A build or an install that gets stuck no longer goes unnoticed. Cain is told once: a build after 4 hours, an install after 90 minutes.
+- If he hasn't dealt with it 2 hours later, you get one line about it, only between 7 AM and 10 PM, and never more than one such line an hour. One that finishes in the meantime is never mentioned.
+
+## 0.35.14
+
+- Every open item now gets its line on your site as it is written down. Cain and the laptop write the line in the same step as the item, one line at a time, and the time is stamped for them.
+- An item without a line is never held up. It is saved as before, and the missing line is named to whoever added it, and at each of Cain's check-ins, until it is written. When an item closes, its line goes with it. Only a line whose item really went to Done leaves, so a damaged list can't empty your site.
+- A line that wouldn't fit your site, or that names an item number, a file, a pull request or a commit, is refused with the reason.
+
+## 0.35.13
+
+- When Cain hits Claude's 5-hour limit, you hear so on the next check, within about 5 minutes. Before, the App didn't know the words Claude uses for it now: it restarted him for nothing, then told you he was frozen. A limit on one model, or a spend limit, is named as a limit too, but only once he stops answering.
+- Claude's note that a sign-in renewal is due is no longer taken for a sign-out on a tall window either, however many empty rows are below it.
+- "Cain is waiting at a sign-in", with the steps to sign him in, now comes only when his saved sign-in is gone or can't be read. If his screen shows a sign-in while the saved one is still there, the message says just that, so you aren't sent to sign him in for nothing.
+- If an earlier alarm about Cain's parts is still up after they work again, or only says that nothing typed has reached him, it can no longer hide that he is frozen: you hear it within about an hour.
+- If only your phone or only his bot had the 80 percent notice about the week's Claude allowance when it runs out, the other no longer gets it late. The one exception: the allowance runs out and is back within 10 minutes.
+- The warning that his sign-in ends soon waits while the App itself holds his session.
+- When it isn't known whether "Cain is signed in again" reached you, the note about that on your phone now goes after a day.
+- A correction to the notes of 0.35.8: "Cain is signed in again" can still come twice, if his bot takes it but answers too late, or be lost, if the App stops while sending it or can't save that it is still to be said. The App log warns when it may be lost.
+
+## 0.35.12
+
+- Groundwork for two things on your site: how many promises are past their date, and your ideas saved for later. Cain now has the count ready, but nothing goes up until his next update and the site's own update are both in, so you won't notice a change.
+- One item whose text can't be sent as it is written no longer stops the whole site from updating. It is left out by itself.
+
+## 0.35.11
+
+- An outside review of a change that is costly to undo no longer hangs for up to a day without a word. The larger Gemini model gets up to 10 minutes for a long change instead of 4.
+- A reviewer that doesn't answer in time is tried at most 4 times, then the review ends with the answers it has. Cain can read when each try was, how long it took and why it failed.
+- Cain is told once, after an hour and a half, when a review still waits: on which reviewer, why, how many tries, and what he can do. Reviews already waiting when this installs are picked up the same way.
+- A review that ends with only one of its two outside answers uses up its round and counts as lost, never as a round that found nothing.
+- Nothing about what a review needs changed: a costly change still needs both outside reviewers, and a stand-in doesn't count.
+
+## 0.35.10
+
+- If Cain freezes, your phone hears it within 30 minutes of his last sign of life, even while the App is trying to restart him by itself. One line tells you when he is back.
+- Your phone tells you once when 80 percent of the week's Claude allowance is used, with the day and time it resets. After that notice, if you reset it early, one quiet line says so within the hour and the count starts again.
+- Your phone tells you once, a week before Cain's Claude sign-in ends, with the date and the steps.
+- If your site's feed stops running, or your site stays behind your list for 2 hours (even before its first upload), your phone tells you once. If it waits on your OK, it reminds you after a day.
+- The last three come only between 9 AM and 9 PM. You get one alarm for one cause, in the right order, and one quiet line when it is over.
+
+## 0.35.9
+
+- Rewording a line of your list no longer pauses your site. When a row that was held back gets new words in the record, it is judged by your filter like any new row. A row still goes nowhere with the words it was held back with, also after an update of the site's code.
+- Until your next Turn it on, a reworded row that was held back still asks for a dry run, as before: this version can only tell words apart from the ones it saw at your approval, and an earlier install saw none.
+- New work no longer pauses your site either. A row that has never been on your site and has no line for it yet no longer counts toward the check that stops an upload when many rows are suddenly left out. Rows newly held back for a private term still count, and so does a row that was on your site and lost its line, so a broken list stops the upload.
+- When your site does pause for a new filter, the message has one button: Turn it on. Only your own tap turns it on, only for the newest filter run, and never while everything is stopped. An older card loses its button and says it was replaced. Nothing to type at the Pi.
+- If your site stays behind for half an hour, Cain is told once so it is in his record at every check-in, and once more when it is updating again. A filter run that keeps failing, or setup that never finishes, counts too.
+- The Turn it on card counts every row that stays home, with the reason for each. If the App can't read what the card waits on, your tap tells you so and the button stays, so you can tap again.
+- When an update after your approval can't let a held row up, Cain's note says why: for example the row was reworded more than 32 times, or it left your list and came back.
+- Each Turn it on counts for the filter run it was shown for. If the same filter run comes round again later, it asks for your tap again. The command at the Pi counts for the filter run waiting when you type it, and that run alone.
+- A card for a filter run from an earlier version names words and other reasons together, instead of saying none were held back for a word.
 
 ## 0.35.8
 

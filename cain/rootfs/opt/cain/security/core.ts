@@ -17,7 +17,7 @@
 //              unless it is acknowledged until a later date (keeper.sh key-ack, for the keys that
 //              never expire by design).
 import type { DayLedger, Ledger, RunnerConfig } from "../review/runner.ts";
-import { LABEL, SEATS, type SeatName } from "../review/core.ts";
+import { LABEL, SEATS as COUNTED, type Spender as SeatName } from "../review/core.ts";
 
 export const HEADING = "Security watch";
 export const PING_EVERY_MS = 5 * 60_000;
@@ -95,10 +95,11 @@ export function heartbeatLines(b: BeatState | null, morning: boolean, tz: string
 
 // -- spend ------------------------------------------------------------------------------------------
 type Caps = RunnerConfig["caps"];
-const seatCap = (caps: Caps, s: SeatName) => (s === "openai" ? caps.openaiRuns : caps[s]);
+const SEATS: SeatName[] = [...COUNTED, "router"];   // the trial seat's spend is watched like the others'
+const seatCap = (caps: Caps, s: SeatName) => (s === "openai" ? caps.openaiRuns : caps[s] ?? 0);
 const amount = (s: SeatName, r: { usd: number; runs: number } | undefined) => (s === "openai" ? r?.runs ?? 0 : r?.usd ?? 0);
 const say = (s: SeatName, n: number) => (s === "openai" ? `${n} run${n === 1 ? "" : "s"}` : money(n));
-const optionOf = (s: SeatName) => (s === "openai" ? "codex_monthly_runs" : s === "claude" ? "anthropic_monthly_usd" : `${s}_monthly_usd`);
+const optionOf = (s: SeatName) => (s === "openai" ? "codex_monthly_runs" : s === "claude" ? "anthropic_monthly_usd" : s === "router" ? "openrouter_monthly_usd" : `${s}_monthly_usd`);
 
 // Whether one day's spend on a seat is a jump: over 3 times the 7 days before it (zero days
 // counted), at least the floor, once those 7 days had spend on at least 3 of them (a seat
@@ -141,7 +142,7 @@ export function spendLines(o: { ledger: Ledger; days: DayLedger; caps: Caps; tod
       const cap = seatCap(caps, s);
       const spent = amount(s, ledger[month]?.[s]);
       const yday = amount(s, days[y]?.[s]);
-      if (cap <= 0 && spent <= 0 && yday <= 0) continue;
+      if ((cap <= 0 || s === "router") && spent <= 0 && yday <= 0) continue;   // the trial seat: silent until it is used
       parts.push(`${LABEL[s]} ${say(s, yday)} yesterday, ${say(s, Number(spent.toFixed(2)))} of ${say(s, cap)} this month`);
     }
     if (parts.length) out.push(`Review spend: ${parts.join("; ")}.`);
@@ -178,6 +179,7 @@ export const KEYS: Record<string, string> = {
   gemini_api_key: "the Gemini API key",
   perplexity_api_key: "the Perplexity API key",
   anthropic_api_key: "the Anthropic API key",
+  openrouter_api_key: "the OpenRouter API key",
   deploy_key: "the link's deploy key (it lands Ship taps in main)",
   ship_key: "the link's Ship key (it signs Ship tokens)",
 };

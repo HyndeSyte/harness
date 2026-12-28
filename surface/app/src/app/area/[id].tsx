@@ -1,11 +1,11 @@
 import { useLocalSearchParams } from "expo-router";
 import { StyleSheet, View } from "react-native";
-import { Card, Empty, ItemRow, List, Section } from "../../components/Parts";
+import { Card, Empty, IdeaRow, ItemRow, List, Section } from "../../components/Parts";
 import { Screen } from "../../components/Screen";
 import { T } from "../../components/Text";
 import { useBoard } from "../../data";
-import { areaName, areaSub, dockSub, fixesTotal, inArea, isArea, THEME_LABEL, themeCount, themeCountSpoken } from "../../model";
-import type { Board } from "../../snapshot";
+import { areaName, areaSub, dockSub, fixesTotal, inArea, isArea, laterNotes, THEME_LABEL, themeCount, themeCountSpoken } from "../../model";
+import type { Area, Board } from "../../snapshot";
 import { useSheet } from "../../sheet";
 import { useTheme } from "../../theme";
 
@@ -40,16 +40,37 @@ export default function AreaScreen() {
             {items.length ? (
               <List>
                 {items.map((i) => (
-                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} />
+                  <ItemRow key={i.id} item={i} board={board} onOpen={openItem} late />
                 ))}
               </List>
             ) : (
               <Empty testID="empty-list">{`Nothing in ${name} is open.`}</Empty>
             )}
+            <Saved board={board} area={id} />
           </>
         );
       }}
     </Screen>
+  );
+}
+
+// The area's ideas put off, none started; no section when it has none. A list that can't be read says so.
+function Saved({ board, area }: { board: Board; area: Area }) {
+  const ideas = board.later?.list.filter((r) => r.area === area);
+  if (ideas && !ideas.length) return null;
+  return (
+    <>
+      <Section title="Saved for later" testID="sec-saved" />
+      {ideas ? (
+        <List>
+          {ideas.map((r, i) => (
+            <IdeaRow key={i} row={r} />
+          ))}
+        </List>
+      ) : (
+        <Empty testID="saved-note">{laterNotes(board)[0]}</Empty>
+      )}
+    </>
   );
 }
 
@@ -64,7 +85,7 @@ function DryDock({ board, onOpen }: { board: Board; onOpen: (i: Board["items"][n
       {asked.length ? (
         <List>
           {asked.map((i) => (
-            <ItemRow key={i.id} item={i} board={board} onOpen={onOpen} />
+            <ItemRow key={i.id} item={i} board={board} onOpen={onOpen} late />
           ))}
         </List>
       ) : (
@@ -104,6 +125,7 @@ function DryDock({ board, onOpen }: { board: Board; onOpen: (i: Board["items"][n
       <T variant="footnote" color={theme.muted} style={{ marginTop: 28 }} testID="dock-foot">
         Paused means a check found problems, and Cain is making the fix smaller before trying again.
       </T>
+      <Saved board={board} area="dock" />
     </>
   );
 }

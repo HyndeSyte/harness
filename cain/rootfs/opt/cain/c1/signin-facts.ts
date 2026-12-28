@@ -117,6 +117,14 @@ export function signinState(dir: string, now = Date.now(), read: (f: string) => 
   return works(o?.accessToken, o?.expiresAt) || works(o?.refreshToken, o?.refreshTokenExpiresAt) ? "ok" : "out";
 }
 
+// When that sign-in ends (epoch seconds): its renewal's end, else the access's. 0: not known.
+export function signinEnd(dir: string, read: (f: string) => Got = (f) => readSignin(f)): number {
+  try {
+    const got = read(join(dir, SIGNIN_FILE)), o = got.ok ? JSON.parse(got.raw.toString("utf8")).claudeAiOauth : {};
+    return Math.floor((ms(o.refreshToken ? o.refreshTokenExpiresAt : o.expiresAt) ?? 0) / 1000);
+  } catch { return 0; }
+}
+
 // The line for anything that went wrong outside those (a fixed line: no error text, which could carry the file).
 export const FAILED = "his sign-in at this start: couldn't be looked at";
 
@@ -129,4 +137,5 @@ export function factsMain(env: Record<string, string | undefined>, print: (l: st
 }
 
 if (import.meta.main && process.argv[2] === "state") { console.log(signinState(process.argv[3] ?? "")); process.exit(0); }
+if (import.meta.main && process.argv[2] === "end") { console.log(signinEnd(process.argv[3] ?? "")); process.exit(0); }
 if (import.meta.main) process.exit(factsMain(process.env));

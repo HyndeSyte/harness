@@ -9,6 +9,11 @@ describe("what the web build ships", () => {
     expect(read("public/index.html")).toMatch(/<link rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials" \/>/);
   });
 
+  test("the phone is asked not to make links of numbers, dates, addresses and emails in his lines", () => {
+    const head = read("public/index.html").split("</head>")[0].replace(/<!--[^]*?-->/g, "");
+    expect(head.match(/<meta name="format-detection"[^>]*>/g)).toEqual(['<meta name="format-detection" content="telephone=no, date=no, address=no, email=no" />']);
+  });
+
   test("no icon link names the wrong type for its file", () => {
     for (const tag of read("public/index.html").match(/<link[^>]*rel="icon"[^>]*>/g) ?? []) {
       if (/href="[^"]*\.ico"/.test(tag)) expect(tag).not.toMatch(/type="image\/png"/);
@@ -35,4 +40,27 @@ describe("what the web build ships", () => {
   test("Metro runs that plugin", () => {
     expect(read("metro.config.js")).toContain('path.resolve(__dirname, "scripts/asset-path.js")');
   });
+});
+
+// On a slow line the app's code takes seconds to come: the page's own HTML says so until the app draws something, and
+// offers to open it again when that takes too long or the code never starts.
+test("the page says it is opening from its own HTML, with no script, until the app is there", () => {
+  const html = read("public/index.html");
+  const page = new DOMParser().parseFromString(html, "text/html");
+  const line = page.querySelector("#root + #opening");
+  const words = [...line!.children].map((n) => n.textContent);
+  expect([words, page.querySelector("#root")?.childNodes.length]).toEqual([["Opening…", "The page hasn't opened yet. Open again"], 0]);
+  // The link is this very address, so it opens the same page again; the second line waits, by the styles alone.
+  expect(line!.querySelector("a")!.getAttribute("href")).toBe("");
+  expect(html).toMatch(/#opening > \.late \{\s+visibility: hidden;/);
+  document.head.innerHTML = page.head.querySelector("style")!.outerHTML;
+  document.body.innerHTML = page.body.innerHTML;
+  const shown = () => getComputedStyle(document.getElementById("opening")!).display !== "none";
+  expect(shown()).toBe(true);
+  // The app's code is there, its fonts aren't: only its empty wrappers. Then it draws.
+  const wrap = document.createElement("div");
+  document.getElementById("root")!.append(wrap);
+  expect(shown()).toBe(true);
+  wrap.innerHTML = '<div id="app"></div>';
+  expect(shown()).toBe(false);
 });

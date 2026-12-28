@@ -395,3 +395,80 @@ def test_weekly_count_starting_midweek():
     assert titles(day(2026, 10, 5, t)) == ["Mid"]
     t2 = t.replace("COUNT=1149", "COUNT=1148")
     assert titles(day(2026, 10, 5, t2)) == []
+
+
+# -- a yearly rule with a day of the month and no month ------------------------------
+
+def _yearly(rule, start="20250310"):
+    return cal(f"DTSTART;VALUE=DATE:{start}\nRRULE:FREQ=YEARLY;{rule}\nSUMMARY:Car  papers")
+
+
+def _family(text, first, last):
+    w = ical.window(text, start=datetime(*first, tzinfo=NY), end=datetime(*last, tzinfo=NY), tz="America/New_York",
+                    start_month=True)
+    return [o.start.isoformat() for o in w.occurrences], w
+
+
+@pytest.mark.parametrize("start, rule, days", [
+    ("20250310", "BYMONTHDAY=10", ["2025-03-10", "2026-03-10", "2027-03-10", "2028-03-10"]),
+    ("20250310", "BYMONTHDAY=10,20", ["2025-03-10", "2025-03-20", "2026-03-10", "2026-03-20", "2027-03-10", "2027-03-20",
+                                      "2028-03-10", "2028-03-20"]),
+    ("20250331", "BYMONTHDAY=-1", ["2025-03-31", "2026-03-31", "2027-03-31", "2028-03-31"]),
+    ("20250331", "INTERVAL=2;BYMONTHDAY=-1", ["2025-03-31", "2027-03-31"]),
+    ("20250310", "INTERVAL=2;BYMONTHDAY=10", ["2025-03-10", "2027-03-10"]),
+    ("20250310", "BYMONTHDAY=10;UNTIL=20270101", ["2025-03-10", "2026-03-10"]),
+    ("20250310", "WKST=MO;BYMONTHDAY=10", ["2025-03-10", "2026-03-10", "2027-03-10", "2028-03-10"]),
+    ("20250131", "BYMONTHDAY=31", ["2025-01-31", "2026-01-31", "2027-01-31", "2028-01-31"]),
+    ("20250430", "BYMONTHDAY=30", ["2025-04-30", "2026-04-30", "2027-04-30", "2028-04-30"]),
+    ("20250228", "BYMONTHDAY=28", ["2025-02-28", "2026-02-28", "2027-02-28", "2028-02-28"]),
+])
+def test_a_yearly_day_with_no_month_is_read_in_the_starts_month_only(start, rule, days):
+    got, w = _family(_yearly(rule, start), (2025, 1, 1), (2029, 1, 1))
+    assert got == days and w.unreadable == 0 and w.month_open == {"ev0@google.com"}
+
+
+@pytest.mark.parametrize("start, rule", [
+    ("20250310", "BYMONTHDAY=10;BYDAY=TU"),          # anything beside the day but INTERVAL, UNTIL and WKST
+    ("20250310", "BYMONTHDAY=10;BYSETPOS=1"),
+    ("20250310", "BYMONTHDAY=10;BYWEEKNO=11"),
+    ("20250310", "BYMONTHDAY=10;BYYEARDAY=69"),
+    ("20250310", "BYMONTHDAY=12"),                   # a start that isn't on the day
+    ("20250310", "BYMONTHDAY=-1"),
+    ("20240229", "BYMONTHDAY=29"),                   # a day February has only some years
+    ("20250228", "BYMONTHDAY=-1"),                   # February's last day isn't the same day every year
+    ("20250430", "BYMONTHDAY=31"),                   # a day the start's month never has
+    ("20250430", "BYMONTHDAY=30,31"),
+])
+def test_where_apples_reading_isnt_certain_it_stays_unread(start, rule):
+    got, w = _family(_yearly(rule, start), (2024, 1, 1), (2029, 1, 1))
+    assert got == [] and w.unreadable == 1 and w.month_open == set()
+
+
+def test_a_yearly_weekday_with_no_month_is_every_such_weekday_as_before():
+    got, w = _family(_yearly("BYDAY=MO", "20250310"), (2025, 3, 1), (2025, 4, 1))
+    assert got == ["2025-03-10", "2025-03-17", "2025-03-24", "2025-03-31"] and w.month_open == set()
+
+
+def test_one_event_twice_in_a_file_is_counted_once():
+    text = _yearly("BYMONTHDAY=10")
+    event = text[text.index("BEGIN:VEVENT"):text.index("END:VEVENT") + len("END:VEVENT")]
+    twice = text.replace(event, event + "\n" + event) if "\r\n" not in text else text.replace(event, event + "\r\n" + event)
+    assert _family(twice, (2025, 1, 1), (2029, 1, 1))[1].month_open == {"ev0@google.com"}
+
+
+def test_its_month_is_the_one_its_own_clock_has():
+    """Mar 1, 00:30 UTC is still February here: the days read go by the event's own clock."""
+    text = cal("DTSTART:20250301T003000Z\nRRULE:FREQ=YEARLY;BYMONTHDAY=1\nSUMMARY:Backup")
+    got, w = _family(text, (2025, 1, 1), (2027, 1, 1))
+    assert got == ["2025-03-01T00:30:00+00:00", "2026-03-01T00:30:00+00:00"]
+    assert w.month_open == {"ev0@google.com"}
+
+
+def test_with_a_count_it_stays_unread():
+    got, w = _family(_yearly("BYMONTHDAY=10;COUNT=3"), (2025, 1, 1), (2029, 1, 1))
+    assert got == [] and w.unreadable == 1 and w.month_open == set()
+
+
+def test_one_that_names_its_month_or_is_over_is_not_named():
+    for rule in ("BYMONTH=3;BYMONTHDAY=10", "BYMONTHDAY=10;UNTIL=20260101"):
+        assert _family(_yearly(rule), (2027, 1, 1), (2029, 1, 1))[1].month_open == set()

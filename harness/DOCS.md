@@ -1916,6 +1916,131 @@ and counted, and a file that can't be written never stops a send.
 Not yet (with rollback): a card sent again in other words has no id of its own here; a calendar answer is noted
 as done or refused only, never "can't tell"; the error count is every error line of the process.
 
+## Your days ahead, for your site (0.29.6)
+
+At its start, after a calendar sync that changed something, and every 15 minutes even when nothing did, Harness hands
+Cain's link the next 42 days from your Gmail and Family calendars in one signed message on the Pi's own App network.
+Cain locks it for your added devices; Harness keeps no copy and logs only counts. Cain holds it in memory only, so
+after Cain restarts it is there again within 15 minutes. Each event has its title, times and place, and whether it
+repeats or has other people on it (your own addresses never count as other people); each drive and school run names
+its event, and is listed only once it is really on your calendar. Left out: notes, who is on an event, links, mail
+addresses, events you declined, and everything Harness made itself, known by its own records and mark, never by a
+title. For an invitation, once Harness can answer invitations, it also has who sent it, by name only (see Answering an
+invitation). A date or an appointment Harness wrote from your mail is yours and is listed (0.29.9). The hours Harness blocked because you have the kids are listed as "You have the kids", a line of yours with the blocked hours, while that block is on your calendar (0.29.9). The same event on both calendars is two events and is listed twice: nothing is joined by its title or its hours. A dial-in number or a meeting id you wrote in a title or a place stays: the days go locked to your own devices,
+and you need them there. They are in no log. The message says when each calendar was last read whole, or that it never
+was. An event that can't be read shows as "Something here couldn't be shown" on its day when it is one day; one that
+repeats, runs over several days, or has no day to be read makes its calendar count as not read whole from the moment it comes until it reads again; one whose single
+day is already past marks nothing. No day is sent that the sync didn't read. A yearly event that names a day of the month and no month is read since 0.29.7, once a year in the month it
+starts; with a fixed number of repeats, or anything else in its rule, it stays unread. On Family that follows what
+Apple's phones and computers show; someone looking at Family in another program may see it every month. On a calendar
+read from its feed, such an event always counts as one not read whole, so nothing is removed for seeming gone. Over 64 KB, the farthest
+days are dropped and it says where it ends; if today alone is over, its latest events are left out and one line on
+today says so.
+
+If the link doesn't take it (Cain is off, or older than this), that is one line in the log and a new try every minute.
+After half an hour of that, it is an item in Harness's health, which clears when the days go again.
+It is put together after the sync's own turn and sent apart from it, so it can't hold up or stop the sync. While
+Harness is paused, or after the sync handed back to the old copiers, nothing is sent and the page shows how old its
+days are.
+
+### When work is busy (0.29.8)
+
+Harness asks Google's free/busy service about the work address in your work settings (the "work:" line), for the same
+42 days, with a sign-in of its own that can only see when calendars are busy (`calendar.freebusy`). The sign-in for
+your events is not widened. The answer has a start and an end for each busy stretch and nothing else. The address goes
+to Google only: it is in no log line and not in the message to Cain.
+
+Work's times are in the message only after an answer that was whole. If Google shows Harness nothing of that calendar
+(it isn't shared with the service account), or answers with no busy time at all in 42 days, the page says work times
+aren't there, the log says which of the two it was, and Harness asks again in a day. If Google can't be reached or
+answers with an error, the last whole answer stands for two hours, then the page says the same. A day is never shown
+free because Google didn't answer. Two hours of errors, or a day of Google showing nothing of the calendar, opens one
+health item (`site|work`), which closes on the next whole answer. An empty answer or no work address opens none. An
+ask that hasn't come back after 80 seconds is given up on and counts as a failure; its answer, if it comes, is not
+used. The two hours or the day start again when the kind of trouble changes.
+
+An answer stands only for the days it was asked about. Each question covers the days in the message and one more, so
+the answer held at midnight covers the new last day. If the days in the message ever reach past what was asked, work
+counts as unread (the page says work times aren't there) and Harness asks again at once, not at the next quarter
+hour. The days are whole days at home, through the nights the clocks change too.
+
+Your work calendar also holds copies of your own events and drives, as Busy. Those are left out so each thing shows
+once: a work time whose start and end, to the minute, are exactly those of one of your own timed events or blocks, or of
+several of yours that touch, is taken as the copy. A work meeting with exactly the same hours as an event of yours is
+left out with it; your own event shows at that time, so the time never looks free. Anything else stays whole.
+
+Only an event that is both copied to work and shown in the same message can be the match. Copied to work: a timed
+event on your own calendar, Harness's blocks there among them, that isn't cancelled, declined, marked free or one
+with your work address as a guest, in capitals or not (work has that one itself). Shown: in the message as it is sent, so not the
+sync's own test event, not a drive that is only planned, and not an event cut for size. `read.work_same` counts the
+stretches left out, since a meeting of work's own with exactly those hours can't be told from the copy; it is absent
+when there are none. Work's stretches are cut to the days in the message, by the day at home, at both ends.
+
+## Answering an invitation from your site (0.29.14, the live test and the marks 0.29.15)
+
+An event someone else invited you to can carry what your site needs for Yes, Maybe and No: your answer now, who sent it,
+and how your last tap went. It carries nothing of it, and your site shows no buttons, until one live test has passed. The
+`invitations` option, on `off`, takes the buttons away.
+
+**The live test (0.29.15).** Google says a program's own account may change a guest's answer, but not plainly that
+whoever invited you is then told. So one live test settles both, and it runs only on your tap. Cain asks for the card
+(`keeper.sh fastpath invite-test`). The card names the two addresses, both yours: your iCloud invites your Gmail to
+"Test, ignore", ten days ahead at 3:00 AM, shown as free, on a calendar made for the test. Harness answers Maybe, reads
+the answer on your Gmail calendar and on iCloud's own copy, and deletes the meeting and its calendar. If iCloud's copy
+shows nothing after 10 minutes, it looks in your iCloud inbox for that one email. It opens only mail from your Gmail with the test's
+title, read-only, so nothing is marked as read, and only a calendar's reply counts: a Maybe to this very run's meeting, in
+your name, sent after your tap. The buttons come on, at once, only when all of it holds: your own answer changed, no other guest's entry did,
+and the answer reached whoever invited you, in your name. A plain no turns them off, and a test that couldn't finish
+changes nothing. A yes holds for Harness's Google key, your calendar and the way Harness writes an answer: a new key, another
+calendar or another way of writing it needs a new test, and an ordinary update doesn't. The test runs only between the two
+addresses its card named; if one of them changed since, it ends before its next write. If Harness stops in the middle, it cleans up when it starts again. What it
+can't delete within half an hour it tells you, and goes on trying. The log says the result, never an address. A second
+run needs a second card; while one card waits, no other is sent. A test that couldn't start within 10 minutes of your
+tap, because calendar work was stopped or Harness was down, doesn't start any more, and tells you so.
+
+Once it has passed, a tap on your site changes only your own answer on the event, only if the event is still as your
+page showed it, and Google emails whoever invited you. 20 answers a day at most. Harness's Google key could change your answers
+from then on also for someone who stole it. An event that a program's Google account put on your calendar, Harness's own
+included, can't be answered from your site, nor can one made or sent by an address of your own, one that comes from a calendar or a group instead of a person, or
+that doesn't say who made it.
+
+One tap is one answer to one event. Your device's signature covers the event, your answer and what the page showed of
+it (title, hours, place, who sent it, "This one" or "Every one"). It covers two marks too, which your page doesn't show:
+one for the sender's address and, for "Every one", one for how the series repeats: its rule with the days added and left
+out, its first day, hours and time zones. Days that the sender moved on their own aren't in it. Both are made with a secret
+that only Harness has, kept with its keys and sent nowhere, so nobody who saw a mark could try addresses against it. The
+secret is made at its first use, and a reset of the settings forgets it. When it changes, every mark changes with it: a tap
+made on the page before that is refused as changed, and your page has the new marks with the next days it gets. So nothing on the way can turn a No into a Yes or put
+another title over it. The tap is written down before Google is asked, and an answer Google may have taken is never sent
+again. While an answer to an event, or to any day of its series, is still on its way, another tap for it isn't taken. A
+tap over 5 minutes old isn't taken. A repeating event asks "This one" or "Every one", and only what you chose is
+answered. Harness reads the event again right before: if its title, hours, place or sender isn't what your page showed, if a series
+you answer whole repeats another way now, if it was
+called off, or if it already has that answer, nothing is sent and you hear why. Google takes the answer only for the very
+version Harness read, so a change in that last moment stops it too.
+
+It says "sent" only after reading your answer back from the event. It says it didn't go through when Google refused it
+or Harness stopped before it asked. If your answer can't be seen on the event after 5 minutes, it says it isn't
+confirmed; should it turn up within an hour, it says sent after all. While Google can't be read it says it is checking,
+for an hour at most; then it isn't confirmed, and you can answer again.
+How an answer went stays on your site for a day. Nothing in the log names the event or the sender.
+
+A tap counts only from a device on Harness's own list with your thumbs up still on its message, and only once. It is
+never taken as a go for a change or an undo. For each answer on its way Harness posts its own line in your DM. When one
+isn't taken, the reason comes back as an answer in your talk with Cain on your site.
+
+## What a new version must do before it is installed (0.29.5)
+
+The last step of building the image starts the new version for real (`harness/rehearse.py`): empty records and made-up
+keys in a temporary folder, the network shut, the clock and time zone always the same. It must start, turn its loop five
+times, move its records over, report `ok` and stop, with no error line in its log. One that doesn't, or isn't done in 5
+minutes, fails the build, and Home Assistant's Supervisor log says `REHEARSAL FAILED` and why. An update builds before
+it stops the old version, so that one keeps running. *Rebuild* doesn't: it removes the installed version's image first,
+so a build that fails there leaves Harness off. RELEASING.md, step 5 of the install, has what to do then.
+
+Not caught: a version that runs and does the wrong thing, a fault that only your own records or a real answer from
+Google, iCloud or mail bring out, and anything outside the program (`run` is only read for errors, not run).
+
 ## Backups
 
 Backups include `/data` (the ledger, the keys, the app-specific password, the calendar

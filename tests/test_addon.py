@@ -41,12 +41,12 @@ def test_config_denies_every_api_and_mapping():
     text = (ADDON / "config.yaml").read_text()
     assert text.split("options:\n")[1] == ('  family_copy_name: ""\n  family_to_gmail: ""\n  family_school: ""\n'
                                            '  family_school_address: ""\n  calendar_changes: false\n'
-                                           '  mail_dates: false\n  school_dates: true\n  school_senders: ""\n  mail_judge: false\n  meaning_shadow: false\n  meaning_live: false\n'
+                                           '  mail_dates: false\n  school_dates: true\n  school_senders: ""\n  mail_judge: false\n  invitations: "auto"\n  meaning_shadow: false\n  meaning_live: false\n'
                                            '  home_location: ""\n  own_drive_days: 3\n  own_drive_dry_run: true\n  remove_all_blocks: false\n'
                                            '  his_calendar: ""\n  sync_mode: "shadow"\n  work_hours: "Mon-Fri 08:00-18:00"\nschema:\n'
                                            "  family_copy_name: str?\n  family_to_gmail: str?\n  family_school: str?\n"
                                            "  family_school_address: str?\n  calendar_changes: bool?\n"
-                                           "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  mail_judge: bool?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
+                                           "  mail_dates: bool?\n  school_dates: bool?\n  school_senders: str?\n  mail_judge: bool?\n  invitations: list(auto|off)?\n  meaning_shadow: bool?\n  meaning_live: bool?\n"
                                            "  home_location: str?\n  own_drive_days: int(1,60)?\n  own_drive_dry_run: bool?\n"
                                            "  remove_all_blocks: bool?\n  his_calendar: str?\n  sync_mode: list(shadow|off)?\n  work_hours: str?\n")
     assert cfg["ingress"] == "true" and cfg["ingress_port"] == "8099"
@@ -131,6 +131,13 @@ def test_cain_config_denies_every_api_and_mapping():
     # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.21.0)
     # the site feed's three tokens (password fields) and its Access token's expiry day. Nothing else.
     text = (CAIN / "config.yaml").read_text()
+    for line in ('  site_reminders: "off"\n', "  site_reminders: list(off|dry)?\n"):  # the switch for reminders on his phone
+        assert text.count(line) == 1
+        text = text.replace(line, "")
+    for line in ('  openrouter_api_key: ""\n', "  openrouter_monthly_usd: 5\n",  # the trial reviewer's key and cap
+                 "  openrouter_api_key: password?\n", "  openrouter_monthly_usd: float(0,200)\n"):
+        assert text.count(line) == 1
+        text = text.replace(line, "")
     assert text.split("options:\n")[1] == (
         '  github_token: ""\n  gemini_api_key: ""\n  perplexity_api_key: ""\n  anthropic_api_key: ""\n'
         "  review_limit_usd: 1.5\n  gemini_monthly_usd: 8\n  perplexity_monthly_usd: 4\n"
@@ -2994,10 +3001,10 @@ def test_nothing_is_typed_into_a_session_before_its_check_passes():
     (at once the old way, which has none, as 0.11.0 ran)."""
     run = (CAIN / "rootfs/etc/services.d/cain/run").read_text(encoding="utf-8").replace("\r\n", "\n")
     session = (CAIN / "rootfs/opt/cain/session.sh").read_text(encoding="utf-8")
-    assert "while true" not in session and session.count('claude "${sid[@]}" --permission-mode') == 1
+    assert "while true" not in session and session.count('claude "${sid[@]}" --effort high --permission-mode') == 1
     assert session.count("--permission-mode") == 1
     starts = [l for l in session.splitlines() if re.match(r"\s*(exec\s+)?claude\b", l)]
-    assert starts == ['claude "${sid[@]}" --permission-mode auto --channels plugin:discord@claude-plugins-official']
+    assert starts == ['claude "${sid[@]}" --effort high --permission-mode auto --channels plugin:discord@claude-plugins-official']
     assert "export SESSION_CHECKED=/run/cain/session-checked" in run
     for fn in ("start_his_session() {\n", "end_his_session() {\n"):
         assert run.split(fn, 1)[1].lstrip().startswith("unchecked\n"), fn
@@ -3039,7 +3046,10 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     assert f"?? {cain_relay.PORT})" in link and cain_relay.HOST == "0fcc2575-cain"
     # The specialist's routes only: it can't show its own cards, ask, put up a Ship card, or
     # close Cain's questions; those are Cain's, from this machine, with his own key.
-    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of"])' in auth)
+    # /site-proof is its one read beside those: for a message the link itself posted for a tap on his site, the tap as
+    # his device signed it, which the App checks for itself before it acts (site_taps.py). It reads nothing else there,
+    # and changes nothing.
+    assert ('SPECIALIST_ROUTES = new Set(["/card", "/buttons", "/answer", "/relay", "/card-of", "/site-proof"])' in auth)
     assert ('CAIN_ROUTES = new Set(["/show", "/ask", "/morning", "/ship", "/answered", "/replied", "/stopped",\n'
             '  "/look", "/cards", "/check", "/reply", "/key-note", "/replay", "/connector", "/guard-hold", "/guard-count", "/review-grant", "/ship-pass", "/drill-arm",\n'
             '  "/site-devices", "/site-forget"])'
@@ -3050,7 +3060,7 @@ def test_taps_and_reactions_reach_cain_with_the_relay_key():
     # /pc-notice (the keeper runs as root, so being root is its key), and (Cain 0.16.0) the
     # review runner's decision card at the round cap, so Cain can't post it; and (its second round)
     # the usage guard's hold, which the link decides again before it writes root's guard log.
-    assert 'ROOT_ROUTES = new Set(["/sent", "/cards", "/check", "/reuse", "/pc-notice", "/decision", "/guard-hold"])' in auth
+    assert 'ROOT_ROUTES = new Set(["/sent", "/cards", "/check", "/reuse", "/pc-notice", "/decision", "/guard-hold", "/feed-dry", "/relay"])' in auth
     from harness import handover
     assert f'key("{handover.KEY_CONTEXT.decode()}")' in link
     assert 'toHarness("/press"' in (CAIN / "rootfs/opt/cain/link/core.ts").read_text(encoding="utf-8")
@@ -3626,7 +3636,8 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
     assert 'bun "$OPT/review/main.ts"' in run
     block = run.split("# The review runner")[1].split(") &")[0]
     for opt in ("gemini_api_key", "perplexity_api_key", "anthropic_api_key", "review_limit_usd",
-                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs"):
+                "gemini_monthly_usd", "perplexity_monthly_usd", "anthropic_monthly_usd", "codex_monthly_runs",
+                "openrouter_api_key", "openrouter_monthly_usd"):
         assert f"opt {opt}" in block, opt
     # Names no other tool reads: Claude Code would switch to an ANTHROPIC_API_KEY.
     assert "ANTHROPIC_API_KEY=" not in run and "export ANTHROPIC_API_KEY" not in run
@@ -3646,7 +3657,7 @@ def test_cain_runs_the_review_runner_with_keys_only_in_its_environment():
 def test_cain_review_keys_never_reach_logs_or_cain():
     import json
     for name in ("main.ts", "runner.ts", "cli.ts", "seats/common.ts", "seats/gemini.ts",
-                 "seats/perplexity.ts", "seats/claude.ts"):
+                 "seats/perplexity.ts", "seats/claude.ts", "seats/router.ts"):
         src = (CAIN / "rootfs/opt/cain/review" / name).read_text(encoding="utf-8")
         for line in src.splitlines():
             if "console.log" in line or "log(" in line:

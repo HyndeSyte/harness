@@ -39,7 +39,10 @@ import {
 } from "../surface/shared/answer";
 import { canonical, fromBase64 } from "../surface/shared/canonical";
 import { ANSWERS_MAX, type AnswerResult, type DeviceRow, DEVICES_MAX, isDeviceId, isEnrollCode, type SiteFile, WHY_MAX } from "../surface/shared/v6";
-import { type BoxNote, boxBytes, type Message, messageBytes, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { isMoment } from "../surface/shared/calendar";
+import { type BoxNote, boxBytes, type Message, messageBytes, type Offer, offerOf, newContentKey, openMessage, type Talk } from "../surface/shared/talk";
+import { type SignedTap, tapSettled, TAP_WORDS } from "../surface/shared/tap";
+import type { CalendarKept } from "./calendar";
 import { deviceTag, ENROLL_LIFE_MS, siteChoices, type SiteVerdict, type State } from "./core";
 import { atAfter, type Kept, KEPT_MAX, type Owed, pruneTalk, receiptGone, receiptsIn, sealTalk, TALK_FAST_MS, type TalkFile, talkKey, TalkStore, talkTag, writeDrop } from "./talk";
 
@@ -86,10 +89,14 @@ interface SiteState { cursor: number; acked?: number; nonces: Record<string, num
   posting?: Record<string, Posting>; stuck?: Record<string, Stuck>; handoffs?: Handoff[] }
 // Review round 2: what the link knows of a message being posted. `posted` is Discord's answer to the post, kept before the
 // thread save and the drop: a retry takes it from here and never posts again. `kept` and `dropped` say those steps ended.
+// `tap`: it is his tap on a thing his site shows, as his device signed it, with the key and label it checked out under; here
+// only until the calendar App has settled it. `replied`: why it wasn't taken is in his talk.
 export interface Posted { id: string; chat_id: string; user: string; user_id: string }
-interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean }
+interface Posting { at: number; env: string; posted?: Posted; kept?: boolean; dropped?: boolean; tap?: SignedTap & { key: string; label: string }; replied?: boolean }
 const isPosted = (p: any): p is Posted =>
   !!p && typeof p === "object" && ["id", "chat_id", "user", "user_id"].every((k) => typeof p[k] === "string" && p[k].length > 0);
+// A tap whose copy his DM has: it waits for the calendar App's word however long that takes (retryStuck, stuckAlarm).
+const tapWaits = (p: Posting | undefined): boolean => !!p?.tap && isPosted(p.posted);
 // The digest of a signed talk envelope, as the posting marker keeps it.
 export const envelopeDigest = (b: TalkEnvelope) => createHash("sha256").update(canonical(b)).digest("hex");
 // A message that couldn't be delivered is tried again after TALK_RETRY_MS, doubling up to POLL_BACKOFF_MAX_MS, and
@@ -119,7 +126,8 @@ const readJson = <T>(path: string, d: T): T => { try { return JSON.parse(readFil
 
 // The Worker's x-surface-reads header (surface/worker/src/worker.ts READS_HEADER): the snapshot versions it reads.
 export const READS_HEADER = "x-surface-reads";
-export const readsSeven = (h: string | null): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === "7");
+export const readsVersion = (h: string | null, n: number): boolean => typeof h === "string" && h.split(",").some((v) => v.trim() === String(n));
+export const readsSeven = (h: string | null): boolean => readsVersion(h, 7);
 
 export class SiteStore {
   constructor(readonly dir: string) {}
@@ -141,6 +149,11 @@ export class SiteStore {
   get talkLivePath() { return join(this.dir, "talk-live"); }
   talkLive(): boolean { return existsSync(this.talkLivePath); }
   markTalkLive(at: number): void { writeSecret(this.talkLivePath, new Date(at).toISOString()); }
+  // The same for snapshot version 8 (the overdue promises and what is put off), but only for as long as each queue answer
+  // names it: once one doesn't (an older site put back), the file goes and the feed sends version 7 again.
+  get overdueLivePath() { return join(this.dir, "overdue-live"); }
+  overdueLive(): boolean { return existsSync(this.overdueLivePath); }
+  markOverdueLive(on: boolean, at: number): void { if (on) writeSecret(this.overdueLivePath, new Date(at).toISOString()); else rmSync(this.overdueLivePath, { force: true }); }
   private keyCache: Uint8Array | null = null;
   // The Pi-only key of every rev, made once. Null when it can't be read or made (then no card offers anything).
   key(): Uint8Array | null {
@@ -152,7 +165,21 @@ export class SiteStore {
       return (this.keyCache = k);
     } catch { return null; }
   }
-  devices(): Device[] { const d = readJson<unknown>(this.devicesPath, []); return Array.isArray(d) ? d as Device[] : []; }
+  devices(): Device[] { return this.devicesRead().list; }
+  // `known` is false when that list can't be trusted: no file yet, a damaged one, or one with a device in it, or all of
+  // it, that isn't whole. What names no device costs only itself.
+  devicesRead(): { list: Device[]; known: boolean } {
+    const d = readJson<unknown>(this.devicesPath, null), list = Array.isArray(d) ? (d as Device[]).filter((x) => isDeviceId(x?.id)) : [];
+    return { list, known: Array.isArray(d) && (!d.length || list.length > 0) && list.every((x) => Number.isFinite(x.last_used)) };
+  }
+  // What the site's calendar parcel is (calendar.ts CalendarKept); null when that can't be read.
+  get calendarForPath() { return join(this.dir, "calendar-for.json"); }
+  calendarFor(): CalendarKept | null {
+    if (!existsSync(this.calendarForPath)) return { for: [], n: 0, at: "" };
+    const f = readJson<any>(this.calendarForPath, null);
+    return Array.isArray(f?.for) && f.for.every(isDeviceId) && Number.isSafeInteger(f.n) && f.n >= 0 && (f.at === "" || isMoment(f.at)) ? { for: f.for, n: f.n, at: f.at, ...(f.maybe === true ? { maybe: true } : {}) } : null;
+  }
+  saveCalendarFor(k: CalendarKept): void { writeSecret(this.calendarForPath, JSON.stringify(k)); }
   saveDevices(d: Device[]): void { writeSecret(this.devicesPath, JSON.stringify(d)); }
   // A file missing a part (an older link's, or a damaged one) gives the parts it has and empty ones for the rest,
   // so nothing reading it can throw.
@@ -188,13 +215,14 @@ export function offersOf(s: State, key: Uint8Array | null, now: number): SiteFil
 // holds would show as "Not applied" anyway, and "card" is one of its money words). The link's own fuller reason
 // goes only in its log and in the quiet line under a card still up in Discord.
 export const SITE_WHYS = { late: "Too late", discord: "Answered in Discord first", changed: "The question changed", no: "Not applied",
-  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered" } as const;
+  unread: "Couldn't be read at home", undelivered: "Couldn't be delivered", full: `${DEVICES_MAX} devices are already added` } as const;
 export const UNREAD = "it couldn't be read at home";   // 0.29.0: a message that doesn't open with the Pi's inbox key
 export const UNDELIVERED = "it couldn't be delivered to Cain";   // review round 1: a message past its last try
 export function siteWhy(state: AnswerResult["state"], detail: string | null): string | null {
   if (state === "applied") return null;
   if (detail === UNREAD) return SITE_WHYS.unread;
   if (detail === UNDELIVERED) return SITE_WHYS.undelivered;
+  if (detail === SITE_WHYS.full) return SITE_WHYS.full;
   if (detail === "it was already answered") return SITE_WHYS.discord;
   if (detail === "the card changed after your site showed it" || detail === "that button isn't on the card") return SITE_WHYS.changed;
   return (state === "expired" ? SITE_WHYS.late : SITE_WHYS.no).slice(0, WHY_MAX);
@@ -211,7 +239,15 @@ export interface LinkSide {
   // A message of Cain's as Discord shows it now (core.ts siteWords); null once it is deleted there. Throws when Discord
   // doesn't say.
   siteWords?: (id: string) => Promise<string | null>;
+  // The calendar App's words to him, as a reply to his tap's copy, so they join his talk (core.ts siteReply).
+  siteReply?: (text: string, replyTo: string, nonce: string) => Promise<void>;
+  // The cards he may answer on his site with a signed tap (core.ts siteOffers).
+  siteOffers?: () => { message: string; offer: Offer }[];
 }
+// A tap the calendar App says nothing of this long is asked about no more: he is told that it isn't known.
+export const TAP_KEEP_MS = 24 * 3600_000;
+export const TAP_NOT_SENDER = "that tap was signed for another device than the one that sent it";
+export const TAP_UNKNOWN = "Your calendar App never said whether that tap went through. Your calendar shows how it is now.";
 export interface SiteDeps {
   link: LinkSide;
   load: () => State;                                 // the link's records, for the offers
@@ -230,6 +266,12 @@ export interface SiteDeps {
   folder?: (dir: string) => void;
   // Review round 1: a line for Cain's session, relayed by the add-on as the link's other lines are (core.ts relayLine).
   relay?: (text: string) => void;
+  // His calendar (calendar.ts): told the devices he has added, each with its box key, at the start, at every write and,
+  // through refresh(), after every poll.
+  // Null when that list can't be read: nothing new is sealed then, so nobody is shut out but one gone from the ids in it.
+  calendar?: { devices: (boxes: Record<string, string> | null, ids?: string[]) => void };
+  // His tap, by its copy's id, to the calendar App; its answer, or null when none came (main.ts).
+  handTap?: (id: string, user: string) => Promise<{ status: string; him: string } | null>;
 }
 
 export class SiteAnswers {
@@ -248,6 +290,8 @@ export class SiteAnswers {
   // -- site.json ---------------------------------------------------------------
   // site.json again when its offers, answers, devices or waiting enrollment changed; seq grows on every write.
   private write(change: Partial<Pick<SiteFile, "answers" | "devices">> = {}): void {
+    // First, so nothing below keeps a removed device's parcel up; and whatever it hits, site.json is written.
+    this.tellCalendar();
     const old = this.d.store.site();
     const next: SiteFile = { v: 1, seq: old.seq, offers: offersOf(this.d.load(), this.d.store.key(), this.d.now()),
       answers: change.answers ?? old.answers, devices: change.devices ?? this.rows(), pending: this.pendingRow(),
@@ -256,7 +300,8 @@ export class SiteAnswers {
     next.seq = old.seq + 1;
     try { this.d.store.saveSite(next); } catch (e) { this.log(`couldn't write site.json: ${String(e).slice(0, 80)}`); }
   }
-  refresh(): void { this.write(); }
+  // A card he can answer there came, or was answered or closed: his talk too, at once.
+  refresh(): void { if (this.offered !== undefined && canonical([...this.openOffers()]) !== this.offered) void this.talkRefresh().catch(() => {}); else this.write(); }
   // After a save of the link's records: one write half a second later (several saves, one write).
   soon(): void {
     if (this.soonTimer) return;
@@ -267,6 +312,20 @@ export class SiteAnswers {
   private listedDevices(): Device[] {
     const now = this.d.now();
     return this.d.store.devices().filter((x) => now - x.last_used <= DEVICE_LAPSE_MS).slice(0, DEVICES_MAX);
+  }
+  private tellCalendar(): void {
+    // Read once, and what it names chosen as boxes() chooses: only a device with no readable last use stays, when it isn't known.
+    try {
+      const { list, known } = this.d.store.devicesRead(), now = this.d.now();
+      const on = list.filter((x) => !(now - x.last_used > DEVICE_LAPSE_MS)).slice(0, DEVICES_MAX).filter((x) => typeof x.box === "string");
+      this.d.calendar?.devices(known ? Object.fromEntries(on.map((x) => [x.id, x.box as string])) : null, on.map((x) => x.id));
+    }
+    catch { this.log("his calendar couldn't be told his devices"); }
+  }
+  private boxes(): Record<string, string> {
+    const boxes: Record<string, string> = {};
+    for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
+    return boxes;
   }
   // The enrollment waiting on his Add it tap, as his site may show it: its device id and the code the card shows. Null
   // once it is answered, has run out, or (a record from before the code was kept) has no code to show.
@@ -289,6 +348,13 @@ export class SiteAnswers {
     if (this.listed(x.nonce)) return;
     this.record({ nonce: x.nonce, state: x.state, why: x.why });
     if (x.state !== "applied" && x.open) await this.note({ card: x.card, label: x.label }, x.why ?? "home refused it");
+  }
+
+  // The tap his device signed behind the copy `id` in his DM, for the calendar App to check itself, or null: with the key
+  // it checked out under, and whether that device, with that key, is added this moment (asked again before a write).
+  proof(id: string): { tap: SignedTap["t"]; sig: string; key: string; label: string; added: boolean } | null {
+    const x = Object.values(this.d.store.state().posting ?? {}).find((p) => p.posted?.id === id)?.tap;
+    return x ? { tap: x.t, sig: x.sig, key: x.key, label: x.label, added: this.listedDevices().some((d) => d.id === x.t.device && d.device_key === x.key) } : null;
   }
 
   // -- devices -----------------------------------------------------------------
@@ -342,7 +408,7 @@ export class SiteAnswers {
     if (yes) {
       const now = this.d.now();
       const devices = this.d.store.devices().filter((x) => x.id !== id);
-      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: `${DEVICES_MAX} devices are already added` }); return { ok: false, why: `${DEVICES_MAX} devices are already added` }; }
+      if (devices.length >= DEVICES_MAX) { this.d.store.saveState(st); this.record({ nonce: p.nonce, state: "refused", why: SITE_WHYS.full }); return { ok: false, why: SITE_WHYS.full }; }
       devices.push({ id, label: p.label, device_key: p.device_key, passkey: p.passkey, count: 0, added: now, last_used: now });
       this.d.store.saveDevices(devices);
       this.d.store.saveState(st);
@@ -497,7 +563,7 @@ export class SiteAnswers {
       if (st.enroll.id === id) return "done";                  // the same device asking again: its card is up
       return refuse("refused", "another device is waiting to be added: answer that card in Discord first");
     }
-    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", `${DEVICES_MAX} devices are already added`);
+    if (this.d.store.devices().filter((x) => x.id !== id).length >= DEVICES_MAX) return refuse("refused", SITE_WHYS.full);
     const label = deviceLabel(e.browser, e.system);
     const code = await enrollCode(e);
     const codes = Object.fromEntries(Object.entries(st.codes ?? {}).filter(([, c]) => now - c.at < CODE_KEEP_MS));
@@ -641,6 +707,8 @@ export class SiteAnswers {
     const k = await this.d.store.talk.key(false);
     const said = k ? await openMessage(k.priv, m) : null;
     if (!said) { this.log(`entry ${seq}: a message didn't open with the inbox key`); return refuse("refused", UNREAD); }
+    // A tap is the sender's own: one that names another device is no tap of this message, whoever signed it.
+    if (!done && said.tap && said.tap.t.device !== dev.id) { this.log(`entry ${seq}: a tap that names another device than its sender; refused`); return refuse("refused", TAP_NOT_SENDER); }
     if (!done && !this.d.link.siteTalk) return refuse("refused", "home can't take messages right now");
     // Review round 1: the device and its key read again, then, with no wait between, the box key kept and the message
     // marked as posting (with its envelope's digest): a crash before Discord answers posts it again, under the same
@@ -649,11 +717,11 @@ export class SiteAnswers {
       const r = this.recheck(dev.id, signer);
       if (r !== "ok") return r === "lapsed" ? lapse() : gone();
       const s1 = this.d.store.state();
-      s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest } };
+      s1.posting = { ...(s1.posting ?? {}), [key]: { at: mark?.at ?? this.d.now(), env: digest, ...(said.tap ? { tap: { ...said.tap, key: signer, label: dev.label } } : {}) } };
       this.d.store.saveState(s1);
       this.keepBox(dev.id, m.box, at);
     }
-    const text = said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
+    const text = said.tap ? `Tapped on your site: ${said.text}` : said.about ? `From your site, about ${said.about}: ${said.text}` : `From your site: ${said.text}`;
     // The thread must read before the post: a message is never posted without room for its entry.
     try { this.thread(); } catch { this.failWhy = "the thread for his site can't be read"; return "retry"; }
     // Each step after the post marks itself done on the posting marker, so a retry does only what is left.
@@ -689,7 +757,7 @@ export class SiteAnswers {
           pruneTalk(f, t);
           if (!f.entries.some((e) => e.id === p.id))
             f.entries.push({ id: p.id, from: "you", at: atAfter(f, Math.min(at, t)), about: said.about, text: said.text, nonce: m.nonce,
-              key: newContentKey(), posted: t, answered: false, drop: tag });
+              key: newContentKey(), posted: t, answered: false, ...(said.tap ? {} : { drop: tag }) });
           f.said[p.id] = t;
           pruneTalk(f, t);
           this.d.store.talk.save(f);
@@ -697,7 +765,17 @@ export class SiteAnswers {
         step({ kept: true });
       } catch (e) { this.failWhy = "its entry couldn't be kept in the thread"; this.log(`couldn't keep a message from his site in the thread (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
     }
-    const dir = this.drops();
+    if (said.tap && !(done && mark?.dropped)) {
+      if (!mark?.replied && !(await this.handTap(p, key, mark?.at ?? at, () => step({ replied: true })))) return "retry";
+      try {
+        await this.talkSerial(async () => {
+          const f = this.thread(), e = f.entries.find((x) => x.id === p.id);
+          if (e && !e.got) { e.got = true; this.d.store.talk.save(f); }
+        });
+      } catch (e) { this.failWhy = "that it went couldn't be noted"; this.log(`couldn't note that his tap is done (${String(e).slice(0, 80)}); tried again later`); return "retry"; }
+      step({ dropped: true });
+    }
+    const dir = said.tap ? null : this.drops();
     // One his session has already (its receipt is in, or its entry says so) is never handed again, whatever was noted.
     if (dir && !(done && (mark?.dropped || receiptsIn(dir).includes(tag) || this.thread().entries.some((e) => e.drop === tag && e.got)))) {
       try {
@@ -723,9 +801,32 @@ export class SiteAnswers {
     this.d.store.saveState(s2);
     this.touch(dev.id, null, null);
     this.talkAt = this.d.now();
-    this.log("a message from his site was posted in his DM and waits for Cain's session");
+    this.log(said.tap ? "his tap on his site was settled by the calendar App" : "a message from his site was posted in his DM and waits for Cain's session");
     await this.talkRefresh();
     return "done";
+  }
+
+  // His tap goes to the calendar App and nowhere else. One it took needs no words here: the page shows how it goes. Anything
+  // else comes back into his talk in the App's words, so a tap never just disappears. false: the App hasn't said yet, and may
+  // have acted; it says the same of a tap it knows, so asking again never acts twice. `replied` notes that the words are out.
+  private async handTap(p: Posted, key: string, since: number, replied: () => void): Promise<boolean> {
+    this.failWhy = "the calendar App hasn't said what became of it";
+    // The card is answered on every device from here: its offer leaves his talk, and is back only if the tap isn't taken.
+    const t = this.d.store.state().posting?.[key]?.tap?.t, card = t ? `${t.kind}:${t.id}` : "";
+    this.answered.add(card);
+    // An asking that throws is one that got no word: the entry waits and is asked again, never dropped as an error.
+    let r: { status: string; him: string } | null = null;
+    try { r = (await this.d.handTap?.(p.id, p.user_id)) ?? null; }
+    catch (e) { this.log(`the calendar App couldn't be asked about his tap (${String(e).slice(0, 80)}); asked again later`); }
+    const said = !!r && tapSettled(r.status, r.him);
+    if (!said && this.d.now() - since < TAP_KEEP_MS) return false;
+    if (said && (TAP_WORDS.took as readonly string[]).includes(r!.status)) return true;
+    this.failWhy = "why it wasn't taken couldn't be posted";
+    try { await this.d.link.siteReply!(said ? r!.him : TAP_UNKNOWN, p.id, key); }
+    catch (e) { this.log(`couldn't say what became of his tap (${String(e).slice(0, 80)}); tried again later`); return false; }
+    replied();
+    this.answered.delete(card);
+    return true;
   }
 
   // Review round 1: a message that couldn't be delivered waits apart (site-state.json stuck), so the queue's later
@@ -756,11 +857,14 @@ export class SiteAnswers {
       const tries = s.tries + 1;
       // One already in his DM and his thread only still has to reach Cain's session: it is never given up on (his site
       // says it waits, and the alarm stands).
-      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) {
+      const wait = (): void => {
         st.stuck = { ...stuck, [key]: { ...s, tries, next: now + retryWait(tries), why: this.failWhy.slice(0, 200) } };
         this.d.store.saveState(st);
-        continue;
-      }
+      };
+      // A tap whose copy is in his DM is exempt in its own right, kept in his talk yet or not: it is never said as not
+      // delivered, since the calendar App may act on it or have acted. Only the App's word, or TAP_KEEP_MS, ends it (handTap).
+      if (tapWaits(st.posting?.[key])) { wait(); continue; }
+      if (tries < TALK_TRIES_MAX || st.posting?.[key]?.kept) { wait(); continue; }
       // Past its last try: settled for good. Its nonce is spent and the result shows on his site.
       st.stuck = stuck;
       st.nonces[key] = now;
@@ -777,14 +881,22 @@ export class SiteAnswers {
     let long = false;
     // One his session hasn't taken: posted and dropped, but with no receipt from the broker.
     try { long = this.thread().entries.some((e) => !!e.drop && !e.got && now - (e.posted ?? now) >= ALARM_AFTER_MS); } catch { /* thread() raised its own */ }
-    long ||= Object.values(this.d.store.state().stuck ?? {}).some((s) => now - s.first >= ALARM_AFTER_MS);
+    // A tap in his DM waits only for the calendar App's word, and may have been acted on: never said as not delivered.
+    let tap = false;
+    const st = this.d.store.state();
+    for (const [k, s] of Object.entries(st.stuck ?? {})) if (now - s.first >= ALARM_AFTER_MS) { if (tapWaits(st.posting?.[k])) tap = true; else long = true; }
     // His messages and Cain's answers apart: the alarm goes once as each gets stuck, saying all that is stuck then, never
-    // again because one of them recovered, and clears once neither is. Both together fit notice.sh's 160 characters.
+    // again because one of them recovered, and clears once none is. All together fit notice.sh's 160 characters.
     // An answer's wait counts only while the thread reads: until then nobody can tell that it is for his site, and
     // thread()'s own alarm stands.
-    const due = [long && "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again",
-      this.handoffs().some((h) => now - Math.max(h.since, this.unreadAt) >= ALARM_AFTER_MS) && "an answer from Cain couldn't be put on your site; look in Discord"].filter((c): c is string => !!c);
-    const was = this.stuckAlarmed, why = this.stuckAlarmed = due.join("; ");
+    const answer = this.handoffs().some((h) => now - Math.max(h.since, this.unreadAt) >= ALARM_AFTER_MS);
+    const due = [long && "message", tap && "tap", answer && "answer"].filter((c): c is string => !!c);
+    const why = [long && tap ? "a message to Cain and a tap on your site aren't confirmed; both are tried again"
+      : long ? "a message you sent from your site hasn't reached Cain for 10 minutes; it is tried again"
+      : tap && "a tap on your site isn't confirmed yet; your calendar shows it once it's done",
+      answer && "an answer from Cain couldn't be put on your site; look in Discord"].filter(Boolean).join("; ");
+    const was = this.stuckAlarmed;
+    this.stuckAlarmed = due.join(" ");
     if (due.some((c) => !was.includes(c))) {
       this.log(`alarm raised: ${why}`);
       try { this.d.alarm?.(why); }
@@ -990,6 +1102,30 @@ export class SiteAnswers {
   }
 
   // Whether a Discord id is the copy of a message of his from the site (core.ts siteSaid).
+  // Each open card he may answer here is an entry of Cain's with its offer; once it is answered or closed, only words.
+  private offers(f: TalkFile): void {
+    const open = this.openOffers();
+    this.offered = canonical([...open]);
+    for (const e of f.entries) if (e.offer && !open.has(e.id)) delete e.offer;
+    for (const [id, offer] of open) {
+      const e = f.entries.find((x) => x.id === id);
+      if (e?.from === "cain") e.offer = offer;
+      else if (!e) f.entries.push({ id, from: "cain", at: atAfter(f, this.d.now()), about: null, text: offer.strings[0], nonce: null, key: newContentKey(), offer });
+    }
+  }
+  private offered: string | undefined;
+  private answered = new Set<string>();   // cards with a tap at the calendar App, or taken (handTap)
+  private openOffers(): Map<string, Offer> {
+    const open = new Map<string, Offer>(), up = new Set<string>();
+    for (const o of this.d.link.siteOffers?.() ?? []) {
+      const offer = offerOf(o.offer);
+      if (!offer) { this.log("a card's offer for his site isn't one; left out"); continue; }
+      up.add(`${offer.kind}:${offer.id}`);
+      if (!this.answered.has(`${offer.kind}:${offer.id}`)) open.set(o.message, offer);
+    }
+    for (const k of this.answered) if (!up.has(k)) this.answered.delete(k);
+    return open;
+  }
   saidOnSite(id: string): boolean { return Object.hasOwn(this.thread().said, id); }
 
   // site.json's talk again: the thread sealed for each listed device whose box key is known. Null until the link has its
@@ -1001,10 +1137,9 @@ export class SiteAnswers {
         if (!k) { this.sealed = null; return; }
         const f = this.thread();
         const n = f.entries.length;
+        this.offers(f);
         pruneTalk(f, this.d.now());
-        const boxes: Record<string, string> = {};
-        for (const x of this.listedDevices()) if (typeof x.box === "string") boxes[x.id] = x.box;
-        const r = await sealTalk(k.priv, k.inbox, f, boxes);
+        const r = await sealTalk(k.priv, k.inbox, f, this.boxes());
         if (r.changed || f.entries.length !== n) this.d.store.talk.save(f);
         this.sealed = r.talk;
       } catch (e) { this.log(`couldn't seal the thread for his site: ${String(e).slice(0, 80)}`); }
@@ -1059,6 +1194,12 @@ export class SiteAnswers {
       const j: any = await r.json();
       const list = Array.isArray(j) ? j : j?.entries;
       if (!Array.isArray(list)) throw new Error("not a list of entries");
+      // Review of 0.35.8: only an answer whose body passed its checks moves overdue-live; a malformed one changes nothing.
+      const eight = readsVersion(r.headers.get(READS_HEADER), 8);
+      if (eight !== this.d.store.overdueLive()) {
+        this.d.store.markOverdueLive(eight, this.d.now());
+        this.log(`his site ${eight ? "reads" : "no longer reads"} the overdue promises and what is put off: they ${eight ? "go up from now" : "stay home until it does"}`);
+      }
       entries = (list as QueueEntry[]).filter((e) => e && Number.isSafeInteger(e.seq)).sort((x, y) => x.seq - y.seq);
     } catch (e) { this.failed(String(e)); return 0; }
     let n = 0;
@@ -1143,6 +1284,7 @@ export class SiteAnswers {
   // The loop: a poll, then site.json, then the next poll armed, whatever any step threw; stop() ends it for good.
   start(): void {
     this.stopped = false;
+    this.tellCalendar();
     const loop = async () => {
       this.timer = null;
       if (this.stopped) return;
