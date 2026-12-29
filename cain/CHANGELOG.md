@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.35.45
+
+- **The App can hear your home's readings**: each room's temperature and humidity, what each heating and cooling unit is doing, and what the few plugs that measure say, once Home Assistant is set to send them. Until then nothing changes.
+- **It only listens.** It can't ask Home Assistant anything or change anything in your home, and it opens no port to your home network. Doors, locks, motion, who is home, cameras and lights are refused.
+- **The history stays home**: a value each quarter hour for 8 days, and each day's low, high and mean for 400 days. Your site gets the last 2 days and 5 weeks, sealed so only your own devices can open it. That needs your site's next update.
+- **If your home goes quiet for 30 minutes, or nothing it sends is on your list, you get one alert**, by day, not one for each room. One sensor that goes quiet alone shows when it was last heard.
+
 ## 0.35.44
 
 - **The list of what is open in your life keeps up by itself**: when something is closed in your record, or a put-off thing is taken out, its entry on the list ends in the same step.

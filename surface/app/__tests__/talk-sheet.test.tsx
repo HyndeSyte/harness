@@ -179,7 +179,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, status: 202, type: "basic", redirected: false });
   // The calendar and the mail he owes each ask for their own parcel beside the talk (sealed-live.ts): none yet, and never one of these posts.
-  (globalThis as { fetch?: unknown }).fetch = async (u: string, init?: RequestInit) => (u === "/calendar" || u === "/mail" || u === "/life" ? { ok: false, status: 404, type: "basic", redirected: false } : fetchMock(u, init));
+  (globalThis as { fetch?: unknown }).fetch = async (u: string, init?: RequestInit) => (u === "/calendar" || u === "/mail" || u === "/life" || u === "/readings" ? { ok: false, status: 404, type: "basic", redirected: false } : fetchMock(u, init));
 });
 
 describe("on a device he added, with the conversation in the snapshot", () => {
