@@ -16,7 +16,7 @@
 - **Every email from a sender in `school_senders` is looked at,** whatever its subject. Before, one with a subject like "Hats" was passed over without a word.
 - **One odd email can't hold up the App.** A very long one with no full stop, or with tags that never close, is read in a moment.
 - **A second day in the date's sentence makes a card.** "Rehearsal Nov 9, concert Nov 10" gets you one for each.
-- **When an email has more than one day, each has to belong to something that was found,** by a word of its name. A day that doesn't, like "Now it's Nov 16", gets every date in that email a card.
+- **When an email gives a second day and doesn't say what for, every date in it gets a card,** like "Nov 16: new date" or "The new date is the 16th". A second day with other words in its sentence, like "Teachers train on Nov 13" or "The fair is now Nov 16", is left to the second model alone. You get a card only if it says the date may change.
 - **Harness itself looks for words like "cancelled", "postponed" or "moved".** One anywhere in the email, its subject too, gets every date in it a card. Whether other wording calls something off is up to the two models. When a school email has such a word and none of its dates is a change, a line tells you.
 - **A plain "Friday" under "Next week:" or "Week of Nov 16" gets you a card,** since it may be another week's.
 - **A school date gets a card when the email has words that no model was sent:** a quoted email, a legal notice, or anything under "--" or a closing line like "Thanks,", even a name alone. An email that opens with "Thank you for your order" gives you a line with its day, not a card.

@@ -152,9 +152,9 @@ def test_a_day_that_only_a_line_under_the_first_closing_word_has_is_said(s, monk
 
 @pytest.mark.parametrize("line, more, on_", [
     ("Nov 16: new date", [], False), ("Mon, Nov 16 - new date", [], False), ("- 11/16: new date", [], False), ("Nov 16: Hats", [item("Hats", "2026-11-16")], True),
-    ("Nov 16: Caps on", [item("Hats", "2026-11-16")], False), ("Nov 16: Hats", [item("Hats", "2026-11-23")], False),
-    ("Nov 16: fair, new date", [], False), ("Nov 9: 6 PM", [], True), ("Oct 5: new date", [], True), ("Hats on Nov 16", [], False)])
-def test_a_lists_line_with_a_day_of_nothing_found_holds_the_date_above_it(s, line, more, on_):
+    ("Nov 16: Caps on", [item("Hats", "2026-11-16")], True), ("Nov 16: Hats", [item("Hats", "2026-11-23")], False),
+    ("Nov 16: fair, new date", [], False), ("Nov 9: 6 PM", [], True), ("Oct 5: new date", [], True), ("Hats on Nov 16", [], True)])
+def test_a_lists_line_with_a_bare_day_holds_the_date_above_it_and_one_that_names_a_thing_does_not(s, line, more, on_):
     s.second.says["Spring fair"] = {"quote": "Nov 9: Spring fair"}
     arrives(s, "News", f"Nov 9: Spring fair\n{line}", item("Spring fair", "2026-11-09"), *more)
     assert ("fair" in str(family(s))) is on_
@@ -317,7 +317,7 @@ def test_every_date_read_says_whether_its_sender_is_listed(s):
     ("Postponed", "The winter concert is Dec 10.", {}, [], ""),
     ("News", "The winter concert is Dec 10 until 8 PM.", {"starts": ""}, [], "day"),
     ("News", "The winter concert is Dec 10 and runs until 8 PM.", {"starts": "20:00"}, [], "day"),
-    ("News", "The winter concert is Dec 10. Teachers train on Dec 11.", {}, [], ""),
+    ("News", "The winter concert is Dec 10. Teachers train on Dec 11.", {}, [], "all"),
     ("News", "The winter concert is Dec 10 at 6 PM. Doors open at 5:30 PM.", {}, [], "18:00")])
 def test_a_later_word_an_end_a_staff_day_and_a_part_of_it(s, subject, text, says, more, on_):
     s.second.says["Winter concert"] = says
@@ -439,7 +439,7 @@ def test_each_sentence_is_put_to_the_second_reader_whole_and_with_its_number(s):
     assert numbered(s.second.sent[0]) == [
         (1, "Maple School news, maybe"), (2, HELLO), (3, "If the hall is free:"), (4, CONCERT_TEXT), (5, "Weather permitting."),
         (6, "Hats are on sale."), (7, "Families who come early can sit in the front rows of the hall, and we would love to see you."),
-        (8, "The hall is not certain."), (9, "It is T."), (10, "B."), (11, "C."), (12, "It is pencilled in."), (13, "It is contingent on the hall.")]
+        (8, "The hall is not certain."), (9, "It is T. B. C."), (10, "It is pencilled in."), (11, "It is contingent on the hall.")]
 
 
 @pytest.mark.parametrize("subject, text, said", [

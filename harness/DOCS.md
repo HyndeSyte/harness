@@ -1600,8 +1600,12 @@ message waits until 7:00, unless it's about the next day. All of this has to hol
 - The quote's sentence has no second day, as far as Harness has words for days: "Rehearsal Nov 9, concert Nov 10" keeps both
   cards. A weekday with no date has no "next week" or "week of" above it, and no date just above it.
 - When the email has more than one day, the sentence has a word of the thing's name, or the one right before it does, if that
-  has no day. Words like "day", "class" or the school's name don't count. Every other day in the email has to belong to a
-  date that was found in the same way. One that doesn't, like "Nov 16: new date", keeps the card for all of the email's dates.
+  has no day. Words like "day", "class" or the school's name don't count. A sentence with
+  another day that names nothing, like "Nov 16: new date" or "The new date is the 16th", keeps the card for all of the email's
+  dates, whatever the second reader says. Its words don't count when they're days, times, small words like "the" or "new", or
+  the name of the date itself or of something found for another day.
+- A changed day in a sentence with other words of its own, like "The fair is now Nov 16", rests on the second reader alone.
+  To code it looks like any other thing on another day, such as "Teachers train on Nov 13", which holds nothing.
 - No word like "cancelled", "moved" or "delayed" stands anywhere in the email's own words or its subject. One keeps the card
   for all of its dates. Harness knows a fixed list of these. Any other way to say it is for the two readers to catch.
 - Gmail proves who sent it, read as strictly as for an emailed invitation update, and it's a new message of
