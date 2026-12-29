@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.43
+
+- **A finished change that was joined with main in an unusual order no longer needs another review**: what counts is that it holds exactly the reviewed change and main, not which was joined to which.
+- Every join on the way is checked as well. If one holds anything that neither the reviewed change nor main has, the change is refused, even when a later join takes it out again.
+
 ## 0.35.42
 
 - **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.

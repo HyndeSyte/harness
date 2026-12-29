@@ -103,10 +103,9 @@ describe("onlyMain: a head that differs from its reviewed head only by merges of
     expect((await onlyMain(g.d, g.M2, H, "main")).result).not.toBe("yes");                // main's own commit isn't the reviewed head
     expect(await onlyMain(g.d, "f".repeat(40), H, "main")).toEqual({ result: "error", why: "the link doesn't have the reviewed head's commit" });
     expect((await onlyMain(g.d, "main", H, "main")).result).not.toBe("yes");
-    // main merged into R with R the second parent (the merge made from main's side) isn't R's line.
+    // The merge made from main's side, R its second parent, holds the same and stands too (Cain 0.35.43).
     ok(g.dir, ["checkout", "--quiet", "-b", "flipped", g.M2]); ok(g.dir, ["merge", "--quiet", "--no-edit", g.R]);
-    const F = ok(g.dir, ["rev-parse", "HEAD"]);
-    expect((await onlyMain(g.d, g.R, F, "main")).result).not.toBe("yes");
+    expect(await onlyMain(g.d, g.R, ok(g.dir, ["rev-parse", "HEAD"]), "main")).toEqual({ result: "yes" });
   });
 });
 
@@ -795,6 +794,135 @@ describe("onlyMain: a head already in main, judged against the main the link rec
     expect((l.d.landings as ReturnType<typeof memLandings>).kept.get(H)).toBe(g.M2);
     expect(await onlyMainAt(l.d, l.L.repo, g.R, H)).toEqual({ result: "yes" });
     expect(await onlyMainAt({ ...l.d, landings: memLandings() }, l.L.repo, g.R, H)).toEqual({ result: "no", why: NO_LANDING });
+  });
+});
+
+// R joined in from the side (Cain 0.35.43): X, R's own ancestor, was merged with main (J), then R was merged into that (H).
+// Commits are made from their parents and a tree, so each can hold what git's merge wouldn't.
+function joins<T extends { dir: string; put: (f: string, s: string) => void; R: string; M2: string }>(g: T, file = "feature.txt") {
+  const redo = (a: string, b: string) => run(g.dir, ["merge-tree", "--write-tree", a, b]).out.split("\n")[0];
+  const join = (ps: string[], tree = redo(ps[0], ps[1])) => ok(g.dir, ["commit-tree", tree, "-m", "join", ...ps.flatMap((p) => ["-p", p])]);
+  const tree = (from: string, files: Record<string, string>) => {        // from's files, some of them changed
+    ok(g.dir, ["read-tree", "--reset", "-u", from]);
+    for (const [f, s] of Object.entries(files)) g.put(f, s);
+    ok(g.dir, ["add", "-A"]);
+    return ok(g.dir, ["write-tree"]);
+  };
+  const on = (p: string, files: Record<string, string>) => join([p], tree(p, files));
+  const main = (c: string) => { ok(g.dir, ["update-ref", "refs/heads/main", c]); return c; };
+  ok(g.dir, ["checkout", "--quiet", "--detach"]);
+  const X = g.R, R = on(X, { [file]: "f2\n" });
+  return { ...g, X, R, redo, join, tree, on, main };
+}
+const NOT = "it has a commit since the reviewed head that isn't a merge of main or its version step";
+const NOT_GITS = "a merge of main in it isn't the merge git makes by itself";
+
+describe("onlyMain: the reviewed head joined in from the side", () => {
+  test("R merged into a join of its own ancestor with main stands, a later main on the way too; R first is judged as before", async () => {
+    const g = joins(repo()), J = g.join([g.X, g.M2]), H = g.join([J, g.R]);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    expect(await onlyMain(g.d, g.R, g.join([g.R, J]), "main")).toEqual({ result: "no", why: "it merges in a commit that isn't on main" });
+    expect((await onlyMain(g.d, g.R, H, "main", undefined, true)).result).toBe("no");               // the stamped road takes no such head
+    const M3 = g.main(g.on(g.M2, { "third.txt": "3\n" }));
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });                         // main moved on: the landing asks for it
+    expect(await onlyMain(g.d, g.R, g.join([g.join([J, M3]), g.R]), "main")).toEqual({ result: "yes" });
+  });
+
+  test("a change slipped into a join is refused, taken out again later or not", async () => {
+    const g = joins(repo()), clean = g.redo(g.R, g.M2);
+    const bad = g.join([g.X, g.M2], g.tree(g.redo(g.X, g.M2), { "slip.txt": "s\n" }));
+    const undone = g.join([g.X, g.M2], g.tree(g.redo(g.X, g.M2), { "other.txt": "not main's\n" }));     // main's own change taken back
+    for (const H of [g.join([bad, g.R]), g.join([bad, g.R], clean), g.join([undone, g.R], clean), g.join([g.join([g.X, g.M2]), g.R], g.tree(clean, { "slip.txt": "s\n" }))])
+      expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: NOT_GITS });
+  });
+
+  test("a commit of its own, another branch, a root and an octopus are refused", async () => {
+    const g = joins(repo()), J = g.join([g.X, g.M2]), clean = g.redo(g.R, g.M2);
+    const slip = g.on(J, { "slip.txt": "s\n" }), back = g.on(slip, { "slip.txt": "" });
+    const root = ok(g.dir, ["commit-tree", clean, "-m", "root"]);
+    for (const H of [g.join([slip, g.R], clean), g.join([back, g.R], clean), g.on(g.join([J, g.R]), { "slip.txt": "s\n" }),
+      g.join([g.join([J, g.on(g.M2, { "side.txt": "s\n" })]), g.R]), g.join([g.join([J, root], clean), g.R], clean), g.join([J, g.M2, g.R], clean)])
+      expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: NOT });
+  });
+
+  test("a join whose conflict was resolved by hand is refused", async () => {
+    const g = joins(repo()), M3 = g.main(g.on(g.M2, { "feature.txt": "main's\n" })), t = g.tree(g.redo(g.X, g.M2), { "feature.txt": "f2\n" });
+    expect(await onlyMain(g.d, g.R, g.join([g.join([g.X, M3], t), g.R], t), "main")).toEqual({ result: "no", why: "a merge of main in it had conflicts, resolved by hand" });
+  });
+
+  test("joins that are each git's own, but together lose a change of main's, are refused", async () => {
+    // main took X's line as well, and R takes it out: git's joins drop it from main, a fresh merge of R keeps it.
+    const g = joins(repo()), M3 = g.main(g.on(g.M2, { "shared.txt": "ONE\ntwo\nthree\n" }));
+    const R = g.on(g.X, { "shared.txt": "one\ntwo\nthree\n" }), H = g.join([g.join([g.X, M3]), R]);
+    expect(g.redo(R, M3)).not.toBe(ok(g.dir, ["rev-parse", `${H}^{tree}`]));
+    expect(await onlyMain(g.d, R, H, "main")).toEqual({ result: "no", why: "its files aren't what merging main into the reviewed head gives" });
+  });
+
+  test("two mains neither of which holds the other, a criss-cross, and a reviewed head already in main are refused", async () => {
+    const g = joins(repo()), a = g.on(g.M2, { "ma.txt": "a\n" }), b = g.on(g.M2, { "mb.txt": "b\n" });
+    g.main(g.join([a, b]));
+    const two = { result: "no", why: "it merges in two mains, and neither holds the other" } as const;
+    expect(await onlyMain(g.d, g.R, g.join([g.join([g.join([g.X, a]), b]), g.R]), "main")).toEqual(two);
+    const Ra = g.join([g.R, a]);                                          // the reviewed head came from one, the join from the other
+    expect(await onlyMain(g.d, Ra, g.join([g.join([g.X, b]), Ra]), "main")).toEqual(two);
+    const cross = g.join([g.join([g.X, g.M2]), g.join([g.M2, g.X])], g.redo(g.X, g.M2));
+    expect(await onlyMain(g.d, g.R, g.join([cross, g.R]), "main")).toEqual({ result: "no", why: "a merge in it has more than one merge base (a criss-cross)" });
+    const H = g.join([g.join([g.X, g.M2]), g.R]);
+    g.main(g.join([g.M2, g.R]));
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: "the reviewed head is already in main, and isn't on this head's first-parent line" });
+  });
+
+  test("the version step made in the joins: held byte for byte in H, and no line of its own on the way", async () => {
+    const g = joins(appRepo(), "cain/code.ts"), log = "cain/CHANGELOG.md", cfg = "cain/config.yaml", dock = "cain/Dockerfile";
+    const files = (v: string, mine?: string) => ({ [cfg]: CFG(v), [dock]: DOCK(v), [log]: g.caughtUp(v, mine) });
+    const judge = (j: Record<string, string>, h = files("0.19.7")) =>
+      onlyMain(g.d, g.R, g.join([g.join([g.X, g.M2], g.tree(g.redo(g.X, g.M2), j)), g.R], g.tree(g.redo(g.R, g.M2), h)), "main");
+    expect(await judge(files("0.19.7"))).toEqual({ result: "yes" });
+    expect(await judge(files("0.19.6"))).toEqual({ result: "yes" });       // stepped only in the last join
+    const why = (p: string) => ({ result: "no", why: `a merge in it gives ${p} a line that is in neither side of it` }) as const;
+    expect(await judge(files("0.19.7", MINE + "- slipped in\n"))).toEqual(why(log));
+    expect(await judge({ ...files("0.19.7"), [cfg]: CFG("0.19.7", "slipped: in\n") })).toEqual(why(cfg));
+    expect(await judge({ ...files("0.19.7"), [dock]: DOCK("0.19.9") })).toEqual(why(dock));
+    expect(await judge({})).toEqual(why(log));                              // git's conflict marks left in
+    expect((await judge(files("0.19.7"), files("0.19.8"))).result).toBe("no");
+    expect((await judge(files("0.19.7", MINE + "- slipped in\n"), files("0.19.7", MINE + "- slipped in\n"))).result).toBe("no");
+  });
+
+  test("a version step added after the review is refused", async () => {
+    const g = joins(appRepo("0.19.5", { rLog: LOG(OLD) }), "cain/code.ts");
+    const step = { "cain/config.yaml": CFG("0.19.7"), "cain/Dockerfile": DOCK("0.19.7"), "cain/CHANGELOG.md": g.caughtUp() };
+    expect(await onlyMain(g.d, g.R, g.join([g.join([g.X, g.M2]), g.R], g.tree(g.redo(g.R, g.M2), step)), "main"))
+      .toEqual({ result: "no", why: "its version step was added after the review, and the reviewed head isn't on its first-parent line" });
+  });
+
+  test(`${WALK_MAX} joins since R stand; one more refuses`, async () => {
+    const g = joins(repo());
+    let H = g.join([g.join([g.X, g.M2]), g.R]);
+    const t = `${H}^{tree}`;
+    for (let i = 2; i < WALK_MAX; i++) H = g.join([H, g.M2], t);
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "yes" });
+    expect(await onlyMain(g.d, g.R, g.join([H, g.M2], t), "main")).toEqual({ result: "no", why: `the reviewed head isn't on this head's first-parent line within ${WALK_MAX} commits` });
+  });
+
+  test("git failing, or listing the joins in a shape it never should, is an error", async () => {
+    const g = joins(repo()), H = g.join([g.join([g.X, g.M2]), g.R]);
+    for (const said of [{ code: 128, out: "", err: "fatal" }, { code: 0, out: "", err: "" }, { code: 0, out: `${H} ${g.M2} nonsense\n`, err: "" }, { code: 0, out: `${g.R} ${g.X} ${g.M2}\n`, err: "" }]) {
+      const d = { git: (async (args, o) => args.includes("rev-list") && args.includes(`^${g.R}`) ? said : g.d.git(args, o)) as MergeDeps["git"] };
+      expect((await onlyMain(d, g.R, H, "main")).result).toBe("error");
+    }
+  });
+
+  test("it lands as a fast-forward, and its card shown again stands on the main it landed on; a slipped one doesn't land", async () => {
+    const g = joins(repo()), J = g.join([g.X, g.M2]), H = g.join([J, g.R]);
+    const bad = landRig(g, g.join([g.join([g.X, g.M2], g.tree(J, { "slip.txt": "s\n" })), g.R], g.redo(g.R, g.M2)));
+    expect((await land(bad.d, { ...bad.L, reviewed: g.R })).ok).toBe(false);
+    expect(bad.main()).toBe(g.M2);
+    const l = landRig(g, H);
+    expect(await land(l.d, { ...l.L, reviewed: g.R })).toEqual({ ok: true, already: false });
+    expect(l.main()).toBe(H);
+    g.main(H);
+    expect(await onlyMain(g.d, g.R, H, "main", l.d.landings)).toEqual({ result: "yes" });
+    expect(await onlyMain(g.d, g.R, H, "main")).toEqual({ result: "no", why: NO_LANDING });
   });
 });
 
