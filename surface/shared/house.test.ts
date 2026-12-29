@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { fromBase64 } from "./canonical";
-import {
+import { isHouseKey,
   DAYS_SENT, fitsKind, type House, HOUSE, HOUSE_BYTES_MAX, HOUSE_KINDS, HOUSE_PARCEL_MAX, houseList, houseProblem, type HouseRead, onlyKnownHouse, openHouse,
   QUARTER_MS, QUARTERS_SENT, QUIET_MS, READS_MAX, sealHouse, silentAt, STALE_MS, tenth,
 } from "./house";
@@ -19,6 +19,10 @@ type Loose = Record<string, unknown>;
 const loose = (over: Loose, r: Loose = {}): unknown => { const h = house(); return { ...h, reads: h.reads.map((x, i) => (i ? x : { ...x, ...r })), ...over }; };
 
 describe("the shape", () => {
+  test("a reading's key is a plain short word, and never a name JavaScript keeps for itself", () => {
+    for (const k of ["den_t", "2f_h", "a", "z".repeat(40)]) expect(isHouseKey(k)).toBe(true);
+    for (const k of ["", "__proto__", "_a", "Den", "den t", "den-t", "sensor.den", "z".repeat(41), 4, null]) expect(isHouseKey(k)).toBe(false);
+  });
   test("a whole house, a silent reading, one that never spoke, a unit with no set temperature and an empty house are right", () => {
     const quiet = read({ k: "old", val: null, silent: true, at: "2027-01-05T02:00:00Z" }), never = read({ k: "new", val: null, silent: true, at: null });
     for (const h of [house(), house({ reads: [quiet, never, unit({ val: null, state: "off" }), unit({ k: "plain", state: undefined })] }), house({ reads: [], heard: null }), loose({ zebra: 1 })]) expect(houseProblem(h)).toBeNull();

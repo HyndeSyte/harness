@@ -67,7 +67,7 @@ export interface House {
   reads: HouseRead[]; // in the list's order
 }
 
-export const isHouseKey = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9_]{1,40}$/.test(v);
+export const isHouseKey = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9_]{0,39}$/.test(v);
 export const isHouseKind = (v: unknown): v is HouseKind => HOUSE_KINDS.some((k) => k === v);
 export const isUnitState = (v: unknown): v is (typeof UNIT_STATES)[number] => UNIT_STATES.some((s) => s === v);
 export const isHouseName = (v: unknown): v is string => isText(v, 40) && !/[^\s@]@[^\s@]/.test(read(v));
