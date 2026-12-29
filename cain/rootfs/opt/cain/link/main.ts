@@ -85,7 +85,7 @@ import { type EnrollmentStore, keyFingerprint, noteArmedEnrollment, parseEnrollm
 import { linkRoutes, rootFetch } from "./http";
 import { SITE_HOST, SiteAnswers, SiteStore, type Tokens as SiteTokens } from "./site";
 import { bodyMax, cainLine, CALENDAR_BODY, CALENDAR_PATH, type Signer, SiteCalendar } from "./calendar";
-import { LIFE_FILE, LIFE_FILE_MAX, lifeLine, LOOK_MS, SiteLife } from "./life";
+import { LIFE_FILE, lifeLine, LOOK_MS, readLife, SiteLife } from "./life";
 import { handTo, Reminders, reminderState, TICK_MS } from "./reminders";
 import { SITE_TALK_IN } from "./talk";
 import { KEY_DIR, keyIdOf, readNoFollow } from "../feed/side";
@@ -416,16 +416,12 @@ async function handTap(id: string, user: string): Promise<{ status: string; him:
     return b && typeof b.status === "string" ? { status: b.status, him: typeof b.him === "string" ? b.him.trim().slice(0, 500) : "" } : null;
   } catch { return null; }
 }
-// His open things, from the record's copy (life.ts): their own alarm too (kind site-list, group sitelist).
+// life.ts
 const siteLife = new SiteLife({ host: SITE_HOST, now: Date.now, fetch, tokens: siteTokens, log: (line) => console.log(line),
   key: () => siteStore.talk.key(siteStore.talkLive()), store: { calendarFor: () => siteStore.lifeFor(), saveCalendarFor: (k) => siteStore.saveLifeFor(k) }, signer: siteSigner,
-  read: () => { const b = readNoFollow(`${RECORD}/${LIFE_FILE}`, LIFE_FILE_MAX); return typeof b === "string" ? null : b.toString("utf8"); },
+  read: () => readLife(`${RECORD}/${LIFE_FILE}`),
   keep: () => siteStore.key(), tell: (line) => link.relayLine(line), hush: () => siteCalendar.stands(),
-  alarm: (cause) => {
-    raiseAlarm(cause, capLog, "site-list");
-    link.relayLine(lifeLine(cause));
-  },
-  clearAlarm: () => clearAlarm(capLog, "sitelist") });
+  alarm: (cause) => { raiseAlarm(cause, capLog, "site-list"); link.relayLine(lifeLine(cause)); }, clearAlarm: () => clearAlarm(capLog, "sitelist") });
 const site: SiteAnswers = new SiteAnswers({ link, handTap, load, store: siteStore, calendar: siteCalendar, life: siteLife, now: Date.now, fetch, tokens: siteTokens,
   log: (line) => console.log(line), talkIn: process.env.CAIN_SITE_TALK_IN ?? SITE_TALK_IN, relay: (text) => link.relayLine(text),
   alarm: (cause) => raiseAlarm(cause, capLog, "site-answers"),
