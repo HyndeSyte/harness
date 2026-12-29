@@ -1,10 +1,28 @@
 // The open things of his life, on the site: every thing he or Cain carries, whoever has it, as one record that every
-// screen draws from. The third sealed page (sealed.ts), at /life on the Worker. This file is the shape; what checks it
-// comes with the parcel.
+// screen draws from. The third sealed page (sealed.ts), at /life on the Worker, made at home for his added devices.
+//
+// What always holds:
+// - The site's host sees no word of it and no number: every list, full or empty, is one size (LIFE_BYTES_MAX).
+// - Only the fields named here leave the house, at every level. The record's own `id` and `proof` never do.
+// - One bad thing never costs him the list: it is left out and counted in `more`.
+// - A problem names a field and its place, never a word of his, so it can be logged.
+// - No link and no email address in any line. Money and days are fine.
 //
 // A thing says only what the record says. A day is given only when the record has it: `by` is a real last day unless
 // `guess` says it is not. A field with nothing behind it is left out, and the page says so in words, never a stand-in.
+import { isPlainObject } from "./canonical";
+import { isText, read, tidy } from "./plain";
+import { bodyBytes, dayAt, isDay, isMoment, open, seal, type Road, type Sealed } from "./sealed";
+
 export const LIFE_V = 1;
+export const PURPOSE_LIFE = "heycain-life";
+export const THINGS_MAX = 400; // past it, or past the size, the least pressing stay home, counted in `more`
+export const DUTIES_MAX = 40;
+export const LIFE_MORE_MAX = 9999;
+// The record takes a file of at most 200,000 bytes, its ids and proofs included, so what one holds fits here.
+export const LIFE_BYTES_MAX = 192 * 1024;
+export const LIFE_PARCEL_MAX = 288 * 1024;
+
 export const AREAS = ["family", "work", "farm", "money", "home", "health", "self", "cain"] as const; // cars and gear are home's
 export const WHO = ["me", "cain", "wait"] as const; // whose move it is: his, Cain's, or someone else's
 export const WHEN = ["now", "week", "month", "later", "none", "parked"] as const; // none: open, with no day yet. parked: put away
@@ -65,3 +83,175 @@ export interface Life {
   duties: Duty[];
   more: number; // things that didn't fit and stayed home
 }
+
+type Rule = readonly [ok: (v: unknown) => boolean, not: string];
+type Rules = Readonly<Record<string, Rule>>;
+const line = (max: number): Rule => [(v) => isText(v, max) && !/[^\s@]@[^\s@]/.test(read(v)), `not one plain line of at most ${max} characters with no link or address`];
+const among = (list: readonly string[]): Rule => [(v) => typeof v === "string" && list.includes(v), "not one it knows"];
+const DAY: Rule = [isDay, "not a day"];
+const TRUE: Rule = [(v) => v === true, "not true or left out"];
+const SUMS: Rule = line(60);
+const OPTION = { t: line(40), cost: SUMS, time: SUMS, crowds: line(120), good: line(120), bad: line(120) } satisfies Record<keyof Option, Rule>;
+const CHOICE = {
+  q: line(120),
+  opts: [(v) => Array.isArray(v) && v.length >= 2 && v.length <= 4, "not two to four"],
+  pick: [(v) => Number.isSafeInteger(v), "not a place in opts"],
+  why: line(160),
+  safe: DAY,
+  none: line(160),
+  lacks: [(v) => Array.isArray(v) && v.length <= 3 && v.every(line(120)[0]), "not at most 3 plain lines"],
+} satisfies Record<keyof Choice, Rule>;
+const THING = {
+  k: [(v) => typeof v === "string" && /^[A-Za-z0-9_-]{22}$/.test(v), "not a key minted at home"],
+  t: line(28), a: among(AREAS), who: among(WHO), whom: line(60), when: among(WHEN),
+  by: DAY, guess: TRUE, back: DAY,
+  about: line(160), next: line(90), mine: line(90), can: line(160), cost: SUMS, time: SUMS, ends: line(120),
+  choice: [isPlainObject, "not a choice"],
+  moved: DAY, from: line(90), on: DAY, end: among(ENDS), ended: DAY,
+} satisfies Record<keyof Thing, Rule>;
+const DUTY = { a: among(AREAS), t: line(60), how: line(60), sure: TRUE } satisfies Record<keyof Duty, Rule>;
+const LIFE_FIELDS = ["v", "made", "tz", "things", "duties", "more"] as const;
+
+function fieldsProblem(o: unknown, rules: Rules, needs: readonly string[]): string | null {
+  if (!isPlainObject(o)) return "not what belongs there";
+  for (const [f, [ok, not]] of Object.entries(rules)) {
+    const v = Object.hasOwn(o, f) ? o[f] : undefined;
+    if (v === undefined ? needs.includes(f) : !ok(v)) return `${f}: ${v === undefined ? "missing" : not}`;
+  }
+  return null;
+}
+function choiceProblem(c: Record<string, unknown>): string | null {
+  const p = fieldsProblem(c, CHOICE, ["q", "opts"]);
+  if (p) return p;
+  const opts = c.opts as unknown[];
+  for (const [i, o] of opts.entries()) {
+    const wrong = fieldsProblem(o, OPTION, ["t"]);
+    if (wrong) return `opts[${i}]: ${wrong}`;
+  }
+  return c.pick !== undefined && !((c.pick as number) >= 0 && (c.pick as number) < opts.length) ? "pick: not a place in opts" : null;
+}
+function thingProblem(t: unknown, last: string): string | null {
+  const p = fieldsProblem(t, THING, ["k", "t", "a", "who", "when"]);
+  if (p || !isPlainObject(t)) return p;
+  if (t.whom !== undefined && t.who !== "wait") return "whom: on a thing that waits on nobody";
+  if (t.guess && t.by === undefined) return "guess: with no day";
+  if ((t.end === undefined) !== (t.ended === undefined)) return "end, ended: not both or neither";
+  for (const f of ["moved", "on", "ended"] as const) if (t[f] !== undefined && (t[f] as string) > last) return `${f}: after the day it was made`;
+  const c = t.choice === undefined ? null : choiceProblem(t.choice as Record<string, unknown>);
+  return c && `choice.${c}`;
+}
+const dutyProblem = (d: unknown) => fieldsProblem(d, DUTY, ["a", "t", "how"]);
+
+// What is wrong with a list, or null: a field and its place, never a word of his. A field it doesn't know is no fault.
+export function lifeProblem(d: unknown): string | null {
+  if (!isPlainObject(d)) return "not a list of his things";
+  if (d.v !== LIFE_V) return "v: not version 1";
+  if (!isMoment(d.made)) return "made: not a moment";
+  const day = dayAt(d.tz);
+  if (!day) return "tz: not a time zone";
+  if (!Array.isArray(d.things) || d.things.length > THINGS_MAX) return `things: not at most ${THINGS_MAX}`;
+  if (!Array.isArray(d.duties) || d.duties.length > DUTIES_MAX) return `duties: not at most ${DUTIES_MAX}`;
+  if (!Number.isSafeInteger(d.more) || (d.more as number) < 0 || (d.more as number) > LIFE_MORE_MAX) return "more: not a count";
+  const last = day(d.made);
+  const keys = new Set<unknown>();
+  for (const [i, t] of d.things.entries()) {
+    const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
+    if (p) return `things[${i}]: ${p}`;
+    keys.add(t.k);
+  }
+  for (const [i, t] of d.duties.entries()) {
+    const p = dutyProblem(t);
+    if (p) return `duties[${i}]: ${p}`;
+  }
+  return bodyBytes(known(d)).length > LIFE_BYTES_MAX ? `things: over ${LIFE_BYTES_MAX} bytes as sealed` : null;
+}
+
+const pick = (o: unknown, fields: readonly string[]): unknown => (isPlainObject(o) ? Object.fromEntries(fields.filter((f) => Object.hasOwn(o, f)).map((f) => [f, o[f]])) : o);
+const each = (v: unknown, f: (x: unknown) => unknown): unknown => (Array.isArray(v) ? v.map(f) : v);
+const has = (o: unknown, f: string): o is Record<string, unknown> => isPlainObject(o) && Object.hasOwn(o, f);
+function knownThing(v: unknown): unknown {
+  const t = pick(v, Object.keys(THING));
+  if (!has(t, "choice")) return t;
+  const c = pick(t.choice, Object.keys(CHOICE));
+  return { ...t, choice: has(c, "opts") ? { ...c, opts: each(c.opts, (o) => pick(o, Object.keys(OPTION))) } : c };
+}
+const known = (d: object) => {
+  const o = pick(d, LIFE_FIELDS) as Record<string, unknown>;
+  return { ...o, things: each(o.things, knownThing), duties: each(o.duties, (x) => pick(x, Object.keys(DUTY))) };
+};
+// Only the fields named above, at every level: what is sealed. Call it on a list lifeProblem passed.
+export const onlyKnownLife = (d: Life): Life => known(d) as Life;
+
+// A line's breaks and hidden characters go; a field with nothing in it (null or an empty line) is one left out.
+function neat(v: unknown): unknown {
+  if (typeof v === "string") return tidy(v);
+  if (Array.isArray(v)) return v.map(neat);
+  if (!isPlainObject(v)) return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, neat(x)]).filter(([, x]) => x !== "" && x !== null));
+}
+// How every sender keeps one bad thing from costing the list: what no device would take is left out, and a thing left out
+// is counted in `more`. `left` says which and why, by place and field, for the sender's log. Nothing is ever cut short: half
+// a sum or half a sentence would say something the record doesn't.
+export function cleanLife(d: Life): { list: Life; left: string[] } {
+  const left: string[] = [];
+  const day = isPlainObject(d) && isMoment(d.made) ? dayAt(d.tz) : null;
+  if (!day || !Array.isArray(d.things) || !Array.isArray(d.duties)) return { list: d, left };
+  const last = day(d.made);
+  const keys = new Set<string>();
+  const things: Thing[] = [];
+  for (const [i, raw] of d.things.entries()) {
+    const t = neat(knownThing(raw)) as Thing;
+    const p = thingProblem(t, last) ?? (keys.has(t.k) ? "k: a key twice" : null);
+    if (p) { left.push(`things[${i}]: ${p}`); continue; }
+    keys.add(t.k);
+    things.push(t);
+  }
+  const duties: Duty[] = [];
+  for (const [i, raw] of d.duties.entries()) {
+    const t = neat(pick(raw, Object.keys(DUTY))) as Duty;
+    const p = dutyProblem(t) ?? (duties.length >= DUTIES_MAX ? "more than fit" : null);
+    if (p) left.push(`duties[${i}]: ${p}`);
+    else duties.push(t);
+  }
+  return { list: { ...d, things, duties, more: addMore(d.more, d.things.length - things.length) }, left };
+}
+const addMore = (more: number, n: number) => (Number.isSafeInteger(more) && more >= 0 ? Math.min(LIFE_MORE_MAX, more + n) : more);
+
+// What stays home first when the list is too long: what has ended, the oldest first, then by when it is for, the farthest
+// first, and at one `when` those with no last day before those with one.
+const LEAST = ["parked", "none", "later", "month", "week", "now"];
+const press = (t: Thing) => (t.ended ? `0 ${t.ended}` : `1 ${LEAST.indexOf(t.when)} ${t.by ? 99_999_999 - Number(t.by.replaceAll("-", "")) : "0"}`);
+export function fitLife(d: Life): Life {
+  const byLeast = d.things.map((t, i) => ({ i, p: press(t), n: bodyBytes(knownThing(t)).length + 1 })).sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : b.i - a.i));
+  let size = bodyBytes(known({ ...d, more: LIFE_MORE_MAX })).length;
+  const out = new Set<number>();
+  for (const { i, n } of byLeast) {
+    if (d.things.length - out.size <= THINGS_MAX && size <= LIFE_BYTES_MAX) break;
+    out.add(i);
+    size -= n;
+  }
+  return out.size ? { ...d, things: d.things.filter((_, i) => !out.has(i)), more: addMore(d.more, out.size) } : d;
+}
+
+export const LIFE: Road<Life, typeof PURPOSE_LIFE> = {
+  purpose: PURPOSE_LIFE,
+  info: "heycain-life v1",
+  signedAs: "heycain-life-upload v1\n",
+  path: "/life",
+  name: "list of his things",
+  over: "the list of his things is over",
+  bodyMax: LIFE_BYTES_MAX,
+  padStep: LIFE_BYTES_MAX,
+  parcelMax: LIFE_PARCEL_MAX,
+  problem: lifeProblem,
+  known: onlyKnownLife,
+  made: (d) => d.made,
+};
+export type LifeParcel = Sealed<typeof PURPOSE_LIFE>;
+// Cleaned and fitted here, so a sender can't forget to; `said` is told what was left out, even when the rest is then refused.
+export const sealLife = async (inboxPriv: CryptoKey, list: Life, boxes: Record<string, string>, n = Date.now(), said?: (left: string[]) => void) => {
+  const c = cleanLife(list);
+  said?.(c.left);
+  return seal(LIFE, inboxPriv, fitLife(c.list), boxes, n);
+};
+export const openLife = (boxPriv: CryptoKey, inbox: string, device: string, p: LifeParcel) => open(LIFE, boxPriv, inbox, device, p);

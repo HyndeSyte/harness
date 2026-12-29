@@ -1,0 +1,168 @@
+// His open things and their sealed parcel (life.ts): the shape, what a bad thing costs, who can open it, and what the
+// site's host could learn. Made-up things only.
+import { describe, expect, test } from "bun:test";
+import { CALENDAR } from "./calendar";
+import { fromBase64 } from "./canonical";
+import { cleanLife, type Duty, fitLife, LIFE, LIFE_BYTES_MAX, LIFE_MORE_MAX, LIFE_PARCEL_MAX, type Life, lifeProblem, onlyKnownLife, openLife, sealLife, type Thing, THINGS_MAX } from "./life";
+import { MAIL } from "./mail";
+import * as sealed from "./sealed";
+import { KEYS_MAX, makeBoxPair, rawOf } from "./talk";
+
+const DEV = "0123456789abcdef", DEV2 = "fedcba9876543210", MADE = "2027-01-07T14:00:00Z", N = Date.parse(MADE) + 1;
+const key = (i: number | string) => `made-up-key-${String(i).padStart(10, "0")}`;
+const choice = () => ({ q: "Which zebra barn plan do you want?", opts: [{ t: "Repair it", cost: "about $1,900", time: "two weekends", crowds: "the March trip", good: "Lasts ten years", bad: "Two weekends gone" }, { t: "Leave it" }], pick: 0, why: "The roof won't last", safe: "2027-02-01", none: "It leaks again in spring", lacks: ["What the roofer charges"] });
+const thing = (over: Partial<Thing> = {}): Thing => ({ k: key(1), t: "Fix the zebra barn roof", a: "farm", who: "me", when: "month", by: "2027-02-10", guess: true, about: "The north side leaks.", next: "Pick a plan", mine: "Choose", can: "Get two prices, and stop before booking", cost: "$1,900 to $2,400", time: "two weekends", ends: "No drip after rain", choice: choice(), moved: "2027-01-05", from: "your message", on: "2027-01-04", ...over });
+const duty = (over: Partial<Duty> = {}): Duty => ({ a: "farm", t: "Morning chores", how: "twice a day", sure: true, ...over });
+const life = (over: Partial<Life> = {}): Life => ({
+  v: 1, made: MADE, tz: "America/New_York", more: 0, duties: [duty()],
+  things: [thing(), { k: key(2), t: "County permit", a: "home", who: "wait", whom: "The zebra office", when: "week", back: "2027-03-01" }, { k: key(3), t: "Old gate", a: "home", who: "cain", when: "none", end: "gone", ended: "2027-01-07" }],
+  ...over,
+});
+const loose = () => JSON.parse(JSON.stringify(life()));
+type Loose = ReturnType<typeof loose>;
+const set = async () => {
+  const pi = await makeBoxPair(), one = await makeBoxPair(), two = await makeBoxPair();
+  return { pi, one, two, inbox: await rawOf(pi.publicKey), boxes: { [DEV]: await rawOf(one.publicKey), [DEV2]: await rawOf(two.publicKey) } };
+};
+// Every way one thing can be wrong: where it is named, and how to make it.
+const WRONG: [string, (t: Loose) => void][] = [
+  ["k:", (t) => delete t.k], ["k:", (t) => (t.k = "Z17")], ["k:", (t) => (t.k = "k".repeat(23))],
+  ["t:", (t) => delete t.t], ["t:", (t) => (t.t = "z".repeat(29))], ["t:", (t) => (t.t = 7)],
+  ["a:", (t) => (t.a = "zebra")], ["who:", (t) => (t.who = "zebra")], ["when:", (t) => delete t.when],
+  ["whom:", (t) => (t.whom = "The zebra office")], ["by:", (t) => (t.by = "Friday, zebra")], ["guess:", (t) => delete t.by], ["guess:", (t) => (t.guess = false)],
+  ["back:", (t) => (t.back = "2027-02-30")], ["about:", (t) => (t.about = "z".repeat(161))], ["next:", (t) => (t.next = "z".repeat(91))], ["mine:", (t) => (t.mine = "z".repeat(91))],
+  ["about:", (t) => (t.about = "See https://zebra.example")], ["next:", (t) => (t.next = "zebra.example/pay")], ["can:", (t) => (t.can = "Go to www.zebra.example")],
+  ["mine:", (t) => (t.mine = "Write to zebra@farm.example")], ["cost:", (t) => (t.cost = "ask zebra\uFF20farm.example")], ["from:", (t) => (t.from = "mailto:zebra")],
+  ["moved:", (t) => (t.moved = "2027-01-08")], ["on:", (t) => (t.on = "2027-01-08")], ["end, ended:", (t) => (t.end = "done")], ["end, ended:", (t) => (t.ended = "2027-01-07")], ["end:", (t) => (t.end = "zebra")],
+  ["ended:", (t) => { t.end = "done"; t.ended = "2027-01-08"; }],
+  ["choice:", (t) => (t.choice = "zebra")], ["choice.q:", (t) => delete t.choice.q], ["choice.opts:", (t) => (t.choice.opts = [{ t: "One zebra" }])], ["choice.opts:", (t) => (t.choice.opts = Array(5).fill({ t: "zebra" }))],
+  ["choice.opts[1]: t:", (t) => (t.choice.opts[1].t = "z".repeat(41))], ["choice.opts[0]: cost:", (t) => (t.choice.opts[0].cost = "https://zebra.example")], ["choice.opts[1]:", (t) => (t.choice.opts[1] = "zebra")],
+  ["choice.pick:", (t) => (t.choice.pick = 2)], ["choice.pick:", (t) => (t.choice.pick = -1)], ["choice.pick:", (t) => (t.choice.pick = 0.5)],
+  ["choice.safe:", (t) => (t.choice.safe = "soon, zebra")], ["choice.lacks:", (t) => (t.choice.lacks = Array(4).fill("zebra"))], ["choice.lacks:", (t) => (t.choice.lacks = ["zebra@farm.example"])],
+];
+
+describe("his things", () => {
+  test("a good list passes, an empty one too, money and days are plain text; what is wrong is named by its place, never by his words", () => {
+    expect(lifeProblem(life())).toBeNull();
+    expect(lifeProblem(life({ things: [], duties: [], more: 4 }))).toBeNull();
+    for (const cost of ["$1,900.50/month", "about $40 @ 2 a week", "$90 by 2/14/2027", "between $1.5k and $2k"]) expect(lifeProblem(life({ things: [thing({ cost })] }))).toBeNull();
+    const whole: [string, (d: Loose) => void][] = [
+      ["v:", (d) => (d.v = 2)], ["made:", (d) => (d.made = "zebra")], ["tz:", (d) => (d.tz = "Not/AZebra")], ["things:", (d) => (d.things = {})], ["duties:", (d) => delete d.duties], ["more:", (d) => (d.more = -1)], ["more:", (d) => (d.more = LIFE_MORE_MAX + 1)],
+      ["things[1]: k: a key twice", (d) => (d.things[1].k = d.things[0].k)], ["things[1]: not", (d) => (d.things[1] = "zebra")], ["things: not at most", (d) => (d.things = Array(THINGS_MAX + 1).fill(d.things[0]))],
+      ["duties[0]: t:", (d) => delete d.duties[0].t], ["duties[0]: how:", (d) => (d.duties[0].how = "z".repeat(61))], ["duties[0]: sure:", (d) => (d.duties[0].sure = false)], ["duties[0]: a:", (d) => (d.duties[0].a = "zebra")],
+    ];
+    for (const [says, f] of [...whole, ...WRONG.map(([s, f]): [string, (d: Loose) => void] => [`things[0]: ${s}`, (d) => f(d.things[0])])]) {
+      const d = loose(); f(d);
+      expect(lifeProblem(d)).toStartWith(says);
+      expect(lifeProblem(d)).not.toMatch(/ebra|zzz/);
+    }
+  });
+  test("each bad thing is left out and counted, named by its place; the others stay as they were", () => {
+    for (const [says, f] of WRONG) {
+      const d = loose(); f(d.things[0]);
+      const { list, left } = cleanLife(d);
+      expect(left).toEqual([expect.stringMatching(/^things\[0\]: /)]);
+      expect(left[0]).toStartWith(`things[0]: ${says}`);
+      expect(left[0]).not.toMatch(/ebra|zzz/);
+      expect(list).toEqual(life({ things: life().things.slice(1), more: 1 }));
+      expect(lifeProblem(list)).toBeNull();
+    }
+  });
+  test("of two with one key the first stays; a bad duty is left out and isn't counted as a thing; what isn't a list is not mended", () => {
+    const d = loose();
+    d.things[2].k = d.things[0].k; d.things.push(null); d.duties.unshift({ a: "farm" });
+    const { list, left } = cleanLife(d);
+    expect(left).toEqual(["things[2]: k: a key twice", "things[3]: not what belongs there", "duties[0]: t: missing"]);
+    expect(list).toEqual(life({ things: life().things.slice(0, 2), more: 2 }));
+    for (const bad of [{ things: {} }, { duties: null }, { tz: "x" }]) expect(lifeProblem(cleanLife({ ...loose(), ...bad }).list)).not.toBeNull();
+  });
+  test("a break becomes a space and a field with nothing in it is one left out; a line is never cut short", () => {
+    const d = loose();
+    d.things[0] = { ...d.things[0], about: " The north\nside\u200B leaks. ", next: "", mine: null, choice: { ...choice(), none: " ", opts: [{ t: "Repair\tit", bad: null }, { t: "Leave it" }] } };
+    const { list, left } = cleanLife(d);
+    expect(left).toEqual([]);
+    const t = list.things[0]!;
+    expect([t.about, "next" in t, "mine" in t, t.choice!.opts, "none" in t.choice!]).toEqual(["The north side leaks.", false, false, [{ t: "Repair it" }, { t: "Leave it" }], false]);
+  });
+  test("the record's own id and proof, and any field nobody decided on, are never sealed at any level", async () => {
+    const d = loose();
+    d.secret = "zebra"; d.duties[0].proof = "zebra";
+    Object.assign(d.things[0], { id: "Z17", proof: { by: "notes: zebra" } }); d.things[0].choice.proof = "zebra"; d.things[0].choice.opts[0].proof = "zebra";
+    expect(lifeProblem(d)).toBeNull();
+    expect(onlyKnownLife(d)).toEqual(life());
+    const { pi, one, inbox, boxes } = await set();
+    expect(await openLife(one.privateKey, inbox, DEV, await sealLife(pi.privateKey, d, boxes, N))).toEqual(life());
+  });
+});
+
+describe("the size", () => {
+  const long = (i: number, over: Partial<Thing> = {}) => thing({ k: key(i), about: "\u{1F993}".repeat(160), can: "\u{1F993}".repeat(160), ...over });
+  test("a list too long leaves the least pressing home, counted: ended first, then the farthest off; what stays keeps its order", () => {
+    const kinds: Partial<Thing>[] = [{ when: "now", by: undefined, guess: undefined }, { when: "parked" }, { when: "week", by: "2027-01-09" }, { when: "week", by: "2027-01-12" }, { when: "now", end: "done", ended: "2027-01-02" }, { when: "now", end: "done", ended: "2027-01-06" }, { when: "none" }];
+    const left = (n: number) => {
+      const d = life({ things: [...kinds.map((o, i) => thing({ k: key(i), ...o })), ...Array.from({ length: THINGS_MAX - kinds.length + n }, (_, i) => thing({ k: key(100 + i), when: "now", by: "2027-01-07" }))], duties: [] });
+      const out = fitLife({ ...d, things: d.things.map((t) => ({ k: t.k, t: t.t, a: t.a, who: t.who, when: t.when, ...(t.by ? { by: t.by } : {}), ...(t.end ? { end: t.end, ended: t.ended } : {}) })), more: 3 });
+      expect([lifeProblem(out), out.more, out.things.length]).toEqual([null, 3 + n, THINGS_MAX]);
+      const kept = out.things.map((t) => t.k);
+      expect(kept).toEqual(d.things.map((t) => t.k).filter((k) => kept.includes(k)));
+      return kinds.flatMap((_, i) => (kept.includes(key(i)) ? [] : [i]));
+    };
+    expect([1, 2, 3, 4, 5, 6].map((n) => left(n))).toEqual([[4], [4, 5], [1, 4, 5], [1, 4, 5, 6], [1, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6]]);
+  });
+  test("a list that fits is left alone; one past the bytes comes back just inside them, and one more thing would not fit", () => {
+    expect(fitLife(life())).toEqual(life());
+    const d = life({ things: Array.from({ length: 300 }, (_, i) => long(i)) });
+    expect(lifeProblem(d)).toBe(`things: over ${LIFE_BYTES_MAX} bytes as sealed`);
+    const out = fitLife(d);
+    expect(lifeProblem(out)).toBeNull();
+    expect(out.more).toBe(300 - out.things.length);
+    expect(lifeProblem({ ...out, things: [...out.things, long(999)] })).toStartWith("things: over");
+  });
+  test("150 full things in plain letters all go", () => {
+    const d = life({ things: Array.from({ length: 150 }, (_, i) => thing({ k: key(i), about: "a".repeat(160), can: "b".repeat(160), next: "c".repeat(90), mine: "d".repeat(90) })) });
+    expect(fitLife(d).more).toBe(0);
+  });
+});
+
+describe("the sealed parcel", () => {
+  test("each added device opens it, one left out does not; changed on the way it doesn't open", async () => {
+    const { pi, one, two, inbox, boxes } = await set();
+    const p = await sealLife(pi.privateKey, life(), { [DEV]: boxes[DEV]! }, N);
+    expect(await openLife(one.privateKey, inbox, DEV, p)).toEqual(life());
+    expect(await openLife(two.privateKey, inbox, DEV2, p)).toBe("not-for-this-device");
+    expect(typeof (await openLife(one.privateKey, inbox, DEV, { ...p, at: "2027-01-07T14:00:01Z" }))).toBe("string");
+  });
+  test("every list is one size, empty or full, inside what the site takes, and says nothing in the open", async () => {
+    const { pi, inbox, boxes } = await set();
+    const full = life({ things: Array.from({ length: 150 }, (_, i) => thing({ k: key(i) })), more: 40 });
+    const sizes = await Promise.all([life({ things: [], duties: [] }), life(), full].map(async (d) => {
+      const p = await sealLife(pi.privateKey, d, boxes, N);
+      // Words with a space or a quote: 256 KB of base64 holds any short word by chance.
+      expect([Buffer.from(fromBase64(p.ct)).includes("zebra barn"), /zebra barn|"more"|"things"/i.test(JSON.stringify(p))]).toEqual([false, false]);
+      expect([p.at, sealed.parcelProblem(LIFE, p)]).toEqual([MADE, null]);
+      return fromBase64(p.ct).length;
+    }));
+    expect(new Set(sizes).size).toBe(1);
+    const many = Object.fromEntries(Array.from({ length: KEYS_MAX }, (_, i) => [String(i).padStart(16, "0"), inbox]));
+    expect(JSON.stringify({ key_id: "k".repeat(64), sig: "s".repeat(88), parcel: await sealLife(pi.privateKey, full, many, N) }).length).toBeLessThan(LIFE_PARCEL_MAX);
+  });
+  test("the sender hears what was left out, even when the rest is then refused, and no error holds a word of his", async () => {
+    const { pi, boxes } = await set();
+    const d = loose(); d.things[0].t = "z".repeat(29);
+    const heard: string[][] = [];
+    await sealLife(pi.privateKey, d, boxes, N, (l) => heard.push(l));
+    const e = await sealLife(pi.privateKey, { ...d, more: -1 }, boxes, N, (l) => heard.push(l)).catch((x) => String(x));
+    expect(heard).toEqual([[expect.stringMatching(/^things\[0\]: t: /)], [expect.stringMatching(/^things\[0\]: t: /)]]);
+    expect(e).toBe("Error: more: not a count");
+  });
+  test("no other page's parcel passes for it, nor it for another's", async () => {
+    const { pi, one, inbox, boxes } = await set();
+    expect(Object.keys(sealed.roads<sealed.Names>([CALENDAR, MAIL, LIFE]))).toEqual(["/calendar", "/mail", "/life"]);
+    const p = await sealLife(pi.privateKey, life(), boxes, N);
+    for (const road of [CALENDAR, MAIL]) {
+      expect(sealed.parcelProblem(road, p)).not.toBeNull();
+      expect(typeof (await sealed.open<unknown, string>(road as sealed.Road<unknown>, one.privateKey, inbox, DEV, { ...p, purpose: road.purpose }))).toBe("string");
+      expect(sealed.uploadBytes<string>(road, p, "k")).not.toEqual(sealed.uploadBytes(LIFE, p, "k"));
+    }
+  });
+});

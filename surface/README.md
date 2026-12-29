@@ -1618,17 +1618,17 @@ application on his own hostname.
 - **The app hostname** (`<app hostname>`, the Pages project's custom domain): the app's static files,
   served by Pages, and the Worker's routes, exactly `<app hostname>/snapshot`, `<app
   hostname>/snapshot/digest`, `<app hostname>/answers`, `<app hostname>/devices`, `<app
-  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar` and `<app hostname>/mail`, so the app reads
+  hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail` and `<app hostname>/life`, so the app reads
   `/snapshot` and posts its answers on its own origin (`connect-src 'self'`, no CORS). One Access
   application, one policy: Allow, include the owner's email only. The Worker takes the owner's routes here
   (GET `/snapshot`, GET `/snapshot/digest`, the reset, DELETE `/snapshot`, the site's POST `/answers`
-  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, and GET `/mail`: The mail he owes, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
+  and POST `/devices`: The answer queue, below, GET `/outages`: Outages, below, GET and POST `/alerts` and POST `/alerts/shown`: Alerts and Reminders, above, GET `/calendar`: His calendar, below, GET `/mail`: The mail he owes, below, and GET `/life`: His open things, below) and **refuses snapshot writes**: PUT `/snapshot` is 405
   here, whoever sends it.
 - **The ingest hostname** (`<ingest hostname>`, a separate hostname in the same zone): the Worker's route
   `<ingest hostname>/*`, for the exporter only. One Access application, one policy: Service Auth, include
   the exporter's service token only. The Worker takes the exporter's routes here (PUT `/snapshot`, its
   digest-only read-back, GET `/snapshot/digest`: the stored snapshot's hash, revision and key id, no text,
-  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar` and PUT `/mail`) and **refuses reads**: GET
+  the Pi's side of the answer queue, GET `/answers` and POST `/answers/ack`, PUT `/calendar`, PUT `/mail` and PUT `/life`) and **refuses reads**: GET
   `/snapshot` is 405 here, and so is the owner's reset.
 - **Any other hostname** is refused, default deny (round 1 of pull request 109, item 1): the Worker serves
   only the two hostnames on its allowlist, read from its settings `APP_ORIGIN` (`https://<app hostname>`)
@@ -1639,15 +1639,15 @@ application on his own hostname.
 
 **The routes, and the Worker's table** (round 2 of pull request 109, item 2). The routes are in
 `surface/worker/wrangler.toml` and nowhere else: `<app hostname>/snapshot`, `<app hostname>/snapshot/digest`,
-`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
+`<app hostname>/answers`, `<app hostname>/devices`, `<app hostname>/outages`, `<app hostname>/alerts`, `<app hostname>/alerts/shown`, `<app hostname>/calendar`, `<app hostname>/mail`, `<app hostname>/life` and `<ingest hostname>/*` (placeholders under `.invalid` in the file; the deploy file fills in the
 operator's two hostnames, Deploy by hand, below; CI fails if the routes are any other). They carry no
 wildcard on the app hostname: Cloudflare matches a route pattern against the whole URL, query string
 included ("the only way to have a route pattern match URLs with query parameters is to terminate it with
 a wildcard", Workers docs, Routes), so `/snapshot?x`, `/snapshot/` and every other path there go to Pages,
 behind the same Access application. The Worker also keeps its own table of method and path pairs per
 hostname (`ROUTES` in `worker/src/worker.ts`): the app hostname takes GET and DELETE `/snapshot`, GET
-`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar` and GET `/mail`; the ingest hostname takes PUT `/snapshot`, GET
-`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown` and PUT `/mail`. Any other path is 404 and any other method 405
+`/snapshot/digest`, POST `/answers`, POST `/devices`, GET `/outages`, GET and POST `/alerts`, POST `/alerts/shown`, GET `/calendar`, GET `/mail` and GET `/life`; the ingest hostname takes PUT `/snapshot`, GET
+`/snapshot/digest`, GET `/answers`, POST `/answers/ack`, PUT `/calendar`, PUT `/calendar/moments`, GET `/alerts/shown`, PUT `/mail` and PUT `/life`. Any other path is 404 and any other method 405
 (with `Allow`), before Access or the store is looked at.
 
 **The answer queue** (site answers, `org/projects/surface/answer-on-site-spec.md`). The site posts the
@@ -1754,6 +1754,24 @@ of it, and the page's head asks the phone to make none of a number, a date, an a
 in `app/public/index.html`, on every page). The
 device's copy is fetched, kept sealed and guarded against an older parcel by the same code as the calendar's
 (`src/sealed-live.ts`).
+
+**His open things** (`shared/life.ts`). Everything he or Cain carries goes up as a third sealed parcel, at `/life`, on
+the same road and under the same rules, kept under `parcel:life`, with a purpose, a key label and a signature prefix of
+its own. What always holds:
+
+- Whoever runs the host sees no word of it and no number. Every list, full or empty, is padded to the same 192 KB (an
+  upload is at most 288 KB). When uploads come still shows, as with the mail.
+- Only the fields in `shared/life.ts` are sealed, at every level. A thing's own number in the record (`id`) and where each
+  fact was read (`proof`) stay home. Its key `k` is made at home and says nothing.
+- One bad thing never costs the list: `cleanLife` leaves it out and counts it in `more`, and tells the sender the field and
+  the place, never the words. Nothing is cut short, since half a sum would be a wrong one. A field that is empty or null is
+  one left out. A bad duty is left out too, and isn't counted.
+- A list too long leaves the least pressing home, counted (`fitLife`): what has ended, then put away, then the farthest off.
+- Text may hold money and days. A link, an email address or a hidden character is refused. A street address isn't
+  something a check can tell from other words, so whoever writes a thing leaves it out.
+
+In the app `src/life-live.ts` (`useLife`) holds it, sealed at rest and dropped as the other two are. No page of the app may
+be at `/life`: the Worker answers there. Nothing sends a list yet.
 
 **Outages** (`worker/src/outages.ts`). GET `/outages`, on the app hostname, for the owner only, says how many
 times the home system was down in the last 30 days. The Worker counts it from what an outside watching
@@ -1924,7 +1942,7 @@ It prints one plain line per check:
    Worker's answer (its JSON, `private, no-store`: the digest, or "no snapshot yet"), not Pages' and not
    the Worker's plain 404 for a hostname it doesn't serve (round 2 of pull request 109, items 2 and 4); and
    GET `/outages` there is one of the Worker's three answers (the line prints which); the Worker, not Pages, answers
-   GET `/calendar` and GET `/mail` there;
+   GET `/calendar`, GET `/mail` and GET `/life` there;
 2. each data route on both hostnames (`/snapshot`, `/snapshot?x` and `/snapshot/digest` on the app
    hostname, `/snapshot` and `/snapshot/digest` on the ingest hostname), asked anonymously, is refused by
    Access and carries `Cache-Control` `no-store`; on the ingest hostname the refusal must be Access's own
