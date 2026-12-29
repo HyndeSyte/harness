@@ -106,6 +106,7 @@ const ENV = process.env.LINK_ENV ?? "/data/link/discord.env";
 const ACCESS = process.env.LINK_ACCESS ?? "/data/discord/access.json";
 const DIR = process.env.LINK_DIR ?? "/data/link";
 const STATE = `${DIR}/state.json`;
+const OLD_DIR = existsSync(STATE);                     // before this run writes anything there (reminders.ts, old)
 const WATCH = `${DIR}/watch.json`;
 const QUEUE = process.env.RELAY_QUEUE ?? "/data/relay.queue";
 const PORT = Number(process.env.RELAY_PORT ?? 8097);
@@ -392,7 +393,7 @@ const siteSigner = (): Signer | null => {
 };
 // Reminders on his phone (reminders.ts).
 const notice = (...a: string[]) => Bun.spawn(["timeout", "-k", "2", "90", NOTICE, ...a], { stdout: "inherit", stderr: "inherit" }).exited.then((code) => code === 0);
-const reminders = new Reminders({ host: SITE_HOST, dir: DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
+const reminders = new Reminders({ host: SITE_HOST, dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now(), fetch, tokens: siteTokens, signer: siteSigner, state: () => reminderState(options()),
   alert: handTo(notice),
   missed: (words) => notice("tell", "reminder-missed", words),
   log: (line) => console.log(line), health: (line) => link.relayLine(line) });
