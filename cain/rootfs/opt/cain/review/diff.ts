@@ -3,7 +3,7 @@
 // Vendored and generated files are left out and named. When the rest doesn't fit the room, tests and docs go
 // first, named; a code file that still doesn't fit is named plainly as not shown, never swapped for a summary.
 // The privacy backstop (core.ts privacyCheck) is not changed: spans it blocks that a reviewer doesn't need (git's
-// index lines, a hash then a file mode, a dashed date, an email address) are taken out and a plain placeholder put
+// index lines, a hash then a file mode, a dashed date, an eight-digit date (Cain 0.35.43), an email address) are taken out and a plain placeholder put
 // in their place; a line it still blocks is left out, with its file and line count named; and the whole part must
 // pass it before it is printed. The brief is checked again as always when it is submitted.
 // Round 1 fixes: the owner's terms run on each line as git wrote it, before any placeholder, so a placeholder can
@@ -15,7 +15,7 @@
 // off as well as on.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { LIMITS, loadTerms, normalizeText, privacyCheck, type TermsText } from "./core.ts";
+import { accountRuns, LIMITS, loadTerms, normalizeText, privacyCheck, type TermsText } from "./core.ts";
 
 // Of the body's 60,000 characters, leaving room for Cain's short statement of scope above the diff.
 export const DIFF_ROOM = 50_000;
@@ -109,8 +109,19 @@ export function diffFiles(diff: string): DiffFile[] {
 }
 
 // Placeholders only: a span is taken out whole, never re-spelled, split or encoded.
+const spanPlaceholders = (line: string) => line.replace(HASH_MODE, "[mode]").replace(EMAIL, "[email]").replace(ISO_DATE, "[date]");
+// Cain 0.35.43: an unbroken eight-digit run that is a valid date written year, month, day, 1900 to 2099 (20261120, a
+// compact date a test writes), which the account-or-card pattern matches, becomes "[date]" too, as an ISO date does.
+// The runs and the excuse are core.ts's own (accountRuns, excusedRun, the same as for a fix-only round's earlier
+// findings since Cain 0.30.4): spaced digits, nine or more digits, Luhn-valid card numbers and eight digits that are no
+// date are never excused, so they still fail the privacy check and the line is left out, as before.
+function blankDates(line: string): string {
+  let out = line;
+  for (const r of accountRuns(line).filter((x) => x.excused).reverse()) out = out.slice(0, r.at) + "[date]" + out.slice(r.at + r.run.length);
+  return out;
+}
 export function placeholders(line: string): string {
-  return line.replace(HASH_MODE, "[mode]").replace(EMAIL, "[email]").replace(ISO_DATE, "[date]");
+  return blankDates(spanPlaceholders(line));
 }
 
 type Kind = "code" | "docs" | "tests";
@@ -216,7 +227,16 @@ export function diffBody(diff: string, termsText: TermsText, room = DIFF_ROOM, w
   // Round 2: a fresh copy of each pattern without g or y, so no match ever depends on an earlier one's lastIndex.
   const plain = terms.map((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")));
   const termHit = (raw: string) => { const t = normalizeText(raw); return plain.some((re) => re.test(t)); };
-  const keep = (raw: string): string | null => { if (termHit(raw)) return null; const t = placeholders(raw); return clean(t).ok ? t : null; };
+  // Cain 0.35.43: when a compact date was blanked, the line is also checked with its placeholders put into its canonical
+  // form, so a date run that canonical form joins to more digits (a tab or an invisible character between them, a
+  // full-width digit beside it) is never excused: the run the check reads there is longer, so the line is left out.
+  const keep = (raw: string): string | null => {
+    if (termHit(raw)) return null;
+    const spans = spanPlaceholders(raw), t = blankDates(spans);
+    if (!clean(t).ok) return null;
+    if (t !== spans && !clean(placeholders(normalizeText(raw))).ok) return null;
+    return t;
+  };
   const files = diffFiles(diff);
   const named = (l: { path: string }[]) => l.map((f) => f.path).join(", ");
   const skipped: { path: string }[] = [], hidden: string[] = [], dropped: string[] = [];

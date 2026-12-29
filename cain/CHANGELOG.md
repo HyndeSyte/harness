@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.35.43
+
+- **A change whose tests write a date as eight digits, year, month and day, can now be checked in full by an outside review**: such a date in the code is shown as a date mark, as a dashed date already is, instead of the whole line being hidden. Until now a check of a cut could end with "can't check" over those lines alone.
+- Account and card numbers are still hidden as before: spaced digits, nine or more digits, numbers that look like a card, and eight digits that aren't a real date.
+
 ## 0.35.42
 
 - **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
