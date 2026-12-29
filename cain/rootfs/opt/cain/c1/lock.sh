@@ -16,9 +16,8 @@ set -uo pipefail
 umask 027
 die() { echo "[c1] lock: $*" >&2; exit 1; }
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-# The managed settings as the image was built (own-user review, point 4): their hash is made from the
-# shipped file when the image is built (Dockerfile), so no rebase can leave it stale. Anything else
-# stops the start, and the run script tells him through Home Assistant and his bot (notice.sh settings).
+# The managed settings as built (own-user review, point 4): the hash is made from the shipped file at
+# build (Dockerfile). A mismatch stops the start, told through Home Assistant and his bot.
 settings_hash() {
   local rec
   rec="$( { tr -cd '0-9a-f' < "$OPT/settings.sha256"; } 2>/dev/null | cut -c1-64)"

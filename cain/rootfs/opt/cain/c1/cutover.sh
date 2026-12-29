@@ -36,12 +36,9 @@ kp() { [ "${C1_KILL_AT:-}" = "$1" ] && kill -9 $$; return 0; }
 stop() { log "STOPPED: $*"; exit 2; }
 jadd() { kp "j-$1-0"; "${T[@]}" journal-add "$J" "$* $(now)" || stop "couldn't write the journal"; kp "j-$1-1"; }
 last() { "${T[@]}" journal-check "$J" 2>/dev/null; }
-# Maintenance mode (own-user review, point 5): from before the journal's begin (or a resumed or undone
-# switch) until the switch has committed and its state reads cut, or has been undone, this root file
-# stands, and neither his session (session.sh) nor the Discord broker that runs the plugin
-# (discord/broker-main.ts) starts while it does; the smoke test's own broker is the one exception.
-# A switch that stops (exit 2) leaves it: nothing of his starts then anyway. /run is new with each
-# container, and a new container finishes or undoes a switch under way before anything else.
+# Maintenance mode (own-user review, point 5): from before begin (or a resume or undo) until the state
+# reads cut or the switch is undone, this mark stands, and session.sh and the broker (but the smoke
+# test's) refuse to start. A stop (exit 2) leaves it; a new container's /run starts without it.
 MAINT="${CAIN_MAINTENANCE:-/run/cain/maintenance}"
 maint_on() { printf 'switch %s\n' "$(now)" > "$MAINT.tmp" && chmod 0644 "$MAINT.tmp" && mv -f "$MAINT.tmp" "$MAINT" || stop "couldn't mark the switch under way"; }
 maint_off() { rm -f "$MAINT" || stop "couldn't clear the mark of the switch under way"; }

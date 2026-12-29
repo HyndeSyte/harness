@@ -107,8 +107,7 @@ export function checkRequest(header: string | null, key: string, method: string,
   return sameKey(m[3], mac(key, ["request", method.toUpperCase(), target, m[1], t, body])) ? m[1] : null;
 }
 
-// at: the wall time, for the record only. run: when, in run time (clock.ts), which alone decides its
-// age, so a clock that steps either way never drops one early (own-user review, point 1).
+// run (clock.ts) alone decides its age; at is the wall time, for the record.
 export interface Stored { at: number; state: "received" | "done"; status?: number; body?: string; run?: Stamp }
 
 const validStored = (s: any): s is Stored => s && typeof s === "object" && Number.isFinite(s.at)
@@ -131,7 +130,6 @@ export class RequestLog {
   damagedNow = false;
   // Which copy it was loaded from, when the other was damaged or behind ("" when both agreed).
   recoveredFrom = "";
-  // Run time, so a stepped clock moves no expiry (clock.ts).
   private damagedRun: Stamp | null = null;
   constructor(private path: string | null, now = Date.now(), private write: (path: string, body: string) => void = writeSynced,
               private clock: Clock = systemClock) {

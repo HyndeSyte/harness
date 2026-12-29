@@ -41,8 +41,7 @@ export const CARDS_DELAY_MS = 500;
 // counts as a loss now. lost() says so, across
 // restarts, for as long as the link remembers a signed request (KEEP_MS): the link tells Cain, and
 // a card's request id isn't trusted to find its card meanwhile. A save tells onSave (the cards
-// writer) and writes nothing else. How long it's remembered is counted in run time (clock.ts), with
-// the marker's stamp, so a clock that steps either way never ends it early (own-user review, point 1).
+// writer) and writes nothing else. How long it's remembered is counted in run time (clock.ts).
 export function stateFile(path: string, onSave: () => void = () => {},
                           write: (path: string, body: string) => void = writeSynced, now = () => Date.now(),
                           clock: Clock = systemClock) {
@@ -51,7 +50,7 @@ export function stateFile(path: string, onSave: () => void = () => {},
     const text = readFileSync(`${path}.lost`, "utf8"), m = readMarker(text, clock);
     if (m) {
       lostAt = m.wall; lostRun = m.run;
-      // An old marker (the wall time alone) gets its stamp once, so its window doesn't start again at every start.
+      // An old marker gets its stamp once.
       if (text.trim() !== markerText(lostAt, lostRun)) { try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* again next start */ } }
     }
     else { lostAt = now(); try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* lost in memory still */ } }

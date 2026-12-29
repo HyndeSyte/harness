@@ -94,11 +94,8 @@ export function containerId(): string {
   return `${boot}:${start}`;
 }
 
-// A failure's line: its wall time, then (since the own-user review, point 1) run=<boot id>@<ms since
-// boot>, then why. The 6 hours are judged by that stamp, never the wall clock, which on the Pi (no
-// clock chip) may step either way before it syncs: within one boot by the time since boot, across a
-// boot by this boot's time alone (at least that much has passed). An older line with no stamp is
-// judged by the wall clock, as before.
+// A failure's line: its wall time, run=<boot id>@<ms since boot>, why. The 6 hours are judged by the
+// stamp (link/clock.ts; own-user review, point 1); an older line with none by the wall clock.
 export const RETRY_WAIT_MS = 6 * 3_600_000;
 export const failLine = (why: string, c: Clock = systemClock, now = Date.now()) =>
   `${new Date(now).toISOString().replace(/\.\d+Z$/, "Z")} run=${c.boot()}@${Math.floor(c.mono())} ${why}`;

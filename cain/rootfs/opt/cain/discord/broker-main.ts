@@ -288,9 +288,8 @@ function siteLook(): void {
   catch (e) { log(`couldn't look for messages from his site: ${String(e).slice(0, 80)}`); }
 }
 
-// Maintenance mode (own-user review, point 5): while the switch to his own user is under way its root
-// file stands (c1/cutover.sh), and no broker starts but the smoke test's own, so no plugin runs for
-// his session before the switch has committed or been undone. The run script tries again in 2 seconds.
+// Maintenance mode (own-user review, point 5): no broker but the smoke test's starts while the switch's
+// mark stands (c1/cutover.sh). The run script tries again in 2 seconds.
 export const MAINTENANCE = env.CAIN_MAINTENANCE ?? "/run/cain/maintenance";
 if (import.meta.main && env.CAIN_BROKER_SMOKE !== "1" && existsSync(MAINTENANCE)) {
   log("refused to start: the switch to his own user is under way");
