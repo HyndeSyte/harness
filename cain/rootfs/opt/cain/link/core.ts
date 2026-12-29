@@ -1035,6 +1035,7 @@ export interface Deps {
   factsMs?: number;                                                // how long a Ship card waits for them (tests)
   onlyMainMs?: number;                                             // how long it waits for onlyMain (tests)
   reviewed?: () => Reviewed[] | null;                              // the review service's lines (../reviewed.ts); null: can't be read
+  gate?: typeof gateCheck;                                         // the gate's rules (../gate/rules.ts); a test's stand-in only
   // The review-round cap (0.16.0, cap.ts): where a pull request stands at it, the probe's record of the
   // rollback (its text; null: none), his tap on a decision card kept, the cap and the rounds now.
   capState?: (pr: string) => CapState;
@@ -1389,17 +1390,18 @@ export class Link {
   // -- the gate (../gate/rules.ts) -----------------------------------------------------
   // The rules for a send point, on words about to go out: every hit is logged, dash and
   // app hits come back fixed, and the refusals come back for the caller to act on. A rule
-  // that fails lets the words go as they are.
+  // that fails lets the link's own words and a specialist's go as they are (failed: true);
+  // Cain's are refused then (cainWords): his key's sends are gated fail-closed.
   private words(point: string, writer: Writer, text: string, ctx: Context, message?: string):
-      { text: string; refused: Hit[]; fixed: Hit[]; hits: Hit[] } {
+      { text: string; refused: Hit[]; fixed: Hit[]; hits: Hit[]; failed?: boolean } {
     const t = String(text ?? "");
     try {
-      const r = gateCheck(t, ctx);
+      const r = (this.d.gate ?? gateCheck)(t, ctx);
       return { text: r.fixed, hits: r.hits, fixed: r.hits.filter((h) => h.result === "fix"),
         refused: r.hits.filter((h) => h.result === "refuse" || h.result === "unsure") };
     } catch (e) {
       this.log(`the gate failed on a ${point}: ${String(e).slice(0, 80)}`);
-      return { text: t, hits: [], fixed: [], refused: [] };
+      return { text: t, hits: [], fixed: [], refused: [], failed: true };
     }
   }
   private report(point: string, writer: Writer, hits: Hit[], did: string, message?: string): void {
@@ -1411,6 +1413,7 @@ export class Link {
   // gate refuses, so every em dash of his is refused, none fixed. His own rules too
   // (../gate/cain.ts): a Reviewed line only as the review service gave it (reviewed), on a
   // Ship card no checks or review claimed (shipWords), and never a record code (always).
+  // Fail-closed (own-user review, point 2): a rule that throws refuses his words, nothing goes out.
   private cainWords(point: string, what: string, text: string, ctx: Context,
                     also: { reviewed?: boolean; shipWords?: boolean; published?: Reviewed[] | null } = {}): { text: string; fixed: Hit[] } {
     const w = this.words(point, "cain", text, { ...ctx, refusable: true });
@@ -1425,7 +1428,11 @@ export class Link {
         cain.push(...reviewedHits(text, published));
       }
       if (mayHaveCode(text)) cain.push(...codesHits(text, this.itemIds()));
-    } catch (e) { this.log(`the gate's own rules for Cain failed on a ${point}: ${String(e).slice(0, 80)}`); }
+    } catch (e) {
+      this.log(`the gate's own rules for Cain failed on a ${point}: ${String(e).slice(0, 80)}`);
+      w.failed = true;
+    }
+    if (w.failed) throw new Refusal(`the message gate couldn't check ${what}, so nothing was sent: send it again in a minute`);
     if (w.refused.length || cain.length) {
       this.report(point, "cain", [...w.hits, ...cain], "refused");
       throw new Refusal(heldLine(what, w.refused, ctx.buttons ?? undefined, cain, published));

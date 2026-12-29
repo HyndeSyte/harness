@@ -520,6 +520,16 @@ setTimeout(seed, 10_000);
 // signs each request with its key, never sending it; Cain shows his own key, made at each
 // start, from this machine only; root's services (the broker) use a unix socket only root
 // can open. A caller that proves nothing gets only /health's "ok".
+// Cain's routes (own-user review, point 2):
+//   - every send his key can make runs the message gate fail-closed: his words go through
+//     Link.cainWords, which refuses them when a rule throws, so nothing unchecked goes out; his
+//     reply goes through decideSend, whose throw is a 500 with nothing sent; /show posts a
+//     specialist's card as the gate already passed it, and /drill-arm and /site-forget post the
+//     link's own fixed words (cain/tests/link-assistant-routes.test.ts);
+//   - his key is bound to his user: /run/cain/keys is root:cain 0750 and the key root:cain 0640
+//     (c1/lock.sh), and the plugin's user (discord) is in no group of his (Dockerfile), so it, or any
+//     user but root and cain, can't read the key, and a local call without it gets 403 on every
+//     route (c1/contract.ts linkDecides).
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const KEYS = process.env.CAIN_KEYS ?? "/run/cain/keys";
 const LINK_SOCK = process.env.CAIN_LINK_SOCK ?? "/run/cain/link.sock";

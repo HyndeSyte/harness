@@ -1,0 +1,60 @@
+// The link's routes for Cain's key (own-user review, point 2): every send made with his key runs the
+// message gate fail-closed (a gate that throws refuses, nothing goes out), and his key is his user's
+// alone, so the plugin's user (discord) or any other is refused.
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { linkDecides } from "../rootfs/opt/cain/c1/contract";
+import { CAIN_ROUTES } from "../rootfs/opt/cain/link/auth";
+import { Refusal } from "../rootfs/opt/cain/link/core";
+import { rig } from "./link-rig";
+
+const broken = () => { throw new Error("a rule broke"); };
+
+describe("a gate that throws refuses Cain's words: nothing goes out", () => {
+  test("an ask", async () => {
+    const r = rig({ extra: { gate: broken } });
+    await expect(r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" }))
+      .rejects.toThrow("the message gate couldn't check");
+    expect(r.posts()).toBe(0);
+  });
+  test("the morning message", async () => {
+    const r = rig({ extra: { gate: broken } });
+    await expect(r.link.morning("## Thu Nov 12")).rejects.toBeInstanceOf(Refusal);
+    expect(r.posts()).toBe(0);
+  });
+  test("the connector notice", async () => {
+    const r = rig({ extra: { gate: broken } });
+    await expect(r.link.connector({ item: "none", text: "Installing Harness 0.21.4" })).rejects.toBeInstanceOf(Refusal);
+    expect(r.posts()).toBe(0);
+  });
+  test("with the gate working, the same ask goes out", async () => {
+    const r = rig();
+    await r.link.ask({ text: "Book the plumber for Tuesday?", options: ["Yes", "Not now"], item: "none" });
+    expect(r.posts()).toBe(1);
+  });
+});
+
+describe("his key is his user's alone", () => {
+  const OPT = join(import.meta.dir, "../rootfs/opt/cain");
+  test("the keys folder and his key are root:cain, closed to others; the plugin's user isn't in his group", () => {
+    const lock = readFileSync(join(OPT, "c1/lock.sh"), "utf8");
+    expect(lock).toContain("install -d -m 0710 -o root -g cain /run/cain ");
+    expect(lock).toContain("install -d -m 0750 -o root -g cain /run/cain/keys");
+    expect(lock).toContain("chown root:cain /run/cain/keys/*.key 2>/dev/null; chmod 0640 /run/cain/keys/*.key");
+    const docker = readFileSync(join(import.meta.dir, "../Dockerfile"), "utf8");
+    expect(docker).toMatch(/useradd -u 1001 -g discord /);
+    expect(docker).not.toMatch(/useradd -u 1001[^\n]*-G[^\n]*cain/);
+    expect(docker).not.toMatch(/usermod[^\n]*cain[^\n]*discord|gpasswd[^\n]*cain/);
+  });
+  test("a local caller without his key (the plugin's user, any other) is refused on every one of his routes", () => {
+    for (const path of CAIN_ROUTES) {
+      expect(linkDecides("own", { signed: false, relayKey: false, cainKey: false, local: true, path })).toEqual({ refuse: 403 });
+      expect(linkDecides("own", { signed: false, relayKey: false, cainKey: true, local: false, path })).toEqual({ refuse: 403 });
+    }
+  });
+  test("the route setup says so", () => {
+    const main = readFileSync(join(OPT, "link/main.ts"), "utf8");
+    expect(main).toContain("own-user review, point 2");
+  });
+});
