@@ -236,7 +236,8 @@ group_of() {
     surface-dryrun) echo surfacedry ;;
     surface-stopped) echo surfacewd ;;
     site-answers) echo siteanswers ;;
-    site-calendar) echo sitecalendar ;; site-list) echo sitelist ;;
+    site-calendar) echo sitecalendar ;;
+    site-list) echo sitelist ;;
     reminders-off|reminders-stuck) echo remindersoff ;;
     reminder-missed) echo remindermissed ;;
     self-off) echo watchdog ;;
