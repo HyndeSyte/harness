@@ -54,14 +54,16 @@ def example():
     visit = src("v1", "Zebra haircut", u(5, 19, 30), u(5, 20, 15), location="12 Elm Street",
                 attendees=(ADDRESS, "sam@example.com"), organizer="sam@example.com")
     school = src("s1", "School", u(6, 13), u(6, 20), cal=FAMILY, inst="20270106T130000Z")
+    drop = want(SCHOOL_DROP, school, u(6, 12, 45), u(6, 13, 15))
     return build([
         visit, school,
         src("t1", "Grandma’s visit 🎂", date(2027, 1, 3), date(2027, 1, 7), cal=FAMILY),
         src("c1", "Call\nabout the roof https://meet.example.com/j/123", u(7, 15), u(7, 15, 30),
             location="https://meet.example.com/j/123"),
     ], [want(DRIVE_THERE, visit, u(5, 19, 5), u(5, 19, 30)), want(DRIVE_BACK, visit, u(5, 20, 15), u(5, 20, 45)),
-        want(SCHOOL_DROP, school, u(6, 12, 45), u(6, 13, 15)), want(ATTEND, school, u(6, 13), u(6, 20))],
-        read={PERSONAL: NOW, FAMILY: NOW - timedelta(minutes=1)})[0]
+        drop, want(ATTEND, school, u(6, 13), u(6, 20))],
+        read={PERSONAL: NOW, FAMILY: NOW - timedelta(minutes=1)},
+        alerts=({visit.key: 30, school.key: None, drop[0]: 0}, NOW - timedelta(minutes=2)))[0]
 
 
 def events(body):
@@ -77,7 +79,8 @@ def test_the_shared_example_byte_for_byte():
 def test_the_example_says_what_it_should():
     body = example()
     assert (body["from"], body["to"], body["made"]) == ("2027-01-05", "2027-02-15", "2027-01-05T14:00:09Z")
-    assert body["read"] == {"me": "2027-01-05T14:00:09Z", "family": "2027-01-05T13:59:09Z", "work": None} and body["work"] == []
+    assert body["read"] == {"me": "2027-01-05T14:00:09Z", "family": "2027-01-05T13:59:09Z", "work": None,
+                            "alerts": "2027-01-05T13:58:09Z"} and body["work"] == []
     got = events(body)
     visit, school = got["Zebra haircut"], got["School"]
     assert visit["c"] == "me" and visit["p"] == "12 Elm Street" and visit["g"] is True and "r" not in visit
@@ -86,6 +89,9 @@ def test_the_example_says_what_it_should():
     assert got["School drop-off"]["o"] == school["k"] and got["School drop-off"]["c"] == "school"
     assert got["Grandma’s visit 🎂"]["s"] == "2027-01-03" and got["Grandma’s visit 🎂"]["e"] == "2027-01-07"
     assert "p" not in got["Call about the roof"] and len(got) == 7
+    # His own minutes: 30 before, none, at the start; a drive says none, nor does an event nobody could tell.
+    assert visit["a"] == 30 and school["a"] is None and got["School drop-off"]["a"] == 0
+    assert not any("a" in got[t] for t in ("Drive there", "Drive back", "Call about the roof", "Grandma’s visit 🎂"))
     text = canonical(body)
     assert not re.search(r"example\.com|sam@|v1|personal\|", text)
     assert [(e["s"], e["k"]) for e in body["events"]] == sorted((e["s"], e["k"]) for e in body["events"])
