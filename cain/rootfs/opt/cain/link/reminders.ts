@@ -4,9 +4,8 @@
 // by the site's clock, waits by a steady one, neither by the Pi's own. What a list lacks is called off there, so none is
 // made from days in which a calendar of his wasn't read whole lately: the last whole ones stand.
 //
-// The switch is the App's site_reminders option: off (as it ships) or dry (the site gets the minutes and sends no
-// reminder; here they are counted). `on` works here and isn't offered yet: it comes with the check that a phone showed one.
-// It is read each turn, and while it can't be, or has another value, his choice isn't known and nothing goes. Home
+// The switch is the App's site_reminders option: off (as it ships), dry (the site gets the minutes and sends no
+// reminder; here they are counted) or on. It is read each turn, and while it can't be, or has another value, his choice isn't known and nothing goes. Home
 // Assistant writes the file only when the App starts, so a new choice counts from then. A site that keeps no list has no
 // alarm of its own: nothing would come while the App starts, and nobody could know. So `on` is refused there: none
 // goes as on until the site has said in this run that it keeps one, and after a no it goes as dry. One word is on disk (reminders-told), what the site
@@ -16,6 +15,8 @@
 // He himself has two alerts (notice.sh): off isn't off yet, and his reminders can't be relied on (heed). And one his phone
 // hasn't confirmed is told him by itself (shown.ts), while the site may have on.
 // Two more files are in the folder only once on was: reminders-well, the last good time (save), and reminders-ended (shown.ts).
+// A third, reminders-ever, says "never" while no list has gone as on. It is proof only while it is there: a folder that was
+// lost has none, and then on may have been. Only with that proof is a site without this part (its own 404) no fault.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "../surface/shared/canonical";
@@ -25,14 +26,13 @@ import { AGAIN_MIN, dueNow, hears, isAnswer, LinkStep, minuteOf, type Moments, M
 import { type SignedMoments, siteNow, skewed, type State, stuck, waiting, type WordDisk } from "../surface/shared/moments";
 import { writeSynced } from "./auth";
 import type { Signer } from "./calendar";
-import { closes, START_MAX_MIN, UNHEARD_MIN } from "../surface/shared/moments";
+import { closes, START_MAX_MIN, STATES, UNHEARD_MIN } from "../surface/shared/moments";
 import { Shown, SILENT_MS } from "./shown";
 import type { Tokens } from "./site";
 
-// Of the App's options as read; null: his choice isn't known. Options without this one say off. `on` comes with the
-// check of what was shown: until then one that fails would fail unheard.
+// Of the App's options as read; null: his choice isn't known. Options without this one say off.
 export const reminderState = (options: unknown): State | null =>
-  !isPlainObject(options) ? null : options.site_reminders === undefined ? "off" : (["off", "dry"] as const).find((s) => s === options.site_reminders) ?? null;
+  !isPlainObject(options) ? null : options.site_reminders === undefined ? "off" : STATES.find((s) => s === options.site_reminders) ?? null;
 export const TICK_MS = 5_000;
 const MIN = 60_000, WAIT_MS = 15_000, RETRY_MS = 15_000, RETRY_MAX_MS = 5 * MIN;
 const WEEK_MS = 7 * 24 * 60 * MIN; // as far ahead as a list goes
@@ -43,11 +43,13 @@ export const NONE_MS = 2 * DAYS_MS; // in a dry run, with no reminder settings
 export const LATE_MS = 10 * MIN;
 const SAVE_MS = 5 * MIN;
 const BACK_MS = 2 * SAVE_MS; // a run whose last sign of life is older was not cut off just now
+const DAY_MS = 24 * 60 * MIN;
 export const LINES_MAX = 50; // that wait for Cain; past it the oldest goes
 
 export interface RemindersDeps {
   host: string;
   dir: string;                                     // the link's own folder
+  old: boolean;                                    // the folder was in use before this run
   now: () => number;
   steady: () => number;                            // milliseconds of a clock that nothing sets
   fetch: typeof fetch;
@@ -116,6 +118,8 @@ export class Reminders {
   private saves = 0;                               // when that is next written down
   private good: number;                            // the last good time; this run's start if there was none
   private fine = false;                            // the last turn was good
+  private never = false;                           // no list has gone as on, and the folder can prove it
+  private bare = false;                            // the site has no part for reminders, and none was ever on
   private shown: Shown;
   private dim = false;                             // one of his came due since the site last said what his phone showed
   private from: number | null = null;              // when it did
@@ -137,6 +141,11 @@ export class Reminders {
     this.began = this.done = d.steady(); this.file = join(d.dir, "reminders-told");
     try { this.well = this.before(readFileSync(join(d.dir, "reminders-well"), "utf8")); } catch { /* none, or none known */ }
     this.good = this.well ?? this.began;
+    const ever = join(d.dir, "reminders-ever");
+    // No version before this file's first offered on, so a folder from then is proof too; written down, as this one is old next time.
+    try { this.never = readFileSync(ever, "utf8") === "never"; } catch (e) {
+      if ((e as { code?: string }).code === "ENOENT") try { writeSynced(ever, d.old ? "never" : "maybe"); this.never = d.old; } catch { /* no proof */ }
+    }
     const ended = join(d.dir, "reminders-ended");
     this.shown = new Shown({ host: d.host, steady: d.steady, fetch: d.fetch, tokens: d.tokens, say: (at, end) => this.words(at, end), tell: d.missed,
       line: (l) => { this.log(l); this.push("shown", l); }, wrong: (part, now) => this.is(part, now, OWN_LINE(part)),
@@ -319,8 +328,13 @@ export class Reminders {
   private perhaps(): boolean { try { return ["on", "?"].includes(this.disk.read()!); } catch { return false; } }
   private none(): boolean { try { return this.disk.read() === null; } catch { return false; } }
   // Before the first list from here: LinkStep takes no word for "-", so an off wouldn't know there is one to end.
-  private marked(): boolean {
-    try { if (this.none()) this.disk.write("-"); return true; } catch { return false; }
+  // And before the first as on that the site can take, that there was one.
+  private marked(on: boolean): boolean {
+    try {
+      if (this.none()) this.disk.write("-");
+      if (on && this.never) { writeSynced(join(this.d.dir, "reminders-ever"), "maybe"); this.never = false; }
+      return true;
+    } catch { return false; }
   }
 
   // Sends what is true now when something changed or, unless off, an hour went by, or a reminder waits to be said fired. One
@@ -335,12 +349,12 @@ export class Reminders {
     const { heard } = step, now = this.time(heard);
     const waits = state === "on" && (heard ? waiting(this.due, heard, this.holding, now) : dueNow(momentsOf(this.due, now), now, []).length > 0);
     const soon = waits || (state === "off" && hears(state, step.known) === "him" && this.d.steady() - this.bad < AGAIN_MIN * MIN);
-    const again = !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
+    const again = this.bare && state === "off" ? DAY_MS : !this.fails ? AGAIN_MIN * MIN : this.fails === 1 ? 0 : Math.min(RETRY_MS * 2 ** Math.min(this.fails - 2, 9), soon ? RETRY_MS : RETRY_MAX_MS);
     // New days don't hurry a site that didn't take the last.
     if (!(this.fresh && !this.fails) && this.d.steady() - this.tried < again && !(waits && minuteOf(now) !== this.sent)) return;
     for (let i = 1; ; i++) {
       this.fresh = false; this.tried = this.d.steady(); this.sent = minuteOf(this.time(step.heard));
-      const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && (state === "off" || this.marked()) && step.next(this.due, this.d.steady());
+      const signer = this.d.signer(), tokens = this.d.tokens(), sent = signer && tokens && (state === "off" || this.marked(state === "on" && !!step.heard)) && step.next(this.due, this.d.steady());
       const r = !signer ? "the signing key can't be read" : !tokens ? "the site's tokens aren't set up" : !sent ? NO_WORD : await this.put(sent, signer, tokens);
       const { status, body } = typeof r === "string" ? { status: 0, body: null } : r;
       // An answer has no version of its own yet; one that names another than 1 is none.
@@ -364,13 +378,18 @@ export class Reminders {
       const full = status === 409 && !!a && stuck(a) && state !== "off", anew = !!a && status === 409 && !full;
       if (anew && i < ANEW_MAX) continue;
       if (!tokens && this.rests(step)) { this.unsaid = null; return; }    // no site to ask
+      // The Worker's own word for a path it doesn't have, so it runs nothing that could remind him. Asked again each day.
+      const bare = this.never && this.rests(step) && status === 404 && body?.error === "not found";
+      if (bare && !this.bare) this.log("the site has no part for reminders yet, and none was ever on; it is asked again each day");
+      this.bare = bare;
+      if (bare) { this.unsaid = null; return; }
       this.failed(full ? STUCK : typeof r === "string" ? r : anew ? `it said ${ANEW_MAX} times that one isn't newer, or is for another store`
         : other ? "its answer is of another version" : status === 200 && a ? `it says the switch is ${a.state}` : `status ${status}`);
       return;
     }
   }
   // Whether nothing here says that reminders may be on there: an off then only makes sure.
-  private rests = (step: LinkStep) => step.state === "off" && (step.known.word === "off" || (step.known.word === "-" && this.none()));
+  private rests = (step: LinkStep) => step.state === "off" && (step.known.word === "off" || (step.known.word === "-" && (this.never || this.none())));
   // An off that only makes sure is no outage, whatever came instead of its yes: Cain hears of it after an hour.
   private failed(why: string): void {
     if (this.run && this.rests(this.run)) {

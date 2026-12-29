@@ -6,7 +6,7 @@ import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OWN_LINE, Reminders, TICK_MS } from "../rootfs/opt/cain/link/reminders";
+import { OWN_LINE, Reminders, TICK_MS, reminderState } from "../rootfs/opt/cain/link/reminders";
 import { ANEW_LINE, lostLine } from "../rootfs/opt/cain/link/shown";
 import type { DayEvent } from "../rootfs/opt/cain/surface/shared/calendar";
 import type { State } from "../rootfs/opt/cain/surface/shared/moments";
@@ -41,7 +41,7 @@ async function setup(state: State | null = "on", at = "15:30") {
     const read = await readMoments(JSON.parse(init.body!), [{ id: "k1", raw, retired: false } as any], "refused"); if (!("list" in read)) throw new Error(read.error);
     const a = await takeList(store, read.list, true, now); if (w.lost) throw new Error("no answer"); return Response.json({ v: 1, ...a.answer }, { status: a.status });
   };
-  const make = () => new Reminders({ host: "ingest.example.com", dir, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => w.state, log: (l) => void logs.push(l), health: (l) => void health.push(l),
+  const make = () => new Reminders({ host: "ingest.example.com", dir, old: false, now, steady: () => t.now - T("00:00"), fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState({ site_reminders: w.state }), log: (l) => void logs.push(l), health: (l) => void health.push(l),
     alert: async (what) => { if (x.lose) return false; if (what !== null && what !== x.up) { x.up = what; x.him.push(`${what || "end"} ${clock()}`); } return true; },
     missed: async (words) => { x.told.push(`${clock()} ${words}`); if (x.took === "throws") throw new Error("x"); if (x.took === "waits") await new Promise<void>((ok) => { x.go = ok; }); return !!x.took; },
     tokens: () => ({ id: "fake-id", secret: "fake-secret", token: "fake-publisher" }), signer: () => ({ key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") }) });
@@ -82,7 +82,7 @@ test("where he looks is his calendar's own time: at the start itself, days ahead
 
 test("one called off or moved is not told; nor any with off or in a dry run, where the site isn't even asked", async () => {
   const s = await setup(); await s.give([ev("a", "16:20", 30), ev("b", "16:25", 35)]); await s.run("15:52"); await s.give([ev("b", "17:25", 35)]); await s.run("16:30"); expect([s.x.told, s.health]).toEqual([[], []]);
-  for (const state of ["off", "dry"] as const) { const q = await setup(state); await q.give([ev("a", "16:20", 30)]); await q.run("16:30"); expect([state, q.w.asked, q.x.told, readdirSync(q.dir)]).toEqual([state, [], [], ["reminders-told"]]); }
+  for (const state of ["off", "dry"] as const) { const q = await setup(state); await q.give([ev("a", "16:20", 30)]); await q.run("16:30"); expect([state, q.w.asked, q.x.told, readdirSync(q.dir).sort()]).toEqual([state, [], [], ["reminders-ever", "reminders-told"]]); }
   // Turned off: asked until the site has said so, then no more.
   const o = await setup(); await o.give([ev("a", "16:20", 30)]); await o.run("15:51"); o.w.state = "off"; await o.run("15:52"); const n = o.w.asked.length; await o.run("16:30"); expect([o.w.asked.length - n, o.x.told]).toEqual([0, []]);
   // On again: the time it wasn't asked is no silence.

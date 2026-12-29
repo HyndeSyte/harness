@@ -23,7 +23,7 @@ function setup(state: string | null = "dry", holds = true) {
   const dir = mkdtempSync(join(tmpdir(), "reminders-")), told = join(dir, "reminders-told"); dirs.push(dir);
   const pair = generateKeyPairSync("ed25519"), pub = createPublicKey(pair.privateKey);
   const t = { now: T("14:00"), ahead: 0, tried: 0 };       // `ahead`: home's clock past the site's
-  const w = { state, holds, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, last: newStore("store1"), fed: true, during: null as null | (() => void), took: 0, good: true };
+  const w = { state, holds, old: false, list: [] as Moment[], fires: [] as string[], tries: [] as Moments[], puts: [] as Moments[], asked: 0, gate: null as null | [number, unknown], again: false, silent: false, lost: false, tokens: true, key: true as boolean | null, deaf: false, torn: false, last: newStore("store1"), fed: true, during: null as null | (() => void), took: 0, good: true };
   const push = (due: Moment[]) => { if (w.last.state === "on") for (const p of due) w.fires.push(`${iso(p[0] * MIN).slice(11, 16)} at ${iso(t.now).slice(11, 16)}`); };
   const alarm = () => { if (!w.last) return; const f = fire(w.list, t.now, w.last); w.last = f.held; push(f.due); };
   const arrive = (list: Moments) => { const a = takes(list, t.now, w.holds, w.last); if (a.status === 200) w.puts.push(list); w.last = a.held; w.list = a.keep ?? w.list; push(a.due); return a; };
@@ -55,7 +55,7 @@ function setup(state: string | null = "dry", holds = true) {
     if (a.status === 200) w.took++;
     return Response.json(a.answer, { status: a.status });
   };
-  const make = () => new Reminders({ host: "ingest.example.com", dir, now: () => t.now + t.ahead, steady: () => t.now - T("14:00") + 777.25, fetch: fetch as unknown as typeof globalThis.fetch, state: () => w.state === "on" ? "on" : reminderState(w.state === null ? null : { site_reminders: w.state }), log: (l) => void logs.push(l), health: (x) => { if (w.deaf) throw new Error("deaf"); health.push(x); if (w.torn) throw new Error("torn"); },
+  const make = () => new Reminders({ host: "ingest.example.com", dir, old: w.old, now: () => t.now + t.ahead, steady: () => t.now - T("14:00") + 777.25, fetch: fetch as unknown as typeof globalThis.fetch, state: () => reminderState(w.state === null ? null : { site_reminders: w.state }), log: (l) => void logs.push(l), health: (x) => { if (w.deaf) throw new Error("deaf"); health.push(x); if (w.torn) throw new Error("torn"); },
     alert,
     missed: async () => true,
     tokens: () => (w.tokens ? { id: "fake-id", secret: "fake-secret", token: "fake-publisher" } : null), signer: () => { t.tried = t.now; if (w.key === null) throw new Error("key"); return w.key ? { key_id: "k1", sign: (b) => sign(null, b, pair.privateKey).toString("base64") } : null; } });
@@ -73,6 +73,8 @@ function setup(state: string | null = "dry", holds = true) {
   return { get r() { return r; }, x, arrive, dir, told, word, t, w, logs, health, give, run, restart, lists, tick: settle, take: (d: DaysAhead) => r.take(d) };
 }
 const drive = (s: string, e: string, o: string, t = DRIVE_THERE) => ev(`drive-${s.replace(":", "")}`, s, e, { c: "drive", o, t, a: undefined });
+// What is in its folder, but the file that every start makes.
+const files = (s: { dir: string }) => readdirSync(s.dir).filter((f) => f !== "reminders-ever");
 const NO_ANSWER = lateLine("no answer"), logged = (l: string) => `[cain] link: reminders: ${l.replace(/ The Cain App's log has.*/, "")}`;
 
 test("each calendar brings its minutes: one an event, back from the drive, nothing else of it", async () => {
@@ -84,7 +86,7 @@ test("each calendar brings its minutes: one an event, back from the drive, nothi
 test("off: one off with no minute, then nothing; with no word on disk, or off, the site is asked all the same; one that answers 404 for ever, each hour, and Cain hears once", async () => {
   for (const [word, asked] of [[null, 4], ["off", 4], ["dry", 2], ["-", 2], ["?", 2], ["on", 2], ["zebra", 2], ["", 2]] as const) {
     const s = setup("off"); if (word !== null) writeFileSync(s.told, word); const old = asked === 4; if (old) s.w.gate = [404, { error: "not found" }]; await s.tick(); await s.give([ev("a", "14:35", "15:00")]); await s.run("17:30", MIN);
-    expect([word, s.w.asked, s.lists(), s.logs.length, s.health, readdirSync(s.dir)]).toEqual([word, asked, old ? [] : [["off", []]], old ? 2 : 0, old ? [OFF_LINE] : [], word === null ? [] : ["reminders-told"]]); if (!old) expect(s.word()).toBe("off");
+    expect([word, s.w.asked, s.lists(), s.logs.length, s.health, files(s)]).toEqual([word, asked, old ? [] : [["off", []]], old ? 2 : 0, old ? [OFF_LINE] : [], word === null ? [] : ["reminders-told"]]); if (!old) expect(s.word()).toBe("off");
   }
   const u = setup("off"); mkdirSync(u.told); await u.tick(); expect(u.lists()).toEqual([["off", []]]); rmSync(u.told, { recursive: true }); await u.run("14:40"); expect([u.word(), u.health]).toEqual(["off", []]);
   const v = setup("off"); mkdirSync(v.told); v.w.silent = true; await v.run("14:05"); rmSync(v.told, { recursive: true }); await v.run("14:20"); expect(v.health).toEqual([]);
@@ -93,7 +95,7 @@ test("off: one off with no minute, then nothing; with no word on disk, or off, t
   const l = setup(); l.w.lost = true; await l.give([]); l.w.lost = false; l.restart("off"); await l.tick(); expect([l.lists().at(-1), l.word()]).toEqual([["off", []], "off"]);
   // No tokens: no site to ask.
   const k = setup(); k.w.tokens = false; await k.give([]); await k.run("14:11"); expect([k.health, existsSync(k.told)]).toEqual([[lateLine("the site's tokens aren't set up")], false]); k.restart("off"); await k.run("16:30", MIN); expect([k.w.asked, k.health.length]).toEqual([0, 1]);
-  expect(["dry", "off", undefined, "", null, "on"].map((site_reminders) => reminderState({ site_reminders }))).toEqual(["dry", "off", "off", null, null, null]);
+  expect(["dry", "off", undefined, "", null, "on", "On", true].map((site_reminders) => reminderState({ site_reminders }))).toEqual(["dry", "off", "off", null, null, "on", null, null]);
   expect([{}, null, [], "off", 1].map(reminderState)).toEqual(["off", null, null, null, null]);
 });
 
@@ -103,6 +105,26 @@ test("an off that only makes sure, and the signing key can't be read: Cain hears
     expect([why, s.health, s.logs]).toEqual([why, lines ? [OFF_LINE] : [], lines ? [logged(`the site hasn't said off (${why}); it is asked again each hour`), logged(OFF_LINE)] : []]);
     Object.assign(s.w, { key: true, silent: false, tokens: true }); await s.run("18:31", MIN); expect([s.word(), s.x.him]).toEqual(["off", []]);
   }
+});
+
+test("a site with no part for reminders: quiet while the folder proves that none was ever on; without that proof, or at any other answer, Cain hears", async () => {
+  const none = [404, { error: "not found" }] as [number, unknown], ever = (s: ReturnType<typeof setup>) => readFileSync(join(s.dir, "reminders-ever"), "utf8");
+  const start = (old: boolean, gate: [number, unknown] | null = none, state = "off") => { const s = setup(state); s.w.old = old; s.w.gate = gate; rmSync(join(s.dir, "reminders-ever")); s.restart(); return s; };
+  // As his App and site are now: asked once, again a day later and at each start, and quiet. Once the site has the part, it says off.
+  const s = start(true); await s.give([]); await s.run("18:00", MIN); expect([s.w.asked, s.health, s.logs.length, ever(s)]).toEqual([1, [], 1, "never"]);
+  s.w.old = false; s.restart(); await s.tick(); expect(s.w.asked).toBe(2); s.t.now += 23 * 60 * MIN; await s.tick(); expect(s.w.asked).toBe(2); s.t.now += 60 * MIN; s.w.gate = null; await s.tick(); expect([s.w.asked, s.word(), s.health]).toEqual([4, "off", []]);
+  // Anything else that comes instead of its off is no such site.
+  for (const gate of [[404, null], [404, { error: "x" }], [503, { error: "not found" }]] as [number, unknown][]) { const o = start(true, gate); await o.run("15:30", MIN); expect([gate, o.health]).toEqual([gate, [OFF_LINE]]); }
+  // A folder that is new or was lost has no such proof: the same site is asked each hour, and Cain hears.
+  const l = start(false); await l.run("15:30", MIN); expect([l.w.asked, l.health, ever(l)]).toEqual([2, [OFF_LINE], "maybe"]);
+  // Turned on at such a site, none goes as on: he hears, and off is quiet again.
+  const n = start(true, none, "on"); await n.give([ev("a", "14:35", "15:00")]); await n.run("14:20"); expect([n.x.him, n.w.puts, ever(n)]).toEqual([["stuck"], [], "never"]); n.restart("off"); const lines = n.health.length; await n.run("17:00", MIN); expect(n.health.slice(lines)).toEqual([]);
+  // One went as on: the proof is gone before it goes, and then all of the folder is. The off still reaches the site, or Cain hears that it can't.
+  for (const gate of [null, none]) {
+    const o = start(true, null, "on"); await o.give([ev("a", "15:30", "16:00")]); expect([o.w.last.state, ever(o)]).toEqual(["on", "maybe"]); rmSync(o.told); if (gate) { rmSync(join(o.dir, "reminders-ever")); o.w.old = false; }
+    o.w.gate = gate; o.restart("off"); await o.run("15:30", MIN); expect([o.w.last.state, o.health]).toEqual(gate ? ["on", [OFF_LINE]] : ["off", []]);
+  }
+  const f = start(true, null, "on"); mkdirSync(join(f.dir, "reminders-ever.tmp")); await f.give([]); await f.run("14:05"); expect([f.lists().filter(([state]) => state === "on"), ever(f)]).toEqual([[], "never"]);
 });
 
 test("the last good time counts only from a run cut off just now", async () => {
@@ -486,7 +508,7 @@ test("on: restarts inside an outage don't start his ten minutes again; a plain o
   }
   // Written each 5 minutes, not each turn. Turned off, it goes: on again days later starts anew. As it ships nothing is written.
   const o = setup("on"), file = join(o.dir, "reminders-well"); const kept = () => (parseInt(readFileSync(file, "utf8")) - T("14:00")) / MIN; await o.give([]); await o.tick(); await o.run("14:04"); expect(kept()).toBeLessThan(1); await o.run("14:06"); expect(kept()).toBeGreaterThanOrEqual(5); o.restart("off"); await o.tick(); await o.tick(); expect(existsSync(file)).toBe(false);
-  for (const state of ["off", "dry"]) { const q = setup(state); await q.give([]); await q.run("14:20"); expect(readdirSync(q.dir)).toEqual(["reminders-told"]); }
+  for (const state of ["off", "dry"]) { const q = setup(state); await q.give([]); await q.run("14:20"); expect(files(q)).toEqual(["reminders-told"]); }
 });
 
 test("an alert that takes long, or throws, holds up nothing else", async () => {
@@ -587,11 +609,11 @@ test("while his choice isn't known, what was wrong with his settings stands: sai
   await s.give([]); await s.give([], null); expect(s.health).toEqual([MINUTES_LINE, MINUTES_LINE]);
 });
 
-test("the App hands it the days as they are taken and ticks it; the option offers off and dry", () => {
+test("the App hands it the days as they are taken and ticks it; the option offers off, dry and on", () => {
   const read = (f: string) => readFileSync(join(import.meta.dir, "..", f), "utf8"), main = read("rootfs/opt/cain/link/main.ts");
-  for (const x of ["dir: DIR, now: Date.now, steady: () => performance.now()", "took: (days) => reminders.take(days)", "health: (line) => link.relayLine(line) });", "setInterval(() => { void reminders.tick(); }, TICK_MS)", "state: () => reminderState(options()),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
+  for (const x of ["const OLD_DIR = existsSync(STATE);", "dir: DIR, old: OLD_DIR, now: Date.now, steady: () => performance.now()", "took: (days) => reminders.take(days)", "health: (line) => link.relayLine(line) });", "setInterval(() => { void reminders.tick(); }, TICK_MS)", "state: () => reminderState(options()),"]) expect([x, main.split(x).length]).toEqual([x, 2]);
   expect(main.split("alert: handTo(notice),")).toHaveLength(2); expect(main).toContain('"90", NOTICE');
   // A line that can't be written down throws at once, so it is tried again.
   expect(main).toContain("relay: (text) => appendSynced(QUEUE,"); expect(read("rootfs/opt/cain/link/core.ts")).toContain("relayLine(text: string): void { this.d.relay(text); }"); expect(() => appendSynced(join(tmpdir(), "no-such-folder", "q"), "x")).toThrow();
-  expect(read("config.yaml").match(/^  site_reminders: .*$/gm)).toEqual(['  site_reminders: "off"', "  site_reminders: list(off|dry)?"]);
+  expect(read("config.yaml").match(/^  site_reminders: .*$/gm)).toEqual(['  site_reminders: "off"', "  site_reminders: list(off|dry|on)?"]);
 });

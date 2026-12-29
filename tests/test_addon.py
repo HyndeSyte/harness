@@ -131,7 +131,7 @@ def test_cain_config_denies_every_api_and_mapping():
     # there (a password field), and (Keeper 0.1.15) the link's wait for Keeper's acceptance in minutes, and (0.21.0)
     # the site feed's three tokens (password fields) and its Access token's expiry day. Nothing else.
     text = (CAIN / "config.yaml").read_text()
-    for line in ('  site_reminders: "off"\n', "  site_reminders: list(off|dry)?\n"):  # the switch for reminders on his phone
+    for line in ('  site_reminders: "off"\n', "  site_reminders: list(off|dry|on)?\n"):  # the switch for reminders on his phone
         assert text.count(line) == 1
         text = text.replace(line, "")
     for line in ('  openrouter_api_key: ""\n', "  openrouter_monthly_usd: 5\n",  # the trial reviewer's key and cap

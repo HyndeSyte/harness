@@ -2,6 +2,6 @@ configuration:
   site_reminders:
     name: Reminders on your phone (site_reminders)
     description: >-
-      off, or dry: Cain's App counts the reminders it would send, and sends none. In a dry run the minutes they are due
-      go to your site at Cloudflare, with no names or places. Turning them on comes later. Saving keeps your
-      choice, and it counts once you restart this App; until then a dry run goes on.
+      off, dry or on. On: your site reminds you on your iPhone. Dry: Cain's App counts the reminders it would send, and
+      sends none. With either, the minutes they are due go to your site at Cloudflare, with no names or places. Saving
+      keeps your choice, and it counts once you restart this App; until then the last one goes on.

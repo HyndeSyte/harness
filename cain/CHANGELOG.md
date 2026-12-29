@@ -2,7 +2,9 @@
 
 ## 0.35.42
 
+- **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
 - **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **No false alarm to Cain while your site has no part for reminders yet.** If the App's folder is lost, your site is still told off, or Cain hears that it couldn't be.
 
 ## 0.35.41
 

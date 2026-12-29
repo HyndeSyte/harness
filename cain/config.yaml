@@ -95,7 +95,7 @@ timeout: 30
 # surface_access_expires the day that service token expires (YYYY-MM-DD; the feed alarms 30 days before).
 # Read only by the feed (root), through one descriptor, from this file root's 0600; handed to each upload on
 # its standard input, never logged. Any empty: the feed proves nothing and uploads nothing.
-# site_reminders: reminders on his phone (DOCS.md, "Reminders on your phone"): "off" or "dry" (counted, none sent).
+# site_reminders: reminders on his phone (DOCS.md, "Reminders on your phone"): "off", "dry" (counted, none sent) or "on".
 # It counts from the App's next start: only then is the options file written.
 # notice_hook: the id of the Home Assistant webhook the App's alarms go to (DOCS.md,
 # "If Cain stops"), a random id hidden like a key. Empty: the alarms go to Discord only.
@@ -156,4 +156,4 @@ schema:
   surface_access_client_secret: password?
   surface_publisher_token: password?
   surface_access_expires: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?
-  site_reminders: list(off|dry)?
+  site_reminders: list(off|dry|on)?
