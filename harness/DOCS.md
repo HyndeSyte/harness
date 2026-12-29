@@ -1528,16 +1528,21 @@ calendar as before, and its message says so: "From your mail, on your Gmail cale
 **Return deadlines go on Family by themselves** (0.29.17). A last day to return something, drop off a
 return or get a refund goes on the Family calendar, not your Gmail, the same way your other mail dates
 land: no card and no tap, a free all-day entry with no reminder, told in the same message with *Undo
-these*, under "On the Family calendar". What counts is the date's own name; the email's subject counts
-only when the name says nothing else and it's the email's only closing date. A tax return, a return
-flight, a return to the office or school, a non-refundable offer, a price match or a warranty is not a
-return and stays on your Gmail. It needs the `calendar_changes` option on; while that's off, it goes on
+these*, under "On the Family calendar". What counts is the date's own name, and it must plainly be a
+purchase return; the email's subject counts only when the name is plainly generic ("Return window",
+"Last day to return") and it's the email's only closing date. Tax wording, a fare, a flight, an upgrade,
+an offer, a trial or a membership in the name or the subject, a return to the office or school, a
+non-refundable offer, a price match or a warranty is not a return and stays on your Gmail. "Return to
+Target: lamp" is a return. It needs the `calendar_changes` option on; while that's off, it goes on
 your Gmail as before. If Family can't be read or turns it down, it keeps trying, and you get one message
-naming it once it has waited a day, or at once when it's 3 days away or closer. One already on your Gmail
+naming it once it has waited a day, or at once when it's 3 days away or closer (if a write got no answer
+and a read can't tell, it says it can't tell yet whether it's there). One already on your Gmail
 or Family (the same day, a name in common) gets nothing new, and one you've changed on Family is yours:
-*Undo these* leaves it (and waits while `calendar_changes` is off). An email that changes a return date
-gets the usual Apply or Leave it card, on whichever calendar it's on. Return dates already on a calendar
-before this stay where they are.
+*Undo these* leaves it (and waits while `calendar_changes` is off, and its answer says so). An email that
+changes a return date on your Gmail gets the usual Apply or Leave it card. One whose earlier entry is on
+Family is never moved or written again: you get one message naming it, the old date and the new, saying
+Family still shows the old date and you can change it there. Return dates already on a calendar before
+this stay where they are.
 
 **The school's and teachers' dates go on Family with no tap** (the `school_dates` option, on unless you
 turn it off; `mail_dates` and `calendar_changes` have to be on too). You get one message for each email,
