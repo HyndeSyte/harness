@@ -352,3 +352,37 @@ def test_with_gitleaks_a_marked_line_whose_value_changes_or_gains_a_value_fails(
         head = commit({p: line})
         got = bc.check(_gitleaks(), r, head)
         assert got and all("isn't in" in q and f"{head}:{p}:" in q for q in got), got
+
+
+def test_a_marked_value_is_held_to_the_marker_rules_at_its_own_commit(tmp_path):
+    g, commit = repo(tmp_path)
+    for path, line, says in [
+        ("docs/notes.md", marked("value-one"), "isn't in a tests folder"),
+        ("cain/rootfs/opt/cain/tests/x.ts", marked("value-one"), "is under rootfs/, which ships"),
+        ("testsx/a.ts", marked("value-one"), "isn't in a tests folder"),
+        ("tests/a.test.ts", f'const api_key = "value-one";  // {ALLOW}\n', "doesn't say TESTONLY on its line"),
+    ]:
+        # Added with the marker, listed in the inventory, and deleted in the next commit: still fails.
+        a = commit({path: line, bc.INVENTORY: inventory(f"{path}:generic-api-key:{tag(line, 1)}")})
+        g("rm", "--quiet", path)
+        g("commit", "--quiet", "-m", "gone")
+        head = g("rev-parse", "HEAD")
+        assert not (tmp_path / path).exists()
+        fa = finding(a, path, 1)
+        assert bc.judge_head(tmp_path, head, [], [fa]) == [
+            f"a value hidden by the allow marker {says}, at its own commit: {fa['Fingerprint']}"], path
+    assert bc.marker_rule_problems("tests/fixtures/a.json", b"x TESTONLY y") == []
+    assert bc.marker_rule_problems("a/__tests__/b.ts", b"\xff\xfe TESTONLY") == []
+
+
+@pytest.mark.skipif(not _gitleaks(), reason="no gitleaks 8.28.0 here; the secrets job runs the real baseline check")
+def test_with_gitleaks_a_marked_value_outside_a_tests_folder_removed_next_commit_fails(tmp_path):
+    g, commit = repo(tmp_path)
+    commit({"README.md": "nothing\n"})
+    line = marked(bc.made_up())
+    a = commit({"docs/notes.md": line, bc.INVENTORY: inventory(f"docs/notes.md:generic-api-key:{tag(line, 1)}")})
+    g("rm", "--quiet", "docs/notes.md")
+    g("commit", "--quiet", "-m", "gone")
+    head = g("rev-parse", "HEAD")
+    assert bc.check(_gitleaks(), tmp_path, head) == [
+        f"a value hidden by the allow marker isn't in a tests folder, at its own commit: {a}:docs/notes.md:generic-api-key:1"]

@@ -17,7 +17,8 @@ the pinned gitleaks they install. It holds .gitleaksignore (as the scanned head 
    the first matches an entry of .gitleaks-markers by file, rule and line hash at its own commit (a
    reason above each, "[count:N]" when one commit flags it N times), and every entry matches one. A
    marker excuses whatever its line holds, so a marked line whose value changes or gains a second value
-   fails until a person reviews it and updates its entry.
+   fails until a person reviews it and updates its entry. Each such finding is also held, at its own
+   commit, to the marker's rules: a tests folder, never under rootfs/, and TESTONLY on the line.
 5. Before any of that, a self-check on a throwaway repository proves the gitleaks given still flags a
    made-up key under docs/ and in a test file, skips a line marked inline as TESTONLY with gitleaks'
    own allow marker (and flags it when markers are ignored), and reads a baseline whose reason lines
@@ -189,6 +190,24 @@ def parse_inventory(text: str):
     return entries, problems
 
 
+TEST_FOLDERS = {"tests", "fixtures", "__tests__"}
+
+
+def marker_rule_problems(path: str, text: bytes) -> list:
+    """The rules for a line gitleaks' allow marker excuses, as bytes, whatever its encoding: the file is
+    in a tests folder (a whole path segment) and never under rootfs/ (what ships), and the line says
+    TESTONLY. Returns what's wrong, in words that never quote the line."""
+    parts = path.split("/")
+    problems = []
+    if not TEST_FOLDERS & set(parts[:-1]):
+        problems.append("isn't in a tests folder")
+    if "rootfs" in parts:
+        problems.append("is under rootfs/, which ships")
+    if b"TESTONLY" not in text:
+        problems.append("doesn't say TESTONLY on its line")
+    return problems
+
+
 def marker_only(everything: list, found: list) -> list:
     """The findings the scan with the allow markers ignored saw beyond those the plain scan saw: the
     values only a marker hides."""
@@ -207,7 +226,8 @@ def marker_only(everything: list, found: list) -> list:
 def judge_markers(repo, inventory: dict, marked: list) -> list:
     """Each marker-only finding matches an inventory entry by file, rule and the hash of its line(s) at
     its own commit, so a marked line whose value changes, or that gains a value, fails until its entry
-    is updated; an entry no finding matches is stale."""
+    is updated; an entry no finding matches is stale. The marker's rules are checked at that commit
+    too, so a marked value added anywhere and deleted later can't sit in pushed history unseen."""
     problems, used = [], set()
     by_fp = collections.defaultdict(list)
     for f in marked:
@@ -221,6 +241,10 @@ def judge_markers(repo, inventory: dict, marked: list) -> list:
             problems.append(f"a marked value's line can't be read at its commit: {fp}")
             continue
         key = (path, rule, hashes.pop())
+        start, end = spans(fs)[fp][0]
+        text = b"\n".join(blob.split(b"\n")[start - 1:end])
+        for why in marker_rule_problems(path, text):
+            problems.append(f"a value hidden by the allow marker {why}, at its own commit: {fp}")
         if key not in inventory:
             problems.append(f"a value hidden by the allow marker isn't in {INVENTORY} (new, changed, or a second "
                             f"value on a marked line?): {fp} (line hash {key[2]})")
