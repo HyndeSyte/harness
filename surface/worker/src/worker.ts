@@ -1357,7 +1357,7 @@ async function alerts(request: Request, env: Env, deps: Deps): Promise<Response>
   if (ask.on && !key) return json(503, { error: "alerts aren't set up" });
   const r = await askQueue(env, "/alerts", ask);
   if (r?.on === "full") return json(507, { error: DEVICES_FULL });
-  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped, unsent: r?.unsent });
+  return json(200, { v: 1, key, on: r?.on === true, last: r?.last, asked: r?.asked, devices: r?.devices, had: r?.had, failed: r?.failed, stopped: r?.stopped, unsent: r?.unsent });
 }
 
 // The owner's GET (body null) or his small guarded POST (its JSON, undefined when it isn't any) on a route.

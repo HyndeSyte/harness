@@ -10,7 +10,7 @@ import { ANSWERING_OFF, AnsweringContext, AnsweringProvider, useAnswering, type 
 import { awayLine, bandsOf, calendarNotice, clash, dayCount, dayHeading, dayOf, directions, entries, eventAt, eventAway, eventDrive, eventWhen, fiveWeeks, homeRow, isStreet, leaveLine, mark, missing, nameAt, nextOf, plusDays, times, todayAt, weekHeading, weekOf, workLine } from "../src/calendar";
 import { CALENDAR_KEY, CalendarContext, CALENDAR_OFF, fetchParcel, useCalendar, type Calendar } from "../src/calendar-live";
 import { BOARD_KEY, makePersister, makeQueryClient, persistOptions, wireDevice, type BoardState } from "../src/data";
-import type { StoredDevice } from "../src/device";
+import { clearDevice, dropCalendar, keepCalendar, loadCalendar, type StoredDevice } from "../src/device";
 import { makeDays, makeFixture } from "../src/dev/fixture";
 import { toBoard, type Board } from "../src/snapshot";
 import { countCrypto, settle } from "./fixtures/settle";
@@ -1128,7 +1128,7 @@ describe("this device's copy", () => {
   afterEach(() => void (globalThis.fetch = real));
   const create = jest.fn(async () => null);
   beforeEach(() => void create.mockClear());
-  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown) {
+  async function start(first: (seal: Awaited<ReturnType<typeof sealer>>) => Promise<Response | unknown>, listed = true, has = true, inbox = true, kept_: Record<string, string> = {}, held?: () => unknown, before?: Map<string, unknown>) {
     const s = await sealer();
     const board = (on: boolean): Board => ({ ...toBoard(makeFixture(today)), answers: [], devices: on ? [{ id: ID, label: "Phone" }] : [], talk: { ...(inbox ? { inbox: s.inbox } : null), thread: [] } }) as Board;
     setBoard(today, board(listed));
@@ -1153,11 +1153,12 @@ describe("this device's copy", () => {
       clear: () => m.clear(),
     };
     const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
+    const idb = fakeIdb(before);
     const none = async () => null;
     const env: WebEnv = {
       credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} },
       ua: "Chrome", touchPoints: 0, standalone: false, ls,
-      store: { load: async () => (has ? device : null), save: async () => {}, clear: async () => {} },
+      store: { load: async () => (has ? device : null), save: async () => {}, clear: () => clearDevice(idb), keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but) },
     };
     render(<QueryClientProvider client={client}><AnsweringProvider env={env}><Grab />{page(<Days />)}</AnsweringProvider></QueryClientProvider>);
     await flush();
@@ -1173,7 +1174,7 @@ describe("this device's copy", () => {
       await flush();
     };
     const kept = () => JSON.stringify(dehydrate(client, persistOptions.dehydrateOptions));
-    return { s, answer, asked, again, setListed, kept, client, ls, startOver: () => over() };
+    return { s, answer, asked, again, setListed, kept, client, ls, startOver: () => over(), idb, copy: () => loadCalendar(idb) };
   }
   async function sealer() {
     const [pi, box] = [await makeBoxPair(), await makeBoxPair()];
@@ -1382,7 +1383,8 @@ describe("this device's copy", () => {
       const ls = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as Storage;
       const device: StoredDevice = { id: ID, pair: s.box, box: s.box, credential: "Y3JlZC0x", code: "123 456", made: today.toISOString() };
       const none = async () => null;
-      const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {} } };
+      const idb = fakeIdb();
+      const env: WebEnv = { credentials: { create, get: none, preventSilentAccess: async () => {}, store: async () => {} }, ua: "Chrome", touchPoints: 0, standalone: false, ls, store: { load: async () => device, save: async () => {}, clear: async () => {}, keep: (c) => keepCalendar(idb, c), drop: (but) => dropCalendar(idb, but) } };
       const board = { ...toBoard(makeFixture(today)), answers: [], devices: [{ id: ID, label: "Phone" }], talk: { inbox: s.inbox, thread: [] } } as Board;
       // `site`: the hour by the site's clock, when this device's is wrong. `on`: null, where this browser can't hold the keys.
       const open = async (hours: number, answer: unknown, el = <Days />, { site = hours, on = env as WebEnv | null, cache = "private, no-store", then = async (_: QueryClient) => {} } = {}) => {
@@ -1410,9 +1412,22 @@ describe("this device's copy", () => {
         client.unmount();
         return { shown: shows("Zebra walk"), kept: (await disk()).includes("heycain-calendar") };
       };
-      return { from, parcel, open, ls };
+      return { from, parcel, open, ls, inbox: s.inbox, copy: () => loadCalendar(idb) };
     }
     const [OFFLINE, LAPSED, SILENT] = [null, { status: 401 }, { status: 404 }];
+
+    test("the service worker's copy is emptied then too, keeping home's key, and the next update fills it", async () => {
+      const w = await world();
+      await w.open(0, w.parcel);
+      await waitFor(async () => expect((await w.copy())?.parcel).toEqual(w.parcel));
+      await w.open(71, OFFLINE);
+      expect((await w.copy())?.parcel).toEqual(w.parcel);
+      await w.open(73, OFFLINE);
+      await waitFor(async () => expect(await w.copy()).toEqual({ device: ID, inbox: w.inbox, parcel: null }));
+      const next = await w.from(73);
+      await w.open(73, next);
+      await waitFor(async () => expect((await w.copy())?.parcel).toEqual(next));
+    });
 
     test.each([["with no signal", OFFLINE, null], ["with the sign-in run out", LAPSED, "Your sign-in ran out."], ["with home silent", SILENT, null]])("%s: there at 2 days 23 hours, off the screen and out of storage at 3 days 1", async (_, answer, note) => {
       const w = await world();
@@ -1643,6 +1658,66 @@ describe("this device's copy", () => {
     expect([screen.queryByTestId("notice"), /tried again|checked again/.test(document.body.textContent!), x.asked.length]).toEqual([null, false, 0]);
   });
 
+  // What a service worker reads with nobody at the site (src/device.ts): beside this device's keys, in their store.
+  test("the service worker's copy is written once a parcel opens here: sealed, with home's key and this device's id", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    const first = (x.client.getQueryData([...CALENDAR_KEY, ID]) as { parcel: { n: number } }).parcel;
+    await waitFor(async () => expect(await x.copy()).toEqual({ device: ID, inbox: x.s.inbox, parcel: first }));
+    expect(JSON.stringify(await x.copy())).not.toContain("Zebra");
+    // An older one, one that doesn't open and no answer change nothing; a newer takes its place.
+    const other = await sealer();
+    for (const a of [await x.s.seal("Old thing", 4, 30), await other.seal("Not mine", 9), { status: 404 }, { status: 500 }]) {
+      await x.again(a);
+      expect((await x.copy())?.parcel?.n).toBe(first.n);
+    }
+    await x.again(await x.s.seal("Fresh thing", 8, 0));
+    await waitFor(async () => expect((await x.copy())?.parcel?.n).toBe(today.getTime() + 8));
+  });
+
+  test("the service worker's copy never goes back to an older parcel, whoever writes it, and is another device's no longer", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    await waitFor(async () => expect(await x.copy()).not.toBeNull());
+    const got = (await x.copy())!, held = { ...got, parcel: got.parcel! };
+    const older = await x.s.seal("Old thing", 4, 30);
+    await keepCalendar(x.idb, { ...held, parcel: older });
+    await keepCalendar(x.idb, { ...held, parcel: { ...held.parcel } });
+    expect(await x.copy()).toEqual(held);
+    // Not a parcel, or no key of home's: nothing is written.
+    await keepCalendar(x.idb, like({ ...held, parcel: { n: held.parcel.n + 9 } }));
+    await keepCalendar(x.idb, { ...held, inbox: "", parcel: await x.s.seal("Zebra run", 7) });
+    expect(await x.copy()).toEqual(held);
+    // Another device set up in this browser: its own, even an older one, replaces what the last left.
+    await keepCalendar(x.idb, { device: "feedfeedfeedfeed", inbox: held.inbox, parcel: older });
+    expect(await x.copy()).toEqual({ device: "feedfeedfeedfeed", inbox: held.inbox, parcel: older });
+    // Kept for one device only: every other's goes.
+    await dropCalendar(x.idb, "feedfeedfeedfeed");
+    expect(await x.copy()).not.toBeNull();
+    await dropCalendar(x.idb, ID);
+    expect(await x.copy()).toBeNull();
+  });
+
+  test("the service worker's copy is wiped with the app's: told it isn't a device, off his list, and when set-up starts over", async () => {
+    const x = await start((s) => s.seal("Zebra walk", 5));
+    await waitFor(async () => expect(await x.copy()).not.toBeNull());
+    await x.again({ status: 410 });
+    await waitFor(async () => expect(await x.copy()).toBeNull());
+    await x.again(await x.s.seal("Zebra run", 6));
+    await waitFor(async () => expect((await x.copy())?.parcel?.n).toBe(today.getTime() + 6));
+    await x.setListed(false);
+    await waitFor(async () => expect(await x.copy()).toBeNull());
+    await x.setListed(true);
+    await x.again(await x.s.seal("Zebra trot", 7, 0));
+    await waitFor(async () => expect(await x.copy()).not.toBeNull());
+    act(() => x.startOver());
+    await waitFor(async () => expect(await x.copy()).toBeNull());
+    // One an earlier set-up left, for a device this isn't, goes as soon as this one is ready.
+    cleanup();
+    const left = new Map<string, unknown>([["calendar", { device: "feedfeedfeedfeed", inbox: x.s.inbox, parcel: await x.s.seal("Not mine", 3) }]]);
+    const y = await start(async () => ({ status: 404 }), true, true, true, {}, undefined, left);
+    await waitFor(async () => expect(await y.copy()).toBeNull());
+    expect(left.size).toBe(0);
+  });
+
   test("the lowest number taken is this device's alone, and goes when set-up starts over", async () => {
     const x = await start((s) => s.seal("Zebra walk", 5));
     const mine = `cain-calendar-floor:${ID}`;
@@ -1681,3 +1756,47 @@ describe("this device's copy", () => {
     expect([...Array(z.ls.length).keys()].map((k) => z.ls.key(k)).filter((k) => k!.includes("floor"))).toEqual([plain]);
   });
 });
+
+const like = <T,>(v: unknown): T => v as T;
+// A small IndexedDB stand-in, as in talk.test.ts: one store, transactions one at a time in the order they were made.
+function fakeIdb(data = new Map<string, unknown>()): IDBFactory {
+  let chain: Promise<void> = Promise.resolve();
+  const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+  type Req = { result: unknown; onsuccess: null | (() => void) };
+  const db = {
+    objectStoreNames: { contains: () => true },
+    createObjectStore: () => undefined,
+    close: () => undefined,
+    transaction() {
+      const t = { oncomplete: null as null | (() => void), onerror: null, onabort: null, error: null, objectStore: () => store };
+      const queue: (() => void)[] = [];
+      const op = (f: () => unknown): Req => {
+        const q: Req = { result: undefined, onsuccess: null };
+        queue.push(() => {
+          q.result = f();
+          q.onsuccess?.();
+        });
+        return q;
+      };
+      const store = { get: (k: string) => op(() => data.get(k)), put: (v: unknown, k: string) => op(() => void data.set(k, v)), delete: (k: string) => op(() => void data.delete(k)) };
+      const prev = chain;
+      chain = (async () => {
+        await prev;
+        await tick();
+        while (queue.length) {
+          queue.shift()!();
+          await tick();
+        }
+        t.oncomplete?.();
+      })();
+      return t;
+    },
+  };
+  return like<IDBFactory>({
+    open() {
+      const r = { result: db, onupgradeneeded: null, onsuccess: null as null | (() => void), onerror: null };
+      setTimeout(() => r.onsuccess?.(), 0);
+      return r;
+    },
+  });
+}

@@ -1150,7 +1150,7 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 - **It keeps one build's files and nothing else.** `app/scripts/make-sw.mjs` writes their names and SHA-256
   hashes into `dist/sw.js` after the export. The worker fetches exactly those, refusing a redirect, and keeps
   the build only if every hash matches and the page names that build's scripts. So a sign-in page, an error, or
-  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/devices` and every
+  half of a deploy is never kept. Nothing he opens is added to it: `/snapshot`, `/answers`, `/alerts` and every
   other data address go to the network untouched, and so do posts and Access's `/cdn-cgi/` addresses.
 - **The network comes first.** Every opening asks it, so an expired sign-in goes to Access's page and a new
   version shows at once. The kept page answers only when the network fails, or takes over 4 seconds. "Sign in
@@ -1181,7 +1181,8 @@ days old). The page, its code and its fonts come from a service worker, `app/pub
 
 **If the worker goes wrong**, turn it off with a deploy; he does nothing but open the app. Browsers look for a
 new `sw.js` on every opening, past the worker itself. Build as in Deploy, but run `bun scripts/make-sw.mjs
---off`: that worker removes everything kept, then itself, and the next normal deploy turns it on again.
+--off`: that worker removes everything kept, ends this device's alerts, then removes itself, and the next normal
+deploy turns it on again (alerts he had on come back by themselves where the browser still allows them).
 **Never remove `sw.js` to turn it off**, and don't rely on the dashboard's Rollback to a build from before it:
 Pages answers a missing `/sw.js` with the app's page, which browsers refuse as a worker, so the old one stays
 (offline he gets the newer app). `check-dist.mjs` fails a dist whose `sw.js` is missing or doesn't list its
@@ -1191,8 +1192,23 @@ in Edge), so every wait in both has a limit and a change must keep it (`app/scri
 ### Alerts
 
 A new question from Cain sends one alert to each device he turned on: "Cain has a question for you", and nothing
-else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set.
+else. (A reminder comes by the same push: Reminders, below.) The Worker's part (`worker/src/alerts.ts`) does nothing at all until its sending key is set. The switch is the
+last thing on Home (`app/src/components/Alerts.tsx`, `app/src/alerts.ts`).
 
+- **On and off are one tap, per device**, and the line says which this device is. Where alerts can't be on it says
+  why and shows no button: not set up, blocked in the device's settings, a browser without them, or an iPhone
+  or iPad outside the Home Screen app (Apple allows them nowhere else). Alerts the browser or its push service ended
+  are turned back on the next time he opens the site there, at a new push address, and the site says they had stopped.
+  Refused in the device's settings after he turned them on, the Worker lets go of that device the next time the site is
+  opened there, and allowing them again puts them back the same way.
+  Where the browser doesn't allow that, or the sending key is gone, it says they stopped. His own tap is always the last
+  word: a check still running then changes nothing.
+- **A device remembers the address it last gave the Worker** and has it dropped before it gives another. A browser can
+  lose its address by itself while its push service goes on taking pushes for it, so nothing else would ever say it is dead.
+- **When a device's alerts stop** (its push service answers 404 or 410), Home says so at the top the next time he opens
+  it there, and on each other device he opens, once each; the Alerts line goes on saying it on the others until alerts
+  are turned on or off there, for 30 days at most. When they aren't getting through to a device, Home says so on that
+  device until one does.
 - **What sends one**: an upload whose Needs you holds a question posted in Discord after
   the newest one seen before, known by its message's id. So a repeat upload, a new export or new words for the same
   question send none, and nor does a question already waiting when the key was set. Several at once are one
@@ -1202,12 +1218,18 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
 - **From 10 PM to 7 AM, home's time, it waits** (the App's quiet hours, `link/core.ts`), and goes once at 7
   if a question is still open. One sent before 10 PM is held for a phone out of reach only until 10 PM, so nothing goes
   out in the last minute before it: a push is always held for at least 60 seconds. On a trip these stay home's hours.
-- **Told again once, at the next 7 AM**, when the question is still open and he neither opened it from its alert nor saw
-  it on the site. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
-  alert comes again too.
-- **A push carries no payload**, so neither the push service nor a lock screen
-  is told what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
+- **Told again once, at the next 7 AM**, when the question is still open and he hasn't had it on screen on the site,
+  from its alert or otherwise. A push service says only that it took a push, not that the phone showed it, so one he saw only as an
+  alert comes again too. On screen means on Home, Needs you or the alert's own page, within a minute of his opening it,
+  coming back to it, an alert's tap, a touch or a key; a page left open says nothing.
+- **A push carries no payload**: the words are made on the device (`app/src/remind.ts`), so the push service is told
+  nothing of what it is for, and a lock screen not what he was asked. What a push service (Apple, Google, Mozilla or Microsoft) learns is that something was
   sent to that device, when, and the site's address, which the standard asks for as the sender's contact.
+- **A tap** opens `/question`: the question alone. Already answered, it is Home, saying so, but only when a
+  whole view that came since the tap no longer holds it. With none (no signal, a weak one, an old view), it is
+  everything that needs him, and the question is still told again in the morning. A page already open is asked to go there, so
+  nothing typed in it is lost; one that doesn't answer in two seconds is sent there, or a new one opens.
+- **An alert still showing goes** once he has seen, opened or answered on that device everything it was about.
 - **What is stored:** at most 10 push addresses, each with its device's name, and the ids of the questions seen, in the same Durable Object,
   never in a snapshot, an answer or a log. A 404 or 410 from the push service drops that device, and its name is given as
   one whose alerts stopped for 30 days, or until they are turned on or off there; not when that device is on at a newer
@@ -1217,7 +1239,7 @@ else. The Worker's part (`worker/src/alerts.ts`) does nothing at all until its s
   Each device is crossed off as its push is taken, so a send that is cut off is finished for the
   others, not started again.
 - **An address works only with the key it was made for.** With another key in place the ones before it count for nothing
-  and are sent nothing.
+  and are sent nothing; each device turns itself back on the next time he opens the site there.
 
 To stop all alerts: `"$W" secret delete PUSH_KEY`. Cain's next upload then deletes every push address and what was
 kept about the questions, and keeps only how many devices were on. `worker/push-key.ts` can only make a new key, never bring one back.
@@ -1226,6 +1248,38 @@ kept about the questions, and keeps only how many devices were on. `worker/push-
 site shows a view newer than that, and only then roll anything back. The older Worker knows nothing of the addresses and
 would leave them stored. Never go back past the version that brought the key with the key still set: assume that
 loses the key.
+
+**Going back on the site:** delete the key first, then deploy the off switch (`make-sw.mjs --off`, above). **Never put back
+a build from before alerts while the key is set.** Its service worker shows nothing for a push that still comes, and a
+browser ends the alerts of a site that does that a few times.
+
+### Reminders: the phone's part
+
+A push carries nothing, so the phone works out what it is for and words it, with no page open: `app/src/remind.ts`, which
+`scripts/make-sw.mjs` builds into `dist/sw.js` (`check-dist.mjs` fails one without it).
+
+- **Every push shows something**, or the iPhone ends the site's alerts. The worker takes one push at a time, gives the work
+  6 seconds, and when that fails, is late, finds nothing or its words can't be shown, says "Something on your calendar is
+  coming up. Open to see."
+- **Where the words come from.** This device's own sealed calendar, fetched at the push (2 seconds). When that fails, the
+  copy the calendar page keeps, if home made it in the last 20 minutes: in an older one the event may have moved, so the
+  words are the vague ones. An event is named only when those days have it due at this minute, by the rule home counts by
+  (`shared/due.ts`): "Dentist, 2:30 PM", "Leave at 2:05 PM." and the place; then "Leave now."; then that it started.
+  They show on a locked phone unless its own settings hide them.
+- **A question's or a reminder's?** GET `/alerts` gives `asked`, how many question alerts were sent (tries again apart).
+  Higher than at the last push: a question's, whose words show beside any reminder that is due. When nothing tells, the
+  vague words show while reminders are on: a look for nothing costs less than a missed appointment.
+- **Once with sound.** A push for one this phone showed already puts it in its place with no sound, in the words of now,
+  never the old ones. An event moved, in its start or its alert, is told again.
+- **The kept copy keeps the page's rules**: over three days old it is emptied, unopened; a device the site no longer counts
+  loses it; one wiped while the worker fetched stays wiped; an older parcel never replaces a newer.
+- **The word back.** What really showed is said to POST `/alerts/shown` as its pairs. Taken or refused as wrong (400): said
+  no more. 409: six times at most. No answer or no sign-in: again at each push and each visit, until 8 minutes past the
+  event's start.
+- **What the worker remembers** (`reminded`, beside the device's keys, for that device alone): which reminders it showed, by
+  the event's id and minutes, the words it still owes, `asked`, and whether reminders are on. No title and no place.
+- **A tap** opens the event's sheet over whatever page is open. With a sheet up already, which may hold typed words, the
+  calendar opens behind it.
 
 ### Reminders: the Worker's part
 
@@ -1282,8 +1336,11 @@ clock, whether it keeps lists, and the pairs that fired and are still of use. Th
 POST `/alerts/shown` on the app hostname, the owner, with the reset's checks (exact `Origin`, `X-Surface-Reset:
 alerts/shown`): `{"url","pairs":[[at,start],...]}`, a device's word that it showed these pairs, at most 40, as its own
 copy of his calendar has them. `url` is its own push address, as for POST `/alerts`. 400: wrong, or alerts aren't on
-there. 409: one of them hasn't gone yet; the others are noted, and the device says it all again later. Only a phone's word
-counts, by the name the site has for the address (one ending in "on iPhone").
+there, or a pair more than a day ahead. Only a phone's word counts, by the name the site has for the address (one ending in
+"on iPhone"). One said before its pair has gone, or of a pair no list here has, is kept as said, by that exact pair, until the
+time a row for it would end: a phone goes by its own copy, and the list may be on the way, reminders off or dry here, or the
+alarm late. When the pair does go, or its event begins with no alarm, it is confirmed at once. At most 80 are kept. 409: one
+that hasn't gone found no room; the others are noted, and the device says it all again later, a bounded number of times.
 GET `/alerts/shown` on the ingest hostname, for the link: `{"v":1,"now","open":[{"at","end","from"}],"ended"}`, `now` in
 milliseconds, as in the answer to a list, the rest in minutes. `open` is each pair that no phone has confirmed: its
 minute, its last, and when its push went (its own minute, while the alarm is late for a kept one).
@@ -1295,7 +1352,7 @@ events with the same minute and the same start are one pair, so one reminder.
 
 ### Areas
 
-Home ends with **Your life**, after Needs you, Next and In motion, so their places don't move: one
+Home's tiles are **Your life**, after Needs you, Next and In motion, so their places don't move: one
 tile per area named in the snapshot, sorted by name, then **Everything else** last. At most nine area
 tiles: with more, the areas holding a Needs you item come first, then the most items (ties by name),
 and the rest are in Everything else. Everything else also holds the area `other` and a **No area** group for any item
@@ -1813,7 +1870,7 @@ nothing of it. It answers `{"v":1,"state":"off"}`, `{"v":1,"state":"unknown"}` o
 send that failed>,"stopped":{<a device's name>:<when>}}`, a
 status of 0 being no answer. POST `/alerts` `{"url":<push address>,"on":true|false,"name":<the device's>}` turns a device on
 or off, and with no `on` says whether that address is on; `failed` is then its own. `{"opened":true}` says he opened the
-last alert, and `{"opened":[<ids>]}` that he saw those questions on the site. It has the reset's checks (exact `Origin`,
+last alert (the site doesn't send it), and `{"opened":[<ids>]}` that he had those questions on screen on the site. It has the reset's checks (exact `Origin`,
 `X-Surface-Reset: alerts`), takes JSON up to 2 KB and only the four push services' own addresses. 503 with no
 key, 507 with 10 devices already on.
 
@@ -2125,7 +2182,7 @@ repository or GitHub.
 - `OUTAGES_READ_KEY` (optional): the outside watching service's **read-only** API key, for GET `/outages`
   (Outages, above). Without it the answer is `off`.
 - `PUSH_KEY` (optional): the key alerts are signed with, made and piped in by `worker/push-key.ts` (Alerts,
-  above). Without it nothing is noted or sent, and `/alerts` says alerts aren't set up.
+  above). Without it nothing is noted or sent, and the site says alerts aren't set up.
 - `REMIND_HOLD` (variable, in `wrangler.toml`, blank): `on` keeps the whole list of reminder minutes at Cloudflare
   (Reminders: the Worker's part, above). Anything else keeps no list.
 - `APP_ORIGIN` (variable, in the deploy file): `https://<app hostname>`: the hostname the owner's routes
