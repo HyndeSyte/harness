@@ -234,7 +234,10 @@ else
   esac
 fi
 case "$mode" in
-  own) if ! "$OPT/c1/lock.sh" managed || ! "$OPT/c1/lock.sh" data || ! "$OPT/c1/lock.sh" verify; then
+  own) if ! "$OPT/c1/lock.sh" settings-hash; then
+         mode=none; held=""; stop_kind=settings; stop_cause="his managed settings aren't the ones his image was built with"
+         stopped_why="$stop_cause"
+       elif ! "$OPT/c1/lock.sh" managed || ! "$OPT/c1/lock.sh" data || ! "$OPT/c1/lock.sh" verify; then
          mode=none; held=""; stop_kind=setup; stopped_why="his rules, file modes or what he can read didn't check out"
        fi ;;
   old) # The old root session may run only once this container is on record as one it ran in:
