@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import reminders
 from .scrub import scrub
 
 SUPPORTED_RRULE = frozenset({"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY",
@@ -555,6 +556,8 @@ def window(text: str, *, start: datetime, end: datetime, tz: str,
     overrides: dict[str, dict[str, Event]] = {}
     loose: list[Event] = []
     for ev in events:
+        if reminders.its_own(ev.uid):
+            continue                        # the reminder script's entry on his Gmail calendar: no event of his
         if ev.first("RECURRENCE-ID") is not None:
             try:
                 rid = parse_when(ev.first("RECURRENCE-ID"), default)
