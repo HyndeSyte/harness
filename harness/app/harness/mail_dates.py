@@ -395,6 +395,7 @@ class Message:
     proven: str = ""                      # school_dates.proof
     lines: str = ""                       # all its text, on its lines
     own: str = ""                         # what may be sent of its text (mail_gate.own)
+    whole: str = ""                       # `own` before the cut for length: what _days checks for private words and names
     cut: bool = False                     # more to it than `own` shows, so its dates ask
     rest: str = ""                        # what was cut off
     unread: list[date] | None = None      # the days to come it gives, if the rest was read (_days)
@@ -745,9 +746,8 @@ class Mailbox:
             raise OSError("fetch")
         raw = next((x[1] for x in data if isinstance(x, tuple)), b"")
         m.lines = text_of(raw, own=True)
-        if len(raw) >= MAX_BYTES:              # its last word may be cut in two: "Nov 1", of "Nov 16"
-            m.lines = "".join(m.lines.rsplit(None, 1)[:-1])
         m.own, says, m.rest = mail_gate.own(m.lines, m.subject)
+        m.whole = m.own
         m.cut = len(raw) >= MAX_BYTES or says or len(m.own) > MAX_TEXT or mail_gate.apart(email.message_from_bytes(raw))
         end = _end(m.own)
         m.proven, m.own, m.rest = school_dates.proof(raw), m.own[:end], f"{m.rest}\n{m.own[end:]}"
@@ -1214,8 +1214,8 @@ class MailDates:
                             break                      # this one again next read
                         r.passed.append(m.subject[:60])
                     if why:
-                        r.unread += (_unread(why, m, {*days, *(m.unread or ())}),)
-                    elif m.unread is not None:
+                        r.unread += (_unread(why, m, days),)
+                    if m.unread or m.unread is not None and not why:       # one that stays is named above: only days to add
                         r.unread += (_unread("rest", m, m.unread),)
                     r.found += [(m.message_id, m, f) for f in found]
                 r.last_uid = m.uid
@@ -1256,12 +1256,13 @@ class MailDates:
         """Whether this email gives a day to come; why it stays here all the same, or with none, when he should know
         (school_dates._WHY); and the days code can tell. Days in words count from the day it was sent, by his clock."""
         m.sent, title = m.sent.astimezone(ZoneInfo(self.tz)), mail_gate.title(m.subject)
-        school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, m.own)
+        whole = m.whole or m.own               # what is sent ends sooner (_end), and nothing past that goes unchecked
+        school = self.school.lists(m) or mail_gate.about_school(m.sender, m.subject, whole)
         days, given = mail_gate.ahead(f"{title}\n{m.own}", m.sent, today)
         if given:                              # and stays all the same: mail_gate.py
-            words, children = f"{m.subject}\n{m.own}", self.school.children()
+            words, children = f"{m.subject}\n{whole}", self.school.children()
             why = "private" if (school or not children) and mail_gate.private(words) else "named" if mail_gate.names(words, children) else ""
-            more = [d for d in mail_gate.ahead(m.rest, m.sent, today)[0] if school or d not in days]
+            more = mail_gate.ahead(m.rest, m.sent, today)[0]
             m.unread = more if more or mail_gate.maybe(m.rest, m.sent, today) else None
             return True, why or school and ("unset" if not children else "" if mail_gate.many(m.own) else "one") or "", days
         if school and mail_gate.undated(title, m.own, m.sent):
