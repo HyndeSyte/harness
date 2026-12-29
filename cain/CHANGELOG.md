@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.35.42
+## 0.35.43
 
 - When Cain is at his usage limit or his monthly spend limit, the App no longer types your taps or his check-ins into that screen, where they never reached him (Nov 27, 6:20 to 9:04 AM).
 - It types only when his whole screen shows his ready prompt with no limit anywhere on it, and has stopped redrawing. A screen it doesn't recognise gets nothing.
@@ -8,6 +8,13 @@
 - You get one line from his bot saying he's at his usage limit, and when it resets if his screen says, and one more if it lasts past 4 hours.
 - Once it resets, or at most 2 hours on, the App types him one tiny check of its own. Only his answer to that check, in that same session, lets the rest in. A check with no answer within 10 minutes is tried again.
 - A screen the App doesn't recognise, if it lasts 5 minutes while something waits for him, gets you one line saying so.
+
+## 0.35.42
+
+- **Reminders on your phone can be turned on**: `site_reminders` now offers `on`, beside `off` and `dry`. It ships `off`, and nothing goes to your phone until you choose it. It also needs your site's next update: a site that can't keep your reminders refuses `on`, and you are told.
+- **You are told more surely when reminders on your phone can't be relied on**: when the App or Home Assistant stops at the wrong moment, and when an event is gone by the time your site's silence is noticed. An App that was off for an hour, or put back from a backup, raises no such alert by itself.
+- **No false alarm to Cain while your site has no part for reminders yet.** If the App's folder is lost, your site is still told off, or Cain hears that it couldn't be.
+- **An event you just moved keeps its reminder**: until its minutes are read again, up to 15 minutes later, it goes by the ones it had.
 
 ## 0.35.41
 
