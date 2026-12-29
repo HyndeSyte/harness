@@ -151,12 +151,29 @@ def read_report(path: Path, code: int) -> list:
     return report
 
 
+SELFCHECK_TRIES = 4
+
+
 def made_up() -> str:
-    # Random letters and digits, made here at run time, so no file holds a value the scan flags.
-    return "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(28))
+    # Random letters and digits, made here at run time, so no file holds a value the scan flags. Every
+    # fourth character is a digit, so the value always holds several digits spread among its letters
+    # (the generic rule's entropy and shape both want that; a run of letters alone may go unflagged).
+    return "".join(secrets.choice(string.digits if i % 4 == 3 else string.ascii_letters) for i in range(28))
 
 
-def selfcheck(gitleaks: str) -> list:
+def selfcheck(gitleaks: str, tries: int = SELFCHECK_TRIES) -> list:
+    """A made-up value that goes unflagged is tried again with fresh ones, up to `tries` times, before
+    the self-check fails; anything else wrong fails at once."""
+    problems = []
+    for _ in range(tries):
+        problems, unflagged = selfcheck_once(gitleaks)
+        if not unflagged:
+            return problems
+    return problems
+
+
+def selfcheck_once(gitleaks: str):
+    """Returns (problems, whether the only problem was a made-up value gitleaks didn't flag)."""
     with tempfile.TemporaryDirectory() as tmp:
         def g(*a):
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a],
@@ -175,11 +192,11 @@ def selfcheck(gitleaks: str) -> list:
         head = git(tmp, "rev-parse", "HEAD")
         found = scan(gitleaks, tmp, f"--full-history {head}")
         files_found = {fp.split(":")[1] for fp in found}
+        want = {"docs/notes.md", "tests/plain.test.ts"}
+        if files_found != want:
+            return ([f"self-check: gitleaks flagged {sorted(files_found)}, expected the key under docs/ "
+                     "and the unmarked test key, not the marked one"], files_found < want)
         problems = []
-        if files_found != {"docs/notes.md", "tests/plain.test.ts"}:
-            problems.append(f"self-check: gitleaks flagged {sorted(files_found)}, expected the key under docs/ "
-                            "and the unmarked test key, not the marked one")
-            return problems
         fp = next(f for f in found if ":tests/plain.test.ts:" in f)
         tag = line_hash(Path(tmp, "tests/plain.test.ts").read_bytes(), 1)
         ignore = f"# A made-up key for this self-check, the baseline's form [line:{tag}]\n{fp}\n"
@@ -188,7 +205,7 @@ def selfcheck(gitleaks: str) -> list:
         left = {f.split(":")[1] for f in scan(gitleaks, tmp, f"--full-history {head}", ignore=ignore)}
         if left != {"docs/notes.md"}:
             problems.append(f"self-check: with a baseline in this form gitleaks still flagged {sorted(left)}")
-        return problems
+        return problems, False
 
 
 def check(gitleaks: str, repo, head: str) -> list:

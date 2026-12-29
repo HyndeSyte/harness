@@ -222,3 +222,33 @@ def test_the_scan_report_is_required_and_agrees_with_the_exit_status(tmp_path):
     ]:
         with pytest.raises(bc.CantCheck, match=re.escape(says)):
             bc.scan(_fake_gitleaks(tmp_path, code, report), tmp_path / "r", "HEAD")
+
+
+def test_the_self_checks_made_up_value_holds_spread_digits_and_is_retried(monkeypatch):
+    for _ in range(200):
+        v = bc.made_up()
+        assert len(v) == 28 and v.isalnum() and v.isascii()
+        digits = [i for i, c in enumerate(v) if c.isdigit()]
+        assert len(digits) >= 6, v
+        # Spread among the letters: no run of more than three letters, and digits never side by side.
+        assert max(b - a for a, b in zip([-1] + digits, digits + [len(v)])) <= 4
+        assert all(b - a > 1 for a, b in zip(digits, digits[1:]))
+    calls = []
+
+    def once(results):
+        def f(_gitleaks):
+            calls.append(1)
+            return results[min(len(calls), len(results)) - 1]
+        return f
+    unflagged = (["self-check: gitleaks flagged []"], True)
+    # Unflagged twice, then flagged: passes on the third try.
+    monkeypatch.setattr(bc, "selfcheck_once", once([unflagged, unflagged, ([], False)]))
+    assert bc.selfcheck("gl") == [] and len(calls) == 3
+    # Never flagged: fails after the set number of tries, with the problem.
+    calls.clear()
+    monkeypatch.setattr(bc, "selfcheck_once", once([unflagged]))
+    assert bc.selfcheck("gl") == unflagged[0] and len(calls) == bc.SELFCHECK_TRIES
+    # Any other problem (the marked value flagged, say) fails at once.
+    calls.clear()
+    monkeypatch.setattr(bc, "selfcheck_once", once([(["self-check: flagged the marked one"], False)]))
+    assert bc.selfcheck("gl") == ["self-check: flagged the marked one"] and len(calls) == 1
