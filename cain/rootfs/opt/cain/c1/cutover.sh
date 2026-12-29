@@ -76,7 +76,7 @@ abort() {
   kp abort-1
   if [ -d "$D/.claude" ] && [ "$(stat -c %u "$D/.claude")" = 0 ] && [ -d "$D/work" ] && [ "$(stat -c %u "$D/work")" = 0 ] \
      && ! there "$D/gate" && ! there "$C/state" && ! there "$D/cain"; then
-    "${T[@]}" journal-add "$FAILED" "$(now) $*" 2>/dev/null
+    "${T[@]}" fail-add "$FAILED" "$*" 2>/dev/null
     rm -f "$J" && sync "$C"
     kp abort-2
     # After a process of uid 1000 ran here, nothing of Cain's runs in this container: the

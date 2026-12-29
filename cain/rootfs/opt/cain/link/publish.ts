@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { answerText, sentIds } from "../gate/plugin";
 import { CAIN_UID, openOwnedFd } from "../owned";
 import { KEEP_MS, writeSynced } from "./auth";
+import { type Clock, markerText, readMarker, ranSince, stamp, systemClock } from "./clock";
 import { cardsView, emptyState, type ReplayReport, type Sent, type State } from "./core";
 import { writePinned } from "../pinned";
 
@@ -40,14 +41,20 @@ export const CARDS_DELAY_MS = 500;
 // counts as a loss now. lost() says so, across
 // restarts, for as long as the link remembers a signed request (KEEP_MS): the link tells Cain, and
 // a card's request id isn't trusted to find its card meanwhile. A save tells onSave (the cards
-// writer) and writes nothing else.
+// writer) and writes nothing else. How long it's remembered is counted in run time (clock.ts), with
+// the marker's stamp, so a clock that steps either way never ends it early (own-user review, point 1).
 export function stateFile(path: string, onSave: () => void = () => {},
-                          write: (path: string, body: string) => void = writeSynced, now = () => Date.now()) {
-  let gen = 0, whole = false, lostAt = 0, foundNow = false;
+                          write: (path: string, body: string) => void = writeSynced, now = () => Date.now(),
+                          clock: Clock = systemClock) {
+  let gen = 0, whole = false, lostAt = 0, foundNow = false, lostRun = stamp(clock);
   try {
-    const t = Number(readFileSync(`${path}.lost`, "utf8").trim());
-    if (Number.isSafeInteger(t) && t > 0) lostAt = t;
-    else { lostAt = now(); try { write(`${path}.lost`, String(lostAt)); } catch { /* lost in memory still */ } }
+    const text = readFileSync(`${path}.lost`, "utf8"), m = readMarker(text, clock);
+    if (m) {
+      lostAt = m.wall; lostRun = m.run;
+      // An old marker (the wall time alone) gets its stamp once, so its window doesn't start again at every start.
+      if (text.trim() !== markerText(lostAt, lostRun)) { try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* again next start */ } }
+    }
+    else { lostAt = now(); try { write(`${path}.lost`, markerText(lostAt, lostRun)); } catch { /* lost in memory still */ } }
   } catch (e: any) { if (e?.code !== "ENOENT") lostAt = now(); }
   const one = (p: string): State | "absent" | "bad" => {
     let text: string;
@@ -71,9 +78,9 @@ export function stateFile(path: string, onSave: () => void = () => {},
         return best;
       }
       if (a === "absent" && b === "absent") return emptyState();
-      const t = Math.max(now(), lostAt + 1);
-      write(`${path}.lost`, String(t));
-      lostAt = t;
+      const t = Math.max(now(), lostAt + 1), run = stamp(clock);
+      write(`${path}.lost`, markerText(t, run));
+      lostAt = t; lostRun = run;
       foundNow = true;
       for (const p of [path, `${path}.2`]) { try { renameSync(p, `${p}.damaged-${lostAt}`); } catch { /* absent */ } }
       return emptyState();
@@ -90,7 +97,7 @@ export function stateFile(path: string, onSave: () => void = () => {},
     // Found damaged by this process (so the link tells Cain once, not at every restart).
     lostNow(): boolean { return foundNow; },
     lost(): number {
-      if (lostAt && now() - lostAt > KEEP_MS) { lostAt = 0; try { rmSync(`${path}.lost`, { force: true }); } catch { /* gone */ } }
+      if (lostAt && ranSince(lostRun, clock) > KEEP_MS) { lostAt = 0; try { rmSync(`${path}.lost`, { force: true }); } catch { /* gone */ } }
       return lostAt;
     },
   };

@@ -21,6 +21,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { carry, type Clock, markerText, readMarker, ranSince, type Stamp, stamp, systemClock } from "./clock";
 
 export const SIG_HEADER = "x-harness-sig";
 export const SIG_CONTEXT = "harness-link-sign-v2";
@@ -106,7 +107,9 @@ export function checkRequest(header: string | null, key: string, method: string,
   return sameKey(m[3], mac(key, ["request", method.toUpperCase(), target, m[1], t, body])) ? m[1] : null;
 }
 
-export interface Stored { at: number; state: "received" | "done"; status?: number; body?: string }
+// at: the wall time, for the record only. run: when, in run time (clock.ts), which alone decides its
+// age, so a clock that steps either way never drops one early (own-user review, point 1).
+export interface Stored { at: number; state: "received" | "done"; status?: number; body?: string; run?: Stamp }
 
 const validStored = (s: any): s is Stored => s && typeof s === "object" && Number.isFinite(s.at)
   && (s.state === "received" || (s.state === "done" && Number.isInteger(s.status) && typeof s.body === "string"));
@@ -128,7 +131,10 @@ export class RequestLog {
   damagedNow = false;
   // Which copy it was loaded from, when the other was damaged or behind ("" when both agreed).
   recoveredFrom = "";
-  constructor(private path: string | null, now = Date.now(), private write: (path: string, body: string) => void = writeSynced) {
+  // Run time, so a stepped clock moves no expiry (clock.ts).
+  private damagedRun: Stamp | null = null;
+  constructor(private path: string | null, now = Date.now(), private write: (path: string, body: string) => void = writeSynced,
+              private clock: Clock = systemClock) {
     if (!path) return;
     const load = (p: string): Loaded | "absent" | "bad" => {
       let text: string;
@@ -138,7 +144,11 @@ export class RequestLog {
         if (!o || typeof o !== "object" || Array.isArray(o) || !Number.isSafeInteger(o.gen) || o.gen < 1) return "bad";
         if (!o.ops || typeof o.ops !== "object" || Array.isArray(o.ops)) return "bad";
         const m = new Map<string, Stored>();
-        for (const [id, st] of Object.entries(o.ops)) { if (!/^[0-9a-f]{32}$/.test(id) || !validStored(st)) return "bad"; m.set(id, st as Stored); }
+        const saved = o.clock && typeof o.clock.boot === "string" && Number.isFinite(o.clock.mono) ? o.clock : undefined;
+        for (const [id, st] of Object.entries(o.ops)) {
+          if (!/^[0-9a-f]{32}$/.test(id) || !validStored(st)) return "bad";
+          m.set(id, { ...(st as Stored), run: carry((st as Stored).run, this.clock, saved) });
+        }
         return { gen: o.gen, ops: m };
       } catch { return "bad"; }
     };
@@ -157,32 +167,35 @@ export class RequestLog {
     if (first === "absent" && second === "absent") return;
     // Damaged: remembered as such (a marker beside it), so a restart doesn't forget it either.
     const marker = `${path}.damaged`;
-    let since = now;
-    try { const t = Number(readFileSync(marker, "utf8")); if (Number.isFinite(t) && t > 0) since = t; } catch { /* first time */ }
+    let since = now, run = stamp(this.clock);
+    try { const m = readMarker(readFileSync(marker, "utf8"), this.clock); if (m) { since = m.wall; run = m.run; } } catch { /* first time */ }
     this.damagedSince = since;
+    this.damagedRun = run;
     this.damagedNow = since === now;
-    try { writeSynced(marker, String(since)); } catch { /* still damaged in memory */ }
+    try { writeSynced(marker, markerText(since, run)); } catch { /* still damaged in memory */ }
   }
   // Damaged and not yet past KEEP_MS: every entry the lost log held may still matter. Past it, a
   // fresh log is written before the damage is forgotten, so a restart can't take the old damage
   // for new; until that write goes through, it stays damaged.
-  damaged(now = Date.now()): boolean {
+  damaged(): boolean {
     if (!this.damagedSince) return false;
-    if (now - this.damagedSince <= KEEP_MS) return true;
+    if (ranSince(this.damagedRun ?? stamp(this.clock), this.clock) <= KEEP_MS) return true;
     try { this.map.clear(); this.save(); } catch { return true; }
-    this.damagedSince = 0;
+    this.damagedSince = 0; this.damagedRun = null;
     try { rmSync(`${this.path}.damaged`, { force: true }); } catch { /* gone */ }
     return false;
   }
-  get(id: string, now = Date.now()): Stored | null {
+  private young = (s: Stored) => !s.run || ranSince(s.run, this.clock) <= KEEP_MS;
+  get(id: string): Stored | null {
     const s = this.map.get(id);
-    return s && now - s.at <= KEEP_MS ? s : null;
+    return s && this.young(s) ? s : null;
   }
   // A change that couldn't be saved durably is undone (C1 re-check N1): in memory, and on disk
   // as far as the disk takes it (the files written again without it), so a "received" that
   // never got recorded can't later pass for an operation that may have started.
   put(id: string, s: Stored): void {
-    for (const [k, v] of this.map) if (s.at - v.at > KEEP_MS) this.map.delete(k);
+    s = { ...s, run: s.run ?? stamp(this.clock) };
+    for (const [k, v] of this.map) if (!this.young(v)) this.map.delete(k);
     const before = this.map.get(id);
     this.map.set(id, s);
     try { this.save(); }
@@ -195,7 +208,7 @@ export class RequestLog {
   private save(): void {
     if (!this.path) return;
     this.gen += 1;
-    const body = JSON.stringify({ gen: this.gen, ops: Object.fromEntries(this.map) });
+    const body = JSON.stringify({ gen: this.gen, clock: { boot: this.clock.boot(), mono: this.clock.mono() }, ops: Object.fromEntries(this.map) });
     this.write(`${this.path}.2`, body);
     this.write(this.path, body);
   }
@@ -226,16 +239,16 @@ export class SignedOps {
               private rerun: (path: string) => boolean = (p) => RERUN_SAFE.has(p),
               private stale: (path: string, stored: Stored) => boolean = () => false) {}
   async run(id: string, path: string, act: () => Promise<Answer>): Promise<Answer> {
-    const done = this.log.get(id, this.now());
+    const done = this.log.get(id);
     if (done?.state === "done" && this.stale(path, done)) {
       const a = { status: 409, body: JSON.stringify({ status: "unknown", said: "what this operation made was lost with the link's damaged record, so whether it still stands isn't known" }) };
-      try { this.log.put(id, { at: done.at, state: "done", status: a.status, body: a.body }); } catch { /* the same answer next time */ }
+      try { this.log.put(id, { at: done.at, run: done.run, state: "done", status: a.status, body: a.body }); } catch { /* the same answer next time */ }
       return a;
     }
     if (done?.state === "done") return { status: done.status ?? 200, body: done.body ?? "{}" };
     const joined = this.inflight.get(id);
     if (joined) return joined;
-    if (this.log.damaged(this.now()))
+    if (this.log.damaged())
       return { status: 503, body: JSON.stringify({ status: "history damaged", said: "the link's record of what it has done is damaged, so it takes no new operation for now" }) };
     const p = (async (): Promise<Answer> => {
       if (done?.state === "received" && !this.rerun(path)) {

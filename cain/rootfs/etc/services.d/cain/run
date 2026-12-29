@@ -116,7 +116,7 @@ tell_failed_switch() {
   [ ! -f /data/c1/failed ] || now="$(wc -l < /data/c1/failed 2>/dev/null | tr -cd '0-9')"; [ -n "$now" ] || now=0
   told="$(head -c 20 /data/c1/failed-told 2>/dev/null | tr -cd '0-9' || true)"
   [ "$now" -gt "${told:-0}" ] || return 0
-  why="$(tail -n 1 /data/c1/failed 2>/dev/null | cut -d' ' -f2- | tr -d '\r\n' | cut -c1-200 || true)"
+  why="$(tail -n 1 /data/c1/failed 2>/dev/null | cut -d' ' -f2- | sed 's/^run=[^ ]* //' | tr -d '\r\n' | cut -c1-200 || true)"
   if [ "$mode" = old ]; then
     if bun "$OPT/c1/tools.ts" may-retry /data/c1/failed; then kind=switch-failed; else kind=switch-waits; fi
     "$OPT/notice.sh" tell "$kind" "$why" || return 1
@@ -204,7 +204,7 @@ else
             2) mode=none; switch_stopped=1; stop_kind=switch-stopped; stopped_why="the switch to his own user stopped part way"; break ;;
             3) mode=old; break ;;
             4) mode=none; restart_first=1; stop_kind=switch-restart; stopped_why="a validation ran as his user in this container, so it waits for a new one"
-               stop_cause="$(tail -n 1 /data/c1/failed 2>/dev/null | cut -d' ' -f2- | tr -d '\r\n' | cut -c1-200 || true)"; break ;;
+               stop_cause="$(tail -n 1 /data/c1/failed 2>/dev/null | cut -d' ' -f2- | sed 's/^run=[^ ]* //' | tr -d '\r\n' | cut -c1-200 || true)"; break ;;
             1) ;;
             # Any other end (it couldn't run, or was killed: C1 fourth outside round). Begun and
             # not undone, the state isn't fresh, and that stops him (below). Still fresh, nothing
@@ -214,7 +214,7 @@ else
                  # Its record is what tells Dane: a try that can't be put on record stops him
                  # instead, with its own alarm (C1 fifth outside round).
                  if [ -f /data/c1/failed ] || [ ! -e /data/c1/failed ]; then
-                   { printf '%s the switch ended with %s before it began\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> /data/c1/failed; } 2>/dev/null \
+                   bun "$OPT/c1/tools.ts" fail-add /data/c1/failed "the switch ended with $rc before it began" 2>/dev/null \
                      && { bashio::log.warning "The switch ended with $rc before it began: Cain runs the old way for now"; break; }
                  fi
                  mode=none; switch_stopped=1; stop_kind=switch-blocked; stop_cause="the switch ended with $rc before it began"
