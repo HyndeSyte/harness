@@ -16,22 +16,23 @@ const mockBoard = toBoard(makeFixture(mockNow));
 jest.mock("../src/data", () => ({ ...jest.requireActual("../src/data"), useBoard: () => ({ board: mockBoard, now: mockNow, condition: "ready", reason: null, refreshing: false, refresh: async () => {} }), useNow: () => mockNow }));
 const mockLife = makeLife(mockNow);
 jest.mock("../src/life-now", () => ({ useThings: () => ({ live: { state: "open", body: mockLife, reason: null, offline: false, busy: false, refresh: async () => {} }, things: mockLife.things }) }));
-let mockDoor: Pick<Answering, "phase" | "prove"> = { phase: "ready", prove: null };
+let mockDoor: Partial<Answering> = { phase: "ready", prove: null };
 jest.mock("../src/answering", () => ({ ...jest.requireActual("../src/answering"), useAnswering: () => ({ ...jest.requireActual("../src/answering").ANSWERING_OFF, ...mockDoor }) }));
 
 import Area from "../src/app/area/[id]";
 import Decide from "../src/app/decide/[k]";
 import { LockWatch } from "../src/components/Lock";
 import { ThingSheet } from "../src/components/Thing";
-import { SheetProvider } from "../src/sheet";
+import { SheetProvider, useSheet } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
 const mine = lanes(mockLife.things, mockLife.duties, "2027-01-05").find((l) => l.a === "health")!;
 const one = mockLife.things.find((x) => x.t === "Book a check-up")!;
 const PAGES: Record<string, () => React.JSX.Element> = { decide: () => <Decide />, area: () => <Area />, sheet: () => <ThingSheet k={one.k} /> };
+let again: (() => void) | null = null;
 const show = (page: string) => {
   [mockK, mockPath] = [one.k, `/${page}/${page === "decide" ? one.k : "health"}`];
-  render(
+  const tree = () => (
     <SafeAreaProvider>
       <ToastProvider>
         <SheetProvider>
@@ -39,8 +40,10 @@ const show = (page: string) => {
           {PAGES[page]()}
         </SheetProvider>
       </ToastProvider>
-    </SafeAreaProvider>,
+    </SafeAreaProvider>
   );
+  const { rerender } = render(tree());
+  again = () => rerender(tree());
 };
 const press = () => act(async () => void fireEvent.click(screen.getByTestId("unlock")));
 const locked = () => screen.queryByText("This is locked") !== null;
@@ -133,6 +136,64 @@ test("with no passkey here it says so and has no button", () => {
     cleanup();
   }
 });
+describe("an older item's sheet", () => {
+  const item = { ...mockBoard.items[0], id: "check-up", area: "health" as const, title: "Sample check-up" };
+  const board = { ...mockBoard, items: [...mockBoard.items, item] };
+  function Opens() {
+    const { openItem } = useSheet();
+    return <button data-testid="opens" onClick={() => openItem(item, board)} />;
+  }
+  test("neither it nor the message about it shows once the lock shuts, and what he typed is still there after", async () => {
+    mockBoard.items.push(item);
+    render(
+      <SafeAreaProvider>
+        <ToastProvider>
+          <SheetProvider>
+            <Opens />
+          </SheetProvider>
+        </ToastProvider>
+      </SafeAreaProvider>,
+    );
+    const shown = () => document.documentElement.outerHTML.includes(item.title);
+    fireEvent.click(screen.getByTestId("opens"));
+    expect([locked(), shown()]).toEqual([true, false]);
+    await press();
+    expect(shown()).toBe(true);
+    fireEvent.click(screen.getByTestId("sheet-talk"));
+    expect(screen.getByTestId("talk-pin").textContent).toContain(item.title);
+    fireEvent.change(document.querySelector("textarea")!, { target: { value: "Half a thought" } });
+    act(shut);
+    expect([locked(), shown(), screen.queryByTestId("talk-pin")]).toEqual([true, false, null]);
+    await press();
+    expect(document.querySelector("textarea")!.value).toBe("Half a thought");
+    mockBoard.items.pop();
+  });
+});
+test("the lock shuts when this device's passkey goes or is another one", async () => {
+  for (const next of [{ id: null, prove: null }, { id: "two", prove: async () => true }]) {
+    mockDoor = { phase: "ready", id: "one", prove: async () => true };
+    show("area");
+    await press();
+    expect(locked()).toBe(false);
+    mockDoor = { phase: "ready", ...next };
+    again!();
+    expect(locked()).toBe(true);
+    cleanup();
+  }
+});
+test("a yes to an earlier question opens nothing while a later one stands", async () => {
+  const say: ((yes: boolean) => void)[] = [];
+  const ask = () => new Promise<boolean>((r) => void say.push(r));
+  const first = unlock(ask);
+  act(shut);
+  const second = unlock(ask);
+  say[0](true);
+  await first;
+  show("area");
+  expect(locked()).toBe(true);
+  await act(async () => (say[1](true), await second));
+  expect(locked()).toBe(false);
+});
 test("a yes that comes after it was shut opens nothing", async () => {
   let say = (_: boolean) => {};
   const asking = unlock(() => new Promise<boolean>((r) => (say = r)));
@@ -152,7 +213,9 @@ describe("away", () => {
   test("out of sight it is covered at once; back within two minutes it is still open and uncovered", async () => {
     await open();
     turn("hidden");
-    expect(cover()).not.toBeNull();
+    // The whole page, above everything, in the page's own colour.
+    expect(cover()!.style).toMatchObject({ position: "fixed", inset: "0", zIndex: "2147483647" });
+    expect(cover()!.style.background).not.toBe("");
     act(() => void jest.advanceTimersByTime(AWAY_MS - 1000));
     turn("visible");
     act(() => void jest.advanceTimersByTime(100));
@@ -180,6 +243,16 @@ describe("away", () => {
       cleanup();
       jest.useRealTimers();
     }
+  });
+  test("shown again while still out of sight, he hasn't come back: the time away goes on", async () => {
+    await open();
+    turn("hidden");
+    jest.setSystemTime(mockNow.getTime() + AWAY_MS - 1000);
+    act(() => void window.dispatchEvent(new Event("pageshow")));
+    expect(cover()).not.toBeNull();
+    jest.setSystemTime(mockNow.getTime() + AWAY_MS + 1000);
+    turn("visible");
+    expect(locked()).toBe(true);
   });
   test("a locked page needs no cover", () => {
     show("area");

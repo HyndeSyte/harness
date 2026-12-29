@@ -19,6 +19,7 @@ let mockActs: (t: One) => readonly Act[] = () => [];
 jest.mock("../src/acts", () => ({ useActs: () => mockActs }));
 
 import Load from "../src/app/load";
+import { shut, unlock } from "../src/lock";
 import { SheetProvider } from "../src/sheet";
 import { ToastProvider } from "../src/toast";
 
@@ -45,7 +46,7 @@ beforeEach(() => {
   mockActs = () => [];
   mockPush.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => (cleanup(), act(shut)));
 
 test("the crowded part says so and opens to its first two; the rest stay shut", () => {
   show();
@@ -85,16 +86,49 @@ test("every part has its row, and one that isn't fully known says so", () => {
   expect(screen.getByTestId("lane-family").textContent).not.toContain("confirmed");
   tap("lane-family-open");
   expect(screen.getByTestId("lane-family").textContent).toContain("Not confirmed yet");
-  // Health is counted, and nothing of it is named or opens here.
-  const health = screen.getByTestId("lane-health");
-  expect(within(health).getAllByTestId(/^block-/).length).toBeGreaterThan(0);
-  expect(health.textContent).toMatch(/^Health(\w+ regular jobs?)?$/);
-  tap("lane-health-open");
-  expect(mockPush).toHaveBeenCalledWith("/part/health");
-  expect(screen.queryByTestId("all-health")).toBeNull();
-  expect(health.outerHTML).not.toContain(of("Book a check-up").t);
   expect(screen.getByTestId("lane-farm").textContent).not.toContain("confirmed");
   expect(screen.getByTestId("lane-home").textContent).toContain("was\u00a0due");
+});
+
+describe("health on Load", () => {
+  const sick = (n: number, over: Partial<Thing> = {}): Thing[] => Array.from({ length: n }, (_, i) => ({ k: `sick${i}`.padEnd(22, "0"), t: `Blood test ${i}`, a: "health", who: "me", when: "now", by: "2027-01-07", ...over }));
+  const jobs = [{ a: "health" as const, t: "Refill", how: "monthly" }];
+  test("locked, its row is its name and a lock, the same whatever it holds, and it leads to its page", () => {
+    const rows = [sick(5), sick(1, { when: "parked", by: undefined }), sick(1, { who: "cain" }), []].map((things, i) => {
+      show({ body: { ...life, things, duties: i ? [] : jobs } });
+      const row = screen.getByTestId("lane-health");
+      const drawn = [row.outerHTML, document.body.textContent];
+      expect(row.textContent).toBe("Health");
+      expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health, locked");
+      expect(document.documentElement.outerHTML).not.toContain("Blood test");
+      tap("lane-health-open");
+      expect(mockPush).toHaveBeenLastCalledWith("/part/health");
+      cleanup();
+      return drawn[0];
+    });
+    expect(new Set(rows).size).toBe(1);
+  });
+  test("unlocked it is a row like the others, and shuts with the lock", async () => {
+    show({ body: { ...life, things: sick(5), duties: jobs } });
+    await act(() => unlock(async () => true));
+    const row = () => screen.getByTestId("lane-health");
+    expect(within(row()).getAllByTestId("block-his")).toHaveLength(5);
+    expect(row().textContent).toContain("One regular job");
+    expect(row().textContent).toContain("Blood test 0, due\u00a0Thursday");
+    // Said aloud by the screen reader it is still how many, not which.
+    expect(screen.getByTestId("lane-health-open").getAttribute("aria-label")).toBe("Health. Five yours. One regular job");
+    tap("lane-health-open");
+    expect(screen.getByTestId("all-health")).toBeTruthy();
+    act(shut);
+    expect(row().textContent).toBe("Health");
+    expect(document.documentElement.outerHTML).not.toContain("Blood test");
+  });
+  test.each([false, true])("it is never in the headline or the line under it, even as the only crowded part (open: %s)", async (open) => {
+    show({ body: { ...life, things: [...sick(5), ...sick(2, { who: "cain" })], duties: [] } });
+    if (open) await act(() => unlock(async () => true));
+    expect(screen.getByTestId("finding").textContent).toBe("Nothing counted here is yours");
+    expect(screen.getByText("Cain has nothing under way here.")).toBeTruthy();
+  });
 });
 
 test("a thing opens its own sheet, with what is known and no button; one with a question opens its decision page", () => {
